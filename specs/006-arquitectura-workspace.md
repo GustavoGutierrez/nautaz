@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-21 — Etapa 0 iniciada: repositorio Git, CI y clippy. Diseño aprobado; implementación estructural no iniciada.
+> **Estado:** in-progress — 2026-10-21 — Etapa 0 completada (repositorio Git, CI y clippy); Etapa 1 pendiente. Diseño aprobado; sin cambios estructurales todavía.
 
 ## Objetivo
 
@@ -171,7 +171,7 @@ que no se ejecutó.
 
 | Etapa | Fecha | Commit | Tests | Evidencia | Estado |
 | --- | --- | --- | --- | --- | --- |
-| 0 | — | — | — | — | pendiente |
+| 0 | 2026-10-21 | `56b4455` base, `f5f1225` CI, `7f7b215` clippy | 91/91 | `git tag pre-refactor`; push a `origin/main`; `cargo fmt --check` OK; `cargo clippy --all-targets -- -D warnings` OK; `cargo check --features cef-check,desktop` OK; CI con job `quality` | completada |
 | 1 | — | — | — | — | pendiente |
 | 2 | — | — | — | — | pendiente |
 | 3 | — | — | — | — | pendiente |
