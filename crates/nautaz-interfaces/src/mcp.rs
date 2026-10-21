@@ -3,7 +3,7 @@
 //! JSON-RPC 2.0 over newline-delimited stdin/stdout. The server only talks to a
 //! running `nautaz serve` Unix socket; it never initializes CEF and never needs a display.
 
-use crate::CommandError;
+use nautaz_protocol::CommandError;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
@@ -167,7 +167,7 @@ fn daemon_call(
         ),
         None => None,
     };
-    let request = crate::cli::build_request(method, params.as_deref(), id)
+    let request = crate::client::build_request(method, params.as_deref(), id)
         .map_err(|error| ("MCP_INVALID_REQUEST".into(), error.to_string()))?;
     let mut stream = UnixStream::connect(socket).map_err(|error| {
         (

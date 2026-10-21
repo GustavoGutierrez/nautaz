@@ -1,9 +1,10 @@
 //! F32 native Gherkin runner. Pure parsing/registry/report logic lives here;
 //! the daemon transport is exercised by E2E.
 
-use crate::CommandError;
-use crate::cli::{GherkinOptions, daemon_call};
+use crate::cli::GherkinOptions;
+use crate::client::daemon_call;
 use gherkin::{Feature, GherkinEnv, Scenario, Step};
+use nautaz_protocol::CommandError;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;

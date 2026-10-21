@@ -1715,14 +1715,13 @@ dependencies = [
 name = "nautaz"
 version = "0.1.0"
 dependencies = [
- "gherkin",
  "nautaz-cef",
  "nautaz-desktop",
+ "nautaz-interfaces",
  "nautaz-protocol",
  "nautaz-runtime",
  "nautaz-theme",
  "serde_json",
- "url",
 ]
 
 [[package]]
@@ -1751,6 +1750,17 @@ dependencies = [
  "png",
  "serde_json",
  "wgpu",
+]
+
+[[package]]
+name = "nautaz-interfaces"
+version = "0.1.0"
+dependencies = [
+ "gherkin",
+ "nautaz-protocol",
+ "nautaz-runtime",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

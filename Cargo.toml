@@ -3,6 +3,7 @@ members = [
     "crates/nautaz-protocol",
     "crates/nautaz-runtime",
     "crates/nautaz-theme",
+    "crates/nautaz-interfaces",
     "crates/nautaz-cef",
     "crates/nautaz-desktop",
 ]
@@ -13,6 +14,7 @@ default-members = [
     "crates/nautaz-protocol",
     "crates/nautaz-runtime",
     "crates/nautaz-theme",
+    "crates/nautaz-interfaces",
 ]
 resolver = "2"
 
@@ -33,11 +35,10 @@ desktop = ["cef-engine", "dep:nautaz-desktop", "nautaz-cef/desktop"]
 nautaz-protocol = { path = "crates/nautaz-protocol" }
 nautaz-runtime = { path = "crates/nautaz-runtime", features = ["crux"] }
 nautaz-theme = { path = "crates/nautaz-theme" }
+nautaz-interfaces = { path = "crates/nautaz-interfaces" }
 nautaz-cef = { path = "crates/nautaz-cef", optional = true }
 nautaz-desktop = { path = "crates/nautaz-desktop", optional = true }
 serde_json = "1"
-url = "2"
-gherkin = "0.16"
 
 [profile.release]
 lto = "thin"

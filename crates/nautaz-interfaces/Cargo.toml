@@ -1,0 +1,18 @@
+[package]
+name = "nautaz-interfaces"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Nautaz inbound interfaces: CLI, MCP, Gherkin and the socket client"
+
+[features]
+default = ["mcp", "gherkin"]
+mcp = []
+gherkin = ["dep:gherkin", "dep:url"]
+
+[dependencies]
+nautaz-protocol = { path = "../nautaz-protocol" }
+nautaz-runtime = { path = "../nautaz-runtime" }
+serde_json = "1"
+gherkin = { version = "0.16", optional = true }
+url = { version = "2", optional = true }
