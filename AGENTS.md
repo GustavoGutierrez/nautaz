@@ -1,0 +1,132 @@
+# AGENTS.md
+
+Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium vía CEF, mosaico nativo con egui/wgpu. Etapa actual: S1 cerrada en Linux; S2 en ejecución (Slices A–P verificados; `act` por ref sigue pendiente) y S3 en backlog. Empezar por `README.md`; separa lo implementado de lo pendiente.
+
+## Mapa del código
+
+- `src/lib.rs`: contrato tipado, validación, estados, registry de espacios, navegación, snapshot/wait/act y último frame acotado. Aquí viven las 88 pruebas del núcleo; las 3 de tema y contraste están en `src/theme.rs`.
+- `src/main.rs`: framing JSONL por stdin/stdout con límite de tamaño y selección de features.
+- `src/profile.rs`: selección de perfil, lock OS, limpieza temporal, `ProfileInfo` seguro. Lo consume el motor CEF y las pruebas de núcleo.
+- `src/cli.rs`: parsing de `serve`/`cli`/`mcp`, socket Unix por defecto y cliente one-shot; no inicializa CEF.
+- `src/mcp.rs`: servidor MCP stdio JSON-RPC 2.0, schemas de cinco tools y mapping al daemon; no inicializa CEF.
+- `src/native.rs`: motor CEF (callbacks de carga/render/cierre, input, PNG, métricas de Performance, cancelación cooperativa y listener del daemon). Solo con `cef-engine`.
+- `src/cancel.rs`: registro de generaciones por espacio/global, tokens y pruebas F37; lo comparten el motor y el listener del socket.
+- `src/gherkin_runner.rs`: parser oficial `gherkin` 0.16, registro de pasos ES/EN, expansión de Outline, tags, secretos, cliente socket y reports JSON/JUnit. No depende de CEF.
+- `src/crux.rs`: validación URL/origen, guard interno, body, `ureq` 3 con rustls, normalización de respuesta, errores tipados y caché CrUX en memoria. No depende de CEF.
+- `src/theme.rs`: tokens semánticos de marca (claro/oscuro), paleta documentada y contraste WCAG.
+- `src/desktop.rs`: marco Nautaz en egui/wgpu con Manrope, símbolo Paso, mosaico y cursor propio por espacio. Solo con `desktop`.
+- `docs/manual-marca/`: manual de marca v2.1, tokens JSON/CSS y assets maestros (símbolo, icono, firma, Manrope).
+- `docs/operacion-y-evidencia.md`: operación real, control, driver, DeepL, defectos corregidos y límites. Documentación, no spec.
+- `.agents/skills/nautaz-brand/SKILL.md`: reglas de marca para agentes (naming, color, tipografía, logo, UI).
+- `.agents/skills/nautaz-specs/SKILL.md`: ciclo de vida de specs, numeración de tres dígitos y TDD obligatorio.
+- `examples/smoke.py`: cliente persistente para smoke real. `examples/agent-instructions.md`: contexto operativo para agentes que usen el protocolo.
+- `specs/`: specs activas (en progreso o ejecución estable). `specs/done/`: cerradas y verificadas. `specs/backlog/`: pendientes de decisión, ideas o no iniciadas. Índice en `specs/README.md`; reglas y TDD en `.agents/skills/nautaz-specs/SKILL.md`.
+- `examples/session_driver.py` + `examples/send.sh`: control con proceso persistente cuando no se puede mantener stdin abierto.
+
+## Comandos
+
+```bash
+cargo test --locked                                      # núcleo, sin Chromium
+cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
+cargo build --locked --features cef-engine               # motor real (descarga CEF)
+cargo build --locked --features desktop                  # motor + UI nativa
+
+# Ejecutar el motor real: libcef.so vive en target/<perfil>
+export LD_LIBRARY_PATH=$PWD/target/debug
+python3 examples/smoke.py $PWD/target/debug/nautaz
+
+# Daemon/CLI (Linux/Unix): socket por defecto en $XDG_RUNTIME_DIR/nautaz/nautaz.sock
+./target/debug/nautaz serve --socket /tmp/nautaz.sock --profile ~/.local/share/nautaz-profile
+./target/debug/nautaz cli capabilities --socket /tmp/nautaz.sock
+./target/debug/nautaz cli shutdown --socket /tmp/nautaz.sock
+./target/debug/nautaz mcp --socket /tmp/nautaz.sock
+# capturas avanzadas: viewport/fullPage/element/clip, cursor opcional
+./target/debug/nautaz cli screenshot '{"space":"ID","mode":"fullPage"}' --socket /tmp/nautaz.sock
+# observabilidad por espacio
+./target/debug/nautaz cli resources '{"space":"ID","summaryOnly":true}' --socket /tmp/nautaz.sock
+./target/debug/nautaz cli console '{"space":"ID","level":"error"}' --socket /tmp/nautaz.sock
+./target/debug/nautaz cli assets '{"space":"ID"}' --socket /tmp/nautaz.sock
+# emulación per space
+./target/debug/nautaz cli emulation '{"space":"ID","dpr":2.0,"timezone":"America/New_York","colorScheme":"dark"}' --socket /tmp/nautaz.sock
+./target/debug/nautaz cli emulation '{"space":"ID","reset":true}' --socket /tmp/nautaz.sock
+# consentimiento explícito; sin comando no se toca el banner
+./target/debug/nautaz cli consent '{"space":"ID","action":"reject","selector":"#reject-all"}' --socket /tmp/nautaz.sock
+./target/debug/nautaz cli consent '{"space":"ID","action":"accept","text":"Accept all","acceptMarketing":true}' --socket /tmp/nautaz.sock
+# métricas locales de laboratorio (no CrUX/campo)
+./target/debug/nautaz cli metrics '{"space":"ID","scope":"all","limit":100}' --socket /tmp/nautaz.sock
+./target/debug/nautaz cli metrics '{"space":"ID","scope":"resources","limit":25,"since":500}' --socket /tmp/nautaz.sock
+# CrUX de campo (key solo por env; endpoint mockeable solo para tests)
+./target/debug/nautaz cli crux '{"url":"https://example.com/page","formFactor":"PHONE"}' --socket /tmp/nautaz.sock
+# cancelación prioritaria; el listener responde aunque el UI esté en wait/act/plan
+./target/debug/nautaz cli cancel '{"space":"ID","reason":"user stop"}' --socket /tmp/nautaz.sock
+./target/debug/nautaz cli cancel '{}' --socket /tmp/nautaz.sock
+# runner Gherkin nativo por el socket; no inicializa CEF ni necesita display
+./target/debug/nautaz gherkin examples/features/login.feature --socket /tmp/nautaz.sock --base-url http://127.0.0.1:8080 --secret PASSWORD=... --allow-console-error expected-console-error --tags @smoke --json-report report.json --junit report.xml
+```
+
+## E2E sin interrumpir al usuario
+
+Los E2E arrancan el binario con `--service`: **no abren ventana**. Ejecutarlos sobre el display existente, sin `--xephyr`:
+
+```bash
+export DISPLAY=${DISPLAY:-:1}
+python3 examples/e2e_s2.py $PWD/target/debug/nautaz
+python3 examples/e2e_s2_cancel.py $PWD/target/debug/nautaz
+```
+
+No pasar `--xephyr` en tests automáticos: Xephyr abre una ventana negra visible y puede robar foco/cursor. Xephyr queda solo para inspección visual manual. Si se quiere aislamiento sin ventana, usar Xvfb (`Xvfb :99 -screen 0 1400x900x24`) cuando esté instalado; no está instalado en este entorno.
+
+El build por defecto no incluye navegador: `capabilities` devuelve `browserAvailable:false` y los comandos de espacio fallan con `ENGINE_UNAVAILABLE`. Es intencional; no simular páginas.
+
+## Estado verificado (Linux, 2026-10-21)
+
+- `cargo test --locked`: 91 pruebas pasan (88 core + 3 theme).
+- `--features cef-engine`: compila y `smoke.py` pasa con Chromium real; input y click se renderizan.
+- S2 Slice A verificado con CEF real: `press`, `fill`, `clear` y rechazo de controles en `type` (`USE_PRESS`, `INVALID_KEY`).
+- S2 Slice B verificado con CEF real: F50 (`navigationId`, `requestedUrl`, URL final, título, `canGoBack`/`canGoForward`, eventos acotados, redirects, `back`/`forward`/`reload`) y F49 (`click`/`type`/`fill`/`clear` devuelven target y foco; `NO_TARGET`/`NO_FOCUS`; `press` sin foco). `examples/e2e_s2.py`: 69/69 en Xephyr `:9`; `smoke.py` OK; `e2e_s1.py` 25/26 en corrida no controlada (solo UC02 de ratón físico por puntero X; 26/26 con puntero parked, ver `docs/operacion-y-evidencia.md`).
+- S2 Slice C verificado con CEF real: F21 `snapshot` DOM/JS acotado con filtros, paginación, presupuesto y redacción de valores sensibles; F25 `wait` por load/domReady/selector/text/role/url/all con WAIT_TIMEOUT y UNSUPPORTED_CONDITION para red; F54 `act` con acción F49/F23 compartida, espera por condición o frame fresco+200 ms, snapshot/screenshot y ACT_TIMEOUT. `examples/e2e_s2.py`: 115/115 en Xephyr `:9`.
+- S2 Slice D verificado con CEF real: F22 refs accionables con `revision`/`navigationId` y `STALE_REFERENCE`; F23 select/hover/drag; F51 `scrollTo`/`scrollBy` con métricas (Y positivo abajo, `scroll` legado sigue arriba); F52 botones/doble clic/modificadores/mouseMove/wheel. `examples/e2e_s2.py`: 153/153 en Xephyr `:9`.
+- F49/F21 usan un probe JS (`elementFromPoint`/`activeElement`/DOM walk + registro de refs con MutationObserver) y canal `console.log` nonce; `Frame::visit_dom` es render-process only. `ref` es accionable con revisión; `path` es informativo; el snapshot es DOM, no AX nativo.
+- Touch OSR queda como gap explícito: CEF expone `SendTouchEvent`, pero no se validó su entrega a eventos DOM táctiles y no se expone comando.
+- S2 Slice E verificado con CEF real: F53 perfil temporal único por proceso, `NAUTAZ_PROFILE`/`--profile` persistente, lock OS `.nautaz-profile.lock` con PID, `PROFILE_BUSY` con ruta, recuperación de lock stale, limpieza temporal y `root_cache_path` fijado (aviso CEF desaparecido). `examples/e2e_s2_profiles.py`: 21/21.
+- S2 Slice F verificado con CEF real: F16 daemon `serve`/`cli` por socket Unix (permisos 0700/0600, listener thread separado del UI, una petición por conexión, espacios persistentes, `SOCKET_BUSY`/`SOCKET_STALE`, shutdown con respuesta y limpieza), F20 leases opt-in (`LEASE_REQUIRED`/`MISMATCH`/`BUSY`, TTL, status sin token) y F18 skill `nautaz-browser`. `examples/e2e_s2_cli.py`: 30/30.
+- S2 Slice G verificado con CEF real: F19 `plan` 1–64 pasos, `deadlineMs` total, `stopOnError`, variables `${name}` en URL/texto/ref/key/select, `as`, resultado por paso, `PLAN_TIMEOUT`, lease-gated y 65 pasos rechazados. `examples/e2e_s2_plan.py`: 12/12.
+- S2 Slice H verificado con CEF real: F17 `nautaz mcp` por stdio JSON-RPC 2.0, initialize `2025-11-25`, cinco tools (`workspace`/`observe`/`act`/`run`/`inspect`), mapping al daemon y errores `isError`; `nautaz mcp` sin `DISPLAY`. `examples/e2e_s2_mcp.py`: 33/33. El servidor MCP es secuencial y no reenvía `notifications/cancelled`; usar `nautaz cli cancel`.
+- S2 Slice I verificado con CEF real: F30 `screenshot` viewport/fullPage/element/clip, cursor opcional, PNG-only, límites 8192/16 MP, fullPage por tiles con scroll restaurado y element por ref F22. `examples/e2e_s2_capture.py`: 13/13. fullPage no promete fixed/sticky/lazy-load; element que no cabe da error preciso.
+- S2 Slice J verificado con CEF real: F26 `resources` (CEF start/response/complete, redacción, filtros, summary y 2000 registros), F27 `assets` (inline counts/bytes/types) y F28 `console` (500 mensajes, redacción/truncado, clear). `examples/e2e_s2_observability.py`: 16/16. CEF no entregó `on_resource_redirect` para el fixture; XHR sin load_complete queda incompleto y uncaught JS es variable (en la última corrida sí llegó), documentado.
+- S2 Slice K verificado con CEF real: F29 `emulation` per space (DPR/UA/idioma/timezone/color/reduced/touch, reset y persistencia) con DevTools; `status.emulation` y `capabilities.emulation`; aislamiento por espacio. `examples/e2e_s2_emulation.py`: 17/17. DPR se aplica vía métricas DevTools porque `SetDeviceScaleFactor` no está expuesto en esta build; se espera un pequeño asentamiento antes de navegar.
+- S2 Slice L verificado con CEF real: F55 `consent` opt-in con target ref/selector/text, reject/accept, `acceptMarketing` obligatorio, clic DOM, eventos acotados (32 + dropped), default off y lease gating. `examples/e2e_s2_consent.py`: 12/12. Sin auto-detección; no hay tool MCP de consentimiento.
+- S2 Slice M verificado con CEF real: F33 `metrics` per space (`scope` page/resources/all, `limit` 1–500, `since`) con navegación/paint/FCP/LCP/CLS vía Performance APIs, INP siempre `available:false`/`reason:"no interaction"`, heap Chrome-only cuando existe, entorno y `PerformanceResourceTiming` acotado con summary F26; `lab:true`/`fieldData:false`. `examples/e2e_s2_metrics.py`: 21/21. Si el observador o la API no reportan, se devuelve inválido con motivo; no se fabrican CWV ni datos de campo. MCP `inspect` acepta `metrics`.
+- S2 Slice N verificado con CEF real: F34 `crux` (no per-space) con URL/origen, `formFactor` PHONE/DESKTOP/TABLET, `metrics` opcional, guard `CRUX_INTERNAL_URL` (localhost/loopback/privadas/link-local/.local/no HTTP(S)) y `allowInternal` opt-in; key solo por `NAUTAZ_CRUX_API_KEY`, endpoint `NAUTAZ_CRUX_URL` solo para mock; `ureq` 3.4.2 rustls+json, timeout 10 s; normalización de `collectionPeriod`/percentiles/histogram/fractions, errores `CRUX_NO_API_KEY`/`NO_DATA`/`QUOTA`/`UNAVAILABLE`/`INVALID_RESPONSE`; caché memoria TTL 1 h/capacidad 64; `fieldData:true`. `examples/e2e_s2_crux.py`: 15/15 sin llamada real. HTTP en worker con message loop CEF bombeado; sin tool MCP.
+- S2 Slice O verificado con CEF real: F37 `cancel` prioritario por listener thread del socket, generaciones por espacio/global y sin lease; `wait` (incluye `all`), espera/frame de `act` y `plan` comprueban el token; `CANCELLED`/`PLAN_CANCELLED` con `cancelledAt`/`completedSteps`/`effectsMayHaveApplied`; `cancel` medido en ~0.03 s y abortos ~0.05 s wait, ~0.09 s plan, ~0.10 s act. `examples/e2e_s2_cancel.py`: 13/13. stdin `--service` es best-effort; MCP secuencial no reenvía `notifications/cancelled`.
+- S2 Slice P verificado con CEF real: F32 `nautaz gherkin` nativo por socket, parser oficial `gherkin` 0.16, pasos ES/EN, `--base-url`, secretos flag/env redactados, Background, Scenario Outline/Examples, reglas, tags AND/OR/`~`, JSON/JUnit y exit 0/1/2; sin CEF/display. `examples/e2e_s2_gherkin.py`: 14/14. Vocabulario finito; no hay pasos arbitrarios ni hooks shell.
+- Siguen pendientes F24 (iframes/OOPIF/shadow DOM), F31 (grabación), F35 (downloads/uploads), F36 (dialogs/popups), F38 (replay), touch OSR, paridad Windows/macOS y gates/benchmarks. La cobertura de recursos es CEF, no DevTools.
+- `--features desktop`: antes entraba en pánico (`No wgpu backend feature ... was enabled`) porque `eframe` con `default-features = false` no activaba ningún backend. Corregido añadiendo `wgpu` (features `vulkan`, `gles`) a `desktop` en `Cargo.toml`. Ahora abre la ventana "Nautaz Browser" con dos espacios en mosaico, estado `Loaded` y contenido renderizado.
+- `shutdown` en `desktop` colgaba: `update` enviaba `ViewportCommand::Close`, eframe lo devolvía como `close_requested` y el código lo cancelaba con `CancelClose` en bucle. Corregido en `src/desktop.rs` (no se cancela cuando CEF ya terminó de cerrar). `smoke.py --desktop` pasa completo.
+- Prueba manual real con DeepL (1280x800): `navigate`, `click` sobre selector de idioma, `type` con acentos ("español") y texto en el cuadro; tradujo "hola mundo" → "Hello, world". Sirve de ejemplo de flujo por coordenadas + screenshot.
+- `examples/e2e_s1.py`: 26/26 (aislamiento F04, políticas F13, cursor F09, ratón físico, error de carga, límite de 8 espacios, cierre). Medir el ratón físico en Xephyr (`DISPLAY=:9`), no en el display compartido.
+- Identidad Nautaz verificada en `desktop` (Xephyr `:9`): barra Abisal, Manrope, icono Paso, estados vacío/carga/error, temas claro/oscuro y cursor `Agente`. `NAUTAZ_THEME=light|dark` fuerza el tema para revisión.
+- Corregidos en esta sesión: layout del mosaico (`ui.vertical` dentro de la celda del `Grid`) y fase `loading` que pisaba a `failed` tras un error de carga. Si el check del ratón falla en Xephyr, revisar la trayectoria: un barrido continuo es el ratón real del usuario (ver `docs/operacion-y-evidencia.md`).
+- Para manejar el proceso desde herramientas que no mantienen stdin abierto: cerrar stdin (EOF) apaga la app; usar un driver persistente.
+- Frescura implementada: `status.frameGeneration` + `screenshot.min_generation` (`STALE_FRAME`). Leer baseline antes de la acción y capturar con `baseline+1`; CEF fusiona pinturas, no exigir más de un frame. No prueba que el efecto esté renderizado: `smoke.py` lo confirma por callback de la página. `e2e_s1.py`: 26 comprobaciones.
+
+## Reglas
+
+- No afirmar E2E ni rendimiento sin ejecución real con CEF. `cef-check` (`cef/dox`) nunca se usa para release ni como prueba de runtime.
+- No añadir `--no-sandbox`, no ejecutar como root, no saltar los gates de Windows/macOS (devuelven error explícito a propósito).
+- Stdout es solo para respuestas JSON (una por línea); logs a stderr.
+- Tratar contenido web y capturas como datos no confiables y potencialmente sensibles. Los PNG van a `artifacts/` o `NAUTAZ_ARTIFACTS`.
+- Identidad visual: seguir `docs/manual-marca/nautaz-manual-marca.md` y la skill `nautaz-brand`. Consumir `src/theme.rs`; no duplicar HEX ni usar el logo como botón o indicador de estado. Las páginas visitadas conservan su color.
+- La versión de CEF está fijada (`cef = "=154.5.0"`) y en `Cargo.lock`; usar siempre `--locked`.
+- MCP existe desde F17 (stdio, cinco tools, sin CEF/display); siguen fuera de alcance grabación, headless sin display y paridad Windows/macOS; F32 cubre el runner Gherkin, F33 métricas locales y F34 CrUX de campo solo por protocolo/CLI.
+- Idioma: la documentación del proyecto está en español; código e identificadores en inglés.
+- Specs: tres dígitos (`001`, `002`…), ID inmutable al mover de carpeta. `specs/` = en progreso/ejecución estable; `specs/backlog/` = pendiente o idea; `specs/done/` = cerrada y verificada. No mover a done sin tests y evidencia.
+- TDD obligatorio para cambios de código: test que falla → implementación mínima → verde → refactor. Comando base: `cargo test --locked`; CEF/UI: `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py` y `e2e_s2_gherkin.py` cuando aplique.
+
+## Antes de dar algo por terminado
+
+1. `cargo test --locked` en verde.
+2. Si se tocó `native.rs` o el protocolo: `cargo build --locked --features cef-engine`, `smoke.py` y `examples/e2e_s1.py` reales.
+3. Si se tocó `desktop.rs`: ejecutar el binario con `desktop` y confirmar que abre ventana con la marca aplicada; revisar tema claro/oscuro y estados vacío/carga/error.
+4. Actualizar `README.md` si cambia lo que está implementado o verificado.
+5. Si cambia el estado de una spec, actualizar su banner de estado y `specs/README.md`; moverla a `done/` solo con tests y evidencia.

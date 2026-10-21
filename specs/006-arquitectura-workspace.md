@@ -1,0 +1,181 @@
+# 006 — Arquitectura modular y workspace
+
+> **Estado:** in-progress — 2026-10-21 — Etapa 0 iniciada: repositorio Git, CI y clippy. Diseño aprobado; implementación estructural no iniciada.
+
+## Objetivo
+
+Reorganizar `src/` para que el protocolo, el runtime del daemon y el adaptador CEF tengan límites
+explícitos y verificables, sin cambiar el comportamiento observable ni el contrato JSON.
+
+El diseño detallado vive en [`docs/arquitectura/`](../../docs/arquitectura/README.md). Esta spec es
+el artefacto de ejecución: alcance, requisitos, TDD, evidencia y estado. Si discrepan, manda esta
+spec para el "qué" y los documentos de arquitectura para el "por qué" y el "cómo".
+
+## Resultado esperado
+
+Un workspace de 6 paquetes con dependencias unidireccionales:
+
+```text
+nautaz-protocol    contrato, validación y operaciones puras (sin I/O)
+nautaz-runtime     daemon, espacios, leases, cancelación (sin CEF)
+nautaz-cef         CefEngine: impl BrowserEngine (único crate con unsafe)
+nautaz-interfaces  cli + mcp + gherkin + cliente del socket
+nautaz-desktop     egui/wgpu + tokens de marca
+nautaz             binario de composición
+```
+
+Un único trait, `BrowserEngine` (`tick`, `execute`, `close_all`, `closing_done`), permite ejecutar
+el daemon con un motor falso y sin Chromium. Los 39 comandos siguen siendo un `enum` cerrado.
+
+## Alcance / no alcance
+
+**Dentro:**
+
+- Dividir `lib.rs` (7.119 líneas) en módulos por funcionalidad sin cambiar la API pública.
+- Extraer `nautaz-protocol` puro (sin `cef`, `ureq`, `gherkin`, `eframe`).
+- Extraer `nautaz-runtime` con el puerto y el daemon genérico.
+- Extraer `nautaz-cef` y `nautaz-desktop`; el binario queda como composición.
+- Extraer `nautaz-interfaces` y convertir `cli` en un cliente explícito.
+- Añadir CI con `fmt`, `clippy -D warnings` y prueba de arquitectura.
+
+**Fuera:**
+
+- Cambiar la versión de CEF o de cualquier dependencia.
+- Cambiar comandos, códigos de error, formas JSON o `capabilities` (salvo campos aditivos
+  justificados).
+- Implementar F24, F31, F35, F36, F38, touch OSR o un motor CDP.
+- Sistema de plugins, runtime asíncrono o abstracción multinavegador.
+- Rediseñar la UI o el sistema de temas.
+- Sustituir los scripts E2E de Python.
+
+## Contexto y evidencia
+
+Diagnóstico completo en [`00-diagnostico.md`](../../docs/arquitectura/00-diagnostico.md). Resumen:
+
+- `lib.rs`: 7.119 líneas, 105 ítems públicos, 39 comandos, 2.579 líneas de tests.
+- `native.rs`: 4.022 líneas, 6 responsabilidades, 0 tests.
+- `Command::validate` llama a `crux` (`lib.rs:3468`): el protocolo depende del adaptador HTTP.
+- `SpaceState` es modelo interno y DTO de red a la vez (9 campos privados con `serde(skip)`).
+- `cli.rs` es el cliente compartido de `mcp` y `gherkin`.
+- 0 traits en todo el proyecto; 1 solo `unsafe` real (callback de pintado).
+- El directorio **no es un repositorio Git**.
+
+Línea base validada: `cargo fmt --check` OK; `cargo test --locked` 91/91; `cargo clippy` 9
+advertencias; `cargo check --features cef-check,desktop` OK.
+
+## Requisitos
+
+| ID | Requerimiento | Criterio de aceptación |
+| --- | --- | --- |
+| ARQ-01 | Protocolo puro | `cargo tree -p nautaz-protocol` no muestra `cef`, `ureq`, `gherkin` ni `eframe`; `cargo test -p nautaz-protocol --locked` pasa sin CEF ni `LD_LIBRARY_PATH` |
+| ARQ-02 | Runtime sin CEF | `cargo test -p nautaz-runtime --locked` pasa sin CEF; existe `FakeEngine` y el daemon es genérico sobre `E: BrowserEngine` |
+| ARQ-03 | Un solo puerto | `BrowserEngine` tiene exactamente `tick`, `execute`, `close_all`, `closing_done`; `CefEngine` y `FakeEngine` lo implementan; no hay `dyn` fuera del punto de composición |
+| ARQ-04 | CEF aislado | Solo `nautaz-cef` depende de `cef` y `png`; el único `unsafe` está ahí con `#[allow(unsafe_code)]` local y comentario `SAFETY`; `cargo check --features cef-check,desktop` pasa |
+| ARQ-05 | Interfaces fuera del núcleo | `nautaz-interfaces` contiene CLI, MCP, Gherkin y cliente; `cargo test -p nautaz-interfaces --no-default-features --locked` pasa |
+| ARQ-06 | UI separada | `nautaz-desktop` contiene `theme.rs`; ni `nautaz-protocol` ni `nautaz-runtime` dependen de `eframe`/`wgpu` |
+| ARQ-07 | Binario de composición | `src/main.rs` ≤ 150 líneas, sin `match Command` ni lógica de negocio |
+| ARQ-08 | Fronteras verificadas | `crates/nautaz/tests/architecture.rs` falla al añadir una arista prohibida de la tabla del documento de arquitectura |
+| ARQ-09 | Contrato preservado | Pruebas doradas de `capabilities`, `status`, `plan` y `snapshot` idénticas antes/después; 39 comandos y `protocol: 1` intactos |
+| ARQ-10 | Comportamiento preservado | `cargo build` sin features sigue devolviendo `ENGINE_UNAVAILABLE`; `serve`, `mcp`, `gherkin` y `cli` funcionan igual; los scripts de `examples/` no cambian |
+| ARQ-11 | Estado vs DTO | `StatusView` existe en `protocol`; `SpaceState` vive en `runtime`; el JSON de `status` coincide byte a byte con la prueba dorada |
+| ARQ-12 | Gates de calidad | CI ejecuta `fmt --check`, `clippy --workspace --all-targets -- -D warnings`, `test --workspace` y `check --features cef-check,desktop`; matriz de features mínima |
+
+## Etapas
+
+El detalle operativo, el mapa de líneas y los criterios de aborto están en
+[`03-plan-migracion.md`](../../docs/arquitectura/03-plan-migracion.md).
+
+| Etapa | Unidad de trabajo | Gate de salida |
+| --- | --- | --- |
+| 0 | `git init`, commit base, tag `pre-refactor`, CI con fmt/clippy, 9 warnings corregidos | repo con historial; CI verde; 91 tests |
+| 1 | Dividir `lib.rs` en `protocol/*` y `tests/*` con `pub use` en la raíz | 91 tests; API pública sin cambios; check CEF |
+| 2 | Extraer `nautaz-protocol`; mover `CruxRequest` puro a protocol | ARQ-01; 91 tests; `cargo tree` limpio |
+| 3 | Extraer `nautaz-runtime`; trait `BrowserEngine`; daemon genérico; `FakeEngine` | ARQ-02/03; tests nuevos de leases, plan, cancel, shutdown |
+| 4 | Extraer `nautaz-cef` y `nautaz-desktop`; binario composición | ARQ-04/06/07; `smoke.py` y `e2e_s1.py` reales |
+| 5 | Extraer `nautaz-interfaces`; separar `client` de `cli`; prueba de arquitectura | ARQ-05/08; E2E CLI/MCP/Gherkin |
+| 6 | `StatusView` + `SpaceState` en runtime + prueba dorada (opcional) | ARQ-11; JSON idéntico |
+| 7 | `tracing` y actualización de `README.md`/`AGENTS.md` (opcional) | logs con `request_id`; docs actualizadas |
+
+**Ruta mínima viable: Etapas 0–4.** Entrega protocolo puro, puerto, daemon testeable y CEF
+aislado. Las etapas 5–7 pueden posponerse sin romper nada.
+
+## TDD
+
+Casos que deben escribirse y fallar **antes** de la implementación correspondiente:
+
+1. **ARQ-09 · API superficial (Etapa 1):** `tests/api_surface.rs` que construye `Command::Capabilities`,
+   `Request`, `Response` y referencia `MAX_*`. Falla a compilar si un `pub use` desaparece al mover
+   módulos. Se escribe antes del split.
+2. **ARQ-09 · Doradas de contrato (Etapa 2):** fixtures del JSON actual de `capabilities`,
+   `status`, `plan` y `snapshot`. Deben pasar antes y después de extraer el protocolo.
+3. **ARQ-02 · Daemon con motor falso (Etapa 3):** pruebas que fallan a compilar porque
+   `BrowserEngine`/`FakeEngine` no existen todavía:
+   - `capabilities` responde con el motor falso;
+   - `LEASE_REQUIRED`, `LEASE_BUSY`, `LEASE_MISMATCH`;
+   - espacio desconocido;
+   - `shutdown` cierra y responde;
+   - `PLAN_TIMEOUT` y `CANCELLED`;
+   - una petición JSON inválida no tumba el daemon.
+4. **ARQ-08 · Arquitectura (Etapa 5):** `tests/architecture.rs` contra los manifiestos. Se escribe
+   con la tabla de aristas esperada; falla mientras las aristas reales no coincidan; pasa al
+   terminar la extracción.
+5. **ARQ-11 · `StatusView` (Etapa 6):** prueba dorada del JSON de `status` en `Created`, `Loading`,
+   `Loaded`, `Failed`, `Closing`. Debe fallar si un campo cambia de nombre, tipo u orden relevante.
+6. **ARQ-10 · No regresión de features (Etapas 2–5):** prueba que `cargo build` sin features
+   devuelve `ENGINE_UNAVAILABLE` y que `mcp`/`gherkin` siguen disponibles con las features por
+   defecto.
+
+Los movimientos puros no llevan test nuevo si la suite existente los cubre; sí llevan las pruebas
+de caracterización anteriores cuando tocan contrato o fronteras.
+
+## Evidencia esperada
+
+| Etapa | Evidencia |
+| --- | --- |
+| 0 | `git log --oneline`, tag, salida de CI, 91 tests |
+| 1 | 91 tests, `cargo check --features cef-check,desktop`, diff de ítems públicos |
+| 2 | `cargo tree -p nautaz-protocol`, `cargo test -p nautaz-protocol`, 91 tests |
+| 3 | tests de daemon con `FakeEngine`, `cargo tree -p nautaz-runtime`, 91+n tests |
+| 4 | `smoke.py`, `e2e_s1.py`, build `desktop` con ventana y marca |
+| 5 | `cargo test --workspace`, `cargo test -p nautaz-interfaces --no-default-features`, E2E CLI/MCP/Gherkin |
+| 6 | prueba dorada byte a byte, E2E de `status` |
+| 7 | logs con `request_id`, `README.md` y `AGENTS.md` actualizados |
+
+Registrar comandos y resultados reales en la sección "Registro de ejecución". No declarar un E2E
+que no se ejecutó.
+
+## Dependencias y riesgos
+
+- **Bloqueante:** aprobación del diseño y autorización para `git init` (Etapa 0). Sin Git no hay
+  rollback y no se inicia el refactor.
+- **Conflicto con S2 (003):** la Etapa 4 mueve `native.rs`, el mismo archivo que S2 sigue tocando
+  (`act` por ref pendiente). No iniciar Etapa 4 hasta que S2 cierre o se acuerde una ventana sin
+  cambios en `native.rs`. Las Etapas 1–2 tocan `lib.rs` y también pueden colisionar con cambios de
+  S2; coordinar por archivo.
+- **Unificación de features:** usar `default-features = false` en dependencias internas y probar la
+  matriz en CI.
+- **CEF y `--locked`:** no cambiar versiones; validar con `cef-check` y, cuando toque el motor,
+  con E2E real.
+- **Entorno E2E:** requiere display y `LD_LIBRARY_PATH`; si falta, documentarlo y no declarar verde.
+- **Alcance:** la Etapa 6 es opcional y de riesgo alto de contrato; se aborta si el JSON difiere.
+
+## Decisiones abiertas
+
+1. ~~Aprobar la arquitectura híbrida y el árbol de 6 paquetes.~~ Aprobada el 2026-10-21.
+2. ~~Autorizar `git init` + commit base (Etapa 0).~~ Autorizado el 2026-10-21.
+3. Decidir si `Registry` se elimina o se promueve a registro real del runtime (recomendado:
+   eliminar; hoy solo lo usa su test).
+4. Decidir si la Etapa 6 entra en el alcance inicial o se pospone.
+
+## Registro de ejecución
+
+| Etapa | Fecha | Commit | Tests | Evidencia | Estado |
+| --- | --- | --- | --- | --- | --- |
+| 0 | — | — | — | — | pendiente |
+| 1 | — | — | — | — | pendiente |
+| 2 | — | — | — | — | pendiente |
+| 3 | — | — | — | — | pendiente |
+| 4 | — | — | — | — | pendiente |
+| 5 | — | — | — | — | pendiente |
+| 6 | — | — | — | — | pendiente |
+| 7 | — | — | — | — | pendiente |

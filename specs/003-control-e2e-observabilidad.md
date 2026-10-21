@@ -1,0 +1,187 @@
+# S2 — control para agentes, E2E y observabilidad
+
+> **Estado:** in-progress — 2026-10-21 — ejecución iniciada. Slice A: F23 parcial (`press`, `fill`, `clear`, rechazo de controles en `type`).
+
+Estado: especificación a implementar sobre S1. Ampliada el 2026-10-20 con F49–F55 y UC12–UC15 a partir de brechas observadas operando el navegador (ver sección "Ampliación derivada de pruebas reales"). Depende del gate CEF Linux de S1 (done). Implementación en curso desde 2026-10-21; ver "Progreso de ejecución".
+
+## Objetivo
+
+Pasar de input por coordenadas a un workspace operable con pocas llamadas, observación semántica, condiciones de espera, evidencias y diagnósticos. El contrato debe ser el mismo desde CLI, MCP y Gherkin.
+
+## Requerimientos funcionales
+
+| ID | Requerimiento | Criterio de aceptación |
+| --- | --- | --- |
+| F16 | Daemon persistente y CLI nativa Rust | CLI reutiliza espacios; pipe Unix/Named Pipe Windows con ACL de usuario |
+| F17 | MCP stdio | handshake, tools/list, tools/call, cancelación; respuestas estructuradas y artifacts |
+| F18 | Skill breve para agentes | Describe cuándo observar/actuar, rutas y errores; no carga todo el manual al contexto |
+| F19 | Lotes y planes tipados | Variables de resultado, 1..64 pasos, condiciones, deadline y stop-on-error |
+| F20 | Ownership y leases por espacio | Dos agentes no escriben simultáneamente en un mismo espacio |
+| F21 | Snapshot AX/DOM acotado | Filtro por región/rol, paginación y presupuesto; redacción de valores sensibles |
+| F22 | Referencias accionables | `ref` vinculado a session/frame/document/revision; rechazar referencia obsoleta |
+| F23 | Click/fill/press/select/hover/drag/touch | Actionability, hit test, scroll-into-view y geometría; fallos explicables |
+| F24 | Iframes/OOPIF/shadow DOM | Enumerar targets/frames y actuar en contexto correcto sin romper origen |
+| F25 | Esperas por condición | DOM ready/load/selector/role/text/URL/response/business-ready y timeout |
+| F26 | Inventario de recursos | JS/CSS/fuentes/imágenes/media, URLs, estado, bytes, caché, iniciador, duración |
+| F27 | Código inline y assets dinámicos | Separar scripts inline, módulos, imports CSS y requests; no contar todo como un fichero JS |
+| F28 | Consola, errores JS y red | Buffers bounded, redacción, filtros y exportación por consulta |
+| F29 | Responsive reproducible | Viewport, DPR, UA, touch, locale/timezone/color-scheme, reduced-motion |
+| F30 | Capturas | Viewport/full-page/elemento/clip; esperar revisión correcta; cursor opcional |
+| F31 | Grabación bajo demanda | Start/stop, timestamps, fps, dropped frames, cursor opcional y fichero reproducible |
+| F32 | Runner Gherkin | Parser oficial, steps tipados, fixtures, hooks, Scenario Outline y reports JUnit/JSON |
+| F33 | Métricas locales | CWV y recursos con origen/unidad/ventana/estado de validez |
+| F34 | Consulta CrUX | API key externa, URL/origen, form factor, periodo y ausencia de datos explícita |
+| F35 | Descargas/uploads controlados | Paths bajo carpeta autorizada, cuotas, hashes; nunca diálogo de escritorio |
+| F36 | Dialogs, popup y navegación nueva | Emitir eventos; aceptar/rechazar dialog; popup como contexto hijo bajo política |
+| F37 | Cancelación/stop del usuario | Canal de control prioritario que no espera detrás de acciones largas |
+| F38 | Replay de evidencia | Timeline acciones/frames/eventos; distingue replay visual de reejecución |
+| F49 | Resultado accionable de input | `click`/`type`/`press` devuelven elemento destino (ref, rol, nombre, rect), foco antes/después y si el evento llegó a algo accionable. Un clic sin objetivo falla con `NO_TARGET`; `type` sin campo enfocado falla con `NO_FOCUS`. Sin éxito silencioso |
+| F50 | Estado de navegación | `navigationId` que cambia con cada navegación (incluida la iniciada por clic o formulario), URL final, título, redirecciones, `back`/`forward`/`reload` y eventos start/commit/finish/fail. `status.url` deja de ser solo la URL solicitada |
+| F51 | Scroll controlado | Leer posición (`scrollX/Y`) y tamaño total; scroll a punto, a elemento y a extremos; convención de signo única y documentada (`delta_y` positivo = abajo, a decidir en el ADR; hoy S1 usa positivo = arriba) |
+| F52 | Ratón completo | Doble clic, clic derecho y medio, modificadores (Shift/Ctrl/Alt/Meta) y rueda en un punto. Hover y drag siguen en F23 |
+| F53 | Perfil aislado por instancia | Cada proceso usa su propio `root_cache_path` (temporal por defecto). Dos instancias simultáneas no se bloquean; un perfil persistente ocupado devuelve un error claro (no `CEF initialize failed` genérico) |
+| F54 | Actuar y observar en una llamada | Una operación ejecuta la acción, espera frame fresco y estable (o una condición de F25) y devuelve captura/snapshot y estado de navegación. Sustituye heurísticas de espera en el cliente; no requiere un plan completo de F19 |
+| F55 | Avisos de consentimiento | Política explícita y opt-in para descartar banners de cookies; por defecto no se acepta marketing ni se oculta el banner. Cada decisión queda en el timeline de evidencia |
+
+## Contrato unificado propuesto
+
+Envolver operaciones en `requestId`, `spaceId`, `lease`, `deadlineMs`, `navigationId`, `outputBudget`. Respuesta: `ok`, `result`, `error.code`, `timing`, `revision`, `artifacts[]`, `truncated`, `nextCursor`. Un error no debe devolver gigabytes de DOM o logs. Resultados binarios se devuelven como URI/path/resource; bytes solo bajo solicitud explícita.
+
+MCP expone inicialmente cinco herramientas: `workspace`, `observe`, `act`, `run`, `inspect`. Cada una tiene un schema finito y discriminado. No exponer CDP arbitrario por defecto. CLI tiene subcomandos equivalentes, `--json` y pipe persistente opcional. La compatibilidad del transporte no debe duplicar el comportamiento del motor.
+
+### Plan en una llamada
+
+```json
+{
+  "spaceId":"s1",
+  "deadlineMs":15000,
+  "steps":[
+    {"op":"navigate","url":"http://localhost:3000/login"},
+    {"op":"wait","condition":{"role":"textbox","name":"Correo"}},
+    {"op":"fill","target":{"role":"textbox","name":"Correo"},"valueFromSecret":"test.email"},
+    {"op":"click","target":{"role":"button","name":"Continuar"}},
+    {"op":"assert","condition":{"text":"Bienvenido"}}
+  ],
+  "output":{"mode":"summary","artifactsOnFailure":true}
+}
+```
+
+Este schema es propuesta S2, no compatible aún con la CLI S1. No se ejecuta código arbitrario del agente. Cada paso conoce si produce efectos: no reintentar clicks/pagos/envíos automáticamente. Los retries solo para lectura o precondiciones seguras; cancelación puede dejar efectos parciales, reportarlos.
+
+## Consumo de tokens
+
+El ahorro depende más del número de rondas y salida que de CLI vs MCP. Medir la misma tarea con el mismo modelo y tokenizer, incluyendo catálogo de herramientas, skill, argumentos, resultados, imágenes y errores. Informar tokens de entrada/salida y llamadas por tarea; no usar caracteres como si fueran tokens.
+
+Estrategia: snapshot inicial compacto, referencias cortas estables por revisión, diffs cuando proceda, `limit`/`fields`/`scope`, sumarización determinista, planes locales y captura visual solo cuando aporte información. Si un diff pierde contexto, exigir snapshot completo. Una consulta a recursos devuelve conteos primero y listas paginadas después. No enviar todo el árbol AX en cada click.
+
+## Instrumentación de recursos y carga
+
+Usar observer DevTools integrado en CEF y correlación de request/session/frame. Activar antes de navegar. Capturar redirects, failures, served-from-cache, service worker, worker/OOPIF según capacidades; declarar cobertura parcial si un target no está instrumentado. JS/CSS no se clasifican solo por extensión: considerar resource type y MIME.
+
+Cada recurso: requestId, URL redactada, tipo, método, status, initiator, start/end monotónico, encoded/decoded/transfer bytes si disponibles, cache/source, frameId. No guardar cuerpos ni cookies por defecto. Distinguir 20 requests de 18 URLs únicas, scripts declarados de scripts cargados y bytes transferidos de descomprimidos.
+
+Carga: `created → navigating → dom-ready → loaded`, con `failed/crashed/closed`; flags paralelos `networkQuiet` y `appReady`. Un `load` no implica que la SPA terminó. `networkQuiet` excluye streams/WebSockets según política explícita y espera ventana configurable (por ejemplo 500 ms); nunca criterio universal. Cada navegación tiene ID monotónico para ignorar eventos tardíos de la anterior.
+
+## Core Web Vitals y CrUX
+
+| Dato | Fuente | Semántica |
+| --- | --- | --- |
+| LCP | web-vitals/PerformanceObserver en la página | Valor local, candidato/final según lifecycle; no capturarlo tarde sin buffered |
+| CLS | web-vitals | Ventanas de sesión, excluir interacciones conforme definición |
+| INP | web-vitals + interacciones reales | Sin interacción → no disponible, nunca cero inventado |
+| FCP, TTFB | Performance API/web-vitals | Métricas adicionales, no todas son CWV |
+| JS heap | CDP Runtime/Performance | Heap JS, no memoria total de página |
+| CPU, RSS | APIs de SO y process IDs Chromium | Ventana y procesos incluidos; shared/unattributed explícitos |
+| CrUX | API Chrome UX Report | Campo agregado; periodo de la respuesta, percentil/histograma, URL/origen |
+
+`web-vitals` es una biblioteca JS pequeña ejecutada dentro de las páginas instrumentadas; que el host sea Rust no elimina el JavaScript que requiere observar APIs web. Inyectar mediante lifecycle/instrumentación controlada, nunca exponer funciones del host al sitio. Registrar flags, visibility, navegación, warm/cold y actividad. El navegador de laboratorio no reproduce por sí solo la población real de Chrome.
+
+CrUX requiere API key y elegibilidad de URL/origen. Manejar `NO_DATA`, cuotas, timeout y cache; no enviar dominios internos ni URL sensible sin solicitud. No afirmar que el localhost tiene CrUX. La consulta de campo no debe bloquear navegación y no reemplaza la medición local.
+
+## Grabación y screenshot
+
+Capturas PNG y JPEG/WebP opcional. El cursor es overlay independiente: screenshot por defecto sin cursor; evidencia de acciones puede incluirlo con metadata. Full-page tiene límites de píxeles y estrategia por tiles; tratar sticky/fixed y lazy-load, sin prometer identidad con un solo viewport.
+
+Grabar únicamente cuando se solicite: capturar frames por timestamp, cola bounded, drop contabilizado, resolución/fps configurables, duración y cuota de disco. Primera opción de interoperabilidad: WebM/VP8 o VP9 mediante backend de encoding con licencia auditada. No inventar un codec ni confundir secuencia PNG con video. Revisar libvpx/FFmpeg o alternativas antes de incorporarlas; selección final tras PoC de latencia y revisión de distribución. Audio es opcional y fuera de S2 inicial.
+
+## Ampliación derivada de pruebas reales
+
+Origen: sesiones de operación sobre DeepL y Google con el binario S1 (ver [005 — Brechas de control](backlog/005-brechas-de-control.md), IDs `B01…B17`). Los requerimientos F49–F55 cubren lo que ningún F anterior exigía; esta tabla añade criterios de aceptación a los ya existentes.
+
+| Requerimiento | Criterio añadido | Brecha |
+| --- | --- | --- |
+| F23 | `press` con teclas con nombre (`Enter`, `Tab`, `Escape`, flechas, `Backspace`) y acordes (`Ctrl+A`). Enviar `Enter` en un campo de formulario del fixture lo envía y cambia `navigationId`. `fill` reemplaza el valor previo; `clear` lo vacía | B01, B08 |
+| F23 | `type` rechaza caracteres de control (p. ej. `\r`, `\t`) con error `USE_PRESS` en vez de insertarlos como texto | B01 |
+| F21 | Extracción de texto visible y AX acotada por región/rol con presupuesto; sustituye la lectura de capturas por visión | B03 |
+| F22 | Referencias vinculadas a documento y revisión; tras una navegación devuelven `STALE_REFERENCE`, nunca actúan sobre otro elemento | B06 |
+| F25 | Condiciones por texto, selector, URL y **red inactiva** (ventana configurable); además de las ya listadas | B05 |
+| F29 | `color-scheme`, locale, timezone, DPR y UA fijables y devueltos por `status`/`capabilities`; sin dependencia del tema del sistema | B12 |
+| F30 | Página completa, elemento y recorte; cursor opcional en la captura | B10 |
+| F36 | `window.open` y enlaces `target=_blank` emiten evento con contexto hijo bajo política; nunca se pierden en silencio | B11 |
+| F16/F19 | El cliente no necesita mantener un pipe abierto ni reimplementar esperas; identificadores de petición únicos por sesión (evitar respuestas ajenas con ids repetidos) | B16 |
+
+### Casos de uso añadidos
+
+- **UC12 — formulario por teclado:** fixture con un campo y envío por `Enter`. `type` + `press Enter` envía el formulario; `navigationId` aumenta, la URL final y el título corresponden a la página nueva y no se hizo clic por coordenadas.
+- **UC13 — acción sin efecto:** clic en una zona vacía devuelve `NO_TARGET`, no `accepted`; `type` sin foco devuelve `NO_FOCUS`. El estado de la página no cambia.
+- **UC14 — instancias paralelas:** dos procesos arrancan a la vez con perfiles distintos y ninguno falla ni ve las cookies del otro. Un perfil persistente ya abierto produce un error que lo nombra.
+- **UC15 — buscar y leer:** abrir una página de buscador, escribir, enviar con `Enter`, esperar por texto o red inactiva y devolver el texto de los N primeros resultados desde el DOM, sin capturas.
+
+### Orden sugerido
+
+1. F49 + F23 (`press`/`fill`) + F50: desbloquean formularios y dan feedback verificable.
+2. F21 + F25 + F54: lectura por texto y esperas por condición sin heurísticas de cliente.
+3. F22 sobre el snapshot; F51/F52/F30 como mejoras de exploración.
+4. F53 antes de cualquier uso con varios agentes.
+5. F55 y F29 al preparar el corpus de benchmark reproducible.
+
+## Progreso de ejecución
+
+| Fecha | Slice | Estado | Evidencia |
+| --- | --- | --- | --- |
+| 2026-10-21 | A — F23 parcial: `press`, `fill`, `clear`; `type` rechaza controles | verificado | `cargo test` 16/16; `e2e_s2.py` 22/22; `smoke.py` OK |
+| 2026-10-21 | B — F49 target/foco + F50 navegación | verificado | `cargo test` 26/26; `e2e_s2.py` 69/69; `NO_TARGET`/`NO_FOCUS`, URL final/título, eventos, redirects, back/forward/reload |
+| 2026-10-21 | C — F21 snapshot + F25 wait + F54 act | verificado | `cargo test` 30/30; `e2e_s2.py` 115/115; snapshot DOM acotado, redacción, waits, act |
+| 2026-10-21 | D — F22 refs + F23 select/hover/drag + F51 scroll + F52 mouse | verificado | `cargo test` 35/35; `e2e_s2.py` 153/153; `STALE_REFERENCE`, scroll/mouse completo |
+| 2026-10-21 | E — F53 perfil aislado | verificado | `cargo test` 42/42; `e2e_s2_profiles.py` 21/21; temp/persistent, lock, `PROFILE_BUSY` |
+| 2026-10-21 | F — F16 daemon/CLI + F20 leases + F18 skill | verificado | `cargo test` 49/49; `e2e_s2_cli.py` 30/30; socket/leases/skill |
+| 2026-10-21 | G — F19 planes tipados | verificado | `cargo test` 53/53; `e2e_s2_plan.py` 12/12; variables/deadline/stopOnError |
+| 2026-10-21 | H — F17 MCP stdio | verificado | `cargo test` 58/58; `e2e_s2_mcp.py` 33/33; cinco tools, sin DISPLAY |
+| 2026-10-21 | I — F30 capturas avanzadas | verificado | `cargo test` 63/63; `e2e_s2_capture.py` 13/13; viewport/fullPage/element/clip |
+| 2026-10-21 | J — F26/F27/F28 recursos/assets/consola | verificado | `cargo test` 69/69; `e2e_s2_observability.py` 16/16; buffers/redacción/filtros |
+| 2026-10-21 | K — F29 emulación responsive | verificado | `cargo test` 72/72; `e2e_s2_emulation.py` 17/17; DPR/UA/idioma/timezone/color/reduced/touch/reset/persistencia; DPR vía DevTools; emulación directa, no MCP |
+| 2026-10-21 | L — F55 consentimiento explícito | verificado | `cargo test` 75/75; `e2e_s2_consent.py` 12/12; default off, reject/accept, acceptMarketing, targets ref/selector/text, eventos 32+dropped, lease; sin MCP tool |
+| 2026-10-21 | M — F33 métricas locales | verificado | `cargo test` 78/78; `e2e_s2_metrics.py` 21/21; lab/fieldData, navegación/paint/FCP/LCP/CLS, INP `no interaction`, heap Chrome-only, entorno, PerformanceResourceTiming, scope/limit/since/redacción |
+| 2026-10-21 | N — F34 CrUX de campo | verificado | `cargo test` 83/83; `e2e_s2_crux.py` 15/15 con mock local y key dummy; URL/origen, header, caché TTL, guard interno/allow, no-data/quota/unavailable/malformed, sin key; sin llamada real |
+| 2026-10-21 | O — F37 cancelación real | verificado | `cargo test` 87/87; `e2e_s2_cancel.py` 13/13 con dos clientes CLI y Xephyr; listener separado, generaciones, CANCELLED/PLAN_CANCELLED, abortos ~0.05/0.09/0.10 s, semántica parcial, lease y no sticky |
+| 2026-10-21 | P — F32 runner Gherkin | verificado | `cargo test` 91/91; `e2e_s2_gherkin.py` 14/14; parser oficial 0.16, pasos ES/EN, Background/Outline, tags, secretos redactados, JSON/JUnit, exit 0/1/2; sin CEF/display |
+
+Cobertura parcial conocida: F21 es snapshot DOM/JS, no AX nativo; F23 no cubre touch OSR; F25 no implementa `response` ni `networkQuiet`; F26/F28 usan callbacks CEF (no timing DevTools; redirects/XHR incompletos en esta build); F30 fullPage no garantiza fixed/sticky/lazy-load; F53 limpia perfiles temporales solo en cierre limpio; F16/F17/F19/F20 son Linux/Unix first.
+
+Pendientes para cerrar 003: **F24** iframes/OOPIF/shadow DOM; **F31** grabación; **F35** downloads/uploads controlados; **F36** dialogs/popups/navegación nueva; **F38** replay de evidencia; touch OSR; paridad Windows/macOS del daemon; y los gates/benchmarks de la sección final. La spec no se mueve a `done/` hasta completarlos.
+
+## Casos de uso y aceptación
+
+- **UC06 agente explora:** snapshot → acción por ref → observación delta; si cambió documento, `STALE_REFERENCE`, sin click sobre otro elemento.
+- **UC07 E2E:** usuario suministra feature; runner crea contexto limpio por escenario, usa fixtures locales, verifica resultado y guarda evidencia solo según política. Fallo de aserción distinto de fallo de infraestructura.
+- **UC08 diagnóstico:** preguntar cuántos JS/CSS cargaron; devolver scope, conteos y cursor de paginación; listar imports dinámicos registrados después.
+- **UC09 rendimiento:** comparar desktop/móvil con mismo build y fixture; métricas provisionales marcadas; INP ausente hasta interacción.
+- **UC10 grabación:** iniciar, ejecutar plan, finalizar, reproducir archivo; frames perdidos y timeline coherentes; motor sigue respondiendo bajo presión.
+- **UC11 cancelación:** parar acción que espera elemento; cancelar sin esperar el timeout; liberar lease y reportar efectos ejecutados.
+
+```gherkin
+Feature: Prueba de login reproducible
+  Scenario: Credenciales de fixture válidas
+    Given un espacio limpio de 1280 por 800
+    And la aplicación de fixture en "/login"
+    When completo el campo "Correo" con el secreto "test.email"
+    And pulso el botón "Continuar"
+    Then aparece "Bienvenido"
+    And no hay errores JavaScript no permitidos
+```
+
+No hacer que un LLM decida silenciosamente qué significa cada step en CI. Steps definidos/validables; step desconocido o ambiguo falla. Lenguaje natural usa al agente externo para preparar el plan y confirmar intención cuando sea necesario.
+
+## Gates
+
+Pruebas de UC12–UC15 (teclado, `NO_TARGET`/`NO_FOCUS`, instancias paralelas, lectura por texto), de refs obsoletas, DOM cambiante, overlays, shadow DOM, iframe cross-origin, SPA, websocket activo, secretos, cancelación, recuperación de renderer y paridad CLI/MCP. Validar aislamiento con cookie/localStorage/indexedDB/cache/service worker. Benchmarks de token y control con corpus público reproducible, sin usar credenciales reales. Los resultados se publican con fallos, versiones y metodología, nunca solo un porcentaje de éxitos seleccionado.

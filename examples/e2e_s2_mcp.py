@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""F17 MCP stdio E2E.
+
+Starts a real `nautaz serve` under Xephyr, then runs `nautaz mcp` with DISPLAY
+removed. Exercises initialize, tools/list, workspace, act, observe, run, inspect,
+JSON-RPC errors, cancellation and shutdown. The only stdout from MCP must be
+newline-delimited JSON-RPC responses.
+
+Usage:
+  export LD_LIBRARY_PATH=$PWD/target/debug
+  python3 examples/e2e_s2_mcp.py $PWD/target/debug/nautaz --xephyr :9
+"""
+import argparse
+import http.server
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+FORM = """<!doctype html><meta charset="utf-8"><title>FormNav</title>
+<style>
+body{margin:0;font:20px sans-serif}
+input{position:absolute;left:20px;top:20px;width:300px;height:40px;font:inherit}
+button{position:absolute;left:20px;top:90px;width:120px;height:40px;font:inherit}
+</style>
+<form id="f" action="/submitted" method="get">
+<input id="n" name="v" aria-label="Value" autocomplete="off">
+<button id="b" type="submit">Send</button>
+</form>"""
+
+SUBMITTED = """<!doctype html><meta charset="utf-8"><title>Submitted</title>
+<p id="content">Submitted</p>
+<script>fetch('/report?tag=loaded&value=' + encodeURIComponent(location.search));</script>"""
+
+PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED}
+reports = {}
+report_lock = threading.Lock()
+
+
+class Fixture(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        if url.path == "/report":
+            query = urllib.parse.parse_qs(url.query)
+            with report_lock:
+                reports[query.get("tag", [""])[0]] = query.get("value", [""])[0]
+            self.send_response(204)
+            self.end_headers()
+            return
+        body = PAGES.get(url.path, "<title>other</title>other").encode()
+        self.send_response(200 if url.path in PAGES else 404)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def wait_until(fn, timeout=20.0, interval=0.05):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = fn()
+        if value:
+            return value
+        time.sleep(interval)
+    return None
+
+
+def start_xephyr(display, session):
+    number = display.lstrip(":").split(".")[0]
+    socket_path = pathlib.Path("/tmp/.X11-unix") / ("X" + number)
+    lock_file = pathlib.Path(f"/tmp/.X{number}-lock")
+    if shutil.which("xdpyinfo"):
+        probe = subprocess.run(
+            ["xdpyinfo", "-display", display],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if probe.returncode == 0:
+            raise SystemExit(f"{display} is already in use")
+    if lock_file.exists() or socket_path.exists():
+        raise SystemExit(f"stale X lock/socket for {display}")
+    log = open(session / "xephyr.log", "wb")
+    process = subprocess.Popen(
+        ["Xephyr", display, "-screen", "1400x900", "-ac", "-noreset"],
+        stdout=log,
+        stderr=log,
+    )
+    (session / "xephyr.pid").write_text(f"{process.pid}\n")
+    log.close()
+    if not wait_until(lambda: socket_path.exists(), 10):
+        process.terminate()
+        raise SystemExit("Xephyr did not create its socket")
+    return process
+
+
+def terminate(process, name, timeout=5):
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"{name} did not stop; killing PID {process.pid}", file=sys.stderr)
+        process.kill()
+        process.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary")
+    parser.add_argument("--xephyr", metavar="DISPLAY")
+    parser.add_argument("--display")
+    args = parser.parse_args()
+
+    binary = pathlib.Path(args.binary).resolve()
+    session = pathlib.Path(f"/tmp/nautaz-e2e-mcp-{os.getpid()}")
+    session.mkdir(mode=0o700)
+    (session / "home").mkdir()
+    (session / "tmp").mkdir()
+    (session / "artifacts").mkdir()
+    socket = session / "daemon.sock"
+    print(f"session: {session}")
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    xephyr = None
+    daemon = None
+    mcp = None
+    results = []
+
+    def check(name, condition, detail=""):
+        results.append((name, bool(condition)))
+        print(("PASS " if condition else "FAIL ") + name + (f"  [{detail}]" if detail and not condition else ""))
+
+    def env_for(display):
+        value = os.environ.copy()
+        value["LD_LIBRARY_PATH"] = str(binary.parent) + (
+            ":" + value["LD_LIBRARY_PATH"] if value.get("LD_LIBRARY_PATH") else ""
+        )
+        value["HOME"] = str(session / "home")
+        value["TMPDIR"] = str(session / "tmp")
+        value["XDG_CONFIG_HOME"] = str(session / "home" / ".config")
+        value["XDG_CACHE_HOME"] = str(session / "home" / ".cache")
+        value["NAUTAZ_ARTIFACTS"] = str(session / "artifacts")
+        if display:
+            value["DISPLAY"] = display
+        else:
+            value.pop("DISPLAY", None)
+        return value
+
+    try:
+        display = args.display or os.environ.get("DISPLAY")
+        if args.xephyr:
+            xephyr = start_xephyr(args.xephyr, session)
+            display = args.xephyr
+        if not display:
+            raise SystemExit("no display: use --xephyr or --display")
+
+        serve_log = open(session / "serve.log", "wb")
+        daemon = subprocess.Popen(
+            [str(binary), "serve", "--socket", str(socket)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=serve_log,
+            env=env_for(display),
+        )
+        serve_log.close()
+        (session / "serve.pid").write_text(f"{daemon.pid}\n")
+
+        def daemon_ready():
+            if not socket.exists():
+                return False
+            probe = subprocess.run(
+                [str(binary), "cli", "capabilities", "--socket", str(socket)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env_for(display),
+            )
+            return probe.returncode == 0
+
+        if not wait_until(daemon_ready, 30):
+            raise SystemExit("daemon did not become ready")
+
+        mcp_env = env_for(None)
+        mcp_log = open(session / "mcp.log", "wb")
+        mcp = subprocess.Popen(
+            [str(binary), "mcp", "--socket", str(socket)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=mcp_log,
+            text=True,
+            bufsize=1,
+            env=mcp_env,
+        )
+        mcp_log.close()
+        (session / "mcp.pid").write_text(f"{mcp.pid}\n")
+        counter = 0
+
+        def send(message, raw=False):
+            nonlocal counter
+            if raw:
+                mcp.stdin.write(message + "\n")
+            else:
+                counter += 1
+                message = dict(message)
+                message["jsonrpc"] = "2.0"
+                message.setdefault("id", str(counter))
+                mcp.stdin.write(json.dumps(message) + "\n")
+            mcp.stdin.flush()
+            return str(counter)
+
+        def read():
+            line = mcp.stdout.readline()
+            if not line:
+                raise AssertionError("MCP closed stdout")
+            value = json.loads(line)
+            assert value["jsonrpc"] == "2.0", value
+            return value
+
+        def rpc(method, params=None, expected_id=None):
+            request = {"method": method}
+            if params is not None:
+                request["params"] = params
+            request_id = send(request)
+            response = read()
+            expected = expected_id if expected_id is not None else request_id
+            assert response.get("id") == expected, (expected, response)
+            return response
+
+        def notification(method, params=None):
+            message = {"method": method}
+            if params is not None:
+                message["params"] = params
+            send(message)
+
+        def tool(name, arguments):
+            response = rpc("tools/call", {"name": name, "arguments": arguments})
+            assert "result" in response, response
+            result = response["result"]
+            text = json.loads(result["content"][0]["text"])
+            return result, text
+
+        init = rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "nautaz-e2e", "version": "1"},
+            },
+        )
+        check(
+            "initialize",
+            init["result"]["protocolVersion"] == "2025-11-25"
+            and init["result"]["capabilities"]["tools"]["listChanged"] is False
+            and init["result"]["serverInfo"]["name"] == "nautaz",
+            init,
+        )
+        notification("notifications/initialized")
+        ping = rpc("ping")
+        check("initialized notification has no response", ping["result"] == {}, ping)
+
+        listed = rpc("tools/list")
+        names = [tool["name"] for tool in listed["result"]["tools"]]
+        check("tools/list has exactly five tools", names == ["workspace", "observe", "act", "run", "inspect"], names)
+        check(
+            "tool schemas are finite",
+            all(tool["inputSchema"]["additionalProperties"] is False for tool in listed["result"]["tools"]),
+            listed,
+        )
+
+        _, created = tool("workspace", {"action": "create", "viewport": {"width": 800, "height": 600}})
+        space = created["space"]
+        check("workspace create", bool(space), created)
+        _, listed_spaces = tool("workspace", {"action": "list"})
+        check(
+            "workspace list",
+            isinstance(listed_spaces, list)
+            and any(item.get("id") == space for item in listed_spaces),
+            listed_spaces,
+        )
+        _, workspace_status = tool("workspace", {"action": "status", "space": space})
+        check("workspace status", workspace_status["id"] == space, workspace_status)
+
+        _, navigated = tool("act", {"action": "navigate", "space": space, "url": base + "/form-nav"})
+        check("act navigate", navigated["accepted"] is True, navigated)
+        _, waited = tool("observe", {"action": "wait", "space": space, "condition": {"kind": "load"}, "timeoutMs": 10000})
+        check("observe wait load", waited.get("matched") is True, waited)
+
+        _, clicked = tool("act", {"action": "click", "space": space, "x": 100, "y": 40})
+        check("act click", "target" in clicked, clicked)
+        _, filled = tool("act", {"action": "fill", "space": space, "text": "mcp"})
+        check("act fill", "target" in filled, filled)
+        _, pressed = tool("act", {"action": "press", "space": space, "key": "Enter"})
+        check("act press", pressed.get("accepted") is True, pressed)
+        _, submitted = tool(
+            "observe",
+            {
+                "action": "wait",
+                "space": space,
+                "condition": {"kind": "url", "url": "/submitted", "mode": "contains"},
+                "timeoutMs": 10000,
+            },
+        )
+        check("observe wait URL", submitted.get("matched") is True, submitted)
+        _, snapshot = tool("observe", {"action": "snapshot", "space": space, "limit": 20})
+        check("observe snapshot", snapshot.get("count", 0) >= 1, snapshot)
+
+        plan = {
+            "space": space,
+            "deadlineMs": 15000,
+            "variables": {"who": "plan"},
+            "steps": [
+                {"op": "navigate", "url": base + "/form-nav"},
+                {"op": "wait", "condition": {"kind": "load"}},
+                {"op": "wait", "condition": {"kind": "selector", "selector": "#n"}},
+                {"op": "click", "x": 100, "y": 40},
+                {"op": "fill", "text": "${who}"},
+                {"op": "press", "key": "Enter"},
+                {"op": "wait", "condition": {"kind": "url", "url": "/submitted", "mode": "contains"}},
+                {"op": "snapshot", "limit": 10, "as": "snap"},
+            ],
+        }
+        _, plan_result = tool("run", plan)
+        check(
+            "run typed plan",
+            plan_result.get("completed") is True
+            and plan_result.get("variables", {}).get("who") == "plan"
+            and "snap" in plan_result.get("variables", {}),
+            plan_result,
+        )
+
+        _, observed_status = tool("observe", {"action": "status", "space": space})
+        check("observe status", "/submitted" in observed_status["url"], observed_status)
+        _, shot = tool("observe", {"action": "screenshot", "space": space})
+        check(
+            "observe screenshot",
+            isinstance(shot.get("path"), str) and pathlib.Path(shot["path"]).exists(),
+            shot,
+        )
+        _, status = tool("inspect", {"action": "status", "space": space})
+        check("inspect status", "/submitted" in status["url"], status)
+        _, navigation = tool("inspect", {"action": "navigation", "space": space})
+        check("inspect navigation", len(navigation["navigationEvents"]) >= 1, navigation)
+        _, capabilities = tool("inspect", {"action": "capabilities"})
+        check("inspect capabilities", capabilities.get("engine") == "cef", capabilities)
+        _, profile = tool("inspect", {"action": "profile"})
+        check("inspect profile-safe info", "profileMode" in profile, profile)
+        _, resources = tool("inspect", {"action": "resources", "space": space})
+        _, console = tool("inspect", {"action": "console", "space": space})
+        _, assets = tool("inspect", {"action": "assets", "space": space})
+        check(
+            "inspect exposes resource/console summaries and assets",
+            resources.get("summary", {}).get("total", 0) >= 1
+            and "records" in console
+            and "inlineScripts" in assets,
+            (resources, console, assets),
+        )
+
+        error, error_body = tool("act", {"action": "click", "space": space, "x": 600, "y": 500})
+        check(
+            "daemon error becomes isError",
+            error["isError"] is True and error_body["error"]["code"] == "NO_TARGET",
+            error,
+        )
+
+        unknown_method = rpc("no/such/method")
+        check("unknown method -> -32601", unknown_method["error"]["code"] == -32601, unknown_method)
+        unknown_tool = rpc("tools/call", {"name": "eval", "arguments": {}})
+        check("unknown tool -> -32602", unknown_tool["error"]["code"] == -32602, unknown_tool)
+        invalid_params = rpc("tools/call", {})
+        check("invalid params -> -32602", invalid_params["error"]["code"] == -32602, invalid_params)
+
+        send("{bad", raw=True)
+        parse_error = read()
+        check("malformed JSON -> -32700", parse_error["error"]["code"] == -32700 and parse_error["id"] is None, parse_error)
+        notification("notifications/cancelled", {"requestId": "never"})
+        after_cancel = rpc("ping")
+        check("cancellation notification does not hang or respond", after_cancel["result"] == {}, after_cancel)
+
+        _, closed = tool("workspace", {"action": "close", "space": space})
+        check("workspace close", closed.get("closing") is True, closed)
+
+        shutdown = subprocess.run(
+            [str(binary), "cli", "shutdown", "--socket", str(socket)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env_for(display),
+        )
+        check("daemon shutdown", shutdown.returncode == 0, shutdown.stderr)
+        mcp.stdin.close()
+        mcp.wait(timeout=20)
+        check("MCP exits cleanly after EOF", mcp.returncode == 0, mcp.returncode)
+        mcp = None
+        daemon.wait(timeout=20)
+        check("daemon exits cleanly", daemon.returncode == 0, daemon.returncode)
+        daemon = None
+        check("MCP ran without DISPLAY", "DISPLAY" not in mcp_env)
+    finally:
+        terminate(mcp, "mcp")
+        terminate(daemon, "daemon")
+        server.shutdown()
+        server.server_close()
+        if xephyr is not None:
+            terminate(xephyr, "Xephyr")
+        for pid_file in session.glob("*.pid"):
+            pid_file.unlink()
+
+    failed = [name for name, ok in results if not ok]
+    print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
+    if failed:
+        print("evidence kept at", session)
+        sys.exit(1)
+    print("PASS F17 MCP stdio")
+    shutil.rmtree(session, ignore_errors=True)
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

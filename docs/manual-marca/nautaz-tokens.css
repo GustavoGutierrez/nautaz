@@ -1,0 +1,30 @@
+/* Nautaz v2.1 - Colores sRGB. El tema solo afecta al marco de la aplicación. */
+:root {
+  --mg-background: #F6F8F7;
+  --mg-surface: #FFFFFF;
+  --mg-surface-muted: #E7EEF0;
+  --mg-text: #172A30;
+  --mg-text-muted: #49636C;
+  --mg-action: #236F7A;
+  --mg-on-action: #F6F8F7;
+  --mg-border: #CBD7DB;
+  --mg-focus: #236F7A;
+  --mg-danger: #B23C35;
+}
+[data-theme="dark"] {
+  --mg-background: #101F25;
+  --mg-surface: #192F37;
+  --mg-surface-muted: #24434D;
+  --mg-text: #F6F8F7;
+  --mg-text-muted: #B9CDD3;
+  --mg-action: #91CFD7;
+  --mg-on-action: #101F25;
+  --mg-border: #537782;
+  --mg-focus: #91CFD7;
+  --mg-danger: #FFAAA2;
+}
+body { background:var(--mg-background); color:var(--mg-text); font-family:Manrope,system-ui,sans-serif; }
+:focus-visible { outline:2px solid var(--mg-focus); outline-offset:2px; }
+.mg-button { min-height:32px; padding:6px 12px; border:0; border-radius:6px; background:var(--mg-action); color:var(--mg-on-action); font:600 14px/20px Manrope,system-ui,sans-serif; }
+@media (prefers-reduced-motion:reduce) { .mg-button { transition:none; } }
+/* Definir hover, pressed, disabled y busy en cada componente; comprobar contraste. */

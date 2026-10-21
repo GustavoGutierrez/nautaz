@@ -1,0 +1,38 @@
+# Specs — Nautaz Browser
+
+Índice del ciclo de vida de las specs. Este archivo **no es una spec**; las reglas completas viven en [`.agents/skills/nautaz-specs/SKILL.md`](../.agents/skills/nautaz-specs/SKILL.md).
+
+## Reglas rápidas
+
+- Numeración de tres dígitos: `001`, `002`, `003`…; el ID no cambia al mover la spec de carpeta.
+- `specs/` — spec en progreso de ejecución o en ejecución estable.
+- `specs/backlog/` — no iniciada, pendiente de revisión/decisión, bloqueada antes de empezar o solo una idea.
+- `specs/done/` — completada y verificada. No se reabre en el sitio: un cambio de alcance crea una spec nueva.
+- **TDD obligatorio** para todo cambio de código: test que falla → implementación mínima → verde → refactor. Sin tests y evidencia no se mueve a `done/`.
+
+## En progreso / ejecución estable
+
+| ID | Spec | Estado | Evidencia |
+| --- | --- | --- | --- |
+| 003 | [S2 — control, E2E y observabilidad](003-control-e2e-observabilidad.md) | in-progress | Slices A-P verificados: teclado, F50/F49, F21/F25/F54, F22/F23/F51/F52, F53 perfiles, F16/F20/F18 daemon/leases/skill, F19 planes, F17 MCP stdio, F30 capturas, F26/F27/F28 recursos/consola/assets, F29 emulación, F55 consentimiento, F33 métricas locales, F34 CrUX de campo, F37 cancelación real, F32 runner Gherkin; `e2e_s2.py` 153/153 + profiles 21/21 + cli 30/30 + plan 12/12 + mcp 33/33 + capture 13/13 + observability 16/16 + emulation 17/17 + consent 12/12 + metrics 21/21 + crux 15/15 + cancel 13/13 + gherkin 14/14 |
+| 006 | [Arquitectura modular y workspace](006-arquitectura-workspace.md) | in-progress | Etapa 0: repositorio Git + CI. Diseño en `docs/arquitectura/`; sin cambios estructurales todavía |
+
+## Done
+
+Solo specs y ADRs cerrados. La documentación operativa y los registros de evidencia van a `docs/`, no aquí.
+
+| ID | Spec | Tipo | Evidencia |
+| --- | --- | --- | --- |
+| 001 | [Arquitectura y ADR](done/001-arquitectura.md) | Arquitectura/ADR | Decisiones base aplicadas en S1 |
+| 002 | [S1 — base ejecutable](done/002-base-ejecutable.md) | Spec | Gate S1 cerrado; `examples/e2e_s1.py` 26/26 |
+
+> La documentación operativa vive en [Operación y evidencia](../docs/operacion-y-evidencia.md) y no consume ID de spec.
+
+## Backlog
+
+| ID | Spec | Motivo |
+| --- | --- | --- |
+| 004 | [S3 — plataformas, rendimiento y release](backlog/004-plataformas-rendimiento-release.md) | Pendiente de decisión de plataformas/headless/release |
+| 005 | [Brechas de control](backlog/005-brechas-de-control.md) | Brechas observadas y priorizadas; ninguna implementada |
+
+Siguiente ID libre: **007**.

@@ -1,0 +1,4022 @@
+//! CEF runs only on the main/UI thread. Stdin worker sends owned requests.
+use cef::{rc::Rc as _, *};
+use nautaz::cancel::{CancelRegistry, CancelToken};
+use nautaz::cli::ServeOptions;
+use nautaz::profile::{ENV_PROFILE, ProfileGuard, ProfileInfo, select_profile};
+use nautaz::{
+    ActAction, ActInclude, CaptureClip, CaptureImage, CaptureMode, CaptureTile, Command,
+    CommandError, ConsentEvent, DEFAULT_POLL_MS, DragPoint, EmulationState, Frame as SurfaceFrame,
+    KeyChord, KeyModifiers, MAX_METRICS_LIMIT, MAX_PLAN_VARIABLE_BYTES, MAX_SPACES, Metric,
+    MetricScope, MouseButton, NamedKey, Phase, PlanStep, Request, ResourceBuffer, ResourceQuery,
+    ResourceRecord, ScrollEdge, SnapshotNode, SnapshotQuery, SpaceState, Viewport, WaitCondition,
+    bound_resource_entries, build_snapshot_page, merge_emulation, monotonic_ms, parse_click_probe,
+    parse_focus_probe, redact_url, should_stop_plan, stitch_capture, unavailable_inp, unix_time_ms,
+    validate_capture_size, validate_metric_scope, validate_reference,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+/// Send `text` as CHAR events only. This is the unchanged S1 insertion path used by
+/// both `type` and the text half of `fill`; accented input works because CEF receives
+/// UTF-16 code units.
+fn send_text(host: &BrowserHost, text: &str) {
+    for character in text.encode_utf16() {
+        host.send_key_event(Some(&KeyEvent {
+            type_: KeyEventType::CHAR,
+            character,
+            unmodified_character: character,
+            ..Default::default()
+        }));
+    }
+}
+
+/// Send one named key or chord. PRINTABLE keys get RAWKEYDOWN + CHAR + KEYUP, so the
+/// page sees both `keydown` and the `keypress` that submits forms. Shortcut chords
+/// (Ctrl/Alt/Meta) never emit CHAR: they must not insert text. Special keys
+/// (Tab, arrows, Backspace, Delete, …) get RAWKEYDOWN + KEYUP.
+fn send_chord(host: &BrowserHost, chord: KeyChord) {
+    let windows_key_code = chord.key.virtual_key();
+    let modifiers = chord.modifiers.bits();
+    host.send_key_event(Some(&KeyEvent {
+        type_: KeyEventType::RAWKEYDOWN,
+        modifiers,
+        windows_key_code,
+        ..Default::default()
+    }));
+    if let Some(character) = chord.text_character() {
+        host.send_key_event(Some(&KeyEvent {
+            type_: KeyEventType::CHAR,
+            modifiers,
+            windows_key_code,
+            character: character as u16,
+            unmodified_character: chord.key.character().unwrap_or(character) as u16,
+            ..Default::default()
+        }));
+    }
+    host.send_key_event(Some(&KeyEvent {
+        type_: KeyEventType::KEYUP,
+        modifiers,
+        windows_key_code,
+        ..Default::default()
+    }));
+}
+
+fn select_all(host: &BrowserHost) {
+    send_chord(
+        host,
+        KeyChord {
+            key: NamedKey::Character('A'),
+            modifiers: KeyModifiers {
+                control: true,
+                ..Default::default()
+            },
+        },
+    );
+}
+
+fn backspace(host: &BrowserHost) {
+    send_chord(
+        host,
+        KeyChord {
+            key: NamedKey::Backspace,
+            modifiers: KeyModifiers::default(),
+        },
+    );
+}
+
+/// In-page probe. CEF's DOM API (`Frame::visit_dom`) is render-process only, so Nautaz uses
+/// `execute_java_script` plus a nonce-tagged `console.log` channel captured by
+/// `DisplayHandler::on_console_message`. The page can spoof its own console output; the data is
+/// reported for the caller to inspect, never used for authorization. `__BODY__` and
+/// `__NONCE__` are replaced host-side; no user text is interpolated into the script.
+const PROBE_TEMPLATE: &str = r#"
+(() => {
+  const send = (value) => console.log('NAUTAZ_PROBE:__NONCE__:' + JSON.stringify(value));
+  const isEditable = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'textarea') return !el.disabled && !el.readOnly;
+    if (tag === 'input') {
+      const type = (el.type || 'text').toLowerCase();
+      if (['button','submit','reset','checkbox','radio','file','image','hidden','range','color'].includes(type)) return false;
+      return !el.disabled && !el.readOnly;
+    }
+    return false;
+  };
+  const roleOf = (el, tag) => {
+    const explicit = el.getAttribute('role');
+    if (explicit) return explicit;
+    if (tag === 'a' && el.hasAttribute('href')) return 'link';
+    if (tag === 'button') return 'button';
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
+    if (tag === 'input') {
+      const type = (el.type || 'text').toLowerCase();
+      if (type === 'checkbox') return 'checkbox';
+      if (type === 'radio') return 'radio';
+      if (type === 'button' || type === 'submit' || type === 'reset') return 'button';
+      if (type === 'range') return 'slider';
+      if (type === 'number') return 'spinbutton';
+      if (type === 'search') return 'searchbox';
+      return 'textbox';
+    }
+    if (/^h[1-6]$/.test(tag)) return 'heading';
+    if (tag === 'img') return 'img';
+    if (tag === 'ul' || tag === 'ol') return 'list';
+    if (tag === 'li') return 'listitem';
+    if (tag === 'nav') return 'navigation';
+    if (tag === 'main') return 'main';
+    if (tag === 'p') return 'paragraph';
+    if (tag === 'pre' || tag === 'code') return 'code';
+    if (tag === 'article') return 'article';
+    if (tag === 'section') return 'region';
+    if (tag === 'header') return 'banner';
+    if (tag === 'footer') return 'contentinfo';
+    if (tag === 'form') return 'form';
+    if (tag === 'table') return 'table';
+    if (tag === 'tr') return 'row';
+    if (tag === 'td') return 'cell';
+    if (tag === 'th') return 'columnheader';
+    if (tag === 'dialog') return 'dialog';
+    if (tag === 'details') return 'group';
+    if (tag === 'summary') return 'button';
+    return '';
+  };
+  const nameOf = (el) => {
+    const aria = el.getAttribute('aria-label');
+    if (aria) return aria.trim().slice(0, 200);
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const text = labelledBy.split(/\s+/)
+        .map(id => document.getElementById(id))
+        .filter(Boolean)
+        .map(node => (node.textContent || '').trim())
+        .join(' ').trim();
+      if (text) return text.slice(0, 200);
+    }
+    if (el.labels && el.labels.length) {
+      const text = Array.from(el.labels).map(label => (label.textContent || '').trim()).join(' ').trim();
+      if (text) return text.slice(0, 200);
+    }
+    const alt = el.getAttribute('alt');
+    if (alt) return alt.trim().slice(0, 200);
+    const placeholder = el.getAttribute('placeholder');
+    if (placeholder) return placeholder.trim().slice(0, 200);
+    const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text) return text.slice(0, 200);
+    return (el.getAttribute('name') || el.getAttribute('title') || '').slice(0, 200);
+  };
+  const refOf = (el, tag) => {
+    if (el.id) return tag + '#' + el.id;
+    const parts = [];
+    let node = el;
+    while (node && node.nodeType === 1 && parts.length < 4) {
+      let part = node.tagName.toLowerCase();
+      const parent = node.parentElement;
+      if (parent) {
+        const siblings = Array.from(parent.children).filter(child => child.tagName === node.tagName);
+        if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')';
+      }
+      parts.unshift(part);
+      if (node === document.body) break;
+      node = node.parentElement;
+    }
+    return parts.join('>');
+  };
+  const ensureRegistry = () => {
+    if (!window.__nautazRefRegistryV1 || !(window.__nautazRefRegistryV1.nodes instanceof Map)) {
+      const registry = {
+        revision: 0,
+        next: 1,
+        nodes: new Map(),
+        byElement: new WeakMap(),
+        observer: null
+      };
+      registry.observer = new MutationObserver(() => {
+        registry.revision += 1;
+        registry.nodes.clear();
+        registry.byElement = new WeakMap();
+      });
+      registry.observer.observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true
+      });
+      window.__nautazRefRegistryV1 = registry;
+    }
+    return window.__nautazRefRegistryV1;
+  };
+  const refFor = (el) => {
+    const registry = ensureRegistry();
+    const existing = registry.byElement.get(el);
+    if (existing) {
+      const entry = registry.nodes.get(existing);
+      if (entry && entry.el === el && entry.revision === registry.revision) return existing;
+    }
+    const reference = 'r' + registry.next++;
+    registry.nodes.set(reference, { el, revision: registry.revision });
+    registry.byElement.set(el, reference);
+    return reference;
+  };
+  const resolveRef = (reference) => {
+    const stale = () => { throw new Error('STALE_REFERENCE:' + reference); };
+    const registry = window.__nautazRefRegistryV1;
+    if (!registry || !(registry.nodes instanceof Map)) stale();
+    const entry = registry.nodes.get(reference);
+    if (!entry || entry.revision !== registry.revision) stale();
+    if (!entry.el || !entry.el.isConnected) stale();
+    return entry.el;
+  };
+  const info = (el) => {
+    if (!el || el.nodeType !== 1) return null;
+    if (el === document.documentElement || el === document.body) return null;
+    const tag = el.tagName.toLowerCase();
+    const rect = el.getBoundingClientRect();
+    return {
+      tag,
+      role: roleOf(el, tag),
+      name: nameOf(el),
+      ref: refFor(el),
+      path: refOf(el, tag),
+      rect: {
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height)
+      },
+      editable: isEditable(el)
+    };
+  };
+  const actionable = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'html' || tag === 'body') return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    if (!isVisible(el)) return false;
+    return getComputedStyle(el).pointerEvents !== 'none';
+  };
+  const isRendered = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
+  };
+  const isVisible = (el) => {
+    if (!isRendered(el)) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const isSensitiveField = (el) => {
+    const type = (el.type || '').toLowerCase();
+    if (type === 'password' || type === 'email') return true;
+    const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (/password|one-time-code|cc-|current-password|new-password/.test(autocomplete)) return true;
+    const hint = [el.getAttribute('name'), el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')]
+      .filter(Boolean).join(' ').toLowerCase();
+    return /pass(word)?|secret|token|api[-_]?key|credit|card|cvv|cvc|email|e-mail|ssn/.test(hint);
+  };
+  const safeValue = (el, includeValues) => {
+    if (!includeValues || !isEditable(el)) return null;
+    if (isSensitiveField(el)) return '[redacted]';
+    try {
+      return String(el.value == null ? '' : el.value).slice(0, 500);
+    } catch (_) {
+      return null;
+    }
+  };
+  try {
+    __BODY__
+  } catch (error) {
+    send({ error: String((error && error.message) || error) });
+  }
+})();
+"#;
+
+const SNAPSHOT_PROBE_BODY: &str = r#"
+const options = {
+  scope: __SCOPE__,
+  role: __ROLE__,
+  text: __TEXT__,
+  maxDepth: __MAX_DEPTH__,
+  includeValues: __INCLUDE_VALUES__
+};
+const root = options.scope ? document.querySelector(options.scope) : document.body;
+if (!root) {
+  send({ error: 'SCOPE_NOT_FOUND: ' + options.scope });
+} else {
+  const nodes = [];
+  let total = 0;
+  let visited = 0;
+  let scanTruncated = false;
+  const visit = (el, depth) => {
+    if (depth > options.maxDepth) return;
+    if (visited >= 5000) { scanTruncated = true; return; }
+    visited += 1;
+    if (!isRendered(el)) return;
+    const node = isVisible(el) ? info(el) : null;
+    if (node) {
+      const hay = (node.name + ' ' + (el.innerText || '')).toLowerCase();
+      const roleOk = !options.role || node.role.toLowerCase() === options.role.toLowerCase();
+      const textOk = !options.text || hay.includes(options.text.toLowerCase());
+      const semantic = node.role !== '' || el.hasAttribute('role') || el.hasAttribute('aria-label')
+        || ['input','textarea','select','button','a'].includes(node.tag);
+      if (roleOk && textOk && (semantic || options.text || options.role)) {
+        total += 1;
+        if (nodes.length < 500) {
+          nodes.push({
+            ...node,
+            depth,
+            childCount: el.children.length,
+            visible: true,
+            sensitive: isSensitiveField(el),
+            value: safeValue(el, options.includeValues)
+          });
+        } else {
+          scanTruncated = true;
+        }
+      }
+    }
+    for (const child of el.children) visit(child, depth + 1);
+  };
+  if (root === document.body || root === document.documentElement) {
+    for (const child of root.children) visit(child, 0);
+  } else {
+    visit(root, 0);
+  }
+  const payload = { nodes, total, scanTruncated, revision: ensureRegistry().revision };
+  while (payload.nodes.length > 0 && JSON.stringify(payload).length > 120000) {
+    payload.nodes.pop();
+    payload.scanTruncated = true;
+  }
+  send(payload);
+}
+"#;
+
+const WAIT_DOM_READY_BODY: &str = "send({ matched: document.readyState === 'interactive' || document.readyState === 'complete' });";
+const WAIT_SELECTOR_BODY: &str = r#"
+const selector = __SELECTOR__;
+send({ matched: document.querySelector(selector) !== null });
+"#;
+const WAIT_TEXT_BODY: &str = r#"
+const text = __TEXT__.toLowerCase();
+const body = document.body ? (document.body.innerText || '') : '';
+send({ matched: body.toLowerCase().includes(text) });
+"#;
+const WAIT_ROLE_BODY: &str = r#"
+const role = __ROLE__.toLowerCase();
+const name = __NAME__;
+const elements = document.querySelectorAll('[role],button,a[href],input,select,textarea,[aria-label],[contenteditable="true"],h1,h2,h3,h4,h5,h6,img');
+let matched = false;
+for (const el of elements) {
+  if (!isVisible(el)) continue;
+  const node = info(el);
+  if (!node || node.role.toLowerCase() !== role) continue;
+  if (name && !node.name.toLowerCase().includes(name.toLowerCase())) continue;
+  matched = true;
+  break;
+}
+send({ matched });
+"#;
+
+const RESOLVE_REF_BODY: &str = r#"
+const el = resolveRef(__REF__);
+if (!actionable(el)) {
+  send({ error: 'NO_TARGET:' + __REF__ });
+} else {
+  const rect = el.getBoundingClientRect();
+  send({
+    point: { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) },
+    target: info(el),
+    focus: info(document.activeElement),
+    revision: __REVISION__
+  });
+}
+"#;
+
+const FOCUS_REF_BODY: &str = r#"
+const el = resolveRef(__REF__);
+if (!isEditable(el)) {
+  send({ error: 'NO_FOCUS:' + __REF__ });
+} else {
+  el.focus();
+  send({ focus: info(document.activeElement), target: info(el), revision: __REVISION__ });
+}
+"#;
+
+const SELECT_REF_BODY: &str = r#"
+const el = resolveRef(__REF__);
+if (el.tagName.toLowerCase() !== 'select') {
+  send({ error: 'INVALID_TARGET:not a select' });
+} else {
+  const wantedValue = __VALUE__;
+  const wantedLabel = __LABEL__;
+  let option = null;
+  for (const candidate of el.options) {
+    if (wantedValue !== null && candidate.value === wantedValue) { option = candidate; break; }
+    if (wantedLabel !== null && (candidate.text || '').trim() === wantedLabel) { option = candidate; break; }
+  }
+  if (!option) {
+    send({ error: 'OPTION_NOT_FOUND:' + (wantedValue !== null ? wantedValue : wantedLabel) });
+  } else {
+    el.value = option.value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.focus();
+    send({
+      target: info(el),
+      focus: info(document.activeElement),
+      value: el.value,
+      label: (option.text || '').trim(),
+      revision: __REVISION__
+    });
+  }
+}
+"#;
+
+const SCROLL_TO_BODY: &str = r#"
+const metrics = () => ({
+  scrollX: Math.round(window.scrollX),
+  scrollY: Math.round(window.scrollY),
+  scrollWidth: document.documentElement.scrollWidth,
+  scrollHeight: document.documentElement.scrollHeight,
+  clientWidth: document.documentElement.clientWidth,
+  clientHeight: document.documentElement.clientHeight
+});
+const options = { x: __X__, y: __Y__, edge: __EDGE__, ref: __REF__ };
+if (options.ref) {
+  const el = resolveRef(options.ref);
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  send({ metrics: metrics(), revision: ensureRegistry().revision, target: info(el) });
+} else if (options.edge) {
+  const maxX = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  const maxY = Math.max(0, document.documentElement.scrollHeight - document.documentElement.clientHeight);
+  if (options.edge === 'top') window.scrollTo(window.scrollX, 0);
+  if (options.edge === 'bottom') window.scrollTo(window.scrollX, maxY);
+  if (options.edge === 'left') window.scrollTo(0, window.scrollY);
+  if (options.edge === 'right') window.scrollTo(maxX, window.scrollY);
+  send({ metrics: metrics(), revision: ensureRegistry().revision });
+} else {
+  window.scrollTo(options.x === null ? window.scrollX : options.x, options.y === null ? window.scrollY : options.y);
+  send({ metrics: metrics(), revision: ensureRegistry().revision });
+}
+"#;
+
+const SCROLL_BY_BODY: &str = r#"
+window.scrollBy(__DX__, __DY__);
+send({
+  metrics: {
+    scrollX: Math.round(window.scrollX),
+    scrollY: Math.round(window.scrollY),
+    scrollWidth: document.documentElement.scrollWidth,
+    scrollHeight: document.documentElement.scrollHeight,
+    clientWidth: document.documentElement.clientWidth,
+    clientHeight: document.documentElement.clientHeight
+  },
+  revision: ensureRegistry().revision
+});
+"#;
+
+const CAPTURE_METRICS_BODY: &str = r#"
+send({
+  metrics: {
+    scrollX: Math.round(window.scrollX),
+    scrollY: Math.round(window.scrollY),
+    scrollWidth: document.documentElement.scrollWidth,
+    scrollHeight: document.documentElement.scrollHeight,
+    clientWidth: document.documentElement.clientWidth,
+    clientHeight: document.documentElement.clientHeight
+  }
+});
+"#;
+
+const CAPTURE_ELEMENT_BODY: &str = r#"
+const el = resolveRef(__REF__);
+el.scrollIntoView({ block: 'center', inline: 'center' });
+const rect = el.getBoundingClientRect();
+send({
+  rect: {
+    x: Math.round(rect.x),
+    y: Math.round(rect.y),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height)
+  },
+  metrics: {
+    scrollX: Math.round(window.scrollX),
+    scrollY: Math.round(window.scrollY),
+    scrollWidth: document.documentElement.scrollWidth,
+    scrollHeight: document.documentElement.scrollHeight,
+    clientWidth: document.documentElement.clientWidth,
+    clientHeight: document.documentElement.clientHeight
+  },
+  target: info(el),
+  revision: ensureRegistry().revision
+});
+"#;
+
+const ASSETS_BODY: &str = r#"
+const byteLength = (text) => new TextEncoder().encode(text).length;
+const scripts = Array.from(document.scripts || []);
+const scriptTypes = { classic: 0, module: 0, importmap: 0, other: 0 };
+let inlineScriptCount = 0;
+let inlineScriptBytes = 0;
+for (const script of scripts) {
+  if (script.src) continue;
+  inlineScriptCount += 1;
+  inlineScriptBytes += byteLength(script.textContent || '');
+  const type = (script.type || 'classic').toLowerCase();
+  if (type === 'module') scriptTypes.module += 1;
+  else if (type === 'importmap') scriptTypes.importmap += 1;
+  else if (type === 'classic' || type === 'text/javascript' || type === 'application/javascript') scriptTypes.classic += 1;
+  else scriptTypes.other += 1;
+}
+const styles = Array.from(document.querySelectorAll('style'));
+let inlineStyleBytes = 0;
+let inlineCssImports = 0;
+for (const style of styles) {
+  const text = style.textContent || '';
+  inlineStyleBytes += byteLength(text);
+  inlineCssImports += (text.match(/@import\b/g) || []).length;
+}
+const stylesheetLinks = Array.from(document.querySelectorAll('link[rel]')).filter((link) =>
+  (link.getAttribute('rel') || '').toLowerCase().split(/\s+/).includes('stylesheet')
+).length;
+send({
+  inlineScripts: { count: inlineScriptCount, bytes: inlineScriptBytes, types: scriptTypes },
+  inlineStyles: { count: styles.length, bytes: inlineStyleBytes },
+  stylesheetLinks,
+  inlineCssImports,
+  totalInlineBytes: inlineScriptBytes + inlineStyleBytes
+});
+"#;
+
+const CONSENT_REF_BODY: &str = r#"
+const el = resolveRef(__REF__);
+const actionable = (node) => {
+  if (!node || !isVisible(node)) return false;
+  const tag = node.tagName.toLowerCase();
+  const role = (node.getAttribute('role') || '').toLowerCase();
+  return ((tag === 'button' || (tag === 'a' && node.hasAttribute('href')) || role === 'button')
+    && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
+};
+if (!actionable(el)) {
+  send({ error: 'INVALID_CONSENT_TARGET:ref is not a visible actionable button/link' });
+} else {
+  el.click();
+  send({ target: info(el), clicked: true, revision: ensureRegistry().revision });
+}
+"#;
+
+const CONSENT_SELECTOR_BODY: &str = r#"
+const selector = __SELECTOR__;
+const actionable = (node) => {
+  if (!node || !isVisible(node)) return false;
+  const tag = node.tagName.toLowerCase();
+  const role = (node.getAttribute('role') || '').toLowerCase();
+  return ((tag === 'button' || (tag === 'a' && node.hasAttribute('href')) || role === 'button')
+    && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
+};
+const elements = Array.from(document.querySelectorAll(selector));
+if (elements.length === 0) {
+  send({ error: 'CONSENT_TARGET_NOT_FOUND:no element for selector ' + selector });
+} else {
+  const visible = elements.filter(isVisible);
+  if (visible.length === 0) {
+    send({ error: 'INVALID_CONSENT_TARGET:target is not visible' });
+  } else if (visible.length > 1) {
+    send({ error: 'INVALID_CONSENT_TARGET:selector is ambiguous (' + visible.length + ' matches)' });
+  } else if (!actionable(visible[0])) {
+    send({ error: 'INVALID_CONSENT_TARGET:target is not an actionable button/link' });
+  } else {
+    const el = visible[0];
+    el.click();
+    send({ target: info(el), clicked: true, revision: ensureRegistry().revision });
+  }
+}
+"#;
+
+const CONSENT_TEXT_BODY: &str = r#"
+const wanted = __TEXT__.trim().toLowerCase();
+const actionable = (node) => {
+  if (!node || !isVisible(node)) return false;
+  const tag = node.tagName.toLowerCase();
+  const role = (node.getAttribute('role') || '').toLowerCase();
+  return ((tag === 'button' || (tag === 'a' && node.hasAttribute('href')) || role === 'button')
+    && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
+};
+const matches = Array.from(document.querySelectorAll('*'))
+  .filter((node) => isVisible(node) && (node.innerText || node.textContent || '').trim().toLowerCase() === wanted);
+if (matches.length === 0) {
+  send({ error: 'CONSENT_TARGET_NOT_FOUND:no visible target with exact text ' + wanted });
+} else if (matches.length > 1) {
+  send({ error: 'INVALID_CONSENT_TARGET:text is ambiguous (' + matches.length + ' matches)' });
+} else if (!actionable(matches[0])) {
+  send({ error: 'INVALID_CONSENT_TARGET:target is not an actionable button/link' });
+} else {
+  const el = matches[0];
+  el.click();
+  send({ target: info(el), clicked: true, revision: ensureRegistry().revision });
+}
+"#;
+
+const METRICS_BODY: &str = r#"
+const payload = { available: true };
+const nav = performance.getEntriesByType('navigation')[0] || null;
+payload.navigation = nav ? {
+  responseStart: nav.responseStart,
+  domContentLoadedEventEnd: nav.domContentLoadedEventEnd,
+  loadEventEnd: nav.loadEventEnd,
+  transferSize: nav.transferSize,
+  encodedBodySize: nav.encodedBodySize,
+  decodedBodySize: nav.decodedBodySize,
+  nextHopProtocol: nav.nextHopProtocol,
+  type: nav.type
+} : null;
+const paint = performance.getEntriesByType('paint');
+const findPaint = (name) => {
+  const entry = paint.find((item) => item.name === name);
+  return entry ? entry.startTime : null;
+};
+payload.paint = { firstPaint: findPaint('first-paint'), fcp: findPaint('first-contentful-paint') };
+payload.environment = {
+  dpr: window.devicePixelRatio,
+  viewportWidth: window.innerWidth,
+  viewportHeight: window.innerHeight,
+  visibilityState: document.visibilityState,
+  hardwareConcurrency: navigator.hardwareConcurrency,
+  deviceMemory: navigator.deviceMemory,
+  navigationType: nav ? nav.type : null
+};
+payload.memory = performance.memory ? {
+  usedJSHeapSize: performance.memory.usedJSHeapSize,
+  totalJSHeapSize: performance.memory.totalJSHeapSize
+} : null;
+payload.resource = performance.getEntriesByType('resource').map((entry) => ({
+  name: entry.name,
+  startTime: entry.startTime,
+  duration: entry.duration,
+  transferSize: entry.transferSize,
+  encodedBodySize: entry.encodedBodySize,
+  decodedBodySize: entry.decodedBodySize,
+  initiatorType: entry.initiatorType,
+  nextHopProtocol: entry.nextHopProtocol,
+  renderBlockingStatus: entry.renderBlockingStatus || null
+}));
+let lcp = null;
+let cls = 0;
+let clsObserved = false;
+let observerSupported = false;
+let observer = null;
+try {
+  observer = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      if (entry.entryType === 'largest-contentful-paint') {
+        lcp = { startTime: entry.startTime, renderTime: entry.renderTime, loadTime: entry.loadTime, size: entry.size };
+      }
+      if (entry.entryType === 'layout-shift' && !entry.hadRecentInput) {
+        cls += entry.value;
+      }
+      clsObserved = true;
+    }
+  });
+  observer.observe({ type: 'largest-contentful-paint', buffered: true });
+  observer.observe({ type: 'layout-shift', buffered: true });
+  observerSupported = true;
+} catch (error) {
+  observerSupported = false;
+}
+setTimeout(() => {
+  payload.lcp = lcp;
+  payload.cls = cls;
+  payload.clsObserved = clsObserved;
+  payload.observerSupported = observerSupported;
+  if (observer) observer.disconnect();
+  send(payload);
+}, 300);
+"#;
+
+const FOCUS_PROBE_BODY: &str = "send({ focus: info(document.activeElement) });";
+
+const CLICK_PROBE_BODY: &str = r#"
+const x = __X__, y = __Y__;
+const hit = document.elementFromPoint(x, y);
+if (!actionable(hit)) {
+  send({ target: null, focus: info(document.activeElement) });
+} else {
+  const clickable = hit.closest('a[href],button,input,textarea,select,label,summary,[role],[tabindex],[contenteditable="true"],[onclick]');
+  const target = actionable(clickable) ? clickable : hit;
+  send({ target: info(target), focus: info(document.activeElement) });
+}
+"#;
+
+#[derive(Default)]
+pub struct ProbeState {
+    expected: Option<String>,
+    result: Option<String>,
+}
+
+fn run_probe(
+    shared: &Shared,
+    frame: &cef::Frame,
+    body: &str,
+    timeout: Duration,
+) -> Result<Value, CommandError> {
+    let nonce = uuid::Uuid::new_v4().to_string();
+    {
+        let mut surface = shared.lock().unwrap();
+        surface.probe.expected = Some(nonce.clone());
+        surface.probe.result = None;
+    }
+    let script = PROBE_TEMPLATE
+        .replace("__BODY__", body)
+        .replace("__NONCE__", &nonce);
+    frame.execute_java_script(
+        Some(&script.as_str().into()),
+        Some(&"nautaz://probe".into()),
+        0,
+    );
+    let deadline = Instant::now() + timeout;
+    loop {
+        do_message_loop_work();
+        {
+            let mut surface = shared.lock().unwrap();
+            if surface.probe.expected.as_deref() == Some(nonce.as_str()) {
+                // Still waiting for the matching console message.
+            } else if let Some(payload) = surface.probe.result.take() {
+                return serde_json::from_str(&payload).map_err(|error| {
+                    CommandError::probe_failed(format!("invalid probe JSON: {error}"))
+                });
+            } else {
+                return Err(CommandError::probe_failed(
+                    "probe channel closed without payload",
+                ));
+            }
+        }
+        if Instant::now() >= deadline {
+            let mut surface = shared.lock().unwrap();
+            if surface.probe.expected.as_deref() == Some(nonce.as_str()) {
+                surface.probe.expected = None;
+                surface.probe.result = None;
+            }
+            return Err(CommandError::probe_failed(format!(
+                "timeout after {} ms",
+                timeout.as_millis()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn probe_focus(
+    shared: &Shared,
+    frame: &cef::Frame,
+    timeout: Duration,
+) -> Result<Option<Value>, CommandError> {
+    let value = run_probe(shared, frame, FOCUS_PROBE_BODY, timeout)?;
+    parse_focus_probe(&value)
+}
+
+fn require_editable_focus(shared: &Shared, frame: &cef::Frame) -> Result<Value, CommandError> {
+    match probe_focus(shared, frame, Duration::from_secs(2))? {
+        Some(node) if node.get("editable") == Some(&Value::Bool(true)) => Ok(node),
+        _ => Err(CommandError::no_focus()),
+    }
+}
+
+fn focus_after(shared: &Shared, frame: &cef::Frame) -> Option<Value> {
+    probe_focus(shared, frame, Duration::from_millis(500))
+        .ok()
+        .flatten()
+}
+
+fn json_literal(value: &Option<String>) -> String {
+    serde_json::to_string(value).expect("option string serializes")
+}
+
+fn snapshot_probe_body(query: &SnapshotQuery) -> String {
+    SNAPSHOT_PROBE_BODY
+        .replace("__SCOPE__", &json_literal(&query.scope))
+        .replace("__ROLE__", &json_literal(&query.role))
+        .replace("__TEXT__", &json_literal(&query.text))
+        .replace("__MAX_DEPTH__", &query.max_depth.to_string())
+        .replace(
+            "__INCLUDE_VALUES__",
+            if query.include_values {
+                "true"
+            } else {
+                "false"
+            },
+        )
+}
+
+fn wait_probe_body(condition: &WaitCondition) -> Option<String> {
+    match condition {
+        WaitCondition::DomReady => Some(WAIT_DOM_READY_BODY.to_string()),
+        WaitCondition::Selector { selector } => {
+            Some(WAIT_SELECTOR_BODY.replace("__SELECTOR__", &serde_json::to_string(selector).ok()?))
+        }
+        WaitCondition::Text { text } => {
+            Some(WAIT_TEXT_BODY.replace("__TEXT__", &serde_json::to_string(text).ok()?))
+        }
+        WaitCondition::Role { role, name } => Some(
+            WAIT_ROLE_BODY
+                .replace("__ROLE__", &serde_json::to_string(role).ok()?)
+                .replace("__NAME__", &json_literal(name)),
+        ),
+        _ => None,
+    }
+}
+
+fn probe_error(value: &Value) -> Option<CommandError> {
+    let message = value.get("error")?.as_str().unwrap_or("probe error");
+    if message.starts_with("STALE_REFERENCE") {
+        return Some(CommandError::new("STALE_REFERENCE", message));
+    }
+    if message.starts_with("CONSENT_TARGET_NOT_FOUND") {
+        return Some(CommandError::consent_target_not_found(message));
+    }
+    if message.starts_with("INVALID_CONSENT_TARGET") {
+        return Some(CommandError::invalid_consent_target(message));
+    }
+    if message.starts_with("NO_TARGET") {
+        return Some(CommandError::new("NO_TARGET", message));
+    }
+    if message.starts_with("NO_FOCUS") {
+        return Some(CommandError::no_focus());
+    }
+    if message.starts_with("INVALID_TARGET") {
+        return Some(CommandError::invalid_target(message));
+    }
+    if message.starts_with("OPTION_NOT_FOUND") {
+        return Some(CommandError::option_not_found(message));
+    }
+    if message.starts_with("SCOPE_NOT_FOUND")
+        || message.contains("not a valid selector")
+        || message.contains("querySelector")
+    {
+        Some(CommandError::invalid_argument(message))
+    } else {
+        Some(CommandError::probe_failed(message))
+    }
+}
+
+fn probe_matched(value: &Value) -> Result<bool, CommandError> {
+    if let Some(error) = probe_error(value) {
+        return Err(error);
+    }
+    value
+        .get("matched")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| CommandError::probe_failed("wait probe missing matched"))
+}
+
+fn check_ref(page: &Page, reference: &str, revision: Option<u64>) -> Result<(), CommandError> {
+    validate_reference(reference)?;
+    page.shared
+        .lock()
+        .unwrap()
+        .state
+        .validate_ref_revision(reference, revision)
+}
+
+fn resolve_ref_point(
+    page: &Page,
+    reference: &str,
+    revision: Option<u64>,
+) -> Result<(i32, i32, Value, Option<Value>, u64), CommandError> {
+    check_ref(page, reference, revision)?;
+    let body = RESOLVE_REF_BODY
+        .replace("__REF__", &serde_json::to_string(reference).unwrap())
+        .replace("__REVISION__", "ensureRegistry().revision");
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let (target, focus) = parse_click_probe(&value)?;
+    let Some(target) = target else {
+        return Err(CommandError::new(
+            "NO_TARGET",
+            format!("ref {reference} is not actionable"),
+        ));
+    };
+    let point = value
+        .get("point")
+        .ok_or_else(|| CommandError::probe_failed("ref probe missing point"))?;
+    let x = point
+        .get("x")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| CommandError::probe_failed("ref probe missing x"))? as i32;
+    let y = point
+        .get("y")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| CommandError::probe_failed("ref probe missing y"))? as i32;
+    let revision = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
+    Ok((x, y, target, focus, revision))
+}
+
+fn focus_ref(
+    page: &Page,
+    reference: &str,
+    revision: Option<u64>,
+) -> Result<(Value, u64), CommandError> {
+    check_ref(page, reference, revision)?;
+    let body = FOCUS_REF_BODY
+        .replace("__REF__", &serde_json::to_string(reference).unwrap())
+        .replace("__REVISION__", "ensureRegistry().revision");
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let (target, focus) = parse_click_probe(&value)?;
+    match focus {
+        Some(node) if node.get("editable") == Some(&Value::Bool(true)) => Ok((
+            target.unwrap_or(node),
+            value.get("revision").and_then(Value::as_u64).unwrap_or(0),
+        )),
+        _ => Err(CommandError::no_focus()),
+    }
+}
+
+fn mouse_button_type(button: MouseButton) -> MouseButtonType {
+    match button {
+        MouseButton::Left => MouseButtonType::LEFT,
+        MouseButton::Right => MouseButtonType::RIGHT,
+        MouseButton::Middle => MouseButtonType::MIDDLE,
+    }
+}
+
+fn mouse_event(x: i32, y: i32, modifiers: KeyModifiers) -> MouseEvent {
+    MouseEvent {
+        x,
+        y,
+        modifiers: modifiers.bits(),
+    }
+}
+
+fn send_click_sequence(
+    host: &BrowserHost,
+    event: &MouseEvent,
+    button: MouseButton,
+    click_count: u32,
+) {
+    let button = mouse_button_type(button);
+    for count in 1..=click_count.max(1) {
+        host.send_mouse_click_event(Some(event), button, 0, count as i32);
+        host.send_mouse_click_event(Some(event), button, 1, count as i32);
+    }
+}
+
+type Shared = Arc<Mutex<Surface>>;
+pub struct Surface {
+    pub state: SpaceState,
+    pub frame: SurfaceFrame,
+    pub closed: bool,
+    pub probe: ProbeState,
+}
+wrap_render_handler! {
+ struct PaintHandler { shared:Shared, }
+ impl RenderHandler {
+  fn view_rect(&self,_browser:Option<&mut Browser>,rect:Option<&mut Rect>){if let Some(r)=rect {let s=self.shared.lock().unwrap();r.width=s.state.viewport.width as i32;r.height=s.state.viewport.height as i32;}}
+  fn on_paint(&self,_browser:Option<&mut Browser>,kind:PaintElementType,_dirty_rects:Option<&[Rect]>,buffer:*const u8,width:i32,height:i32){
+   if kind!=PaintElementType::VIEW||buffer.is_null()||width<=0||height<=0||width>3840||height>2160{return;}
+   // SAFETY: CEF guarantees a BGRA width*height*4 buffer during this callback.
+   // Bound dimensions before slicing and copy before returning to CEF.
+   let bytes=unsafe{std::slice::from_raw_parts(buffer,(width as usize)*(height as usize)*4)};
+   let _=self.shared.lock().unwrap().frame.replace(width as u32,height as u32,bytes);
+  }
+ }
+}
+wrap_load_handler! {
+ struct LoadingHandler {shared:Shared,}
+ impl LoadHandler {
+  fn on_loading_state_change(&self,_browser:Option<&mut Browser>,loading:i32,back:i32,forward:i32){let mut s=self.shared.lock().unwrap();s.state.observe_loading_state(loading!=0,back!=0,forward!=0);}
+  fn on_load_start(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,_transition:TransitionType){
+   let Some(frame)=frame else{return};
+   if frame.is_main()==0{return;}
+   let url=CefString::from(&frame.url()).to_string();
+   self.shared.lock().unwrap().state.observe_navigation_start(&url);
+  }
+  fn on_load_end(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,_status:i32){
+   let Some(frame)=frame else{return};
+   if frame.is_main()==0{return;}
+   let url=CefString::from(&frame.url()).to_string();
+   self.shared.lock().unwrap().state.observe_load_end(&url);
+  }
+  fn on_load_error(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,code:Errorcode,text:Option<&CefString>,url:Option<&CefString>){
+   if code==Errorcode::ABORTED{return;}
+   if frame.map(|f|f.is_main()!=0).unwrap_or(false){
+    let url=url.map(|u|u.to_string()).unwrap_or_default();
+    let message=format!("{code:?}: {}",text.map(|t|t.to_string()).unwrap_or_default());
+    self.shared.lock().unwrap().state.observe_load_failure(&url,&message);
+   }
+  }
+ }
+}
+wrap_display_handler! {
+ struct PageDisplay {shared:Shared,}
+ impl DisplayHandler {
+  fn on_address_change(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,url:Option<&CefString>){
+   if !frame.map(|f|f.is_main()!=0).unwrap_or(false){return;}
+   let Some(url)=url else{return};
+   self.shared.lock().unwrap().state.observe_address_change(&url.to_string());
+  }
+  fn on_title_change(&self,_browser:Option<&mut Browser>,title:Option<&CefString>){
+   let Some(title)=title else{return};
+   self.shared.lock().unwrap().state.observe_title(&title.to_string());
+  }
+  fn on_console_message(&self,_browser:Option<&mut Browser>,level:LogSeverity,message:Option<&CefString>,source:Option<&CefString>,line:i32)->i32{
+   let Some(message)=message else{return 0};
+   let text=message.to_string();
+   if let Some(rest)=text.strip_prefix("NAUTAZ_PROBE:") {
+    let Some((nonce,payload))=rest.split_once(':') else{return 0};
+    let mut surface=self.shared.lock().unwrap();
+    if surface.probe.expected.as_deref()==Some(nonce){
+     surface.probe.result=Some(payload.to_string());
+     surface.probe.expected=None;
+     return 1;
+    }
+    return 0;
+   }
+   let level=if level==LogSeverity::ERROR{"error"}else if level==LogSeverity::WARNING{"warning"}else if level==LogSeverity::INFO{"info"}else if level==LogSeverity::VERBOSE{"verbose"}else if level==LogSeverity::FATAL{"fatal"}else{"log"};
+   let source=source.map(|value|value.to_string());
+   self.shared.lock().unwrap().state.console.push(level,source.as_deref(),(line>=0).then_some(line),&text,monotonic_ms());
+   0
+  }
+ }
+}
+wrap_life_span_handler! {
+ struct LifeHandler {shared:Shared,}
+ impl LifeSpanHandler {
+  fn on_before_popup(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_popup_id:i32,_target_url:Option<&CefString>,_target_frame_name:Option<&CefString>,_target_disposition:WindowOpenDisposition,_user_gesture:i32,_popup_features:Option<&PopupFeatures>,_window_info:Option<&mut WindowInfo>,_client:Option<&mut Option<Client>>,_settings:Option<&mut BrowserSettings>,_extra_info:Option<&mut Option<DictionaryValue>>,_no_javascript_access:Option<&mut i32>)->i32{1}
+
+  fn on_before_close(&self,_browser:Option<&mut Browser>){let mut s=self.shared.lock().unwrap();s.closed=true;s.state.phase=Phase::Closed;}
+ }
+}
+wrap_request_handler! {
+ struct NavigationPolicy {shared:Shared,}
+ impl RequestHandler {
+  fn resource_request_handler(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,is_navigation:i32,_is_download:i32,request_initiator:Option<&CefString>,_disable_default_handling:Option<&mut i32>)->Option<ResourceRequestHandler>{
+   let Some(request)=request else{return None};
+   let record=ResourceRecord {
+    id:request.identifier(),
+    url:CefString::from(&request.url()).to_string(),
+    method:CefString::from(&request.method()).to_string(),
+    resource_type:cef_resource_type_name(request.resource_type()).to_string(),
+    mime:None,
+    status:None,
+    error:None,
+    initiator:request_initiator.map(|value|value.to_string()),
+    started_at_ms:monotonic_ms(),
+    duration_ms:None,
+    received_bytes:None,
+    cache_control:None,
+    expires:None,
+    age:None,
+    redirects:Vec::new(),
+    main_frame:frame.map(|frame|frame.is_main()!=0),
+    is_navigation:is_navigation!=0,
+    completed:false,
+   };
+   self.shared.lock().unwrap().state.resources.start(record);
+   Some(ResourcePolicy::new(self.shared.clone()))
+  }
+  fn on_before_browse(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,_gesture:i32,redirect:i32)->i32 {
+   let Some(r)=request else{return 1};let value=CefString::from(&r.url()).to_string();
+   if value=="about:blank" {return 0}
+   match url::Url::parse(&value){Ok(u) if ["http","https"].contains(&u.scheme())=>{},_=>return 1}
+   if frame.map(|f|f.is_main()!=0).unwrap_or(false){
+    let mut s=self.shared.lock().unwrap();
+    if redirect!=0{s.state.observe_redirect(&value);}else{s.state.mark_navigation_requested();}
+   }
+   0
+  }
+ }
+}
+wrap_resource_request_handler! {
+ struct ResourcePolicy {shared:Shared,}
+ impl ResourceRequestHandler {
+  fn on_before_resource_load(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_request:Option<&mut cef::Request>,_callback:Option<&mut Callback>)->ReturnValue{ReturnValue::CONTINUE}
+  fn on_resource_redirect(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,response:Option<&mut Response>,new_url:Option<&mut CefString>){
+   let Some(request)=request else{return};
+   let id=request.identifier();
+   let mut state=self.shared.lock().unwrap();
+   if let Some(new_url)=new_url {
+    state.state.resources.redirect(id,&new_url.to_string());
+   }
+   if let Some(response)=response {
+    update_resource_response(&mut state.state.resources,id,response);
+   }
+  }
+  fn on_resource_response(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,response:Option<&mut Response>)->i32{
+   let (Some(request),Some(response))=(request,response) else{return 0};
+   let id=request.identifier();
+   let mut state=self.shared.lock().unwrap();
+   update_resource_response(&mut state.state.resources,id,response);
+   0
+  }
+  fn on_resource_load_complete(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,response:Option<&mut Response>,status:UrlrequestStatus,received_content_length:i64){
+   let Some(request)=request else{return};
+   let id=request.identifier();
+   let mut state=self.shared.lock().unwrap();
+   if let Some(response)=response {
+    update_resource_response(&mut state.state.resources,id,response);
+   }
+   let request_status=request_status_name(status);
+   let error=(status!=UrlrequestStatus::SUCCESS).then(|| request_status.to_string());
+   let received=(received_content_length>=0).then_some(received_content_length);
+   state.state.resources.complete_at(id,monotonic_ms(),received,error);
+  }
+ }
+}
+
+fn update_resource_response(buffer: &mut ResourceBuffer, id: u64, response: &Response) {
+    let status = response.status();
+    let mime = {
+        let value = CefString::from(&response.mime_type()).to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    buffer.response(
+        id,
+        (status > 0).then_some(status),
+        mime,
+        response_header(response, "cache-control"),
+        response_header(response, "expires"),
+        response_header(response, "age"),
+        response_error(response),
+    );
+}
+
+wrap_download_handler! {
+ struct DownloadPolicy;
+ impl DownloadHandler {fn can_download(&self,_browser:Option<&mut Browser>,_url:Option<&CefString>,_method:Option<&CefString>)->i32{0}}
+}
+wrap_permission_handler! {
+ struct PermissionPolicy;
+ impl PermissionHandler {
+  fn on_request_media_access_permission(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_origin:Option<&CefString>,_permissions:u32,callback:Option<&mut MediaAccessCallback>)->i32{if let Some(c)=callback{c.cont(0);}1}
+  fn on_show_permission_prompt(&self,_browser:Option<&mut Browser>,_id:u64,_origin:Option<&CefString>,_permissions:u32,callback:Option<&mut PermissionPromptCallback>)->i32{if let Some(c)=callback{c.cont(PermissionRequestResult::DENY);}1}
+ }
+}
+wrap_dialog_handler! {
+ struct FilePolicy;
+ impl DialogHandler {
+  fn on_file_dialog(&self,_browser:Option<&mut Browser>,_mode:FileDialogMode,_title:Option<&CefString>,_path:Option<&CefString>,_filters:Option<&mut CefStringList>,_extensions:Option<&mut CefStringList>,_descriptions:Option<&mut CefStringList>,callback:Option<&mut FileDialogCallback>)->i32{if let Some(c)=callback{c.cancel();}1}
+ }
+}
+wrap_client! {
+ struct PageClient {paint:RenderHandler,load:LoadHandler,display:DisplayHandler,life:LifeSpanHandler,shared:Shared,}
+ impl Client {
+  fn request_handler(&self)->Option<RequestHandler>{Some(NavigationPolicy::new(self.shared.clone()))}
+  fn download_handler(&self)->Option<DownloadHandler>{Some(DownloadPolicy::new())}
+  fn permission_handler(&self)->Option<PermissionHandler>{Some(PermissionPolicy::new())}
+  fn dialog_handler(&self)->Option<DialogHandler>{Some(FilePolicy::new())}
+
+  fn render_handler(&self)->Option<RenderHandler>{Some(self.paint.clone())}
+  fn load_handler(&self)->Option<LoadHandler>{Some(self.load.clone())}
+  fn display_handler(&self)->Option<DisplayHandler>{Some(self.display.clone())}
+  fn life_span_handler(&self)->Option<LifeSpanHandler>{Some(self.life.clone())}
+ }
+}
+struct Page {
+    browser: Browser,
+    _context: RequestContext,
+    shared: Shared,
+}
+
+fn perform_navigate(page: &Page, url: &str) -> Result<Value, CommandError> {
+    page.shared
+        .lock()
+        .unwrap()
+        .state
+        .begin_navigation(url.to_string());
+    page.browser
+        .main_frame()
+        .ok_or("Missing frame")?
+        .load_url(Some(&url.into()));
+    Ok(json!({"accepted":true,"requestedUrl":url}))
+}
+
+fn perform_click(
+    page: &Page,
+    x: Option<i32>,
+    y: Option<i32>,
+    reference: Option<&str>,
+    revision: Option<u64>,
+    button: MouseButton,
+    click_count: u32,
+    modifiers: KeyModifiers,
+) -> Result<Value, CommandError> {
+    let (point_x, point_y, target, focus_before) = if let Some(reference) = reference {
+        let (x, y, target, focus, _) = resolve_ref_point(page, reference, revision)?;
+        (x, y, target, focus)
+    } else {
+        let (x, y) = x
+            .zip(y)
+            .ok_or_else(|| CommandError::invalid_argument("x and y are required"))?;
+        {
+            let s = page.shared.lock().unwrap();
+            s.state.point(x, y)?;
+        }
+        let frame = page.browser.main_frame().ok_or("Missing frame")?;
+        let body = CLICK_PROBE_BODY
+            .replace("__X__", &x.to_string())
+            .replace("__Y__", &y.to_string());
+        let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+        let (target, focus_before) = parse_click_probe(&value)?;
+        let Some(target) = target else {
+            return Err(CommandError::no_target(x, y));
+        };
+        (x, y, target, focus_before)
+    };
+    {
+        let s = page.shared.lock().unwrap();
+        s.state.point(point_x, point_y)?;
+    }
+    let host = page.browser.host().ok_or("Missing host")?;
+    let event = mouse_event(point_x, point_y, modifiers);
+    host.set_focus(1);
+    host.send_mouse_move_event(Some(&event), 0);
+    send_click_sequence(&host, &event, button, click_count);
+    page.shared.lock().unwrap().state.cursor = Some((point_x, point_y));
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let focus_after = focus_after(&page.shared, &frame);
+    Ok(json!({
+        "accepted":true,
+        "point":{"x":point_x,"y":point_y},
+        "button":button,
+        "clickCount":click_count,
+        "target":target,
+        "focus":{"before":focus_before,"after":focus_after}
+    }))
+}
+
+fn perform_type(
+    page: &Page,
+    text: &str,
+    reference: Option<&str>,
+    revision: Option<u64>,
+) -> Result<Value, CommandError> {
+    let host = page.browser.host().ok_or("Missing host")?;
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let target = if let Some(reference) = reference {
+        focus_ref(page, reference, revision)?.0
+    } else {
+        require_editable_focus(&page.shared, &frame)?
+    };
+    send_text(&host, text);
+    let focus_after = focus_after(&page.shared, &frame);
+    Ok(json!({
+        "accepted":true,
+        "target":target.clone(),
+        "focus":{"before":target,"after":focus_after}
+    }))
+}
+
+fn perform_press(page: &Page, key: &str) -> Result<Value, CommandError> {
+    let chord = KeyChord::parse(key)?;
+    let host = page.browser.host().ok_or("Missing host")?;
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let focus_before = probe_focus(&page.shared, &frame, Duration::from_secs(1))
+        .ok()
+        .flatten();
+    send_chord(&host, chord);
+    let focus_after = focus_after(&page.shared, &frame);
+    Ok(json!({
+        "accepted":true,
+        "focus":{"before":focus_before,"after":focus_after}
+    }))
+}
+
+fn perform_fill(
+    page: &Page,
+    text: &str,
+    reference: Option<&str>,
+    revision: Option<u64>,
+) -> Result<Value, CommandError> {
+    let host = page.browser.host().ok_or("Missing host")?;
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let target = if let Some(reference) = reference {
+        focus_ref(page, reference, revision)?.0
+    } else {
+        require_editable_focus(&page.shared, &frame)?
+    };
+    select_all(&host);
+    send_text(&host, text);
+    let focus_after = focus_after(&page.shared, &frame);
+    Ok(json!({
+        "accepted":true,
+        "target":target.clone(),
+        "focus":{"before":target,"after":focus_after}
+    }))
+}
+
+fn perform_clear(
+    page: &Page,
+    reference: Option<&str>,
+    revision: Option<u64>,
+) -> Result<Value, CommandError> {
+    let host = page.browser.host().ok_or("Missing host")?;
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let target = if let Some(reference) = reference {
+        focus_ref(page, reference, revision)?.0
+    } else {
+        require_editable_focus(&page.shared, &frame)?
+    };
+    select_all(&host);
+    backspace(&host);
+    let focus_after = focus_after(&page.shared, &frame);
+    Ok(json!({
+        "accepted":true,
+        "target":target.clone(),
+        "focus":{"before":target,"after":focus_after}
+    }))
+}
+
+fn perform_select(
+    page: &Page,
+    reference: &str,
+    revision: Option<u64>,
+    value: Option<&str>,
+    label: Option<&str>,
+) -> Result<Value, CommandError> {
+    check_ref(page, reference, revision)?;
+    let body = SELECT_REF_BODY
+        .replace("__REF__", &serde_json::to_string(reference).unwrap())
+        .replace("__VALUE__", &json_literal(&value.map(str::to_string)))
+        .replace("__LABEL__", &json_literal(&label.map(str::to_string)))
+        .replace("__REVISION__", "ensureRegistry().revision");
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let result = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    if let Some(error) = probe_error(&result) {
+        return Err(error);
+    }
+    let (target, focus) = parse_click_probe(&result)?;
+    Ok(json!({
+        "accepted":true,
+        "target":target,
+        "focus":focus,
+        "selectedValue":result["value"],
+        "selectedLabel":result["label"],
+        "revision":result["revision"]
+    }))
+}
+
+fn perform_hover(
+    page: &Page,
+    x: Option<i32>,
+    y: Option<i32>,
+    reference: Option<&str>,
+    revision: Option<u64>,
+) -> Result<Value, CommandError> {
+    let (point_x, point_y, target) = if let Some(reference) = reference {
+        let (x, y, target, _, _) = resolve_ref_point(page, reference, revision)?;
+        (x, y, Some(target))
+    } else {
+        let (x, y) = x
+            .zip(y)
+            .ok_or_else(|| CommandError::invalid_argument("x and y are required"))?;
+        (x, y, None)
+    };
+    {
+        let s = page.shared.lock().unwrap();
+        s.state.point(point_x, point_y)?;
+    }
+    let host = page.browser.host().ok_or("Missing host")?;
+    host.send_mouse_move_event(
+        Some(&mouse_event(point_x, point_y, KeyModifiers::default())),
+        0,
+    );
+    Ok(json!({
+        "accepted":true,
+        "point":{"x":point_x,"y":point_y},
+        "target":target
+    }))
+}
+
+fn perform_mouse_move(
+    page: &Page,
+    x: i32,
+    y: i32,
+    modifiers: KeyModifiers,
+) -> Result<Value, CommandError> {
+    {
+        let s = page.shared.lock().unwrap();
+        s.state.point(x, y)?;
+    }
+    let host = page.browser.host().ok_or("Missing host")?;
+    host.send_mouse_move_event(Some(&mouse_event(x, y, modifiers)), 0);
+    Ok(json!({"accepted":true,"point":{"x":x,"y":y}}))
+}
+
+fn perform_wheel(
+    page: &Page,
+    x: i32,
+    y: i32,
+    delta_x: i32,
+    delta_y: i32,
+    modifiers: KeyModifiers,
+) -> Result<Value, CommandError> {
+    {
+        let s = page.shared.lock().unwrap();
+        s.state.point(x, y)?;
+    }
+    let host = page.browser.host().ok_or("Missing host")?;
+    host.send_mouse_wheel_event(Some(&mouse_event(x, y, modifiers)), delta_x, delta_y);
+    Ok(json!({
+        "accepted":true,
+        "point":{"x":x,"y":y},
+        "deltaX":delta_x,
+        "deltaY":delta_y,
+        "positiveDeltaY":"up"
+    }))
+}
+
+fn resolve_drag_point(
+    page: &Page,
+    point: &DragPoint,
+    revision: Option<u64>,
+) -> Result<(i32, i32), CommandError> {
+    if let Some(reference) = &point.reference {
+        let (x, y, _, _, _) = resolve_ref_point(page, reference, revision)?;
+        Ok((x, y))
+    } else {
+        point
+            .x
+            .zip(point.y)
+            .ok_or_else(|| CommandError::invalid_argument("drag point requires x and y"))
+    }
+}
+
+fn perform_drag(
+    page: &Page,
+    from: &DragPoint,
+    to: &DragPoint,
+    steps: u32,
+    button: MouseButton,
+    modifiers: KeyModifiers,
+    revision: Option<u64>,
+) -> Result<Value, CommandError> {
+    let (from_x, from_y) = resolve_drag_point(page, from, revision)?;
+    let (to_x, to_y) = resolve_drag_point(page, to, revision)?;
+    {
+        let s = page.shared.lock().unwrap();
+        s.state.point(from_x, from_y)?;
+        s.state.point(to_x, to_y)?;
+    }
+    let host = page.browser.host().ok_or("Missing host")?;
+    let button = mouse_button_type(button);
+    host.set_focus(1);
+    host.send_mouse_move_event(Some(&mouse_event(from_x, from_y, modifiers)), 0);
+    host.send_mouse_click_event(Some(&mouse_event(from_x, from_y, modifiers)), button, 0, 1);
+    let steps = steps.max(1);
+    for index in 1..=steps {
+        let numerator = index as f64 / steps as f64;
+        let x = (from_x as f64 + (to_x - from_x) as f64 * numerator).round() as i32;
+        let y = (from_y as f64 + (to_y - from_y) as f64 * numerator).round() as i32;
+        host.send_mouse_move_event(Some(&mouse_event(x, y, modifiers)), 0);
+        do_message_loop_work();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    host.send_mouse_click_event(Some(&mouse_event(to_x, to_y, modifiers)), button, 1, 1);
+    Ok(json!({
+        "accepted":true,
+        "from":{"x":from_x,"y":from_y},
+        "to":{"x":to_x,"y":to_y},
+        "steps":steps
+    }))
+}
+
+fn scroll_metrics(result: &Value) -> Result<Value, CommandError> {
+    let metrics = result
+        .get("metrics")
+        .cloned()
+        .ok_or_else(|| CommandError::probe_failed("scroll probe missing metrics"))?;
+    Ok(json!({
+        "accepted":true,
+        "scrollX":metrics["scrollX"],
+        "scrollY":metrics["scrollY"],
+        "scrollWidth":metrics["scrollWidth"],
+        "scrollHeight":metrics["scrollHeight"],
+        "clientWidth":metrics["clientWidth"],
+        "clientHeight":metrics["clientHeight"],
+        "revision":result["revision"],
+        "target":result.get("target").cloned().unwrap_or(Value::Null)
+    }))
+}
+
+fn perform_scroll_to(
+    page: &Page,
+    x: Option<i32>,
+    y: Option<i32>,
+    reference: Option<&str>,
+    edge: Option<ScrollEdge>,
+    revision: Option<u64>,
+) -> Result<Value, CommandError> {
+    if let Some(reference) = reference {
+        check_ref(page, reference, revision)?;
+    }
+    let body = SCROLL_TO_BODY
+        .replace(
+            "__X__",
+            &x.map(|value| value.to_string())
+                .unwrap_or_else(|| "null".into()),
+        )
+        .replace(
+            "__Y__",
+            &y.map(|value| value.to_string())
+                .unwrap_or_else(|| "null".into()),
+        )
+        .replace(
+            "__EDGE__",
+            &edge
+                .map(|edge| serde_json::to_string(&edge).unwrap())
+                .unwrap_or_else(|| "null".into()),
+        )
+        .replace(
+            "__REF__",
+            &reference
+                .map(|reference| serde_json::to_string(reference).unwrap())
+                .unwrap_or_else(|| "null".into()),
+        );
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let result = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    if let Some(error) = probe_error(&result) {
+        return Err(error);
+    }
+    scroll_metrics(&result)
+}
+
+fn perform_scroll_by(page: &Page, dx: i32, dy: i32) -> Result<Value, CommandError> {
+    let body = SCROLL_BY_BODY
+        .replace("__DX__", &dx.to_string())
+        .replace("__DY__", &dy.to_string());
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let result = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    if let Some(error) = probe_error(&result) {
+        return Err(error);
+    }
+    scroll_metrics(&result)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CaptureMetrics {
+    scroll_x: i32,
+    scroll_y: i32,
+    scroll_width: u32,
+    scroll_height: u32,
+    client_width: u32,
+    client_height: u32,
+}
+
+fn metric_number(value: &Value, key: &str) -> Result<u64, CommandError> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| CommandError::probe_failed(format!("capture metrics missing {key}")))
+}
+
+fn metric_signed(value: &Value, key: &str) -> Result<i64, CommandError> {
+    value
+        .get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| CommandError::probe_failed(format!("capture rect missing {key}")))
+}
+
+fn parse_capture_metrics(value: &Value) -> Result<CaptureMetrics, CommandError> {
+    Ok(CaptureMetrics {
+        scroll_x: metric_number(value, "scrollX")? as i32,
+        scroll_y: metric_number(value, "scrollY")? as i32,
+        scroll_width: metric_number(value, "scrollWidth")?.min(u32::MAX as u64) as u32,
+        scroll_height: metric_number(value, "scrollHeight")?.min(u32::MAX as u64) as u32,
+        client_width: metric_number(value, "clientWidth")?.min(u32::MAX as u64) as u32,
+        client_height: metric_number(value, "clientHeight")?.min(u32::MAX as u64) as u32,
+    })
+}
+
+fn capture_metrics(page: &Page) -> Result<CaptureMetrics, CommandError> {
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let value = run_probe(
+        &page.shared,
+        &frame,
+        CAPTURE_METRICS_BODY,
+        Duration::from_secs(2),
+    )?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let metrics = value
+        .get("metrics")
+        .ok_or_else(|| CommandError::probe_failed("capture metrics missing object"))?;
+    parse_capture_metrics(metrics)
+}
+
+fn scroll_capture_to(page: &Page, x: i32, y: i32) -> Result<CaptureMetrics, CommandError> {
+    let value = perform_scroll_to(page, Some(x), Some(y), None, None, None)?;
+    parse_capture_metrics(&value)
+}
+
+fn wait_capture_frame(page: &Page, baseline: u64, timeout: Duration) -> Result<u64, CommandError> {
+    wait_for_fresh_frame(page, baseline, timeout, None)
+        .map_err(|error| CommandError::new("CAPTURE_TIMEOUT", error.message))
+}
+
+fn capture_frame(
+    page: &Page,
+    min_generation: Option<u64>,
+) -> Result<(CaptureImage, u64), CommandError> {
+    let (width, height, generation, rgba) = {
+        let s = page.shared.lock().unwrap();
+        s.frame
+            .require_generation(min_generation)
+            .map_err(|error| {
+                let code = if error.starts_with("NO_FRAME") {
+                    "NO_FRAME"
+                } else {
+                    "STALE_FRAME"
+                };
+                CommandError::new(code, error)
+            })?;
+        (
+            s.frame.width,
+            s.frame.height,
+            s.frame.generation,
+            s.frame.rgba(),
+        )
+    };
+    let image = CaptureImage::new(width, height, rgba)?;
+    Ok((image, generation))
+}
+
+fn write_capture_png(image: &CaptureImage) -> Result<std::path::PathBuf, CommandError> {
+    let dir = std::env::var_os("NAUTAZ_ARTIFACTS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("artifacts"));
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let path = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
+    let file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
+    let mut encoder = png::Encoder::new(file, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .map_err(|error| error.to_string())?
+        .write_image_data(&image.rgba)
+        .map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+fn capture_scope(mode: CaptureMode) -> &'static str {
+    match mode {
+        CaptureMode::Viewport => "latest-painted-viewport",
+        CaptureMode::FullPage => "full-page-stitched",
+        CaptureMode::Element => "element-rect",
+        CaptureMode::Clip => "latest-painted-viewport-clip",
+    }
+}
+
+fn capture_response(
+    path: &std::path::Path,
+    image: &CaptureImage,
+    mode: CaptureMode,
+    frame_generation: u64,
+    cursor_included: bool,
+) -> Value {
+    json!({
+        "path": path,
+        "width": image.width,
+        "height": image.height,
+        "mode": mode.as_str(),
+        "format": "png",
+        "frameGeneration": frame_generation,
+        "cursorIncluded": cursor_included,
+        "scope": capture_scope(mode)
+    })
+}
+
+fn cursor_relative(
+    cursor: Option<(i32, i32)>,
+    image: &mut CaptureImage,
+    offset_x: i32,
+    offset_y: i32,
+) -> bool {
+    let Some((x, y)) = cursor else {
+        return false;
+    };
+    image.overlay_cursor(x - offset_x, y - offset_y)
+}
+
+fn capture_viewport(
+    page: &Page,
+    cursor: bool,
+    min_generation: Option<u64>,
+) -> Result<Value, CommandError> {
+    let (mut image, generation) = capture_frame(page, min_generation)?;
+    let cursor_pos = page.shared.lock().unwrap().state.cursor;
+    let cursor_included = cursor && cursor_relative(cursor_pos, &mut image, 0, 0);
+    let path = write_capture_png(&image)?;
+    Ok(capture_response(
+        &path,
+        &image,
+        CaptureMode::Viewport,
+        generation,
+        cursor_included,
+    ))
+}
+
+fn capture_clip(page: &Page, clip: &CaptureClip, cursor: bool) -> Result<Value, CommandError> {
+    clip.validate()?;
+    let (image, generation) = capture_frame(page, None)?;
+    let mut cropped = image.crop(clip)?;
+    let cursor_pos = page.shared.lock().unwrap().state.cursor;
+    let cursor_included = cursor && cursor_relative(cursor_pos, &mut cropped, clip.x, clip.y);
+    let path = write_capture_png(&cropped)?;
+    let mut response = capture_response(
+        &path,
+        &cropped,
+        CaptureMode::Clip,
+        generation,
+        cursor_included,
+    );
+    response["clip"] = json!({
+        "x": clip.x,
+        "y": clip.y,
+        "width": clip.width,
+        "height": clip.height
+    });
+    Ok(response)
+}
+
+fn capture_element(
+    page: &Page,
+    reference: &str,
+    revision: Option<u64>,
+    cursor: bool,
+) -> Result<Value, CommandError> {
+    check_ref(page, reference, revision)?;
+    let before = capture_metrics(page)?;
+    let baseline = page.shared.lock().unwrap().frame.generation;
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let body = CAPTURE_ELEMENT_BODY.replace("__REF__", &serde_json::to_string(reference).unwrap());
+    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(3))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let rect = value
+        .get("rect")
+        .ok_or_else(|| CommandError::probe_failed("element capture missing rect"))?;
+    let metrics_value = value
+        .get("metrics")
+        .ok_or_else(|| CommandError::probe_failed("element capture missing metrics"))?;
+    let metrics = parse_capture_metrics(metrics_value)?;
+    if metrics.scroll_x != before.scroll_x || metrics.scroll_y != before.scroll_y || baseline == 0 {
+        wait_capture_frame(page, baseline, Duration::from_secs(2))?;
+    }
+    let x = metric_signed(rect, "x")?.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    let y = metric_signed(rect, "y")?.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    let width = metric_number(rect, "width")?.min(u32::MAX as u64) as u32;
+    let height = metric_number(rect, "height")?.min(u32::MAX as u64) as u32;
+    if width == 0 || height == 0 {
+        return Err(CommandError::new(
+            "CAPTURE_ELEMENT_EMPTY",
+            format!("Element {reference} has an empty capture rect {width}x{height}"),
+        ));
+    }
+    validate_capture_size(width, height)?;
+    let (image, generation) = capture_frame(page, None)?;
+    if x < 0
+        || y < 0
+        || x as u64 + width as u64 > image.width as u64
+        || y as u64 + height as u64 > image.height as u64
+    {
+        return Err(CommandError::new(
+            "CAPTURE_ELEMENT_CLIPPED",
+            format!(
+                "Element {reference} rect {width}x{height} at ({x}, {y}) does not fit the {}x{} viewport; scroll it into view or use fullPage",
+                image.width, image.height
+            ),
+        ));
+    }
+    let clip = CaptureClip {
+        x,
+        y,
+        width,
+        height,
+    };
+    let mut cropped = image.crop(&clip)?;
+    let cursor_pos = page.shared.lock().unwrap().state.cursor;
+    let cursor_included = cursor && cursor_relative(cursor_pos, &mut cropped, x, y);
+    let path = write_capture_png(&cropped)?;
+    let mut response = capture_response(
+        &path,
+        &cropped,
+        CaptureMode::Element,
+        generation,
+        cursor_included,
+    );
+    response["ref"] = json!(reference);
+    response["revision"] = value.get("revision").cloned().unwrap_or(Value::Null);
+    response["rect"] = json!({"x":x,"y":y,"width":width,"height":height});
+    Ok(response)
+}
+
+fn capture_full_page_inner(
+    page: &Page,
+    cursor: bool,
+    original: CaptureMetrics,
+) -> Result<(CaptureImage, u64, usize, bool), CommandError> {
+    let document_width = original.scroll_width.max(original.client_width);
+    let document_height = original.scroll_height.max(original.client_height);
+    validate_capture_size(document_width, document_height)?;
+    let started = Instant::now();
+    let mut current = original;
+    let mut tiles = Vec::new();
+    let mut frame_height = 0;
+    let mut last_generation = 0;
+    let mut target_y = 0u32;
+    while target_y < document_height {
+        let mut target_x = 0u32;
+        while target_x < document_width {
+            if started.elapsed() > Duration::from_secs(20) {
+                return Err(CommandError::new(
+                    "CAPTURE_TIMEOUT",
+                    "fullPage capture exceeded the 20 s tile budget",
+                ));
+            }
+            let baseline = page.shared.lock().unwrap().frame.generation;
+            let after = scroll_capture_to(page, target_x as i32, target_y as i32)?;
+            let moved = after.scroll_x != current.scroll_x || after.scroll_y != current.scroll_y;
+            if moved || baseline == 0 {
+                let _ = wait_capture_frame(page, baseline, Duration::from_secs(2))?;
+            }
+            let (image, generation) = capture_frame(page, None)?;
+            last_generation = generation;
+            frame_height = image.height;
+            let origin_x = after.scroll_x.max(0) as u32;
+            let origin_y = after.scroll_y.max(0) as u32;
+            let width = image.width.min(document_width.saturating_sub(origin_x));
+            let height = image.height.min(document_height.saturating_sub(origin_y));
+            if width == 0 || height == 0 {
+                break;
+            }
+            let tile = image.crop(&CaptureClip {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            })?;
+            tiles.push(CaptureTile {
+                x: origin_x,
+                y: origin_y,
+                image: tile,
+            });
+            current = after;
+            if origin_x.saturating_add(image.width) >= document_width {
+                break;
+            }
+            target_x = origin_x.saturating_add(image.width);
+        }
+        let next_y = current.scroll_y.max(0) as u32 + frame_height;
+        if next_y >= document_height || frame_height == 0 {
+            break;
+        }
+        target_y = next_y;
+    }
+    if tiles.is_empty() {
+        return Err(CommandError::invalid_capture_image(
+            "fullPage capture produced no tiles",
+        ));
+    }
+    let mut image = stitch_capture(document_width, document_height, &tiles)?;
+    let mut cursor_included = false;
+    if cursor {
+        let cursor_pos = page.shared.lock().unwrap().state.cursor;
+        if let Some((x, y)) = cursor_pos {
+            cursor_included = image.overlay_cursor(x, original.scroll_y + y);
+        }
+    }
+    Ok((image, last_generation, tiles.len(), cursor_included))
+}
+
+fn capture_full_page(page: &Page, cursor: bool) -> Result<Value, CommandError> {
+    let original = capture_metrics(page)?;
+    let result = capture_full_page_inner(page, cursor, original);
+    let restored = scroll_capture_to(page, original.scroll_x, original.scroll_y)
+        .map(|metrics| {
+            metrics.scroll_x == original.scroll_x && metrics.scroll_y == original.scroll_y
+        })
+        .unwrap_or(false);
+    match result {
+        Ok((image, generation, tile_count, cursor_included)) => {
+            let path = write_capture_png(&image)?;
+            let mut response = capture_response(
+                &path,
+                &image,
+                CaptureMode::FullPage,
+                generation,
+                cursor_included,
+            );
+            response["scrollRestored"] = json!(restored);
+            response["truncated"] = json!(false);
+            response["tileCount"] = json!(tile_count);
+            Ok(response)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn take_screenshot(
+    page: &Page,
+    mode: CaptureMode,
+    reference: Option<&str>,
+    revision: Option<u64>,
+    clip: Option<&CaptureClip>,
+    cursor: bool,
+    min_generation: Option<u64>,
+) -> Result<Value, CommandError> {
+    match mode {
+        CaptureMode::Viewport => capture_viewport(page, cursor, min_generation),
+        CaptureMode::Clip => {
+            let clip = clip.ok_or_else(|| CommandError::invalid_argument("clip is required"))?;
+            capture_clip(page, clip, cursor)
+        }
+        CaptureMode::Element => {
+            let reference =
+                reference.ok_or_else(|| CommandError::invalid_argument("ref is required"))?;
+            capture_element(page, reference, revision, cursor)
+        }
+        CaptureMode::FullPage => capture_full_page(page, cursor),
+    }
+}
+
+fn devtools_dict() -> Result<DictionaryValue, CommandError> {
+    dictionary_value_create().ok_or_else(|| {
+        CommandError::new(
+            "UNSUPPORTED_EMULATION",
+            "CEF could not create a DevTools dictionary",
+        )
+    })
+}
+
+fn set_string(dict: &DictionaryValue, key: &str, value: &str) {
+    let _ = dict.set_string(Some(&CefString::from(key)), Some(&CefString::from(value)));
+}
+
+fn settle_devtools() {
+    // ExecuteDevToolsMethod is asynchronous. Pump the UI loop briefly so a following
+    // navigate sees the override instead of racing the DevTools agent.
+    for _ in 0..5 {
+        do_message_loop_work();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn devtools_execute(
+    host: &BrowserHost,
+    method: &str,
+    mut params: Option<DictionaryValue>,
+) -> Result<(), CommandError> {
+    let method = CefString::from(method);
+    let id = host.execute_dev_tools_method(0, Some(&method), params.as_mut());
+    if id == 0 {
+        Err(CommandError::new(
+            "UNSUPPORTED_EMULATION",
+            format!("DevTools method {method} was rejected"),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn set_accept_language_header(host: &BrowserHost, language: &str) -> Result<(), CommandError> {
+    let mut headers = devtools_dict()?;
+    set_string(&headers, "Accept-Language", language);
+    let params = devtools_dict()?;
+    params.set_dictionary(Some(&CefString::from("headers")), Some(&mut headers));
+    devtools_execute(host, "Network.setExtraHTTPHeaders", Some(params))
+}
+
+fn set_locale(host: &BrowserHost, locale: &str) -> Result<(), CommandError> {
+    let mut params = devtools_dict()?;
+    set_string(&mut params, "locale", locale);
+    devtools_execute(host, "Emulation.setLocaleOverride", Some(params))
+}
+
+fn set_media(host: &BrowserHost, state: &EmulationState) -> Result<(), CommandError> {
+    let mut features = list_value_create().ok_or_else(|| {
+        CommandError::new(
+            "UNSUPPORTED_EMULATION",
+            "CEF could not create media features",
+        )
+    })?;
+    let mut index = 0;
+    if let Some(scheme) = state.color_scheme.as_deref() {
+        let mut feature = devtools_dict()?;
+        set_string(&feature, "name", "prefers-color-scheme");
+        set_string(&feature, "value", scheme);
+        features.set_dictionary(index, Some(&mut feature));
+        index += 1;
+    }
+    if let Some(motion) = state.reduced_motion.as_deref() {
+        let mut feature = devtools_dict()?;
+        set_string(&feature, "name", "prefers-reduced-motion");
+        set_string(&feature, "value", motion);
+        features.set_dictionary(index, Some(&mut feature));
+    }
+    let params = devtools_dict()?;
+    params.set_list(Some(&CefString::from("features")), Some(&mut features));
+    devtools_execute(host, "Emulation.setEmulatedMedia", Some(params))
+}
+
+fn set_touch(host: &BrowserHost, enabled: bool) -> Result<(), CommandError> {
+    let params = devtools_dict()?;
+    params.set_bool(Some(&CefString::from("enabled")), i32::from(enabled));
+    if enabled {
+        params.set_int(Some(&CefString::from("maxTouchPoints")), 5);
+    }
+    devtools_execute(host, "Emulation.setTouchEmulationEnabled", Some(params))
+}
+
+fn set_metrics(host: &BrowserHost, viewport: Viewport, dpr: f64) -> Result<(), CommandError> {
+    let params = devtools_dict()?;
+    params.set_int(Some(&CefString::from("width")), viewport.width as i32);
+    params.set_int(Some(&CefString::from("height")), viewport.height as i32);
+    params.set_double(Some(&CefString::from("deviceScaleFactor")), dpr);
+    params.set_bool(Some(&CefString::from("mobile")), 0);
+    devtools_execute(host, "Emulation.setDeviceMetricsOverride", Some(params))
+}
+
+fn apply_emulation(
+    host: &BrowserHost,
+    state: &EmulationState,
+    viewport: Viewport,
+) -> Result<(), CommandError> {
+    if let Some(user_agent) = state.user_agent.as_deref() {
+        let params = devtools_dict()?;
+        set_string(&params, "userAgent", user_agent);
+        if let Some(language) = state.accept_language.as_deref() {
+            set_string(&params, "acceptLanguage", language);
+        }
+        devtools_execute(host, "Emulation.setUserAgentOverride", Some(params))?;
+    }
+    if let Some(language) = state.accept_language.as_deref()
+        && state.user_agent.is_none()
+    {
+        set_accept_language_header(host, language)?;
+        let locale = language.split(',').next().unwrap_or(language);
+        set_locale(host, locale.split(';').next().unwrap_or(locale))?;
+    }
+    if let Some(timezone) = state.timezone.as_deref() {
+        let params = devtools_dict()?;
+        set_string(&params, "timezoneId", timezone);
+        devtools_execute(host, "Emulation.setTimezoneOverride", Some(params))?;
+    }
+    if state.color_scheme.is_some() || state.reduced_motion.is_some() {
+        set_media(host, state)?;
+    }
+    if let Some(touch) = state.touch {
+        set_touch(host, touch)?;
+    }
+    if let Some(dpr) = state.dpr {
+        set_metrics(host, viewport, dpr)?;
+    }
+    Ok(())
+}
+
+fn reset_emulation(host: &BrowserHost) -> Result<(), CommandError> {
+    devtools_execute(host, "Emulation.clearDeviceMetricsOverride", None)?;
+    let mut ua = devtools_dict()?;
+    set_string(&mut ua, "userAgent", "");
+    devtools_execute(host, "Emulation.setUserAgentOverride", Some(ua))?;
+    let mut locale = devtools_dict()?;
+    set_string(&mut locale, "locale", "");
+    devtools_execute(host, "Emulation.setLocaleOverride", Some(locale))?;
+    let mut timezone = devtools_dict()?;
+    set_string(&mut timezone, "timezoneId", "");
+    devtools_execute(host, "Emulation.setTimezoneOverride", Some(timezone))?;
+    let media = devtools_dict()?;
+    let mut features = list_value_create().ok_or_else(|| {
+        CommandError::new(
+            "UNSUPPORTED_EMULATION",
+            "CEF could not create media features",
+        )
+    })?;
+    media.set_list(Some(&CefString::from("features")), Some(&mut features));
+    devtools_execute(host, "Emulation.setEmulatedMedia", Some(media))?;
+    let touch = devtools_dict()?;
+    touch.set_bool(Some(&CefString::from("enabled")), 0);
+    devtools_execute(host, "Emulation.setTouchEmulationEnabled", Some(touch))?;
+    let mut headers = devtools_dict()?;
+    let params = devtools_dict()?;
+    params.set_dictionary(Some(&CefString::from("headers")), Some(&mut headers));
+    let _ = devtools_execute(host, "Network.setExtraHTTPHeaders", Some(params));
+    Ok(())
+}
+
+fn perform_consent(
+    page: &Page,
+    action: &str,
+    reference: Option<&str>,
+    revision: Option<u64>,
+    selector: Option<&str>,
+    text: Option<&str>,
+) -> Result<
+    (
+        Value,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    CommandError,
+> {
+    if let Some(reference) = reference {
+        check_ref(page, reference, revision)?;
+    }
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let body = if let Some(reference) = reference {
+        CONSENT_REF_BODY.replace("__REF__", &serde_json::to_string(reference).unwrap())
+    } else if let Some(selector) = selector {
+        CONSENT_SELECTOR_BODY.replace("__SELECTOR__", &serde_json::to_string(selector).unwrap())
+    } else if let Some(text) = text {
+        CONSENT_TEXT_BODY.replace("__TEXT__", &serde_json::to_string(text).unwrap())
+    } else {
+        return Err(CommandError::invalid_consent_target(
+            "consent requires a target",
+        ));
+    };
+    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(3))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let target = value
+        .get("target")
+        .cloned()
+        .ok_or_else(|| CommandError::probe_failed("consent probe missing target"))?;
+    let description = target
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("")
+        .to_string();
+    Ok((
+        target,
+        action.to_string(),
+        description,
+        reference.map(str::to_string),
+        selector.map(str::to_string),
+        text.map(str::to_string),
+    ))
+}
+
+fn record_consent(
+    page: &Page,
+    action: &str,
+    description: String,
+    reference: Option<String>,
+    selector: Option<String>,
+    text: Option<String>,
+) {
+    let (url, navigation_id) = {
+        let state = page.shared.lock().unwrap();
+        (state.state.url.clone(), state.state.navigation_id)
+    };
+    page.shared
+        .lock()
+        .unwrap()
+        .state
+        .consent
+        .push(ConsentEvent {
+            timestamp_ms: monotonic_ms(),
+            action: action.to_string(),
+            target: description,
+            target_ref: reference,
+            target_selector: selector,
+            target_text: text,
+            url,
+            navigation_id,
+            result: "clicked".into(),
+        });
+}
+
+fn metric_from_value(
+    raw: Option<&Value>,
+    name: &str,
+    unit: &str,
+    source: &str,
+    window: &str,
+) -> Metric {
+    Metric::number(name, raw.and_then(Value::as_f64), unit, source, window)
+}
+
+fn take_metrics(
+    page: &Page,
+    scope: MetricScope,
+    limit: u32,
+    since: Option<u64>,
+) -> Result<Value, CommandError> {
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let value = run_probe(&page.shared, &frame, METRICS_BODY, Duration::from_secs(5))
+        .map_err(|error| CommandError::new("METRICS_UNAVAILABLE", error.message))?;
+    if value.get("available").and_then(Value::as_bool) == Some(false) {
+        return Err(CommandError::new(
+            "METRICS_UNAVAILABLE",
+            value
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("performance APIs unavailable"),
+        ));
+    }
+    let navigation = value.get("navigation");
+    let paint = value.get("paint");
+    let environment = value.get("environment");
+    let mut metrics = Vec::new();
+    metrics.push(metric_from_value(
+        navigation.and_then(|nav| nav.get("responseStart")),
+        "ttfb",
+        "ms",
+        "navigation-timing",
+        "navigation",
+    ));
+    metrics.push(metric_from_value(
+        navigation.and_then(|nav| nav.get("domContentLoadedEventEnd")),
+        "domContentLoaded",
+        "ms",
+        "navigation-timing",
+        "navigation",
+    ));
+    metrics.push(metric_from_value(
+        navigation.and_then(|nav| nav.get("loadEventEnd")),
+        "load",
+        "ms",
+        "navigation-timing",
+        "navigation",
+    ));
+    metrics.push(metric_from_value(
+        navigation.and_then(|nav| nav.get("transferSize")),
+        "transferSize",
+        "bytes",
+        "navigation-timing",
+        "navigation",
+    ));
+    metrics.push(metric_from_value(
+        navigation.and_then(|nav| nav.get("encodedBodySize")),
+        "encodedBodySize",
+        "bytes",
+        "navigation-timing",
+        "navigation",
+    ));
+    metrics.push(metric_from_value(
+        navigation.and_then(|nav| nav.get("decodedBodySize")),
+        "decodedBodySize",
+        "bytes",
+        "navigation-timing",
+        "navigation",
+    ));
+    metrics.push(Metric::string(
+        "protocol",
+        navigation
+            .and_then(|nav| nav.get("nextHopProtocol"))
+            .and_then(Value::as_str),
+        "none",
+        "navigation-timing",
+        "navigation",
+    ));
+    metrics.push(Metric::string(
+        "navigationType",
+        navigation
+            .and_then(|nav| nav.get("type"))
+            .and_then(Value::as_str),
+        "none",
+        "navigation-timing",
+        "navigation",
+    ));
+    metrics.push(metric_from_value(
+        paint.and_then(|paint| paint.get("firstPaint")),
+        "firstPaint",
+        "ms",
+        "paint-timing",
+        "page",
+    ));
+    metrics.push(metric_from_value(
+        paint.and_then(|paint| paint.get("fcp")),
+        "fcp",
+        "ms",
+        "paint-timing",
+        "page",
+    ));
+    let lcp = value.get("lcp").and_then(|lcp| {
+        lcp.get("renderTime")
+            .and_then(Value::as_f64)
+            .filter(|value| *value > 0.0)
+            .or_else(|| {
+                lcp.get("loadTime")
+                    .and_then(Value::as_f64)
+                    .filter(|value| *value > 0.0)
+            })
+            .or_else(|| lcp.get("startTime").and_then(Value::as_f64))
+    });
+    metrics.push(Metric::number(
+        "lcp",
+        lcp,
+        "ms",
+        "performance-observer",
+        "page",
+    ));
+    if value.get("observerSupported").and_then(Value::as_bool) == Some(true)
+        && value.get("clsObserved").and_then(Value::as_bool) == Some(true)
+    {
+        metrics.push(Metric::number(
+            "cls",
+            value.get("cls").and_then(Value::as_f64),
+            "score",
+            "performance-observer",
+            "page",
+        ));
+    } else {
+        metrics.push(Metric::unavailable(
+            "cls",
+            "score",
+            "performance-observer",
+            "page",
+            "layout-shift observer did not report",
+        ));
+    }
+    metrics.push(unavailable_inp());
+    if let Some(memory) = value.get("memory").filter(|memory| memory.is_object()) {
+        metrics.push(metric_from_value(
+            memory.get("usedJSHeapSize"),
+            "jsHeapUsed",
+            "bytes",
+            "performance.memory",
+            "environment",
+        ));
+        metrics.push(metric_from_value(
+            memory.get("totalJSHeapSize"),
+            "jsHeapTotal",
+            "bytes",
+            "performance.memory",
+            "environment",
+        ));
+    }
+    for (key, name, unit) in [
+        ("dpr", "dpr", "ratio"),
+        ("viewportWidth", "viewportWidth", "px"),
+        ("viewportHeight", "viewportHeight", "px"),
+        ("hardwareConcurrency", "hardwareConcurrency", "count"),
+        ("deviceMemory", "deviceMemory", "GiB"),
+    ] {
+        metrics.push(metric_from_value(
+            environment.and_then(|environment| environment.get(key)),
+            name,
+            unit,
+            "environment",
+            "environment",
+        ));
+    }
+    metrics.push(Metric::string(
+        "visibilityState",
+        environment
+            .and_then(|environment| environment.get("visibilityState"))
+            .and_then(Value::as_str),
+        "none",
+        "environment",
+        "environment",
+    ));
+
+    let resources = if scope == MetricScope::Page {
+        None
+    } else {
+        let summary = {
+            let state = page.shared.lock().unwrap();
+            state.state.resources.query(&ResourceQuery {
+                limit: MAX_METRICS_LIMIT,
+                summary_only: true,
+                ..ResourceQuery::default()
+            })["summary"]
+                .clone()
+        };
+        let raw_entries = value
+            .get("resource")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let filtered: Vec<Value> = raw_entries
+            .into_iter()
+            .filter(|entry| {
+                since.is_none_or(|since| {
+                    entry
+                        .get("startTime")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|start| start >= since as f64)
+                })
+            })
+            .map(|mut entry| {
+                if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                    entry["name"] = json!(redact_url(name));
+                }
+                entry
+            })
+            .collect();
+        let (entries, total, truncated) = bound_resource_entries(filtered, limit);
+        Some(json!({
+            "summary": summary,
+            "entries": entries,
+            "count": entries.len(),
+            "total": total,
+            "truncated": truncated,
+            "limit": limit
+        }))
+    };
+
+    let mut response = json!({
+        "scope": scope.as_str(),
+        "lab": true,
+        "fieldData": false
+    });
+    if scope != MetricScope::Resources {
+        response["metrics"] = json!(metrics);
+    }
+    if let Some(resources) = resources {
+        response["resources"] = resources;
+    }
+    Ok(response)
+}
+
+fn take_assets(page: &Page) -> Result<Value, CommandError> {
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let value = run_probe(&page.shared, &frame, ASSETS_BODY, Duration::from_secs(2))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let mut result = value;
+    result["derivation"] = json!("dom-js");
+    Ok(result)
+}
+
+fn cef_resource_type_name(kind: ResourceType) -> &'static str {
+    if kind == ResourceType::MAIN_FRAME {
+        "main_frame"
+    } else if kind == ResourceType::SUB_FRAME {
+        "sub_frame"
+    } else if kind == ResourceType::STYLESHEET {
+        "stylesheet"
+    } else if kind == ResourceType::SCRIPT {
+        "script"
+    } else if kind == ResourceType::IMAGE {
+        "image"
+    } else if kind == ResourceType::FONT_RESOURCE {
+        "font"
+    } else if kind == ResourceType::SUB_RESOURCE {
+        "sub_resource"
+    } else if kind == ResourceType::OBJECT {
+        "object"
+    } else if kind == ResourceType::MEDIA {
+        "media"
+    } else if kind == ResourceType::XHR {
+        "xhr"
+    } else if kind == ResourceType::PING {
+        "ping"
+    } else if kind == ResourceType::SERVICE_WORKER {
+        "service_worker"
+    } else if kind == ResourceType::SHARED_WORKER {
+        "shared_worker"
+    } else if kind == ResourceType::WORKER {
+        "worker"
+    } else if kind == ResourceType::PREFETCH {
+        "prefetch"
+    } else if kind == ResourceType::FAVICON {
+        "favicon"
+    } else {
+        "other"
+    }
+}
+
+fn response_header(response: &Response, name: &str) -> Option<String> {
+    let name = CefString::from(name);
+    let value = CefString::from(&response.header_by_name(Some(&name))).to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+fn response_error(response: &Response) -> Option<String> {
+    let error = response.error();
+    (error != Errorcode::NONE).then(|| format!("{:?}", error))
+}
+
+fn request_status_name(status: UrlrequestStatus) -> &'static str {
+    if status == UrlrequestStatus::SUCCESS {
+        "success"
+    } else if status == UrlrequestStatus::CANCELED {
+        "canceled"
+    } else if status == UrlrequestStatus::FAILED {
+        "failed"
+    } else {
+        "unknown"
+    }
+}
+
+fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let body = snapshot_probe_body(query);
+    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(5))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let nodes = value
+        .get("nodes")
+        .cloned()
+        .ok_or_else(|| CommandError::probe_failed("snapshot probe missing nodes"))?;
+    let nodes: Vec<SnapshotNode> = serde_json::from_value(nodes)
+        .map_err(|error| CommandError::probe_failed(format!("invalid snapshot nodes: {error}")))?;
+    let scan_truncated = value
+        .get("scanTruncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let revision = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
+    let mut snapshot = build_snapshot_page(nodes, query, scan_truncated);
+    let navigation_id = {
+        let mut shared = page.shared.lock().unwrap();
+        shared.state.record_snapshot(revision);
+        shared.state.navigation_id
+    };
+    snapshot["revision"] = json!(revision);
+    snapshot["navigationId"] = json!(navigation_id);
+    Ok(snapshot)
+}
+
+fn condition_matches(
+    page: &Page,
+    condition: &WaitCondition,
+    cancel: Option<&CancelContext>,
+) -> Result<bool, CommandError> {
+    match condition {
+        WaitCondition::Load => Ok(page.shared.lock().unwrap().state.phase == Phase::Loaded),
+        WaitCondition::Url { .. } => {
+            Ok(condition.url_matches(&page.shared.lock().unwrap().state.url))
+        }
+        WaitCondition::All { conditions } => {
+            for condition in conditions {
+                if let Some(cancel) = cancel {
+                    cancel.check("wait", false)?;
+                }
+                if !condition_matches(page, condition, cancel)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        WaitCondition::DomReady => {
+            let phase = page.shared.lock().unwrap().state.phase.clone();
+            if matches!(phase, Phase::Loading | Phase::Failed) {
+                return Ok(false);
+            }
+            let body = wait_probe_body(condition)
+                .ok_or_else(|| CommandError::unsupported_condition("unsupported condition"))?;
+            let frame = page.browser.main_frame().ok_or("Missing frame")?;
+            let value = run_probe(&page.shared, &frame, &body, Duration::from_millis(300))?;
+            probe_matched(&value)
+        }
+        WaitCondition::Selector { .. }
+        | WaitCondition::Text { .. }
+        | WaitCondition::Role { .. } => {
+            let body = wait_probe_body(condition)
+                .ok_or_else(|| CommandError::unsupported_condition("unsupported condition"))?;
+            let frame = page.browser.main_frame().ok_or("Missing frame")?;
+            let value = run_probe(&page.shared, &frame, &body, Duration::from_millis(300))?;
+            probe_matched(&value)
+        }
+        WaitCondition::Response { .. } => Err(CommandError::unsupported_condition(
+            "response conditions require F26/F28 network instrumentation",
+        )),
+        WaitCondition::NetworkQuiet { .. } => Err(CommandError::unsupported_condition(
+            "networkQuiet requires F26/F28 network instrumentation",
+        )),
+    }
+}
+
+fn wait_for_condition(
+    page: &Page,
+    condition: &WaitCondition,
+    timeout: Duration,
+    poll: Duration,
+    cancel: Option<&CancelContext>,
+) -> Result<Value, CommandError> {
+    let started = Instant::now();
+    let timeout_ms = timeout.as_millis() as u64;
+    let poll = poll.max(Duration::from_millis(10));
+    let mut last_probe_error = None;
+    loop {
+        if let Some(cancel) = cancel {
+            cancel.check("wait", false)?;
+        }
+        match condition_matches(page, condition, cancel) {
+            Ok(true) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                let state = page.shared.lock().unwrap();
+                return Ok(json!({
+                    "matched":true,
+                    "kind":condition.kind_name(),
+                    "elapsedMs":elapsed,
+                    "navigationId":state.state.navigation_id,
+                    "url":state.state.url,
+                    "title":state.state.title
+                }));
+            }
+            Ok(false) => {}
+            Err(error) if error.code == "PROBE_FAILED" => last_probe_error = Some(error),
+            Err(error) => return Err(error),
+        }
+        if let Some(cancel) = cancel {
+            cancel.check("wait", false)?;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            let mut error = CommandError::wait_timeout(elapsed.as_millis() as u64, timeout_ms);
+            if let Some(last) = last_probe_error {
+                error
+                    .message
+                    .push_str(&format!("; last probe: {}", last.message));
+            }
+            return Err(error);
+        }
+        do_message_loop_work();
+        std::thread::sleep(poll.min(timeout.saturating_sub(elapsed)));
+    }
+}
+
+fn wait_for_fresh_frame(
+    page: &Page,
+    baseline: u64,
+    timeout: Duration,
+    cancel: Option<&CancelContext>,
+) -> Result<u64, CommandError> {
+    let started = Instant::now();
+    let timeout_ms = timeout.as_millis() as u64;
+    let mut seen = None;
+    let mut stable_since = Instant::now();
+    loop {
+        if let Some(cancel) = cancel {
+            cancel.check("wait", false)?;
+        }
+        do_message_loop_work();
+        let generation = page.shared.lock().unwrap().frame.generation;
+        if generation > baseline {
+            match seen {
+                Some(last) if last == generation => {
+                    if stable_since.elapsed() >= Duration::from_millis(200) {
+                        return Ok(generation);
+                    }
+                }
+                _ => {
+                    seen = Some(generation);
+                    stable_since = Instant::now();
+                }
+            }
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            return Err(CommandError::act_timeout(
+                elapsed.as_millis() as u64,
+                timeout_ms,
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn cancellation_after_action(mut error: CommandError) -> CommandError {
+    if error.code == "CANCELLED" {
+        let mut details = error
+            .details
+            .take()
+            .and_then(|details| details.as_object().cloned())
+            .unwrap_or_default();
+        details.insert("cancelledAt".into(), json!("wait"));
+        details.insert("effectsMayHaveApplied".into(), json!(true));
+        details.insert("actionCompleted".into(), json!(true));
+        error.details = Some(Value::Object(details));
+    }
+    error
+}
+
+fn perform_act(
+    page: &Page,
+    action: &ActAction,
+    wait: Option<&WaitCondition>,
+    timeout_ms: u64,
+    include: &ActInclude,
+    cancel: Option<&CancelContext>,
+) -> Result<Value, CommandError> {
+    if let Some(cancel) = cancel {
+        cancel.check("act", false)?;
+    }
+    let started = Instant::now();
+    let timeout = Duration::from_millis(timeout_ms);
+    let baseline = page.shared.lock().unwrap().frame.generation;
+    let result = match action {
+        ActAction::Click { x, y } => perform_click(
+            page,
+            Some(*x),
+            Some(*y),
+            None,
+            None,
+            MouseButton::Left,
+            1,
+            KeyModifiers::default(),
+        )?,
+        ActAction::Type { text } => perform_type(page, text, None, None)?,
+        ActAction::Fill { text } => perform_fill(page, text, None, None)?,
+        ActAction::Press { key } => perform_press(page, key)?,
+        ActAction::Clear => perform_clear(page, None, None)?,
+        ActAction::Navigate { url } => perform_navigate(page, url)?,
+    };
+    if let Some(cancel) = cancel {
+        cancel.check("act", true)?;
+    }
+    let action_value = json!({"kind":action.kind_name(),"result":result});
+    let remaining = timeout.saturating_sub(started.elapsed());
+    let wait_value = if let Some(condition) = wait {
+        match wait_for_condition(
+            page,
+            condition,
+            remaining,
+            Duration::from_millis(DEFAULT_POLL_MS),
+            cancel,
+        ) {
+            Ok(value) => value,
+            Err(error) if error.code == "WAIT_TIMEOUT" => {
+                return Err(CommandError::act_timeout(
+                    started.elapsed().as_millis() as u64,
+                    timeout_ms,
+                ));
+            }
+            Err(error) => return Err(cancellation_after_action(error)),
+        }
+    } else {
+        let generation = wait_for_fresh_frame(page, baseline, remaining, cancel)
+            .map_err(cancellation_after_action)?;
+        json!({"matched":true,"kind":"frameFresh","frameGeneration":generation})
+    };
+    let status = {
+        let state = page.shared.lock().unwrap();
+        state.state.to_json(state.frame.generation)
+    };
+    let mut response = json!({
+        "action":action_value,
+        "wait":wait_value,
+        "status":status,
+        "frameGeneration":status["frameGeneration"],
+        "navigationId":status["navigationId"]
+    });
+    if include.snapshot {
+        response["snapshot"] = take_snapshot(page, &SnapshotQuery::default())?;
+    }
+    if include.screenshot {
+        response["screenshot"] =
+            take_screenshot(page, CaptureMode::Viewport, None, None, None, false, None)?;
+    }
+    Ok(response)
+}
+fn plan_step_may_have_effects(step: &PlanStep) -> bool {
+    !matches!(
+        step,
+        PlanStep::Wait { .. } | PlanStep::Snapshot { .. } | PlanStep::Screenshot { .. }
+    )
+}
+
+fn completed_plan_steps(step_results: &[Value]) -> usize {
+    step_results
+        .iter()
+        .filter(|entry| entry.get("ok").and_then(Value::as_bool) == Some(true))
+        .count()
+}
+
+#[derive(Clone)]
+struct CancelContext {
+    registry: Arc<CancelRegistry>,
+    space: String,
+    token: CancelToken,
+}
+
+impl CancelContext {
+    fn new(registry: Arc<CancelRegistry>, space: &str) -> Self {
+        let token = registry.capture(Some(space));
+        Self {
+            registry,
+            space: space.to_string(),
+            token,
+        }
+    }
+    fn is_cancelled(&self) -> bool {
+        self.registry.is_cancelled(Some(&self.space), self.token)
+    }
+    fn check(&self, at: &str, effects_may_have_applied: bool) -> Result<(), CommandError> {
+        if self.is_cancelled() {
+            Err(
+                CommandError::new("CANCELLED", "operation cancelled").with_details(json!({
+                    "cancelledAt": at,
+                    "effectsMayHaveApplied": effects_may_have_applied,
+                    "space": self.space,
+                    "generation": self.registry.current_generation(Some(&self.space))
+                })),
+            )
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn cancel_result(
+    registry: &CancelRegistry,
+    space: Option<String>,
+    reason: Option<String>,
+) -> Value {
+    let outcome = registry.cancel(space.as_deref());
+    let mut result = json!({
+        "cancelled": true,
+        "generation": outcome.generation,
+        "globalGeneration": outcome.global_generation
+    });
+    if let Some(space) = outcome.space {
+        result["space"] = json!(space);
+    }
+    if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
+        result["reason"] = json!(reason);
+    }
+    result
+}
+
+pub struct Engine {
+    pages: BTreeMap<String, Page>,
+    closing: Vec<Page>,
+    profile: ProfileInfo,
+    cancel: Arc<CancelRegistry>,
+}
+impl Engine {
+    pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>) -> Self {
+        Self {
+            pages: BTreeMap::new(),
+            closing: Vec::new(),
+            profile,
+            cancel,
+        }
+    }
+    pub fn tick(&mut self) {
+        do_message_loop_work();
+        self.closing.retain(|p| !p.shared.lock().unwrap().closed);
+    }
+    pub fn surfaces(&self) -> Vec<Shared> {
+        self.pages.values().map(|p| p.shared.clone()).collect()
+    }
+    pub fn closing_done(&self) -> bool {
+        self.closing.is_empty()
+    }
+    pub fn close_all(&mut self) {
+        let ids: Vec<_> = self.pages.keys().cloned().collect();
+        for space in ids {
+            let _ = self.close_page(&space);
+        }
+    }
+    fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
+        let p = self.pages.remove(space).ok_or("Unknown space")?;
+        p.shared.lock().unwrap().state.phase = Phase::Closing;
+        p.browser
+            .host()
+            .ok_or("Missing browser host")?
+            .close_browser(1);
+        self.closing.push(p);
+        Ok(json!({"closing":true}))
+    }
+    fn run_plan(
+        &mut self,
+        space: String,
+        lease: Option<String>,
+        deadline_ms: u64,
+        stop_on_error: bool,
+        mut variables: BTreeMap<String, String>,
+        steps: Vec<PlanStep>,
+    ) -> Result<Value, CommandError> {
+        {
+            let page = self.pages.get(&space).ok_or("Unknown space")?;
+            let mut state = page.shared.lock().unwrap();
+            state.state.check_lease(lease.as_deref(), unix_time_ms())?;
+        }
+        let started = Instant::now();
+        let deadline = Duration::from_millis(deadline_ms);
+        let cancel = CancelContext::new(self.cancel.clone(), &space);
+        let mut step_results = Vec::new();
+        let mut stopped_at = None;
+        let mut failed = 0;
+        let mut plan_error = None;
+        let mut cancelled = false;
+        let mut cancelled_at = None;
+
+        for (index, step) in steps.iter().enumerate() {
+            let completed_before = completed_plan_steps(&step_results);
+            if cancel.is_cancelled() {
+                cancelled = true;
+                cancelled_at = Some("plan".to_string());
+                stopped_at = Some(index);
+                let effects = index > 0;
+                plan_error = Some(json!({
+                    "code":"PLAN_CANCELLED",
+                    "message":"plan cancelled",
+                    "step":index,
+                    "completedSteps":completed_before,
+                    "effectsMayHaveApplied":effects,
+                    "cancelledAt":"plan"
+                }));
+                break;
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= deadline {
+                let error = CommandError::plan_timeout(elapsed.as_millis() as u64, deadline_ms);
+                step_results.push(json!({
+                    "index":index,
+                    "op":step.op_name(),
+                    "ok":false,
+                    "error":{"code":error.code,"message":error.message},
+                    "durationMs":0
+                }));
+                stopped_at = Some(index);
+                plan_error = Some(json!({
+                    "code":error.code,
+                    "message":error.message,
+                    "step":index
+                }));
+                break;
+            }
+            let step_start = Instant::now();
+            let result = match step.interpolate(&variables) {
+                Ok(step) => {
+                    let remaining = deadline.saturating_sub(started.elapsed()).as_millis() as u64;
+                    match step.to_command(&space, lease.as_deref(), remaining) {
+                        Ok(command) => self.execute(command),
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            let duration_ms = step_start.elapsed().as_millis() as u64;
+            match result {
+                Ok(value) => {
+                    let mut entry = json!({
+                        "index":index,
+                        "op":step.op_name(),
+                        "ok":true,
+                        "result":value,
+                        "durationMs":duration_ms
+                    });
+                    let mut variable_error = None;
+                    if let Some(name) = step.as_var() {
+                        let serialized = serde_json::to_string(&entry["result"])
+                            .unwrap_or_else(|_| "null".into());
+                        if serialized.len() > MAX_PLAN_VARIABLE_BYTES {
+                            variable_error = Some(CommandError::plan_variable_too_large(
+                                name,
+                                serialized.len(),
+                            ));
+                        } else {
+                            variables.insert(name.to_string(), serialized);
+                        }
+                    }
+                    if let Some(error) = variable_error {
+                        entry["ok"] = json!(false);
+                        entry["error"] = json!({"code":error.code,"message":error.message});
+                        entry.as_object_mut().map(|object| object.remove("result"));
+                        failed += 1;
+                        step_results.push(entry);
+                        if should_stop_plan(true, stop_on_error) {
+                            stopped_at = Some(index);
+                            plan_error = Some(json!({
+                                "code":error.code,
+                                "message":error.message,
+                                "step":index
+                            }));
+                            break;
+                        }
+                    } else {
+                        step_results.push(entry);
+                    }
+                    if started.elapsed() >= deadline {
+                        let elapsed = started.elapsed();
+                        let error =
+                            CommandError::plan_timeout(elapsed.as_millis() as u64, deadline_ms);
+                        stopped_at = Some(index);
+                        plan_error = Some(json!({
+                            "code":error.code,
+                            "message":error.message,
+                            "step":index
+                        }));
+                        break;
+                    }
+                }
+                Err(error) => {
+                    if error.code == "CANCELLED" {
+                        let completed_before = completed_plan_steps(&step_results);
+                        let effects = index > 0 || plan_step_may_have_effects(step);
+                        let at = error
+                            .details
+                            .as_ref()
+                            .and_then(|details| details.get("cancelledAt"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("step")
+                            .to_string();
+                        cancelled = true;
+                        cancelled_at = Some(at.clone());
+                        stopped_at = Some(index);
+                        step_results.push(json!({
+                            "index":index,
+                            "op":step.op_name(),
+                            "ok":false,
+                            "error":{"code":error.code,"message":error.message},
+                            "durationMs":duration_ms
+                        }));
+                        plan_error = Some(json!({
+                            "code":"PLAN_CANCELLED",
+                            "message":"plan cancelled",
+                            "step":index,
+                            "completedSteps":completed_before,
+                            "effectsMayHaveApplied":effects,
+                            "cancelledAt":at
+                        }));
+                        break;
+                    }
+                    failed += 1;
+                    step_results.push(json!({
+                        "index":index,
+                        "op":step.op_name(),
+                        "ok":false,
+                        "error":{"code":error.code,"message":error.message},
+                        "durationMs":duration_ms
+                    }));
+                    if started.elapsed() >= deadline {
+                        let elapsed = started.elapsed();
+                        let timeout =
+                            CommandError::plan_timeout(elapsed.as_millis() as u64, deadline_ms);
+                        stopped_at = Some(index);
+                        plan_error = Some(json!({
+                            "code":timeout.code,
+                            "message":timeout.message,
+                            "step":index
+                        }));
+                        break;
+                    }
+                    if should_stop_plan(true, stop_on_error) {
+                        stopped_at = Some(index);
+                        plan_error = Some(json!({
+                            "code":error.code,
+                            "message":error.message,
+                            "step":index
+                        }));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut response = json!({
+            "completed":stopped_at.is_none() && failed == 0,
+            "stoppedAt":stopped_at,
+            "steps":step_results,
+            "variables":variables,
+            "deadlineMs":deadline_ms,
+            "stopOnError":stop_on_error,
+            "failedSteps":failed
+        });
+        if cancelled {
+            response["cancelled"] = json!(true);
+            response["cancelledAt"] = json!(cancelled_at);
+            response["completedSteps"] = json!(completed_plan_steps(&step_results));
+            response["effectsMayHaveApplied"] = json!(
+                completed_plan_steps(&step_results) > 0
+                    || plan_error
+                        .as_ref()
+                        .and_then(|error| error.get("effectsMayHaveApplied"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+            );
+        }
+        if let Some(error) = plan_error {
+            response["planError"] = error;
+        }
+        Ok(response)
+    }
+
+    pub fn execute(&mut self, c: Command) -> Result<Value, CommandError> {
+        c.validate()?;
+        match c {
+            Command::Capabilities => Ok(
+                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","emulation","resources","console","assets","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
+            ),
+            Command::List => Ok(json!(
+                self.pages
+                    .values()
+                    .map(|p| {
+                        let s = p.shared.lock().unwrap();
+                        s.state.to_json(s.frame.generation)
+                    })
+                    .collect::<Vec<_>>()
+            )),
+            Command::Create { viewport } => {
+                if self.pages.len() + self.closing.len() >= MAX_SPACES {
+                    return Err("Maximum 8 live/closing spaces".into());
+                }
+                let state = SpaceState::new(viewport);
+                let id = state.id.clone();
+                let shared = Arc::new(Mutex::new(Surface {
+                    state,
+                    frame: SurfaceFrame::default(),
+                    closed: false,
+                    probe: ProbeState::default(),
+                }));
+                let mut client = PageClient::new(
+                    PaintHandler::new(shared.clone()),
+                    LoadingHandler::new(shared.clone()),
+                    PageDisplay::new(shared.clone()),
+                    LifeHandler::new(shared.clone()),
+                    shared.clone(),
+                );
+                let mut context =
+                    request_context_create_context(Some(&RequestContextSettings::default()), None)
+                        .ok_or("Request context creation failed")?;
+                let info = WindowInfo {
+                    windowless_rendering_enabled: 1,
+                    ..Default::default()
+                };
+                let settings = BrowserSettings {
+                    windowless_frame_rate: 15,
+                    ..Default::default()
+                };
+                let browser = browser_host_create_browser_sync(
+                    Some(&info),
+                    Some(&mut client),
+                    Some(&"about:blank".into()),
+                    Some(&settings),
+                    None,
+                    Some(&mut context),
+                )
+                .ok_or("Browser creation failed")?;
+                self.pages.insert(
+                    id.clone(),
+                    Page {
+                        browser,
+                        _context: context,
+                        shared,
+                    },
+                );
+                Ok(json!({"space":id}))
+            }
+            Command::Close { space, lease } => {
+                {
+                    let mut state = self
+                        .pages
+                        .get(&space)
+                        .ok_or("Unknown space")?
+                        .shared
+                        .lock()
+                        .unwrap();
+                    state.state.check_lease(lease.as_deref(), unix_time_ms())?;
+                }
+                self.close_page(&space)
+            }
+            Command::Cancel { space, reason } => Ok(cancel_result(&self.cancel, space, reason)),
+            Command::Crux {
+                url,
+                origin,
+                form_factor,
+                metrics,
+                allow_internal,
+            } => {
+                let request = nautaz::crux::CruxRequest::new(
+                    url,
+                    origin,
+                    &form_factor,
+                    metrics,
+                    allow_internal,
+                )?;
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(nautaz::crux::query_cached(&request));
+                });
+                loop {
+                    self.tick();
+                    match rx.recv_timeout(Duration::from_millis(10)) {
+                        Ok(result) => break result,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            break Err(CommandError::new(
+                                "CRUX_UNAVAILABLE",
+                                "CrUX worker stopped without a response",
+                            ));
+                        }
+                    }
+                }
+            }
+            Command::Metrics {
+                space,
+                scope,
+                limit,
+                since,
+            } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                let scope = validate_metric_scope(&scope)?;
+                take_metrics(page, scope, limit, since)
+            }
+            Command::Consent {
+                space,
+                action,
+                reference,
+                selector,
+                text,
+                accept_marketing,
+                revision,
+                lease,
+            } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                {
+                    let mut state = page.shared.lock().unwrap();
+                    state.state.check_lease(lease.as_deref(), unix_time_ms())?;
+                }
+                let action = action.to_ascii_lowercase();
+                if action == "accept" && !accept_marketing {
+                    return Err(CommandError::consent_marketing_not_confirmed());
+                }
+                let (target, action, description, reference, selector, text) = perform_consent(
+                    page,
+                    &action,
+                    reference.as_deref(),
+                    revision,
+                    selector.as_deref(),
+                    text.as_deref(),
+                )?;
+                record_consent(page, &action, description, reference, selector, text);
+                let status = page.shared.lock().unwrap().state.to_json(0);
+                Ok(json!({
+                    "accepted": true,
+                    "action": action,
+                    "target": target,
+                    "clicked": true,
+                    "consentEvents": status["consentEvents"],
+                    "consentEventsDropped": status["consentEventsDropped"]
+                }))
+            }
+            Command::Plan {
+                space,
+                lease,
+                deadline_ms,
+                stop_on_error,
+                variables,
+                steps,
+            } => self.run_plan(space, lease, deadline_ms, stop_on_error, variables, steps),
+            Command::Resources {
+                space,
+                since,
+                cursor,
+                limit,
+                resource_type,
+                status,
+                url_contains,
+                summary_only,
+            } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                let state = page.shared.lock().unwrap();
+                Ok(state.state.resources.query(&ResourceQuery {
+                    since,
+                    cursor,
+                    limit,
+                    resource_type,
+                    status,
+                    url_contains,
+                    summary_only,
+                }))
+            }
+            Command::Console {
+                space,
+                level,
+                since,
+                limit,
+                clear,
+            } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                let mut state = page.shared.lock().unwrap();
+                let cleared = if clear {
+                    state.state.console.clear()
+                } else {
+                    0
+                };
+                let mut result = state.state.console.query(level.as_deref(), since, limit);
+                if clear {
+                    result["cleared"] = json!(cleared);
+                }
+                Ok(result)
+            }
+            Command::Assets { space } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                take_assets(page)
+            }
+            Command::Shutdown => {
+                self.close_all();
+                Ok(json!({"shuttingDown":true}))
+            }
+            command => {
+                let space = match &command {
+                    Command::Navigate { space, .. }
+                    | Command::Back { space, .. }
+                    | Command::Forward { space, .. }
+                    | Command::Reload { space, .. }
+                    | Command::Claim { space, .. }
+                    | Command::Release { space, .. }
+                    | Command::Status { space }
+                    | Command::Resize { space, .. }
+                    | Command::Emulation { space, .. }
+                    | Command::Click { space, .. }
+                    | Command::Type { space, .. }
+                    | Command::Press { space, .. }
+                    | Command::Fill { space, .. }
+                    | Command::Clear { space, .. }
+                    | Command::Hover { space, .. }
+                    | Command::MouseMove { space, .. }
+                    | Command::Wheel { space, .. }
+                    | Command::Drag { space, .. }
+                    | Command::Select { space, .. }
+                    | Command::Scroll { space, .. }
+                    | Command::ScrollTo { space, .. }
+                    | Command::ScrollBy { space, .. }
+                    | Command::Screenshot { space, .. }
+                    | Command::Snapshot { space, .. }
+                    | Command::Wait { space, .. }
+                    | Command::Act { space, .. } => space.clone(),
+                    _ => unreachable!(),
+                };
+                let cancel = self.cancel.clone();
+                let p = self.pages.get_mut(&space).ok_or("Unknown space")?;
+                if command.requires_lease() {
+                    let mut state = p.shared.lock().unwrap();
+                    state
+                        .state
+                        .check_lease(command.lease_token(), unix_time_ms())?;
+                }
+                let host = p.browser.host().ok_or("Missing host")?;
+                match command {
+                    Command::Claim { owner, ttl_ms, .. } => {
+                        let token = uuid::Uuid::new_v4().to_string();
+                        let expires_at = {
+                            let mut state = p.shared.lock().unwrap();
+                            state
+                                .state
+                                .claim_lease(&owner, ttl_ms, unix_time_ms(), &token)?
+                        };
+                        Ok(json!({"lease":token,"owner":owner,"expiresAt":expires_at}))
+                    }
+                    Command::Release { lease, .. } => {
+                        p.shared
+                            .lock()
+                            .unwrap()
+                            .state
+                            .release_lease(&lease, unix_time_ms())?;
+                        Ok(json!({"released":true}))
+                    }
+                    Command::Status { .. } => {
+                        let s = p.shared.lock().unwrap();
+                        Ok(s.state.to_json(s.frame.generation))
+                    }
+                    Command::Navigate { url, .. } => perform_navigate(p, &url),
+                    Command::Back { .. } => {
+                        p.browser.go_back();
+                        Ok(json!({"accepted":true}))
+                    }
+                    Command::Forward { .. } => {
+                        p.browser.go_forward();
+                        Ok(json!({"accepted":true}))
+                    }
+                    Command::Reload { .. } => {
+                        p.browser.reload();
+                        Ok(json!({"accepted":true}))
+                    }
+                    Command::Resize { viewport, .. } => {
+                        p.shared.lock().unwrap().state.viewport = viewport;
+                        host.was_resized();
+                        Ok(json!({"accepted":true}))
+                    }
+                    Command::Emulation {
+                        dpr,
+                        user_agent,
+                        accept_language,
+                        timezone,
+                        color_scheme,
+                        reduced_motion,
+                        touch,
+                        reset,
+                        ..
+                    } => {
+                        if reset {
+                            reset_emulation(&host)?;
+                            settle_devtools();
+                            p.shared.lock().unwrap().state.emulation.reset();
+                        } else {
+                            let patch = EmulationState {
+                                dpr,
+                                user_agent,
+                                accept_language,
+                                timezone,
+                                color_scheme,
+                                reduced_motion,
+                                touch,
+                            };
+                            let viewport = p.shared.lock().unwrap().state.viewport.clone();
+                            apply_emulation(&host, &patch, viewport)?;
+                            settle_devtools();
+                            merge_emulation(&mut p.shared.lock().unwrap().state.emulation, &patch);
+                        }
+                        let emulation = p.shared.lock().unwrap().state.emulation.clone();
+                        Ok(json!({"accepted":true,"emulation":emulation}))
+                    }
+                    Command::Click {
+                        x,
+                        y,
+                        reference,
+                        revision,
+                        button,
+                        click_count,
+                        modifiers,
+                        ..
+                    } => perform_click(
+                        p,
+                        x,
+                        y,
+                        reference.as_deref(),
+                        revision,
+                        button,
+                        click_count,
+                        modifiers,
+                    ),
+                    Command::Type {
+                        text,
+                        reference,
+                        revision,
+                        ..
+                    } => perform_type(p, &text, reference.as_deref(), revision),
+                    Command::Press { key, .. } => perform_press(p, &key),
+                    Command::Fill {
+                        text,
+                        reference,
+                        revision,
+                        ..
+                    } => perform_fill(p, &text, reference.as_deref(), revision),
+                    Command::Clear {
+                        reference,
+                        revision,
+                        ..
+                    } => perform_clear(p, reference.as_deref(), revision),
+                    Command::Hover {
+                        x,
+                        y,
+                        reference,
+                        revision,
+                        ..
+                    } => perform_hover(p, x, y, reference.as_deref(), revision),
+                    Command::MouseMove {
+                        x, y, modifiers, ..
+                    } => perform_mouse_move(p, x, y, modifiers),
+                    Command::Wheel {
+                        x,
+                        y,
+                        delta_x,
+                        delta_y,
+                        modifiers,
+                        ..
+                    } => perform_wheel(p, x, y, delta_x, delta_y, modifiers),
+                    Command::Drag {
+                        from,
+                        to,
+                        steps,
+                        button,
+                        modifiers,
+                        revision,
+                        ..
+                    } => perform_drag(p, &from, &to, steps, button, modifiers, revision),
+                    Command::Select {
+                        reference,
+                        revision,
+                        value,
+                        label,
+                        ..
+                    } => {
+                        perform_select(p, &reference, revision, value.as_deref(), label.as_deref())
+                    }
+                    Command::ScrollTo {
+                        x,
+                        y,
+                        reference,
+                        edge,
+                        revision,
+                        ..
+                    } => perform_scroll_to(p, x, y, reference.as_deref(), edge, revision),
+                    Command::ScrollBy { dx, dy, .. } => perform_scroll_by(p, dx, dy),
+                    Command::Snapshot {
+                        scope,
+                        role,
+                        text,
+                        limit,
+                        max_depth,
+                        include_values,
+                        cursor,
+                        ..
+                    } => {
+                        let query = SnapshotQuery {
+                            scope,
+                            role,
+                            text,
+                            limit,
+                            max_depth,
+                            include_values,
+                            cursor,
+                        };
+                        take_snapshot(p, &query)
+                    }
+                    Command::Wait {
+                        condition,
+                        timeout_ms,
+                        poll_ms,
+                        ..
+                    } => {
+                        let context = CancelContext::new(cancel.clone(), &space);
+                        wait_for_condition(
+                            p,
+                            &condition,
+                            Duration::from_millis(timeout_ms),
+                            Duration::from_millis(poll_ms.unwrap_or(DEFAULT_POLL_MS)),
+                            Some(&context),
+                        )
+                    }
+                    Command::Act {
+                        action,
+                        wait,
+                        timeout_ms,
+                        include,
+                        ..
+                    } => {
+                        let context = CancelContext::new(cancel.clone(), &space);
+                        perform_act(
+                            p,
+                            &action,
+                            wait.as_ref(),
+                            timeout_ms,
+                            &include,
+                            Some(&context),
+                        )
+                    }
+                    Command::Scroll { delta_y, .. } => {
+                        let s = p.shared.lock().unwrap();
+                        let event = MouseEvent {
+                            x: (s.state.viewport.width / 2) as i32,
+                            y: (s.state.viewport.height / 2) as i32,
+                            modifiers: 0,
+                        };
+                        drop(s);
+                        host.send_mouse_wheel_event(Some(&event), 0, delta_y);
+                        Ok(json!({"accepted":true,"positiveDelta":"up"}))
+                    }
+                    Command::Screenshot {
+                        mode,
+                        reference,
+                        revision,
+                        clip,
+                        cursor,
+                        format: _,
+                        min_generation,
+                        ..
+                    } => take_screenshot(
+                        p,
+                        mode,
+                        reference.as_deref(),
+                        revision,
+                        clip.as_ref(),
+                        cursor,
+                        min_generation,
+                    ),
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+}
+#[derive(Debug, Clone)]
+enum RunMode {
+    Stdin,
+    Serve(std::path::PathBuf),
+}
+
+pub fn run() -> Result<(), String> {
+    run_with(RunMode::Stdin, None)
+}
+
+pub fn run_serve(options: ServeOptions) -> Result<(), String> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = options;
+        return Err(
+            "serve over Unix sockets is implemented for Linux first; this target is gated".into(),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        run_with(RunMode::Serve(options.socket), options.profile)
+    }
+}
+
+fn run_with(mode: RunMode, cli_profile_override: Option<std::path::PathBuf>) -> Result<(), String> {
+    #[cfg(target_os="windows")]
+ return Err("Windows sandbox bootstrap integration is pending. Do not disable sandbox to bypass this gate.".into());
+    #[cfg(target_os = "macos")]
+    return Err("macOS app/helper bundle and NSApplication integration are pending.".into());
+    #[cfg(target_os = "linux")]
+    {
+        // No insecure example flags: no remote-debugging port, no --no-sandbox,
+        // no ignore-certificate-errors, no disable-web-security.
+        if std::env::args().any(|a| a == "--no-sandbox") {
+            return Err("Sandbox may not be disabled".into());
+        }
+        let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+        let args = cef::args::Args::new();
+        let exit = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+        if exit >= 0 {
+            std::process::exit(exit)
+        }
+        let cli_profile = match cli_profile_override {
+            Some(path) => Some(path),
+            None => profile_arg()?,
+        };
+        let env_profile = std::env::var_os(ENV_PROFILE);
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let selection = select_profile(
+            cli_profile.as_deref(),
+            env_profile.as_deref(),
+            std::process::id(),
+            &nonce,
+        )
+        .map_err(|error| error.to_string())?;
+        let profile = ProfileGuard::acquire(selection).map_err(|error| error.to_string())?;
+        let profile_info = profile.info();
+        let socket_path = match &mode {
+            RunMode::Serve(path) => Some(path.clone()),
+            RunMode::Stdin => None,
+        };
+        let (listener, socket_file) = if let Some(path) = socket_path.as_deref() {
+            let (listener, socket_file) = bind_socket(path)?;
+            (Some(listener), Some(socket_file))
+        } else {
+            (None, None)
+        };
+        let root_cache_path =
+            CefString::from(profile.path().to_string_lossy().to_string().as_str());
+        let settings = Settings {
+            windowless_rendering_enabled: 1,
+            external_message_pump: 1,
+            no_sandbox: 0,
+            root_cache_path,
+            ..Default::default()
+        };
+        if initialize(
+            Some(args.as_main_args()),
+            Some(&settings),
+            None,
+            std::ptr::null_mut(),
+        ) != 1
+        {
+            return Err("CEF initialize failed".into());
+        }
+        let cancel = Arc::new(CancelRegistry::new());
+        let engine = Engine::new(profile_info, cancel.clone());
+        if let Some(listener) = listener {
+            serve_socket(engine, listener, cancel);
+            drop(socket_file);
+            if let Err(error) = profile.finish() {
+                eprintln!("{error}");
+            }
+            return Ok(());
+        }
+        let (tx, rx) = mpsc::sync_channel(32);
+        std::thread::spawn(move || {
+            let stdin = io::stdin();
+            let mut input = stdin.lock();
+            loop {
+                match super::read_request(&mut input) {
+                    Ok(Some(line)) => {
+                        if tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        break;
+                    }
+                }
+            }
+        });
+        #[cfg(feature = "desktop")]
+        if !std::env::args().any(|a| a == "--service") {
+            let result = crate::desktop::run(engine, rx);
+            if let Err(error) = profile.finish() {
+                eprintln!("{error}");
+            }
+            return result;
+        }
+        service(engine, rx);
+        if let Err(error) = profile.finish() {
+            eprintln!("{error}");
+        }
+        Ok(())
+    }
+}
+fn profile_arg() -> Result<Option<std::path::PathBuf>, String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--profile" {
+            let value = args
+                .next()
+                .ok_or("PROFILE_INVALID: --profile requires a directory")?;
+            return Ok(Some(value.into()));
+        }
+        if let Some(value) = arg.strip_prefix("--profile=") {
+            if value.is_empty() {
+                return Err("PROFILE_INVALID: --profile requires a directory".into());
+            }
+            return Ok(Some(value.into()));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(unix)]
+struct SocketFile(std::path::PathBuf);
+#[cfg(unix)]
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn bind_socket(
+    path: &std::path::Path,
+) -> Result<(std::os::unix::net::UnixListener, SocketFile), String> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    if let Some(parent) = path.parent() {
+        let existed = parent.exists();
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("SOCKET_ERROR: {}: {error}", parent.display()))?;
+        if !existed {
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("SOCKET_ERROR: {}: {error}", parent.display()))?;
+        }
+    }
+    if path.exists() {
+        match UnixStream::connect(path) {
+            Ok(_) => {
+                return Err(format!(
+                    "SOCKET_BUSY: {} already accepts connections",
+                    path.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                return Err(format!(
+                    "SOCKET_STALE: {} exists but no daemon is listening; remove it explicitly",
+                    path.display()
+                ));
+            }
+            Err(error) => {
+                return Err(format!("SOCKET_ERROR: {}: {error}", path.display()));
+            }
+        }
+    }
+    let listener = UnixListener::bind(path)
+        .map_err(|error| format!("SOCKET_BIND: {}: {error}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("SOCKET_ERROR: {}: {error}", path.display()))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("SOCKET_ERROR: {error}"))?;
+    Ok((listener, SocketFile(path.to_path_buf())))
+}
+
+#[cfg(unix)]
+fn write_socket_response(stream: &mut std::os::unix::net::UnixStream, response: &nautaz::Response) {
+    use std::io::Write;
+    if let Ok(mut bytes) = serde_json::to_vec(response) {
+        bytes.push(b'\n');
+        let _ = stream.write_all(&bytes);
+        let _ = stream.flush();
+    }
+}
+
+#[cfg(unix)]
+fn handle_socket_connection(
+    stream: std::os::unix::net::UnixStream,
+    request_tx: mpsc::Sender<(Request, mpsc::SyncSender<nautaz::Response>)>,
+    cancel: Arc<CancelRegistry>,
+) {
+    use std::io::BufReader;
+
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
+    let mut writer = match stream.try_clone() {
+        Ok(writer) => writer,
+        Err(error) => {
+            eprintln!("socket clone failed: {error}");
+            return;
+        }
+    };
+    let mut reader = BufReader::new(stream);
+    let start = Instant::now();
+    let request = match super::read_request(&mut reader) {
+        Ok(Some(line)) => match serde_json::from_slice::<Request>(&line) {
+            Ok(request) => request,
+            Err(error) => {
+                let reply = nautaz::respond("invalid".into(), start, Err(error.to_string()));
+                write_socket_response(&mut writer, &reply);
+                return;
+            }
+        },
+        Ok(None) => return,
+        Err(error) => {
+            let reply = nautaz::respond("invalid".into(), start, Err(error.to_string()));
+            write_socket_response(&mut writer, &reply);
+            return;
+        }
+    };
+
+    // Cancellation is a control-plane operation. It never enters the CEF UI
+    // request queue, so it can run while a wait/act/plan owns the UI thread.
+    if matches!(&request.command, Command::Cancel { .. }) {
+        let reply = match request.command.validate() {
+            Ok(()) => {
+                let Command::Cancel { space, reason } = request.command else {
+                    unreachable!()
+                };
+                nautaz::respond(
+                    request.id,
+                    start,
+                    Ok::<Value, CommandError>(cancel_result(&cancel, space, reason)),
+                )
+            }
+            Err(error) => nautaz::respond(request.id, start, Err(error)),
+        };
+        write_socket_response(&mut writer, &reply);
+        return;
+    }
+
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    if request_tx.send((request, reply_tx)).is_err() {
+        let reply = nautaz::respond(
+            "invalid".into(),
+            start,
+            Err("SOCKET_ERROR: daemon control queue is unavailable"),
+        );
+        write_socket_response(&mut writer, &reply);
+        return;
+    }
+    match reply_rx.recv_timeout(Duration::from_secs(180)) {
+        Ok(reply) => write_socket_response(&mut writer, &reply),
+        Err(_) => {
+            let reply = nautaz::respond(
+                "timeout".into(),
+                start,
+                Err("SOCKET_ERROR: daemon did not produce a response"),
+            );
+            write_socket_response(&mut writer, &reply);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn serve_socket(
+    mut engine: Engine,
+    listener: std::os::unix::net::UnixListener,
+    cancel: Arc<CancelRegistry>,
+) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (request_tx, request_rx) = mpsc::channel::<(Request, mpsc::SyncSender<nautaz::Response>)>();
+    let listener_stop = stop.clone();
+    let listener_cancel = cancel.clone();
+    let listener_thread = std::thread::spawn(move || {
+        while !listener_stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let tx = request_tx.clone();
+                    let cancel = listener_cancel.clone();
+                    std::thread::spawn(move || handle_socket_connection(stream, tx, cancel));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => eprintln!("socket accept error: {error}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let mut closing = false;
+    let mut deadline = None;
+    loop {
+        engine.tick();
+        if closing {
+            if engine.closing_done() {
+                break;
+            }
+            if deadline
+                .map(|value| Instant::now() > value)
+                .unwrap_or(false)
+            {
+                eprintln!(
+                    "CEF close timeout; terminate process rather than shutdown with live browser references"
+                );
+                std::process::exit(1)
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        match request_rx.recv_timeout(Duration::from_millis(10)) {
+            Ok((request, reply_tx)) => {
+                let start = Instant::now();
+                let shutdown = matches!(request.command, Command::Shutdown);
+                let reply = nautaz::respond(request.id, start, engine.execute(request.command));
+                let _ = reply_tx.send(reply);
+                if shutdown {
+                    closing = true;
+                    deadline = Some(Instant::now() + Duration::from_secs(5));
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                closing = true;
+                engine.close_all();
+                stop.store(true, Ordering::Relaxed);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = listener_thread.join();
+    drop(engine);
+    shutdown();
+}
+
+fn service(mut engine: Engine, rx: mpsc::Receiver<Vec<u8>>) {
+    let mut closing = false;
+    let mut deadline = None;
+    loop {
+        engine.tick();
+        if closing {
+            if engine.closing_done() {
+                break;
+            }
+            if deadline.map(|d| Instant::now() > d).unwrap_or(false) {
+                eprintln!(
+                    "CEF close timeout; terminate process rather than shutdown with live browser references"
+                );
+                std::process::exit(1)
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(line) => {
+                let start = Instant::now();
+                let r = match serde_json::from_slice::<Request>(&line) {
+                    Ok(r) => {
+                        closing = matches!(r.command, Command::Shutdown);
+                        nautaz::respond(r.id, start, engine.execute(r.command))
+                    }
+                    Err(e) => nautaz::respond("invalid".into(), start, Err(e.to_string())),
+                };
+                super::output(&r);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                closing = true;
+                engine.close_all();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if closing {
+            deadline = Some(Instant::now() + Duration::from_secs(5));
+        }
+    }
+    drop(engine);
+    shutdown();
+}

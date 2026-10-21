@@ -1,0 +1,7 @@
+/target/
+/artifacts/
+*.log
+/.atl/
+
+__pycache__/
+*.pyc

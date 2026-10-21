@@ -1,0 +1,57 @@
+{
+  "colors": {
+    "Abisal": "#103E48",
+    "Canal": "#236F7A",
+    "Bruma": "#E7EEF0",
+    "Sal": "#F6F8F7",
+    "Tinta": "#172A30",
+    "Arena": "#D6AE60",
+    "Borde": "#CBD7DB",
+    "Error": "#B23C35",
+    "Aviso": "#855A16",
+    "Info": "#285F99"
+  },
+  "fontFamily": "Manrope",
+  "spacing": [
+    4,
+    8,
+    12,
+    16,
+    24,
+    32
+  ],
+  "radius": {
+    "control": 6,
+    "panel": 10
+  },
+  "motionMs": [
+    100,
+    160
+  ],
+  "themes": {
+    "light": {
+      "background": "#F6F8F7",
+      "surface": "#FFFFFF",
+      "surfaceMuted": "#E7EEF0",
+      "text": "#172A30",
+      "textMuted": "#49636C",
+      "action": "#236F7A",
+      "onAction": "#F6F8F7",
+      "border": "#CBD7DB",
+      "focus": "#236F7A",
+      "danger": "#B23C35"
+    },
+    "dark": {
+      "background": "#101F25",
+      "surface": "#192F37",
+      "surfaceMuted": "#24434D",
+      "text": "#F6F8F7",
+      "textMuted": "#B9CDD3",
+      "action": "#91CFD7",
+      "onAction": "#101F25",
+      "border": "#537782",
+      "focus": "#91CFD7",
+      "danger": "#FFAAA2"
+    }
+  }
+}
