@@ -1,7 +1,7 @@
 # 01 · Arquitectura objetivo
 
 > Decisión: **monolito modular organizado por funcionalidad, con una sola costura hexagonal en la
-> frontera con el motor, y un workspace de 6 paquetes**. No es hexagonal completa ni Clean
+> frontera con el motor, y un workspace de 7 paquetes**. No es hexagonal completa ni Clean
 > Architecture. Es la solución más simple que da límites verificables sin indirección innecesaria.
 
 ## 1. La decisión en una frase
@@ -53,7 +53,7 @@ necesidad de probar sin el motor**. Ejemplos:
 | `crux` | No | 873 líneas, un solo consumidor → módulo de `runtime` con feature `crux` |
 | `mcp` | No (aún) | 1.274 líneas dentro de `interfaces`; se separa si crece o cambia de cadencia |
 | `profile` | No | Infraestructura de arranque → `runtime::profile` |
-| `theme` | No | UI → `desktop::theme` |
+| `theme` | Sí | Dos consumidores reales: overlay del cursor en CEF y UI; sin duplicar HEX |
 | `client` | No | Cliente del socket → `interfaces::client` |
 
 ## 3. Árbol objetivo
@@ -111,8 +111,13 @@ nautaz/
 │   │       ├── profile.rs
 │   │       ├── diagnostic.rs        # modo sin motor
 │   │       └── crux/                # feature "crux": cliente HTTP + caché
+│   ├── nautaz-theme/                # tokens de marca compartidos
+│   │   ├── Cargo.toml               # nautaz-protocol
+│   │   └── src/
+│   │       ├── lib.rs
+│   │       └── theme.rs             # Rgb, CursorPalette, paleta y contraste
 │   ├── nautaz-cef/                  # adaptador CEF
-│   │   ├── Cargo.toml               # cef = "=154.5.0", png, nautaz-protocol, nautaz-runtime
+│   │   ├── Cargo.toml               # cef = "=154.5.0", png, nautaz-protocol, nautaz-runtime, nautaz-theme
 │   │   └── src/
 │   │       ├── lib.rs               # #![deny(unsafe_code)] + un allow local
 │   │       ├── engine.rs            # CefEngine: impl BrowserEngine
@@ -133,11 +138,10 @@ nautaz/
 │   │       ├── mcp.rs               # feature "mcp"
 │   │       └── gherkin.rs           # feature "gherkin"
 │   ├── nautaz-desktop/              # UI egui/wgpu
-│   │   ├── Cargo.toml               # eframe, wgpu, nautaz-cef, nautaz-runtime, nautaz-protocol
+│   │   ├── Cargo.toml               # eframe, wgpu, nautaz-cef, nautaz-protocol, nautaz-theme
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── app.rs               # bucle egui + drenaje de canales
-│   │       ├── theme.rs             # tokens de marca
 │   │       ├── mosaic.rs            # layout de espacios
 │   │       └── viewer.rs            # texturas, estados, cursor
 │   └── nautaz/                      # binario
@@ -148,6 +152,10 @@ nautaz/
 └── examples/                        # scripts E2E/Python sin cambios
 ```
 
+Estado actual de `nautaz-cef`: `engine.rs` (3.625 líneas) y `bootstrap.rs` (179). El split interno
+por handlers/probes/captura es un follow-up de limpieza; la frontera de crate y el aislamiento de
+CEF ya están enforced.
+
 ## 4. Responsabilidades y dirección de dependencias
 
 ```mermaid
@@ -156,6 +164,7 @@ flowchart TD
   IF["nautaz-interfaces<br/>cli · mcp · gherkin · client"]
   UI["nautaz-desktop<br/>egui/wgpu"]
   CEF["nautaz-cef<br/>adaptador CEF"]
+  TH["nautaz-theme<br/>tokens de marca"]
   RT["nautaz-runtime<br/>puerto · daemon · espacios · leases"]
   P["nautaz-protocol<br/>contrato · validación · operaciones puras"]
 
@@ -163,11 +172,15 @@ flowchart TD
   BIN --> UI
   BIN --> CEF
   BIN --> RT
+  BIN --> TH
   UI --> CEF
   UI --> RT
   UI --> P
+  UI --> TH
   CEF --> RT
   CEF --> P
+  CEF --> TH
+  TH --> P
   RT --> P
   IF --> P
 ```
@@ -178,9 +191,10 @@ Reglas (verificadas por `tests/architecture.rs`, no por convención):
 |---|---|---|
 | `nautaz-protocol` | serde, serde_json, url, uuid | `cef`, `ureq`, `gherkin`, `eframe`, `std::fs`, `std::net`, `std::process` |
 | `nautaz-runtime` | `nautaz-protocol`, `ureq` (feature `crux`) | `cef`, `eframe`, `gherkin` |
-| `nautaz-cef` | `nautaz-protocol`, `nautaz-runtime`, `cef`, `png` | `nautaz-interfaces`, `nautaz-desktop`, `ureq` directo |
+| `nautaz-theme` | `nautaz-protocol` | `cef`, `eframe`, `wgpu` |
+| `nautaz-cef` | `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme`, `cef`, `png` | `nautaz-interfaces`, `nautaz-desktop`, `ureq` directo |
 | `nautaz-interfaces` | `nautaz-protocol`, `gherkin` (feature) | `nautaz-cef`, `nautaz-runtime`, `nautaz-desktop` |
-| `nautaz-desktop` | `nautaz-protocol`, `nautaz-runtime`, `nautaz-cef`, `eframe`, `wgpu` | `nautaz-interfaces` |
+| `nautaz-desktop` | `nautaz-protocol`, `nautaz-cef`, `nautaz-theme`, `eframe`, `wgpu` | `nautaz-interfaces` |
 | `nautaz` (bin) | todos | lógica de negocio propia |
 
 **Dirección:** las flechas apuntan siempre hacia el núcleo. El núcleo no conoce a nadie. El

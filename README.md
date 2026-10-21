@@ -10,7 +10,7 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 
 | Componente | Estado |
 | --- | --- |
-| Núcleo Rust, validación, estado y buffers | Implementado; 91 pruebas pasan |
+| Núcleo Rust, validación, estado y buffers | Implementado; 97 pruebas pasan |
 | Protocolo JSONL persistente | Implementado; build diagnóstico ejecutable |
 | Backend CEF offscreen | Implementado; compila y corre en Linux (smoke real pasa, DeepL verificado); aislamiento, popups, descargas, permisos y diálogos validados (e2e_s1) |
 | Control de teclado S2 (Slice A) | `press`, `fill`, `clear` y rechazo de controles en `type`; verificado con CEF real (`e2e_s2.py`) |
@@ -126,7 +126,7 @@ Documentación operativa: [Operación y evidencia](docs/operacion-y-evidencia.md
 
 ## Identidad visual
 
-La identidad sigue el [manual de marca v2.1](docs/manual-marca/nautaz-manual-marca.md). El símbolo **Paso** usa dos orillas y un canal abierto; el icono de aplicación es Abisal con el símbolo Sal. La UI nativa consume roles semánticos desde [`src/theme.rs`](src/theme.rs), no HEX sueltos.
+La identidad sigue el [manual de marca v2.1](docs/manual-marca/nautaz-manual-marca.md). El símbolo **Paso** usa dos orillas y un canal abierto; el icono de aplicación es Abisal con el símbolo Sal. La UI nativa consume roles semánticos desde [`crates/nautaz-theme`](crates/nautaz-theme/src/theme.rs), no HEX sueltos.
 
 | Rol | Claro | Oscuro |
 | --- | --- | --- |
@@ -528,12 +528,12 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 
 - `crates/nautaz-protocol/`: contrato JSON (39 comandos), validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
 - `crates/nautaz-runtime/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), cancelación, perfiles, CrUX (feature `crux`) y modo diagnóstico. Sin CEF ni UI.
-- `src/lib.rs`: fachada del crate raíz; reexporta `nautaz-protocol` y `nautaz-runtime` y declara CLI, MCP, Gherkin y tema. Las pruebas raíz viven en `src/tests.rs`.
-- `src/theme.rs`: tokens semánticos Nautaz (claro/oscuro), paleta documentada y contraste WCAG verificado; `Rgb`/`CursorPalette` vienen de `nautaz-protocol`.
+- `crates/nautaz-theme/`: tokens semánticos Nautaz (claro/oscuro), paleta documentada y contraste WCAG; compartido por CEF y desktop.
+- `crates/nautaz-cef/`: CEF, callbacks de carga/render/cierre, políticas, input, PNG, cancelación cooperativa e implementación de `BrowserEngine`.
+- `crates/nautaz-desktop/`: marco Nautaz en egui/wgpu: Manrope, símbolo Paso, mosaico y cursor propio por espacio.
+- `src/lib.rs`: fachada del crate raíz; reexporta `nautaz-protocol`, `nautaz-runtime` y `nautaz-theme` y declara CLI, MCP, Gherkin. Las pruebas raíz viven en `src/tests.rs`.
 - `src/main.rs`: punto de entrada; composición, selección de features y modo diagnóstico.
-- `src/native.rs`: CEF, callbacks de carga/render/cierre, políticas, input, PNG, cancelación cooperativa e implementación de `BrowserEngine`.
 - `src/gherkin_runner.rs`: parser oficial 0.16, registro de pasos ES/EN, secretos, cliente socket y reports JSON/JUnit.
-- `src/desktop.rs`: marco Nautaz en egui/wgpu: Manrope, símbolo Paso, mosaico y cursor propio por espacio.
 - `examples/`: clientes Python (`smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_profiles.py`, `e2e_s2_cli.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py`, `e2e_s2_gherkin.py`) y features de ejemplo en `examples/features/`, driver persistente (`session_driver.py` + `send.sh`) e instrucciones operativas para agentes.
 - `src/cli.rs`: parsing de `serve`/`cli`/`mcp`/`gherkin`, socket por defecto y cliente Unix; no inicializa CEF.
 - `src/mcp.rs`: servidor MCP stdio JSON-RPC 2.0, schemas de las cinco tools y mapping al daemon; no inicializa CEF.

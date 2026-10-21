@@ -99,9 +99,9 @@ Notas de método:
 | Defecto | Causa | Corrección |
 | --- | --- | --- |
 | `--features desktop` entraba en pánico al arrancar: `No wgpu backend feature ... was enabled` | `eframe` con `default-features = false` no activaba ningún backend wgpu | `Cargo.toml`: dependencia opcional `wgpu` 27 (`vulkan`, `gles`) dentro de la feature `desktop`; `Cargo.lock` solo añade crates de backend |
-| Mosaico: imagen desplazada, tarjetas de 893 px y etiqueta a la derecha; con 8 espacios la segunda columna salía recortada | Las celdas de `egui::Grid` usan layout horizontal: cabecera, imagen y etiqueta se colocaban en fila | `src/desktop.rs`: contenido de la tarjeta envuelto en `ui.vertical`. Verificado con 1 y 8 espacios en 1400×900 |
-| Espacio con error de carga pasaba de `failed` a `loading` y se quedaba ahí | La página de error de Chromium dispara otra `on_loading_state_change(loading=1)`, que sobrescribía la fase | `src/native.rs`: con `error` presente no se cambia la fase; `begin_navigation` ya limpia el error. Cubierto por el check "sigue failed tras la página de error" |
-| `shutdown` en `desktop` no terminaba el proceso | `update` enviaba `ViewportCommand::Close`; eframe lo devolvía como `close_requested` y el código lo cancelaba (`CancelClose`) en bucle (~15 000 iteraciones) | `src/desktop.rs`: no cancelar el cierre cuando CEF ya terminó de cerrar |
+| Mosaico: imagen desplazada, tarjetas de 893 px y etiqueta a la derecha; con 8 espacios la segunda columna salía recortada | Las celdas de `egui::Grid` usan layout horizontal: cabecera, imagen y etiqueta se colocaban en fila | `crates/nautaz-desktop/src/lib.rs`: contenido de la tarjeta envuelto en `ui.vertical`. Verificado con 1 y 8 espacios en 1400×900 |
+| Espacio con error de carga pasaba de `failed` a `loading` y se quedaba ahí | La página de error de Chromium dispara otra `on_loading_state_change(loading=1)`, que sobrescribía la fase | `crates/nautaz-cef/src/engine.rs`: con `error` presente no se cambia la fase; `begin_navigation` ya limpia el error. Cubierto por el check "sigue failed tras la página de error" |
+| `shutdown` en `desktop` no terminaba el proceso | `update` enviaba `ViewportCommand::Close`; eframe lo devolvía como `close_requested` y el código lo cancelaba (`CancelClose`) en bucle (~15 000 iteraciones) | `crates/nautaz-desktop/src/lib.rs`: no cancelar el cierre cuando CEF ya terminó de cerrar |
 
 ## 5. Limitaciones observadas (sin resolver)
 

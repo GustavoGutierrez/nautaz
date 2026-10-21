@@ -6,7 +6,7 @@
 | ID | Decisión | Estado | Etapa |
 |---|---|---|---|
 | ADR-001 | Monolito modular híbrido con una sola costura hexagonal | propuesto | 1 |
-| ADR-002 | Workspace de 6 paquetes | propuesto | 2–5 |
+| ADR-002 | Workspace de 7 paquetes | propuesto | 2–5 |
 | ADR-003 | Puerto `BrowserEngine` síncrono y estático | propuesto | 3 |
 | ADR-004 | `Command` como enum cerrado, sin trait por comando | propuesto | 1 |
 | ADR-005 | Separar modelo de estado (`SpaceState`) de DTO de red (`StatusView`) | propuesto | 6 |
@@ -44,7 +44,7 @@ y se aplica un único puerto donde existe una bifurcación real: motor real vs. 
 
 ---
 
-## ADR-002 · Workspace de 6 paquetes
+## ADR-002 · Workspace de 7 paquetes
 
 **Contexto.** `nautaz-cef` y `nautaz-desktop` tienen dependencias nativas pesadas. El protocolo se
 usa en todos los modos, incluido el binario sin motor. `gherkin` y `ureq` solo se necesitan en
@@ -52,11 +52,14 @@ adaptadores concretos.
 
 **Alternativas.**
 1. Un crate con módulos y features.
-2. Workspace de 6 paquetes.
+2. Workspace de 7 paquetes.
 3. Workspace de 10+ paquetes (un crate por módulo).
 
-**Decisión.** Opción 2: `nautaz-protocol`, `nautaz-runtime`, `nautaz-cef`, `nautaz-interfaces`,
-`nautaz-desktop`, `nautaz`.
+**Decisión.** Opción 2: `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme`, `nautaz-cef`,
+`nautaz-interfaces`, `nautaz-desktop`, `nautaz`.
+
+**Actualización (Etapa 4).** Se añadió `nautaz-theme` al comprobar que CEF (overlay del cursor) y
+desktop (UI) comparten tokens; duplicar HEX en dos crates habría violado la regla de marca.
 
 **Consecuencias.**
 - `cargo test -p nautaz-protocol` no compila CEF ni red.

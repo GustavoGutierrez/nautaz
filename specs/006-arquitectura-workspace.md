@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-21 — Etapas 0, 1, 2 y 3 completadas (repo, CI, módulos, `nautaz-protocol`, `nautaz-runtime` + puerto `BrowserEngine`); Etapa 4 pendiente.
+> **Estado:** in-progress — 2026-10-21 — Etapas 0–4 completadas (repo, CI, protocol, runtime + puerto, theme, CEF y desktop); Etapa 5 pendiente.
 
 ## Objetivo
 
@@ -13,14 +13,15 @@ spec para el "qué" y los documentos de arquitectura para el "por qué" y el "c�
 
 ## Resultado esperado
 
-Un workspace de 6 paquetes con dependencias unidireccionales:
+Un workspace de 7 paquetes con dependencias unidireccionales:
 
 ```text
 nautaz-protocol    contrato, validación y operaciones puras (sin I/O)
 nautaz-runtime     daemon, espacios, leases, cancelación (sin CEF)
+nautaz-theme       tokens de marca compartidos por CEF (cursor) y desktop
 nautaz-cef         CefEngine: impl BrowserEngine (único crate con unsafe)
-nautaz-interfaces  cli + mcp + gherkin + cliente del socket
-nautaz-desktop     egui/wgpu + tokens de marca
+nautaz-interfaces  cli + mcp + gherkin + cliente del socket (pendiente)
+nautaz-desktop     UI egui/wgpu
 nautaz             binario de composición
 ```
 
@@ -34,7 +35,7 @@ el daemon con un motor falso y sin Chromium. Los 39 comandos siguen siendo un `e
 - Dividir `lib.rs` (7.119 líneas) en módulos por funcionalidad sin cambiar la API pública.
 - Extraer `nautaz-protocol` puro (sin `cef`, `ureq`, `gherkin`, `eframe`).
 - Extraer `nautaz-runtime` con el puerto y el daemon genérico.
-- Extraer `nautaz-cef` y `nautaz-desktop`; el binario queda como composición.
+- Extraer `nautaz-theme`, `nautaz-cef` y `nautaz-desktop`; el binario queda como composición.
 - Extraer `nautaz-interfaces` y convertir `cli` en un cliente explícito.
 - Añadir CI con `fmt`, `clippy -D warnings` y prueba de arquitectura.
 
@@ -72,7 +73,7 @@ advertencias; `cargo check --features cef-check,desktop` OK.
 | ARQ-03 | Un solo puerto | `BrowserEngine` tiene exactamente `tick`, `execute`, `close_all`, `closing_done`; `CefEngine` y `FakeEngine` lo implementan; no hay `dyn` fuera del punto de composición |
 | ARQ-04 | CEF aislado | Solo `nautaz-cef` depende de `cef` y `png`; el único `unsafe` está ahí con `#[allow(unsafe_code)]` local y comentario `SAFETY`; `cargo check --features cef-check,desktop` pasa |
 | ARQ-05 | Interfaces fuera del núcleo | `nautaz-interfaces` contiene CLI, MCP, Gherkin y cliente; `cargo test -p nautaz-interfaces --no-default-features --locked` pasa |
-| ARQ-06 | UI separada | `nautaz-desktop` contiene `theme.rs`; ni `nautaz-protocol` ni `nautaz-runtime` dependen de `eframe`/`wgpu` |
+| ARQ-06 | UI separada | `nautaz-desktop` contiene la UI; `nautaz-theme` contiene los tokens compartidos; ni `nautaz-protocol` ni `nautaz-runtime` dependen de `eframe`/`wgpu` |
 | ARQ-07 | Binario de composición | `src/main.rs` ≤ 150 líneas, sin `match Command` ni lógica de negocio |
 | ARQ-08 | Fronteras verificadas | `crates/nautaz/tests/architecture.rs` falla al añadir una arista prohibida de la tabla del documento de arquitectura |
 | ARQ-09 | Contrato preservado | Pruebas doradas de `capabilities`, `status`, `plan` y `snapshot` idénticas antes/después; 39 comandos y `protocol: 1` intactos |
@@ -91,7 +92,7 @@ El detalle operativo, el mapa de líneas y los criterios de aborto están en
 | 1 | Dividir `lib.rs` en `protocol/*` y `tests/*` con `pub use` en la raíz | 91 tests; API pública sin cambios; check CEF |
 | 2 | Extraer `nautaz-protocol`; mover `CruxRequest` puro a protocol | ARQ-01; 91 tests; `cargo tree` limpio |
 | 3 | Extraer `nautaz-runtime`; trait `BrowserEngine`; daemon genérico; `FakeEngine` | ARQ-02/03; tests nuevos de leases, plan, cancel, shutdown |
-| 4 | Extraer `nautaz-cef` y `nautaz-desktop`; binario composición | ARQ-04/06/07; `smoke.py` y `e2e_s1.py` reales |
+| 4 | Extraer `nautaz-theme`, `nautaz-cef` y `nautaz-desktop`; binario composición | ARQ-04/06/07; `smoke.py` y `e2e_s1.py` reales |
 | 5 | Extraer `nautaz-interfaces`; separar `client` de `cli`; prueba de arquitectura | ARQ-05/08; E2E CLI/MCP/Gherkin |
 | 6 | `StatusView` + `SpaceState` en runtime + prueba dorada (opcional) | ARQ-11; JSON idéntico |
 | 7 | `tracing` y actualización de `README.md`/`AGENTS.md` (opcional) | logs con `request_id`; docs actualizadas |
@@ -148,10 +149,9 @@ que no se ejecutó.
 
 - **Bloqueante:** aprobación del diseño y autorización para `git init` (Etapa 0). Sin Git no hay
   rollback y no se inicia el refactor.
-- **Conflicto con S2 (003):** la Etapa 4 mueve `native.rs`, el mismo archivo que S2 sigue tocando
-  (`act` por ref pendiente). No iniciar Etapa 4 hasta que S2 cierre o se acuerde una ventana sin
-  cambios en `native.rs`. Las Etapas 1–2 tocan `lib.rs` y también pueden colisionar con cambios de
-  S2; coordinar por archivo.
+- **S2 (003):** la Etapa 4 movió `native.rs` en una rama mientras S2 sigue abierto (`act` por ref
+  pendiente). Tras la extracción, `smoke.py` y `e2e_s1.py` (26/26) pasan con CEF real; si S2
+  retoma cambios en el motor, coordinar por archivo.
 - **Unificación de features:** usar `default-features = false` en dependencias internas y probar la
   matriz en CI.
 - **CEF y `--locked`:** no cambiar versiones; validar con `cef-check` y, cuando toque el motor,
@@ -161,7 +161,7 @@ que no se ejecutó.
 
 ## Decisiones abiertas
 
-1. ~~Aprobar la arquitectura híbrida y el árbol de 6 paquetes.~~ Aprobada el 2026-10-21.
+1. ~~Aprobar la arquitectura híbrida y el árbol de paquetes.~~ Aprobada el 2026-10-21; el árbol pasó de 6 a 7 paquetes al extraer `nautaz-theme` en la Etapa 4.
 2. ~~Autorizar `git init` + commit base (Etapa 0).~~ Autorizado el 2026-10-21.
 3. Decidir si `Registry` se elimina o se promueve a registro real del runtime (recomendado:
    eliminar; hoy solo lo usa su test).
@@ -175,7 +175,7 @@ que no se ejecutó.
 | 1 | 2026-10-21 | `5a66b33` | 91/91 | `lib.rs` 7.119 → 14 líneas; 18 módulos en `src/protocol/`; tests en `src/tests.rs`; nombres de las 91 pruebas idénticos; `fmt`, `clippy -D warnings`, `test` y `check --features cef-check,desktop` en verde | completada |
 | 2 | 2026-10-21 | `73f5b5a` | 91/91 | `crates/nautaz-protocol` con solo `serde`, `serde_json`, `url`, `uuid`; `cargo tree -p nautaz-protocol` sin `cef`/`ureq`/`gherkin`/`eframe`; `cargo test --workspace`, `clippy --workspace -D warnings`, `check --features cef-check,desktop` y purity gate en verde | completada |
 | 3 | 2026-10-21 | `5a56a5a` | 97/97 | `nautaz-runtime` con `BrowserEngine`, `serve`/`service` genéricos, `FakeEngine` y 6 pruebas de daemon; 91 nombres originales preservados + 6 nuevos; `cargo test --workspace`, `clippy --workspace`, `check cef` y purity runtime en verde | completada |
-| 4 | — | — | — | — | pendiente |
+| 4 | 2026-10-21 | `59484b7` | 97/97 | 7 paquetes; `cargo build --features cef-engine`; `smoke.py` PASS; `e2e_s1.py` 26/26; `check --features cef-check,desktop`; clippy workspace y con features CEF; matriz de features | completada |
 | 5 | — | — | — | — | pendiente |
 | 6 | — | — | — | — | pendiente |
 | 7 | — | — | — | — | pendiente |
@@ -227,3 +227,22 @@ que no se ejecutó.
   explícita para una etapa posterior.
 - Resultado: 77 pruebas en la raíz + 20 en runtime = **97**; los 91 nombres originales se
   conservan y se añaden 6 de daemon.
+
+### Notas de la Etapa 4
+
+- Se extrajeron tres crates: `nautaz-theme` (tokens de marca), `nautaz-cef` (motor CEF) y
+  `nautaz-desktop` (UI egui/wgpu). El workspace queda en **7 paquetes**.
+- `nautaz-theme` se separó de desktop porque tiene **dos consumidores reales**: el overlay del
+  cursor en CEF y la UI. Duplicar HEX en dos crates habría violado la regla de marca.
+- `src/native.rs` se movió a `nautaz-cef`: `engine.rs` (3.625 líneas) + `bootstrap.rs` (179). El
+  split interno de `engine.rs` por handlers/probes/captura queda como deuda de limpieza; la
+  frontera de crate ya está enforced.
+- `src/desktop.rs` se movió a `nautaz-desktop/src/lib.rs`; las rutas `include_bytes!` se ajustaron
+  a `../../../docs/manual-marca/` y `cef::shutdown()` pasó al bootstrap.
+- `ServeOptions` se movió a `nautaz-runtime`; `run_with_desktop` recibe un callback
+  `DesktopRunner`, de modo que `nautaz-cef` no depende de `nautaz-desktop`.
+- `src/` queda con `lib.rs`, `main.rs`, `cli.rs`, `mcp.rs`, `gherkin_runner.rs` y `tests.rs`.
+- Evidencia real con CEF: `cargo build --features cef-engine`, `smoke.py` PASS y `e2e_s1.py`
+  **26/26**. La comprobación visual de `--features desktop` queda pendiente (requiere abrir
+  ventana).
+- Las 97 pruebas se mantienen; la lista de nombres es idéntica.

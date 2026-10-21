@@ -6,14 +6,14 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 
 - `crates/nautaz-protocol/src/`: contrato JSON (39 comandos), validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX puro. Sin CEF, sin `ureq`, sin `gherkin`.
 - `crates/nautaz-runtime/src/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), cancelación por generaciones, perfiles, cliente CrUX (feature `crux`) y modo diagnóstico. Sin CEF, Gherkin ni UI.
-- `src/lib.rs`: fachada del crate raíz. Reexporta `nautaz-protocol` y `nautaz-runtime`; declara CLI, MCP, Gherkin, tema y las pruebas de `src/tests.rs`.
-- `src/main.rs`: punto de entrada; parsea la invocación, compone motor/daemon y ejecuta el modo diagnóstico.
+- `crates/nautaz-theme/src/`: tokens semánticos de marca, paleta documentada y contraste WCAG; compartido por el overlay CEF y la UI.
+- `crates/nautaz-cef/src/`: motor CEF (`engine.rs` + `bootstrap.rs`), callbacks, probes, input, captura, DevTools e implementación de `BrowserEngine`. Solo con `cef-engine`.
+- `crates/nautaz-desktop/src/`: marco Nautaz en egui/wgpu con Manrope, símbolo Paso, mosaico y cursor propio por espacio. Solo con `desktop`.
+- `src/lib.rs`: fachada del crate raíz. Reexporta `nautaz-protocol`, `nautaz-runtime` y `nautaz-theme`; declara CLI, MCP, Gherkin y las pruebas de `src/tests.rs`.
+- `src/main.rs`: punto de entrada; parsea la invocación, compone motor/daemon/UI y ejecuta el modo diagnóstico.
 - `src/cli.rs`: parsing de `serve`/`cli`/`mcp`, socket Unix por defecto y cliente one-shot; no inicializa CEF.
 - `src/mcp.rs`: servidor MCP stdio JSON-RPC 2.0, schemas de cinco tools y mapping al daemon; no inicializa CEF.
-- `src/native.rs`: motor CEF (callbacks de carga/render/cierre, input, PNG, métricas de Performance y cancelación cooperativa) e implementación de `BrowserEngine`. Solo con `cef-engine`.
 - `src/gherkin_runner.rs`: parser oficial `gherkin` 0.16, registro de pasos ES/EN, expansión de Outline, tags, secretos, cliente socket y reports JSON/JUnit. No depende de CEF.
-- `src/theme.rs`: tokens semánticos de marca (claro/oscuro), paleta documentada y contraste WCAG. `Rgb` y `CursorPalette` se reexportan desde `nautaz-protocol`.
-- `src/desktop.rs`: marco Nautaz en egui/wgpu con Manrope, símbolo Paso, mosaico y cursor propio por espacio. Solo con `desktop`.
 - `docs/manual-marca/`: manual de marca v2.1, tokens JSON/CSS y assets maestros (símbolo, icono, firma, Manrope).
 - `docs/operacion-y-evidencia.md`: operación real, control, driver, DeepL, defectos corregidos y límites. Documentación, no spec.
 - `.agents/skills/nautaz-brand/SKILL.md`: reglas de marca para agentes (naming, color, tipografía, logo, UI).
@@ -25,8 +25,8 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Comandos
 
 ```bash
-cargo test --workspace --locked                            # suite completa: 77 raíz + 20 runtime
-cargo test --locked                                      # solo el crate raíz, sin Chromium
+cargo test --workspace --locked                            # suite completa: 74 raíz + 20 runtime + 3 theme
+cargo test --locked                                      # solo el crate raíz (74), sin Chromium
 cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
 cargo build --locked --features cef-engine               # motor real (descarga CEF)
 cargo build --locked --features desktop                  # motor + UI nativa
@@ -80,7 +80,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 
 ## Estado verificado (Linux, 2026-10-21)
 
-- `cargo test --workspace --locked`: 97 pruebas pasan (77 raíz + 20 runtime; las 3 de tema y contraste están en `src/theme.rs`).
+- `cargo test --workspace --locked`: 97 pruebas pasan (74 raíz + 20 runtime + 3 theme).
 - `--features cef-engine`: compila y `smoke.py` pasa con Chromium real; input y click se renderizan.
 - S2 Slice A verificado con CEF real: `press`, `fill`, `clear` y rechazo de controles en `type` (`USE_PRESS`, `INVALID_KEY`).
 - S2 Slice B verificado con CEF real: F50 (`navigationId`, `requestedUrl`, URL final, título, `canGoBack`/`canGoForward`, eventos acotados, redirects, `back`/`forward`/`reload`) y F49 (`click`/`type`/`fill`/`clear` devuelven target y foco; `NO_TARGET`/`NO_FOCUS`; `press` sin foco). `examples/e2e_s2.py`: 69/69 en Xephyr `:9`; `smoke.py` OK; `e2e_s1.py` 25/26 en corrida no controlada (solo UC02 de ratón físico por puntero X; 26/26 con puntero parked, ver `docs/operacion-y-evidencia.md`).
