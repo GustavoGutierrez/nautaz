@@ -4,7 +4,9 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 
 ## Mapa del código
 
-- `src/lib.rs`: contrato tipado, validación, estados, registry de espacios, navegación, snapshot/wait/act y último frame acotado. Aquí viven las 88 pruebas del núcleo; las 3 de tema y contraste están en `src/theme.rs`.
+- `crates/nautaz-protocol/src/`: contrato JSON (39 comandos), validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX puro. Sin CEF, sin `ureq`, sin `gherkin`.
+- `src/lib.rs`: fachada del crate raíz. Reexporta `nautaz-protocol` y declara los módulos de motor, daemon y adaptadores; las 91 pruebas viven en `src/tests.rs`.
+- `src/diagnostic.rs`: backend sin motor; responde `capabilities` y CrUX, el resto devuelve `ENGINE_UNAVAILABLE`.
 - `src/main.rs`: framing JSONL por stdin/stdout con límite de tamaño y selección de features.
 - `src/profile.rs`: selección de perfil, lock OS, limpieza temporal, `ProfileInfo` seguro. Lo consume el motor CEF y las pruebas de núcleo.
 - `src/cli.rs`: parsing de `serve`/`cli`/`mcp`, socket Unix por defecto y cliente one-shot; no inicializa CEF.
@@ -12,8 +14,8 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 - `src/native.rs`: motor CEF (callbacks de carga/render/cierre, input, PNG, métricas de Performance, cancelación cooperativa y listener del daemon). Solo con `cef-engine`.
 - `src/cancel.rs`: registro de generaciones por espacio/global, tokens y pruebas F37; lo comparten el motor y el listener del socket.
 - `src/gherkin_runner.rs`: parser oficial `gherkin` 0.16, registro de pasos ES/EN, expansión de Outline, tags, secretos, cliente socket y reports JSON/JUnit. No depende de CEF.
-- `src/crux.rs`: validación URL/origen, guard interno, body, `ureq` 3 con rustls, normalización de respuesta, errores tipados y caché CrUX en memoria. No depende de CEF.
-- `src/theme.rs`: tokens semánticos de marca (claro/oscuro), paleta documentada y contraste WCAG.
+- `src/crux.rs`: cliente HTTP CrUX, normalización de respuesta, errores tipados y caché en memoria; el modelo y la validación viven en `nautaz-protocol::crux`. No depende de CEF.
+- `src/theme.rs`: tokens semánticos de marca (claro/oscuro), paleta documentada y contraste WCAG. `Rgb` y `CursorPalette` se reexportan desde `nautaz-protocol`.
 - `src/desktop.rs`: marco Nautaz en egui/wgpu con Manrope, símbolo Paso, mosaico y cursor propio por espacio. Solo con `desktop`.
 - `docs/manual-marca/`: manual de marca v2.1, tokens JSON/CSS y assets maestros (símbolo, icono, firma, Manrope).
 - `docs/operacion-y-evidencia.md`: operación real, control, driver, DeepL, defectos corregidos y límites. Documentación, no spec.

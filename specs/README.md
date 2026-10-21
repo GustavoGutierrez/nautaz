@@ -15,7 +15,7 @@
 | ID | Spec | Estado | Evidencia |
 | --- | --- | --- | --- |
 | 003 | [S2 — control, E2E y observabilidad](003-control-e2e-observabilidad.md) | in-progress | Slices A-P verificados: teclado, F50/F49, F21/F25/F54, F22/F23/F51/F52, F53 perfiles, F16/F20/F18 daemon/leases/skill, F19 planes, F17 MCP stdio, F30 capturas, F26/F27/F28 recursos/consola/assets, F29 emulación, F55 consentimiento, F33 métricas locales, F34 CrUX de campo, F37 cancelación real, F32 runner Gherkin; `e2e_s2.py` 153/153 + profiles 21/21 + cli 30/30 + plan 12/12 + mcp 33/33 + capture 13/13 + observability 16/16 + emulation 17/17 + consent 12/12 + metrics 21/21 + crux 15/15 + cancel 13/13 + gherkin 14/14 |
-| 006 | [Arquitectura modular y workspace](006-arquitectura-workspace.md) | in-progress | Etapas 0–1 completadas: baseline en GitHub, CI con `quality` (fmt + clippy), `lib.rs` 7.119 → 14 líneas y 18 módulos en `src/protocol/`; 91 tests idénticos |
+| 006 | [Arquitectura modular y workspace](006-arquitectura-workspace.md) | in-progress | Etapas 0–2 completadas: baseline en GitHub, CI con `quality`, `lib.rs` 7.119 → 14 líneas y `nautaz-protocol` extraído como crate puro; 91 tests idénticos |
 
 ## Done
 

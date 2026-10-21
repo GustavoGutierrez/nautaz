@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-21 — Etapas 0 y 1 completadas (repositorio, CI, clippy y `lib.rs` dividido en `src/protocol/*` + `src/tests.rs`); Etapa 2 pendiente.
+> **Estado:** in-progress — 2026-10-21 — Etapas 0, 1 y 2 completadas (repo, CI, clippy, módulos y crate `nautaz-protocol`); Etapa 3 pendiente.
 
 ## Objetivo
 
@@ -173,7 +173,7 @@ que no se ejecutó.
 | --- | --- | --- | --- | --- | --- |
 | 0 | 2026-10-21 | `56b4455` base, `f5f1225` CI, `7f7b215` clippy | 91/91 | `git tag pre-refactor`; push a `origin/main`; `cargo fmt --check` OK; `cargo clippy --all-targets -- -D warnings` OK; `cargo check --features cef-check,desktop` OK; CI con job `quality` | completada |
 | 1 | 2026-10-21 | `5a66b33` | 91/91 | `lib.rs` 7.119 → 14 líneas; 18 módulos en `src/protocol/`; tests en `src/tests.rs`; nombres de las 91 pruebas idénticos; `fmt`, `clippy -D warnings`, `test` y `check --features cef-check,desktop` en verde | completada |
-| 2 | — | — | — | — | pendiente |
+| 2 | 2026-10-21 | `73f5b5a` | 91/91 | `crates/nautaz-protocol` con solo `serde`, `serde_json`, `url`, `uuid`; `cargo tree -p nautaz-protocol` sin `cef`/`ureq`/`gherkin`/`eframe`; `cargo test --workspace`, `clippy --workspace -D warnings`, `check --features cef-check,desktop` y purity gate en verde | completada |
 | 3 | — | — | — | — | pendiente |
 | 4 | — | — | — | — | pendiente |
 | 5 | — | — | — | — | pendiente |
@@ -193,3 +193,19 @@ que no se ejecutó.
   `default_snapshot_depth`, `default_timeout_ms`. Ningún ítem privado pasó a `pub`.
 - No se añadió ningún `#[allow]`, no se usó `cargo fix`/`clippy --fix` y no se tocó ningún archivo
   fuera de `src/lib.rs`, `src/protocol/*` y `src/tests.rs`.
+
+### Notas de la Etapa 2
+
+- El workspace tiene dos paquetes: `nautaz` (raíz) y `nautaz-protocol` (miembro). El protocolo solo
+  depende de `serde`, `serde_json`, `url` y `uuid`; CI lo verifica con un purity gate.
+- `diagnostic` se movió a `src/diagnostic.rs` porque llama a `crux` (HTTP). `nautaz::diagnostic`
+  ahora es un módulo; la función es `nautaz::diagnostic::diagnostic`. `main.rs` y `tests.rs`
+  actualizados.
+- `CruxRequest`, `CruxTarget`, `FormFactor` y `MAX_CRUX_*` se movieron a `nautaz-protocol::crux`.
+  `src/crux.rs` los reexporta para conservar `nautaz::crux::*`; el cliente HTTP y la caché siguen
+  en la raíz.
+- `Rgb` y `CursorPalette` se movieron al protocolo (`color.rs`); `src/theme.rs` reexporta `Rgb` y
+  define `AGENT_CURSOR`. `CaptureImage::overlay_cursor` ahora recibe la paleta; `native.rs` y
+  `tests.rs` pasan `theme::AGENT_CURSOR`. El comportamiento visual no cambió.
+- `Cargo.lock` se actualizó al añadir el miembro; CI pasó a `cargo test --workspace`,
+  `cargo clippy --workspace` y `cargo fmt --all`.
