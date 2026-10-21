@@ -6,7 +6,7 @@
 //! A leftover lock file from a dead process is harmless: acquisition succeeds because the OS
 //! lock disappeared, then the file is overwritten. A live owner returns `PROFILE_BUSY`.
 
-use crate::CommandError;
+use nautaz_protocol::CommandError;
 use serde::Serialize;
 use std::{
     ffi::OsStr,

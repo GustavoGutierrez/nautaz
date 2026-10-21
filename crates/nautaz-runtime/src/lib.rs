@@ -1,0 +1,19 @@
+//! Application runtime for Nautaz: engine port, daemon and host services.
+//!
+//! This crate is deliberately independent of Chromium, CEF and the UI. The
+//! browser implementation lives behind [`BrowserEngine`]; the daemon and the
+//! host services can be tested with a fake engine.
+
+pub mod cancel;
+pub mod daemon;
+pub mod diagnostic;
+pub mod engine;
+pub mod profile;
+
+#[cfg(feature = "crux")]
+pub mod crux;
+
+#[cfg(unix)]
+pub use daemon::{SocketFile, bind_socket, serve};
+pub use daemon::{read_request, service};
+pub use engine::BrowserEngine;

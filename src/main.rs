@@ -1,12 +1,11 @@
-use nautaz::MAX_REQUEST_BYTES;
 use nautaz::cli::{Invocation, parse_invocation, run_client};
 #[cfg(not(feature = "cef-engine"))]
 use nautaz::diagnostic::diagnostic;
 #[cfg(not(feature = "cef-engine"))]
 use nautaz::{Request, respond};
+use std::io;
 #[cfg(feature = "cef-engine")]
 use std::io::Write;
-use std::io::{self, BufRead};
 #[cfg(not(feature = "cef-engine"))]
 use std::time::Instant;
 #[cfg(feature = "desktop")]
@@ -76,7 +75,7 @@ fn diagnostic_loop() {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     loop {
-        match read_request(&mut reader) {
+        match nautaz::read_request(&mut reader) {
             Ok(Some(line)) => {
                 let start = Instant::now();
                 let reply = match serde_json::from_slice::<Request>(&line) {
@@ -90,36 +89,6 @@ fn diagnostic_loop() {
                 eprintln!("{e}");
                 break;
             }
-        }
-    }
-}
-fn read_request(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
-    let mut line = Vec::new();
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return if line.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(line))
-            };
-        }
-        let n = available
-            .iter()
-            .position(|b| *b == b'\n')
-            .map(|n| n + 1)
-            .unwrap_or(available.len());
-        if line.len() + n > MAX_REQUEST_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Request exceeds 256 KiB",
-            ));
-        }
-        let end = available[n - 1] == b'\n';
-        line.extend_from_slice(&available[..n]);
-        reader.consume(n);
-        if end {
-            return Ok(Some(line));
         }
     }
 }

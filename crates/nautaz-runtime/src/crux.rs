@@ -1,7 +1,7 @@
 //! CrUX field-data queries. Tests intentionally target pure normalization,
 //! validation and cache behavior; the HTTP boundary is exercised by E2E.
 
-use crate::CommandError;
+use nautaz_protocol::CommandError;
 pub use nautaz_protocol::{
     CruxRequest, CruxTarget, FormFactor, MAX_CRUX_HISTOGRAM_BUCKETS, MAX_CRUX_METRICS,
     MAX_CRUX_PERCENTILES, MAX_CRUX_RESPONSE_BYTES,
@@ -305,7 +305,7 @@ pub fn query_cached(request: &CruxRequest) -> Result<Value, CommandError> {
     let key = require_api_key(std::env::var(CRUX_API_KEY_ENV).ok())?;
     let endpoint = endpoint_from_env()?;
     let cache_key = request.cache_key(&endpoint);
-    let now = crate::unix_time_ms();
+    let now = nautaz_protocol::unix_time_ms();
     if let Some(mut value) = cache().lock().unwrap().get(&cache_key, now) {
         value["cached"] = json!(true);
         return Ok(value);

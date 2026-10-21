@@ -16,6 +16,12 @@ jobs:
             echo "nautaz-protocol must not depend on engine, UI or HTTP crates"
             exit 1
           fi
+      - name: Runtime purity
+        run: |
+          if cargo tree -p nautaz-runtime --edges normal | grep -Eq '(^|[ /])(cef|gherkin|eframe|wgpu) v'; then
+            echo "nautaz-runtime must not depend on engine or UI crates"
+            exit 1
+          fi
 
   core:
     strategy:

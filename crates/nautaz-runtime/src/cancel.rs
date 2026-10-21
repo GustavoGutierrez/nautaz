@@ -2,6 +2,7 @@
 //! listener. A cancel is an increment, never a sticky flag: operations capture a
 //! token and only abort when the generation they captured has moved.
 
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -84,6 +85,27 @@ impl CancelRegistry {
             }
         }
     }
+}
+
+/// Control-plane result for `cancel`; shared by the socket listener and the engine.
+pub fn cancel_result(
+    registry: &CancelRegistry,
+    space: Option<String>,
+    reason: Option<String>,
+) -> Value {
+    let outcome = registry.cancel(space.as_deref());
+    let mut result = json!({
+        "cancelled": true,
+        "generation": outcome.generation,
+        "globalGeneration": outcome.global_generation
+    });
+    if let Some(space) = outcome.space {
+        result["space"] = json!(space);
+    }
+    if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
+        result["reason"] = json!(reason);
+    }
+    result
 }
 
 #[cfg(test)]

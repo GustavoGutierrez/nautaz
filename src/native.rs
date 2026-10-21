@@ -8,7 +8,7 @@ use nautaz::{
     ActAction, ActInclude, CaptureClip, CaptureImage, CaptureMode, CaptureTile, Command,
     CommandError, ConsentEvent, DEFAULT_POLL_MS, DragPoint, EmulationState, Frame as SurfaceFrame,
     KeyChord, KeyModifiers, MAX_METRICS_LIMIT, MAX_PLAN_VARIABLE_BYTES, MAX_SPACES, Metric,
-    MetricScope, MouseButton, NamedKey, Phase, PlanStep, Request, ResourceBuffer, ResourceQuery,
+    MetricScope, MouseButton, NamedKey, Phase, PlanStep, ResourceBuffer, ResourceQuery,
     ResourceRecord, ScrollEdge, SnapshotNode, SnapshotQuery, SpaceState, Viewport, WaitCondition,
     bound_resource_entries, build_snapshot_page, merge_emulation, monotonic_ms, parse_click_probe,
     parse_focus_probe, redact_url, should_stop_plan, stitch_capture, unavailable_inp, unix_time_ms,
@@ -18,11 +18,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -2841,26 +2837,6 @@ impl CancelContext {
     }
 }
 
-fn cancel_result(
-    registry: &CancelRegistry,
-    space: Option<String>,
-    reason: Option<String>,
-) -> Value {
-    let outcome = registry.cancel(space.as_deref());
-    let mut result = json!({
-        "cancelled": true,
-        "generation": outcome.generation,
-        "globalGeneration": outcome.global_generation
-    });
-    if let Some(space) = outcome.space {
-        result["space"] = json!(space);
-    }
-    if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
-        result["reason"] = json!(reason);
-    }
-    result
-}
-
 pub struct Engine {
     pages: BTreeMap<String, Page>,
     closing: Vec<Page>,
@@ -3195,7 +3171,9 @@ impl Engine {
                 }
                 self.close_page(&space)
             }
-            Command::Cancel { space, reason } => Ok(cancel_result(&self.cancel, space, reason)),
+            Command::Cancel { space, reason } => {
+                Ok(nautaz::cancel::cancel_result(&self.cancel, space, reason))
+            }
             Command::Crux {
                 url,
                 origin,
@@ -3617,6 +3595,24 @@ impl Engine {
         }
     }
 }
+impl nautaz::BrowserEngine for Engine {
+    fn tick(&mut self) {
+        Engine::tick(self)
+    }
+
+    fn execute(&mut self, command: Command) -> Result<Value, CommandError> {
+        Engine::execute(self, command)
+    }
+
+    fn close_all(&mut self) {
+        Engine::close_all(self)
+    }
+
+    fn closing_done(&self) -> bool {
+        Engine::closing_done(self)
+    }
+}
+
 #[derive(Debug, Clone)]
 enum RunMode {
     Stdin,
@@ -3679,7 +3675,7 @@ fn run_with(mode: RunMode, cli_profile_override: Option<std::path::PathBuf>) -> 
             RunMode::Stdin => None,
         };
         let (listener, socket_file) = if let Some(path) = socket_path.as_deref() {
-            let (listener, socket_file) = bind_socket(path)?;
+            let (listener, socket_file) = nautaz::bind_socket(path)?;
             (Some(listener), Some(socket_file))
         } else {
             (None, None)
@@ -3705,7 +3701,7 @@ fn run_with(mode: RunMode, cli_profile_override: Option<std::path::PathBuf>) -> 
         let cancel = Arc::new(CancelRegistry::new());
         let engine = Engine::new(profile_info, cancel.clone());
         if let Some(listener) = listener {
-            serve_socket(engine, listener, cancel);
+            nautaz::serve(engine, listener, cancel, shutdown);
             drop(socket_file);
             if let Err(error) = profile.finish() {
                 eprintln!("{error}");
@@ -3717,7 +3713,7 @@ fn run_with(mode: RunMode, cli_profile_override: Option<std::path::PathBuf>) -> 
             let stdin = io::stdin();
             let mut input = stdin.lock();
             loop {
-                match super::read_request(&mut input) {
+                match nautaz::read_request(&mut input) {
                     Ok(Some(line)) => {
                         if tx.send(line).is_err() {
                             break;
@@ -3739,7 +3735,7 @@ fn run_with(mode: RunMode, cli_profile_override: Option<std::path::PathBuf>) -> 
             }
             return result;
         }
-        service(engine, rx);
+        nautaz::service(engine, rx, |r| super::output(r), shutdown);
         if let Err(error) = profile.finish() {
             eprintln!("{error}");
         }
@@ -3763,263 +3759,4 @@ fn profile_arg() -> Result<Option<std::path::PathBuf>, String> {
         }
     }
     Ok(None)
-}
-
-#[cfg(unix)]
-struct SocketFile(std::path::PathBuf);
-#[cfg(unix)]
-impl Drop for SocketFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-#[cfg(unix)]
-fn bind_socket(
-    path: &std::path::Path,
-) -> Result<(std::os::unix::net::UnixListener, SocketFile), String> {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::{UnixListener, UnixStream};
-
-    if let Some(parent) = path.parent() {
-        let existed = parent.exists();
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("SOCKET_ERROR: {}: {error}", parent.display()))?;
-        if !existed {
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                .map_err(|error| format!("SOCKET_ERROR: {}: {error}", parent.display()))?;
-        }
-    }
-    if path.exists() {
-        match UnixStream::connect(path) {
-            Ok(_) => {
-                return Err(format!(
-                    "SOCKET_BUSY: {} already accepts connections",
-                    path.display()
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-                return Err(format!(
-                    "SOCKET_STALE: {} exists but no daemon is listening; remove it explicitly",
-                    path.display()
-                ));
-            }
-            Err(error) => {
-                return Err(format!("SOCKET_ERROR: {}: {error}", path.display()));
-            }
-        }
-    }
-    let listener = UnixListener::bind(path)
-        .map_err(|error| format!("SOCKET_BIND: {}: {error}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("SOCKET_ERROR: {}: {error}", path.display()))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| format!("SOCKET_ERROR: {error}"))?;
-    Ok((listener, SocketFile(path.to_path_buf())))
-}
-
-#[cfg(unix)]
-fn write_socket_response(stream: &mut std::os::unix::net::UnixStream, response: &nautaz::Response) {
-    use std::io::Write;
-    if let Ok(mut bytes) = serde_json::to_vec(response) {
-        bytes.push(b'\n');
-        let _ = stream.write_all(&bytes);
-        let _ = stream.flush();
-    }
-}
-
-#[cfg(unix)]
-fn handle_socket_connection(
-    stream: std::os::unix::net::UnixStream,
-    request_tx: mpsc::Sender<(Request, mpsc::SyncSender<nautaz::Response>)>,
-    cancel: Arc<CancelRegistry>,
-) {
-    use std::io::BufReader;
-
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
-    let mut writer = match stream.try_clone() {
-        Ok(writer) => writer,
-        Err(error) => {
-            eprintln!("socket clone failed: {error}");
-            return;
-        }
-    };
-    let mut reader = BufReader::new(stream);
-    let start = Instant::now();
-    let request = match super::read_request(&mut reader) {
-        Ok(Some(line)) => match serde_json::from_slice::<Request>(&line) {
-            Ok(request) => request,
-            Err(error) => {
-                let reply = nautaz::respond("invalid".into(), start, Err(error.to_string()));
-                write_socket_response(&mut writer, &reply);
-                return;
-            }
-        },
-        Ok(None) => return,
-        Err(error) => {
-            let reply = nautaz::respond("invalid".into(), start, Err(error.to_string()));
-            write_socket_response(&mut writer, &reply);
-            return;
-        }
-    };
-
-    // Cancellation is a control-plane operation. It never enters the CEF UI
-    // request queue, so it can run while a wait/act/plan owns the UI thread.
-    if matches!(&request.command, Command::Cancel { .. }) {
-        let reply = match request.command.validate() {
-            Ok(()) => {
-                let Command::Cancel { space, reason } = request.command else {
-                    unreachable!()
-                };
-                nautaz::respond(
-                    request.id,
-                    start,
-                    Ok::<Value, CommandError>(cancel_result(&cancel, space, reason)),
-                )
-            }
-            Err(error) => nautaz::respond(request.id, start, Err(error)),
-        };
-        write_socket_response(&mut writer, &reply);
-        return;
-    }
-
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if request_tx.send((request, reply_tx)).is_err() {
-        let reply = nautaz::respond(
-            "invalid".into(),
-            start,
-            Err("SOCKET_ERROR: daemon control queue is unavailable"),
-        );
-        write_socket_response(&mut writer, &reply);
-        return;
-    }
-    match reply_rx.recv_timeout(Duration::from_secs(180)) {
-        Ok(reply) => write_socket_response(&mut writer, &reply),
-        Err(_) => {
-            let reply = nautaz::respond(
-                "timeout".into(),
-                start,
-                Err("SOCKET_ERROR: daemon did not produce a response"),
-            );
-            write_socket_response(&mut writer, &reply);
-        }
-    }
-}
-
-#[cfg(unix)]
-fn serve_socket(
-    mut engine: Engine,
-    listener: std::os::unix::net::UnixListener,
-    cancel: Arc<CancelRegistry>,
-) {
-    let stop = Arc::new(AtomicBool::new(false));
-    let (request_tx, request_rx) = mpsc::channel::<(Request, mpsc::SyncSender<nautaz::Response>)>();
-    let listener_stop = stop.clone();
-    let listener_cancel = cancel.clone();
-    let listener_thread = std::thread::spawn(move || {
-        while !listener_stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let tx = request_tx.clone();
-                    let cancel = listener_cancel.clone();
-                    std::thread::spawn(move || handle_socket_connection(stream, tx, cancel));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => eprintln!("socket accept error: {error}"),
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    });
-
-    let mut closing = false;
-    let mut deadline = None;
-    loop {
-        engine.tick();
-        if closing {
-            if engine.closing_done() {
-                break;
-            }
-            if deadline
-                .map(|value| Instant::now() > value)
-                .unwrap_or(false)
-            {
-                eprintln!(
-                    "CEF close timeout; terminate process rather than shutdown with live browser references"
-                );
-                std::process::exit(1)
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            continue;
-        }
-        match request_rx.recv_timeout(Duration::from_millis(10)) {
-            Ok((request, reply_tx)) => {
-                let start = Instant::now();
-                let shutdown = matches!(request.command, Command::Shutdown);
-                let reply = nautaz::respond(request.id, start, engine.execute(request.command));
-                let _ = reply_tx.send(reply);
-                if shutdown {
-                    closing = true;
-                    deadline = Some(Instant::now() + Duration::from_secs(5));
-                    stop.store(true, Ordering::Relaxed);
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                closing = true;
-                engine.close_all();
-                stop.store(true, Ordering::Relaxed);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
-    stop.store(true, Ordering::Relaxed);
-    let _ = listener_thread.join();
-    drop(engine);
-    shutdown();
-}
-
-fn service(mut engine: Engine, rx: mpsc::Receiver<Vec<u8>>) {
-    let mut closing = false;
-    let mut deadline = None;
-    loop {
-        engine.tick();
-        if closing {
-            if engine.closing_done() {
-                break;
-            }
-            if deadline.map(|d| Instant::now() > d).unwrap_or(false) {
-                eprintln!(
-                    "CEF close timeout; terminate process rather than shutdown with live browser references"
-                );
-                std::process::exit(1)
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            continue;
-        }
-        match rx.recv_timeout(Duration::from_millis(10)) {
-            Ok(line) => {
-                let start = Instant::now();
-                let r = match serde_json::from_slice::<Request>(&line) {
-                    Ok(r) => {
-                        closing = matches!(r.command, Command::Shutdown);
-                        nautaz::respond(r.id, start, engine.execute(r.command))
-                    }
-                    Err(e) => nautaz::respond("invalid".into(), start, Err(e.to_string())),
-                };
-                super::output(&r);
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                closing = true;
-                engine.close_all();
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        if closing {
-            deadline = Some(Instant::now() + Duration::from_secs(5));
-        }
-    }
-    drop(engine);
-    shutdown();
 }

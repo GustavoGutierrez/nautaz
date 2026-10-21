@@ -1719,10 +1719,10 @@ dependencies = [
  "eframe",
  "gherkin",
  "nautaz-protocol",
+ "nautaz-runtime",
  "png",
  "serde",
  "serde_json",
- "ureq",
  "url",
  "uuid",
  "wgpu",
@@ -1734,6 +1734,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "nautaz-runtime"
+version = "0.1.0"
+dependencies = [
+ "nautaz-protocol",
+ "serde",
+ "serde_json",
+ "ureq",
  "url",
  "uuid",
 ]
