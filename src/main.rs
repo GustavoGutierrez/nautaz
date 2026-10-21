@@ -9,6 +9,7 @@ use std::io;
 use std::time::Instant;
 
 fn main() {
+    nautaz::init_logging();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
     let user = std::env::var("USER").ok();

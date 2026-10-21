@@ -12,6 +12,49 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+fn command_method(command: &Command) -> String {
+    serde_json::to_value(command)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("method")
+                .and_then(|method| method.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn command_space(command: &Command) -> Option<String> {
+    serde_json::to_value(command).ok().and_then(|value| {
+        value
+            .get("params")
+            .and_then(|params| params.get("space"))
+            .and_then(|space| space.as_str())
+            .map(str::to_string)
+    })
+}
+
+fn log_request(id: &str, method: &str, space: Option<&str>, reply: &Response) {
+    if !tracing::enabled!(tracing::Level::INFO) {
+        return;
+    }
+    let error_code = reply
+        .error
+        .as_ref()
+        .and_then(|error| error.get("code"))
+        .and_then(|code| code.as_str())
+        .unwrap_or("-");
+    tracing::info!(
+        request_id = %id,
+        method = %method,
+        space = %space.unwrap_or("-"),
+        duration_ms = reply.duration_ms,
+        ok = reply.ok,
+        error_code = %error_code,
+        "request"
+    );
+}
+
 /// Reads one newline-terminated request without exceeding `MAX_REQUEST_BYTES`.
 pub fn read_request(reader: &mut impl BufRead) -> std::io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
@@ -122,7 +165,7 @@ fn handle_socket_connection(
     let mut writer = match stream.try_clone() {
         Ok(writer) => writer,
         Err(error) => {
-            eprintln!("socket clone failed: {error}");
+            tracing::warn!(error = %error, "socket clone failed");
             return;
         }
     };
@@ -148,6 +191,9 @@ fn handle_socket_connection(
     // Cancellation is a control-plane operation. It never enters the engine
     // request queue, so it can run while a wait/act/plan owns the engine thread.
     if matches!(&request.command, Command::Cancel { .. }) {
+        let method = command_method(&request.command);
+        let space = command_space(&request.command);
+        let id = request.id.clone();
         let reply = match request.command.validate() {
             Ok(()) => {
                 let Command::Cancel { space, reason } = request.command else {
@@ -161,6 +207,7 @@ fn handle_socket_connection(
             }
             Err(error) => respond(request.id, start, Err(error)),
         };
+        log_request(&id, &method, space.as_deref(), &reply);
         write_socket_response(&mut writer, &reply);
         return;
     }
@@ -199,6 +246,11 @@ pub fn serve<E: BrowserEngine>(
     let (request_tx, request_rx) = mpsc::channel::<(Request, mpsc::SyncSender<Response>)>();
     let listener_stop = stop.clone();
     let listener_cancel = cancel.clone();
+    if let Ok(address) = listener.local_addr()
+        && let Some(path) = address.as_pathname()
+    {
+        tracing::info!(socket = %path.display(), "daemon listening");
+    }
     let listener_thread = std::thread::spawn(move || {
         while !listener_stop.load(Ordering::Relaxed) {
             match listener.accept() {
@@ -209,7 +261,7 @@ pub fn serve<E: BrowserEngine>(
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => eprintln!("socket accept error: {error}"),
+                Err(error) => tracing::warn!(error = %error, "socket accept error"),
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -227,7 +279,7 @@ pub fn serve<E: BrowserEngine>(
                 .map(|value| Instant::now() > value)
                 .unwrap_or(false)
             {
-                eprintln!(
+                tracing::error!(
                     "engine close timeout; terminate process rather than shutdown with live browser references"
                 );
                 std::process::exit(1)
@@ -238,8 +290,12 @@ pub fn serve<E: BrowserEngine>(
         match request_rx.recv_timeout(Duration::from_millis(10)) {
             Ok((request, reply_tx)) => {
                 let start = Instant::now();
+                let method = command_method(&request.command);
+                let space = command_space(&request.command);
+                let id = request.id.clone();
                 let shutdown = matches!(request.command, Command::Shutdown);
                 let reply = respond(request.id, start, engine.execute(request.command));
+                log_request(&id, &method, space.as_deref(), &reply);
                 let _ = reply_tx.send(reply);
                 if shutdown {
                     closing = true;
@@ -276,7 +332,7 @@ pub fn service<E: BrowserEngine>(
                 break;
             }
             if deadline.map(|d| Instant::now() > d).unwrap_or(false) {
-                eprintln!(
+                tracing::error!(
                     "engine close timeout; terminate process rather than shutdown with live browser references"
                 );
                 std::process::exit(1)
@@ -287,13 +343,27 @@ pub fn service<E: BrowserEngine>(
         match rx.recv_timeout(Duration::from_millis(10)) {
             Ok(line) => {
                 let start = Instant::now();
-                let response = match serde_json::from_slice::<Request>(&line) {
+                let (response, method, space, id) = match serde_json::from_slice::<Request>(&line) {
                     Ok(request) => {
+                        let method = command_method(&request.command);
+                        let space = command_space(&request.command);
+                        let id = request.id.clone();
                         closing = matches!(request.command, Command::Shutdown);
-                        respond(request.id, start, engine.execute(request.command))
+                        (
+                            respond(request.id, start, engine.execute(request.command)),
+                            method,
+                            space,
+                            id,
+                        )
                     }
-                    Err(error) => respond("invalid".into(), start, Err(error.to_string())),
+                    Err(error) => (
+                        respond("invalid".into(), start, Err(error.to_string())),
+                        "invalid".to_string(),
+                        None,
+                        "invalid".to_string(),
+                    ),
                 };
+                log_request(&id, &method, space.as_deref(), &response);
                 output(&response);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -318,6 +388,21 @@ mod tests {
     use std::io::{BufReader, Write};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn command_method_and_space_use_the_wire_shape() {
+        assert_eq!(command_method(&Command::Capabilities), "capabilities");
+        assert_eq!(command_method(&Command::Shutdown), "shutdown");
+        assert_eq!(command_method(&Command::List), "space.list");
+        assert_eq!(command_space(&Command::List), None);
+
+        let navigate = Command::Navigate {
+            space: "s".to_string(),
+            url: "https://example.com".to_string(),
+            lease: None,
+        };
+        assert_eq!(command_space(&navigate).as_deref(), Some("s"));
+    }
 
     #[test]
     fn read_request_reads_one_line_and_rejects_oversized_requests() {

@@ -78,12 +78,18 @@ fn run_with(
         .map_err(|error| error.to_string())?;
         let profile = ProfileGuard::acquire(selection).map_err(|error| error.to_string())?;
         let profile_info = profile.info();
+        tracing::info!(
+            mode = ?mode,
+            profile = %profile.path().display(),
+            "cef host starting"
+        );
         let socket_path = match &mode {
             RunMode::Serve(path) => Some(path.clone()),
             RunMode::Stdin => None,
         };
         let (listener, socket_file) = if let Some(path) = socket_path.as_deref() {
             let (listener, socket_file) = bind_socket(path)?;
+            tracing::info!(socket = %path.display(), "serving over Unix socket");
             (Some(listener), Some(socket_file))
         } else {
             (None, None)
@@ -112,7 +118,7 @@ fn run_with(
             serve(engine, listener, cancel, shutdown);
             drop(socket_file);
             if let Err(error) = profile.finish() {
-                eprintln!("{error}");
+                tracing::warn!(error = %error, "profile shutdown failed");
             }
             return Ok(());
         }
@@ -129,7 +135,7 @@ fn run_with(
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        eprintln!("{e}");
+                        tracing::warn!(error = %e, "stdin reader failed");
                         break;
                     }
                 }
@@ -138,16 +144,18 @@ fn run_with(
         if let Some(run_desktop) = desktop
             && !std::env::args().any(|a| a == "--service")
         {
+            tracing::info!("desktop mode");
             let result = run_desktop(engine, rx);
             shutdown();
             if let Err(error) = profile.finish() {
-                eprintln!("{error}");
+                tracing::warn!(error = %error, "profile shutdown failed");
             }
             return result;
         }
+        tracing::info!("stdin service mode");
         service(engine, rx, output, shutdown);
         if let Err(error) = profile.finish() {
-            eprintln!("{error}");
+            tracing::warn!(error = %error, "profile shutdown failed");
         }
         Ok(())
     }

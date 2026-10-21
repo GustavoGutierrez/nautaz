@@ -8,6 +8,7 @@ pub mod cancel;
 pub mod daemon;
 pub mod diagnostic;
 pub mod engine;
+pub mod logging;
 pub mod options;
 pub mod profile;
 
@@ -18,4 +19,5 @@ pub mod crux;
 pub use daemon::{SocketFile, bind_socket, serve};
 pub use daemon::{read_request, service};
 pub use engine::BrowserEngine;
+pub use logging::init_logging;
 pub use options::ServeOptions;
