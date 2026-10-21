@@ -281,7 +281,7 @@ Se completa a medida que se ejecutan las etapas.
 | 0 | `56b4455`, `f5f1225`, `7f7b215` | — | — | CI con `quality` | completada |
 | 1 | `5a66b33` | `lib.rs` → `protocol/{act,capture,command,consent,diagnostic,emulation,error,input,limits,metrics,observe,plan,probes,request,snapshot,status,wait}` + `tests.rs` | ninguna | ninguna (mismo crate) | completada |
 | 2 | `73f5b5a` | `protocol/*` → `crates/nautaz-protocol`; `diagnostic` → `src/diagnostic.rs`; modelo CrUX y `Rgb`/`CursorPalette` al protocolo | ninguna | `nautaz` → `nautaz-protocol` (path) | completada |
-| 3 | — | — | — | — | pendiente |
+| 3 | `5a56a5a` | `cancel`, `profile`, `crux`, `diagnostic`, daemon y transporte → `crates/nautaz-runtime` | `BrowserEngine` + `FakeEngine` | `nautaz` → `nautaz-runtime` (path, feature `crux`) | completada |
 | 4 | — | — | — | — | pendiente |
 | 5 | — | — | — | — | pendiente |
 | 6 | — | — | — | — | pendiente |

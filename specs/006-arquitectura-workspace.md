@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-21 — Etapas 0, 1 y 2 completadas (repo, CI, clippy, módulos y crate `nautaz-protocol`); Etapa 3 pendiente.
+> **Estado:** in-progress — 2026-10-21 — Etapas 0, 1, 2 y 3 completadas (repo, CI, módulos, `nautaz-protocol`, `nautaz-runtime` + puerto `BrowserEngine`); Etapa 4 pendiente.
 
 ## Objetivo
 
@@ -174,7 +174,7 @@ que no se ejecutó.
 | 0 | 2026-10-21 | `56b4455` base, `f5f1225` CI, `7f7b215` clippy | 91/91 | `git tag pre-refactor`; push a `origin/main`; `cargo fmt --check` OK; `cargo clippy --all-targets -- -D warnings` OK; `cargo check --features cef-check,desktop` OK; CI con job `quality` | completada |
 | 1 | 2026-10-21 | `5a66b33` | 91/91 | `lib.rs` 7.119 → 14 líneas; 18 módulos en `src/protocol/`; tests en `src/tests.rs`; nombres de las 91 pruebas idénticos; `fmt`, `clippy -D warnings`, `test` y `check --features cef-check,desktop` en verde | completada |
 | 2 | 2026-10-21 | `73f5b5a` | 91/91 | `crates/nautaz-protocol` con solo `serde`, `serde_json`, `url`, `uuid`; `cargo tree -p nautaz-protocol` sin `cef`/`ureq`/`gherkin`/`eframe`; `cargo test --workspace`, `clippy --workspace -D warnings`, `check --features cef-check,desktop` y purity gate en verde | completada |
-| 3 | — | — | — | — | pendiente |
+| 3 | 2026-10-21 | `5a56a5a` | 97/97 | `nautaz-runtime` con `BrowserEngine`, `serve`/`service` genéricos, `FakeEngine` y 6 pruebas de daemon; 91 nombres originales preservados + 6 nuevos; `cargo test --workspace`, `clippy --workspace`, `check cef` y purity runtime en verde | completada |
 | 4 | — | — | — | — | pendiente |
 | 5 | — | — | — | — | pendiente |
 | 6 | — | — | — | — | pendiente |
@@ -209,3 +209,21 @@ que no se ejecutó.
   `tests.rs` pasan `theme::AGENT_CURSOR`. El comportamiento visual no cambió.
 - `Cargo.lock` se actualizó al añadir el miembro; CI pasó a `cargo test --workspace`,
   `cargo clippy --workspace` y `cargo fmt --all`.
+
+### Notas de la Etapa 3
+
+- `nautaz-runtime` contiene el puerto `BrowserEngine` (`tick`, `execute`, `close_all`,
+  `closing_done`), el daemon genérico, el transporte Unix/stdin, `cancel`, `profile`, `crux` y
+  `diagnostic`. No depende de CEF, Gherkin ni UI.
+- `serve` y `service` reciben un callback `on_shutdown`; `native.rs` pasa `shutdown` de CEF. Así el
+  runtime no conoce la función global del motor.
+- `read_request`, `bind_socket`, `SocketFile`, `handle_socket_connection` y `cancel_result` se
+  movieron al runtime. `Command::Cancel` sigue atendiéndose en el hilo de la conexión, antes de la
+  cola del motor, para conservar la cancelación prioritaria.
+- `FakeEngine` y 6 pruebas nuevas: framing, `service`, capabilities/shutdown por socket, JSON
+  inválido, propagación de `LEASE_REQUIRED` y cancelación mientras el motor está ocupado.
+- `Command::Crux` permanece en el motor CEF (con hilo propio) y en `diagnostic`. Moverlo al
+  dispatch del daemon sin un worker bloquearía el hilo del motor hasta 10 s; queda como deuda
+  explícita para una etapa posterior.
+- Resultado: 77 pruebas en la raíz + 20 en runtime = **97**; los 91 nombres originales se
+  conservan y se añaden 6 de daemon.

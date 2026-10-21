@@ -527,11 +527,11 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 ## Diseño del código
 
 - `crates/nautaz-protocol/`: contrato JSON (39 comandos), validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
-- `src/lib.rs`: fachada del crate raíz; reexporta `nautaz-protocol` y declara motor, daemon y adaptadores. Las 91 pruebas viven en `src/tests.rs`.
+- `crates/nautaz-runtime/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), cancelación, perfiles, CrUX (feature `crux`) y modo diagnóstico. Sin CEF ni UI.
+- `src/lib.rs`: fachada del crate raíz; reexporta `nautaz-protocol` y `nautaz-runtime` y declara CLI, MCP, Gherkin y tema. Las pruebas raíz viven en `src/tests.rs`.
 - `src/theme.rs`: tokens semánticos Nautaz (claro/oscuro), paleta documentada y contraste WCAG verificado; `Rgb`/`CursorPalette` vienen de `nautaz-protocol`.
-- `src/main.rs`: framing JSONL con límite de tamaño y feature selection.
-- `src/native.rs`: CEF, callbacks de carga/render/cierre, políticas, input, PNG, cancelación cooperativa y listener del daemon.
-- `src/cancel.rs`: registro de generaciones por espacio/global y tokens de cancelación.
+- `src/main.rs`: punto de entrada; composición, selección de features y modo diagnóstico.
+- `src/native.rs`: CEF, callbacks de carga/render/cierre, políticas, input, PNG, cancelación cooperativa e implementación de `BrowserEngine`.
 - `src/gherkin_runner.rs`: parser oficial 0.16, registro de pasos ES/EN, secretos, cliente socket y reports JSON/JUnit.
 - `src/desktop.rs`: marco Nautaz en egui/wgpu: Manrope, símbolo Paso, mosaico y cursor propio por espacio.
 - `examples/`: clientes Python (`smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_profiles.py`, `e2e_s2_cli.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py`, `e2e_s2_gherkin.py`) y features de ejemplo en `examples/features/`, driver persistente (`session_driver.py` + `send.sh`) e instrucciones operativas para agentes.

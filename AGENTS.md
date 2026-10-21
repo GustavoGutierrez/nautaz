@@ -5,16 +5,13 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Mapa del código
 
 - `crates/nautaz-protocol/src/`: contrato JSON (39 comandos), validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX puro. Sin CEF, sin `ureq`, sin `gherkin`.
-- `src/lib.rs`: fachada del crate raíz. Reexporta `nautaz-protocol` y declara los módulos de motor, daemon y adaptadores; las 91 pruebas viven en `src/tests.rs`.
-- `src/diagnostic.rs`: backend sin motor; responde `capabilities` y CrUX, el resto devuelve `ENGINE_UNAVAILABLE`.
-- `src/main.rs`: framing JSONL por stdin/stdout con límite de tamaño y selección de features.
-- `src/profile.rs`: selección de perfil, lock OS, limpieza temporal, `ProfileInfo` seguro. Lo consume el motor CEF y las pruebas de núcleo.
+- `crates/nautaz-runtime/src/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), cancelación por generaciones, perfiles, cliente CrUX (feature `crux`) y modo diagnóstico. Sin CEF, Gherkin ni UI.
+- `src/lib.rs`: fachada del crate raíz. Reexporta `nautaz-protocol` y `nautaz-runtime`; declara CLI, MCP, Gherkin, tema y las pruebas de `src/tests.rs`.
+- `src/main.rs`: punto de entrada; parsea la invocación, compone motor/daemon y ejecuta el modo diagnóstico.
 - `src/cli.rs`: parsing de `serve`/`cli`/`mcp`, socket Unix por defecto y cliente one-shot; no inicializa CEF.
 - `src/mcp.rs`: servidor MCP stdio JSON-RPC 2.0, schemas de cinco tools y mapping al daemon; no inicializa CEF.
-- `src/native.rs`: motor CEF (callbacks de carga/render/cierre, input, PNG, métricas de Performance, cancelación cooperativa y listener del daemon). Solo con `cef-engine`.
-- `src/cancel.rs`: registro de generaciones por espacio/global, tokens y pruebas F37; lo comparten el motor y el listener del socket.
+- `src/native.rs`: motor CEF (callbacks de carga/render/cierre, input, PNG, métricas de Performance y cancelación cooperativa) e implementación de `BrowserEngine`. Solo con `cef-engine`.
 - `src/gherkin_runner.rs`: parser oficial `gherkin` 0.16, registro de pasos ES/EN, expansión de Outline, tags, secretos, cliente socket y reports JSON/JUnit. No depende de CEF.
-- `src/crux.rs`: cliente HTTP CrUX, normalización de respuesta, errores tipados y caché en memoria; el modelo y la validación viven en `nautaz-protocol::crux`. No depende de CEF.
 - `src/theme.rs`: tokens semánticos de marca (claro/oscuro), paleta documentada y contraste WCAG. `Rgb` y `CursorPalette` se reexportan desde `nautaz-protocol`.
 - `src/desktop.rs`: marco Nautaz en egui/wgpu con Manrope, símbolo Paso, mosaico y cursor propio por espacio. Solo con `desktop`.
 - `docs/manual-marca/`: manual de marca v2.1, tokens JSON/CSS y assets maestros (símbolo, icono, firma, Manrope).
@@ -28,7 +25,8 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Comandos
 
 ```bash
-cargo test --locked                                      # núcleo, sin Chromium
+cargo test --workspace --locked                            # suite completa: 77 raíz + 20 runtime
+cargo test --locked                                      # solo el crate raíz, sin Chromium
 cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
 cargo build --locked --features cef-engine               # motor real (descarga CEF)
 cargo build --locked --features desktop                  # motor + UI nativa
@@ -82,7 +80,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 
 ## Estado verificado (Linux, 2026-10-21)
 
-- `cargo test --locked`: 91 pruebas pasan (88 core + 3 theme).
+- `cargo test --workspace --locked`: 97 pruebas pasan (77 raíz + 20 runtime; las 3 de tema y contraste están en `src/theme.rs`).
 - `--features cef-engine`: compila y `smoke.py` pasa con Chromium real; input y click se renderizan.
 - S2 Slice A verificado con CEF real: `press`, `fill`, `clear` y rechazo de controles en `type` (`USE_PRESS`, `INVALID_KEY`).
 - S2 Slice B verificado con CEF real: F50 (`navigationId`, `requestedUrl`, URL final, título, `canGoBack`/`canGoForward`, eventos acotados, redirects, `back`/`forward`/`reload`) y F49 (`click`/`type`/`fill`/`clear` devuelven target y foco; `NO_TARGET`/`NO_FOCUS`; `press` sin foco). `examples/e2e_s2.py`: 69/69 en Xephyr `:9`; `smoke.py` OK; `e2e_s1.py` 25/26 en corrida no controlada (solo UC02 de ratón físico por puntero X; 26/26 con puntero parked, ver `docs/operacion-y-evidencia.md`).
@@ -123,7 +121,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - MCP existe desde F17 (stdio, cinco tools, sin CEF/display); siguen fuera de alcance grabación, headless sin display y paridad Windows/macOS; F32 cubre el runner Gherkin, F33 métricas locales y F34 CrUX de campo solo por protocolo/CLI.
 - Idioma: la documentación del proyecto está en español; código e identificadores en inglés.
 - Specs: tres dígitos (`001`, `002`…), ID inmutable al mover de carpeta. `specs/` = en progreso/ejecución estable; `specs/backlog/` = pendiente o idea; `specs/done/` = cerrada y verificada. No mover a done sin tests y evidencia.
-- TDD obligatorio para cambios de código: test que falla → implementación mínima → verde → refactor. Comando base: `cargo test --locked`; CEF/UI: `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py` y `e2e_s2_gherkin.py` cuando aplique.
+- TDD obligatorio para cambios de código: test que falla → implementación mínima → verde → refactor. Comando base: `cargo test --workspace --locked`; CEF/UI: `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py` y `e2e_s2_gherkin.py` cuando aplique.
 
 ## Antes de dar algo por terminado
 
