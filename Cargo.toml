@@ -6,6 +6,14 @@ members = [
     "crates/nautaz-cef",
     "crates/nautaz-desktop",
 ]
+# Fast, platform-neutral suite. CEF and desktop are compiled by the
+# `cef-check`/`desktop` features and validated separately on Linux.
+default-members = [
+    ".",
+    "crates/nautaz-protocol",
+    "crates/nautaz-runtime",
+    "crates/nautaz-theme",
+]
 resolver = "2"
 
 [package]

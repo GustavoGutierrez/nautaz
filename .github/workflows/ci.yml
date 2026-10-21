@@ -9,7 +9,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --locked -- -D warnings
       - name: Protocol purity
         run: |
           if cargo tree -p nautaz-protocol --edges normal | grep -Eq '(^|[ /])(cef|ureq|gherkin|eframe|wgpu) v'; then
@@ -35,11 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace --locked
+      - run: cargo test --locked
   cef-api-check:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo check --locked --features cef-check,desktop
+      - run: cargo clippy -p nautaz-cef -p nautaz-desktop --all-targets --locked -- -D warnings
       # Type-check only. Does not link or run Chromium. Do not call this E2E.

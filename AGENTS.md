@@ -25,8 +25,8 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Comandos
 
 ```bash
-cargo test --workspace --locked                            # suite completa: 74 raíz + 20 runtime + 3 theme
-cargo test --locked                                      # solo el crate raíz (74), sin Chromium
+cargo test --locked                                      # suite neutral: 74 raíz + 20 runtime + 3 theme
+cargo test --workspace --locked                          # incluye nautaz-cef/nautaz-desktop (pesado)
 cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
 cargo build --locked --features cef-engine               # motor real (descarga CEF)
 cargo build --locked --features desktop                  # motor + UI nativa
@@ -80,7 +80,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 
 ## Estado verificado (Linux, 2026-10-21)
 
-- `cargo test --workspace --locked`: 97 pruebas pasan (74 raíz + 20 runtime + 3 theme).
+- `cargo test --locked`: 97 pruebas pasan (74 raíz + 20 runtime + 3 theme). La suite completa con CEF/desktop se ejecuta con `cargo test --workspace --locked`.
 - `--features cef-engine`: compila y `smoke.py` pasa con Chromium real; input y click se renderizan.
 - S2 Slice A verificado con CEF real: `press`, `fill`, `clear` y rechazo de controles en `type` (`USE_PRESS`, `INVALID_KEY`).
 - S2 Slice B verificado con CEF real: F50 (`navigationId`, `requestedUrl`, URL final, título, `canGoBack`/`canGoForward`, eventos acotados, redirects, `back`/`forward`/`reload`) y F49 (`click`/`type`/`fill`/`clear` devuelven target y foco; `NO_TARGET`/`NO_FOCUS`; `press` sin foco). `examples/e2e_s2.py`: 69/69 en Xephyr `:9`; `smoke.py` OK; `e2e_s1.py` 25/26 en corrida no controlada (solo UC02 de ratón físico por puntero X; 26/26 con puntero parked, ver `docs/operacion-y-evidencia.md`).
@@ -121,7 +121,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - MCP existe desde F17 (stdio, cinco tools, sin CEF/display); siguen fuera de alcance grabación, headless sin display y paridad Windows/macOS; F32 cubre el runner Gherkin, F33 métricas locales y F34 CrUX de campo solo por protocolo/CLI.
 - Idioma: la documentación del proyecto está en español; código e identificadores en inglés.
 - Specs: tres dígitos (`001`, `002`…), ID inmutable al mover de carpeta. `specs/` = en progreso/ejecución estable; `specs/backlog/` = pendiente o idea; `specs/done/` = cerrada y verificada. No mover a done sin tests y evidencia.
-- TDD obligatorio para cambios de código: test que falla → implementación mínima → verde → refactor. Comando base: `cargo test --workspace --locked`; CEF/UI: `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py` y `e2e_s2_gherkin.py` cuando aplique.
+- TDD obligatorio para cambios de código: test que falla → implementación mínima → verde → refactor. Comando base: `cargo test --locked`; CEF/UI: `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py` y `e2e_s2_gherkin.py` cuando aplique.
 
 ## Antes de dar algo por terminado
 
