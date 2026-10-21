@@ -1064,7 +1064,7 @@ wrap_request_handler! {
  struct NavigationPolicy {shared:Shared,}
  impl RequestHandler {
   fn resource_request_handler(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,is_navigation:i32,_is_download:i32,request_initiator:Option<&CefString>,_disable_default_handling:Option<&mut i32>)->Option<ResourceRequestHandler>{
-   let Some(request)=request else{return None};
+   let request=request?;
    let record=ResourceRecord {
     id:request.identifier(),
     url:CefString::from(&request.url()).to_string(),
@@ -1206,16 +1206,25 @@ fn perform_navigate(page: &Page, url: &str) -> Result<Value, CommandError> {
     Ok(json!({"accepted":true,"requestedUrl":url}))
 }
 
+struct ClickOptions {
+    button: MouseButton,
+    click_count: u32,
+    modifiers: KeyModifiers,
+}
+
 fn perform_click(
     page: &Page,
     x: Option<i32>,
     y: Option<i32>,
     reference: Option<&str>,
     revision: Option<u64>,
-    button: MouseButton,
-    click_count: u32,
-    modifiers: KeyModifiers,
+    options: ClickOptions,
 ) -> Result<Value, CommandError> {
+    let ClickOptions {
+        button,
+        click_count,
+        modifiers,
+    } = options;
     let (point_x, point_y, target, focus_before) = if let Some(reference) = reference {
         let (x, y, target, focus, _) = resolve_ref_point(page, reference, revision)?;
         (x, y, target, focus)
@@ -2006,8 +2015,8 @@ fn set_accept_language_header(host: &BrowserHost, language: &str) -> Result<(), 
 }
 
 fn set_locale(host: &BrowserHost, locale: &str) -> Result<(), CommandError> {
-    let mut params = devtools_dict()?;
-    set_string(&mut params, "locale", locale);
+    let params = devtools_dict()?;
+    set_string(&params, "locale", locale);
     devtools_execute(host, "Emulation.setLocaleOverride", Some(params))
 }
 
@@ -2094,14 +2103,14 @@ fn apply_emulation(
 
 fn reset_emulation(host: &BrowserHost) -> Result<(), CommandError> {
     devtools_execute(host, "Emulation.clearDeviceMetricsOverride", None)?;
-    let mut ua = devtools_dict()?;
-    set_string(&mut ua, "userAgent", "");
+    let ua = devtools_dict()?;
+    set_string(&ua, "userAgent", "");
     devtools_execute(host, "Emulation.setUserAgentOverride", Some(ua))?;
-    let mut locale = devtools_dict()?;
-    set_string(&mut locale, "locale", "");
+    let locale = devtools_dict()?;
+    set_string(&locale, "locale", "");
     devtools_execute(host, "Emulation.setLocaleOverride", Some(locale))?;
-    let mut timezone = devtools_dict()?;
-    set_string(&mut timezone, "timezoneId", "");
+    let timezone = devtools_dict()?;
+    set_string(&timezone, "timezoneId", "");
     devtools_execute(host, "Emulation.setTimezoneOverride", Some(timezone))?;
     let media = devtools_dict()?;
     let mut features = list_value_create().ok_or_else(|| {
@@ -2122,6 +2131,15 @@ fn reset_emulation(host: &BrowserHost) -> Result<(), CommandError> {
     Ok(())
 }
 
+type ConsentProbe = (
+    Value,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 fn perform_consent(
     page: &Page,
     action: &str,
@@ -2129,17 +2147,7 @@ fn perform_consent(
     revision: Option<u64>,
     selector: Option<&str>,
     text: Option<&str>,
-) -> Result<
-    (
-        Value,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ),
-    CommandError,
-> {
+) -> Result<ConsentProbe, CommandError> {
     if let Some(reference) = reference {
         check_ref(page, reference, revision)?;
     }
@@ -2240,14 +2248,13 @@ fn take_metrics(
     let navigation = value.get("navigation");
     let paint = value.get("paint");
     let environment = value.get("environment");
-    let mut metrics = Vec::new();
-    metrics.push(metric_from_value(
+    let mut metrics = vec![metric_from_value(
         navigation.and_then(|nav| nav.get("responseStart")),
         "ttfb",
         "ms",
         "navigation-timing",
         "navigation",
-    ));
+    )];
     metrics.push(metric_from_value(
         navigation.and_then(|nav| nav.get("domContentLoadedEventEnd")),
         "domContentLoaded",
@@ -2731,9 +2738,11 @@ fn perform_act(
             Some(*y),
             None,
             None,
-            MouseButton::Left,
-            1,
-            KeyModifiers::default(),
+            ClickOptions {
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: KeyModifiers::default(),
+            },
         )?,
         ActAction::Type { text } => perform_type(page, text, None, None)?,
         ActAction::Fill { text } => perform_fill(page, text, None, None)?,
@@ -3440,9 +3449,11 @@ impl Engine {
                         y,
                         reference.as_deref(),
                         revision,
-                        button,
-                        click_count,
-                        modifiers,
+                        ClickOptions {
+                            button,
+                            click_count,
+                            modifiers,
+                        },
                     ),
                     Command::Type {
                         text,
@@ -3735,7 +3746,7 @@ fn run_with(mode: RunMode, cli_profile_override: Option<std::path::PathBuf>) -> 
             }
             return result;
         }
-        nautaz::service(engine, rx, |r| super::output(r), shutdown);
+        nautaz::service(engine, rx, super::output, shutdown);
         if let Err(error) = profile.finish() {
             eprintln!("{error}");
         }
