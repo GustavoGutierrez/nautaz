@@ -1,7 +1,7 @@
 # 01 · Arquitectura objetivo
 
 > Decisión: **monolito modular organizado por funcionalidad, con una sola costura hexagonal en la
-> frontera con el motor, y un workspace de 7 paquetes**. No es hexagonal completa ni Clean
+> frontera con el motor, y un workspace de 8 paquetes**. No es hexagonal completa ni Clean
 > Architecture. Es la solución más simple que da límites verificables sin indirección innecesaria.
 
 ## 1. La decisión en una frase
@@ -193,7 +193,7 @@ Reglas (verificadas por `tests/architecture.rs`, no por convención):
 | `nautaz-runtime` | `nautaz-protocol`, `ureq` (feature `crux`) | `cef`, `eframe`, `gherkin` |
 | `nautaz-theme` | `nautaz-protocol` | `cef`, `eframe`, `wgpu` |
 | `nautaz-cef` | `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme`, `cef`, `png` | `nautaz-interfaces`, `nautaz-desktop`, `ureq` directo |
-| `nautaz-interfaces` | `nautaz-protocol`, `gherkin` (feature) | `nautaz-cef`, `nautaz-runtime`, `nautaz-desktop` |
+| `nautaz-interfaces` | `nautaz-protocol`, `nautaz-runtime`, `gherkin` (feature) | `nautaz-cef`, `nautaz-desktop` |
 | `nautaz-desktop` | `nautaz-protocol`, `nautaz-cef`, `nautaz-theme`, `eframe`, `wgpu` | `nautaz-interfaces` |
 | `nautaz` (bin) | todos | lógica de negocio propia |
 

@@ -17,7 +17,7 @@ Paquete de análisis y diseño para la reorganización de `src/` y la evolución
 - `nautaz-runtime`: daemon, espacios, leases, cancelación, perfil. Sin CEF.
 - `nautaz-theme`: tokens de marca compartidos por el overlay CEF y la UI.
 - `nautaz-cef`: `CefEngine` implementa `BrowserEngine`. Único crate con `unsafe`.
-- `nautaz-interfaces`: CLI, MCP, Gherkin y cliente del socket (pendiente).
+- `nautaz-interfaces`: CLI, MCP, Gherkin y cliente del socket.
 - `nautaz-desktop`: UI egui/wgpu.
 - `nautaz`: binario de composición.
 
@@ -31,9 +31,9 @@ Diseño propuesto. La implementación se ejecuta por etapas según
 [`03-plan-migracion.md`](03-plan-migracion.md); cada etapa termina con `fmt`, `clippy`, `test` y
 `check` de CEF en verde, y se registra en la tabla de la sección 4 de ese documento.
 
-Estado actual: **Etapas 0–4 completadas**. Existen `nautaz-protocol`, `nautaz-runtime`,
-`nautaz-theme`, `nautaz-cef` y `nautaz-desktop`; el binario compone. Las etapas 5–7 siguen
-pendientes: `nautaz-interfaces`, separación de `SpaceState`/`StatusView` y observabilidad.
+Estado actual: **Etapas 0–5 completadas**. Existen `nautaz-protocol`, `nautaz-runtime`,
+`nautaz-theme`, `nautaz-cef`, `nautaz-interfaces` y `nautaz-desktop`; el binario compone. Las
+etapas 6–7 siguen pendientes: separación de `SpaceState`/`StatusView` y observabilidad.
 
 ## Regla de oro
 

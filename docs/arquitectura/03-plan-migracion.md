@@ -287,7 +287,7 @@ Se completa a medida que se ejecutan las etapas.
 | 2 | `73f5b5a` | `protocol/*` → `crates/nautaz-protocol`; `diagnostic` → `src/diagnostic.rs`; modelo CrUX y `Rgb`/`CursorPalette` al protocolo | ninguna | `nautaz` → `nautaz-protocol` (path) | completada |
 | 3 | `5a56a5a` | `cancel`, `profile`, `crux`, `diagnostic`, daemon y transporte → `crates/nautaz-runtime` | `BrowserEngine` + `FakeEngine` | `nautaz` → `nautaz-runtime` (path, feature `crux`) | completada |
 | 4 | `59484b7` | `native.rs` → `nautaz-cef` (`engine` + `bootstrap`); `desktop.rs` → `nautaz-desktop`; `theme.rs` → `nautaz-theme`; `ServeOptions` → runtime | `DesktopRunner` callback | `nautaz` → `nautaz-cef`/`nautaz-desktop`/`nautaz-theme` opcionales | completada |
-| 5 | — | — | — | — | pendiente |
+| 5 | `e9a2745` | `cli`, `mcp`, `gherkin_runner` → `nautaz-interfaces`; `client.rs` separado | facade `client` (`build_request`, `daemon_call`) | `nautaz` → `nautaz-interfaces` (default mcp+gherkin) | completada |
 | 6 | — | — | — | — | pendiente |
 | 7 | — | — | — | — | pendiente |
 

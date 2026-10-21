@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-21 — Etapas 0–4 completadas (repo, CI, protocol, runtime + puerto, theme, CEF y desktop); Etapa 5 pendiente.
+> **Estado:** in-progress — 2026-10-21 — Etapas 0–5 completadas (repo, CI, protocol, runtime, theme, CEF, desktop e interfaces); Etapa 6 pendiente.
 
 ## Objetivo
 
@@ -13,14 +13,14 @@ spec para el "qué" y los documentos de arquitectura para el "por qué" y el "c�
 
 ## Resultado esperado
 
-Un workspace de 7 paquetes con dependencias unidireccionales:
+Un workspace de 8 paquetes con dependencias unidireccionales:
 
 ```text
 nautaz-protocol    contrato, validación y operaciones puras (sin I/O)
 nautaz-runtime     daemon, espacios, leases, cancelación (sin CEF)
 nautaz-theme       tokens de marca compartidos por CEF (cursor) y desktop
 nautaz-cef         CefEngine: impl BrowserEngine (único crate con unsafe)
-nautaz-interfaces  cli + mcp + gherkin + cliente del socket (pendiente)
+nautaz-interfaces  cli + mcp + gherkin + cliente del socket
 nautaz-desktop     UI egui/wgpu
 nautaz             binario de composición
 ```
@@ -176,7 +176,7 @@ que no se ejecutó.
 | 2 | 2026-10-21 | `73f5b5a` | 91/91 | `crates/nautaz-protocol` con solo `serde`, `serde_json`, `url`, `uuid`; `cargo tree -p nautaz-protocol` sin `cef`/`ureq`/`gherkin`/`eframe`; `cargo test --workspace`, `clippy --workspace -D warnings`, `check --features cef-check,desktop` y purity gate en verde | completada |
 | 3 | 2026-10-21 | `5a56a5a` | 97/97 | `nautaz-runtime` con `BrowserEngine`, `serve`/`service` genéricos, `FakeEngine` y 6 pruebas de daemon; 91 nombres originales preservados + 6 nuevos; `cargo test --workspace`, `clippy --workspace`, `check cef` y purity runtime en verde | completada |
 | 4 | 2026-10-21 | `59484b7`, `2e0a6b3`, `b9a139b`, `5f445ff` | 97/97 | 7 paquetes; `cargo build --features cef-engine`; `smoke.py` PASS; `e2e_s1.py` 26/26; CI run `39688968291` green (`quality`, core Ubuntu/Windows, `cef-api-check`) | completada |
-| 5 | — | — | — | — | pendiente |
+| 5 | 2026-10-21 | `e9a2745` | 97/97 | `nautaz-interfaces` con 12 pruebas; `cargo test --locked` (62 raíz + 12 interfaces + 20 runtime + 3 theme); `--no-default-features` 3 pruebas; clippy y `check --features cef-check,desktop` en verde | completada |
 | 6 | — | — | — | — | pendiente |
 | 7 | — | — | — | — | pendiente |
 
@@ -252,3 +252,17 @@ que no se ejecutó.
   cancelaba el job a los 15 minutos.
 - Rust 1.99 introdujo `float_literal_f32_fallback`; los `Stroke::new(1.0, ...)` de desktop se
   anotaron como `1.0_f32` (16 literales) para no depender del fallback.
+
+### Notas de la Etapa 5
+
+- `nautaz-interfaces` contiene `cli`, `client`, `mcp` y `gherkin_runner`; las features `mcp` y
+  `gherkin` están activas por defecto.
+- `client.rs` es la implementación del socket (`resolve_socket_path`, `default_socket_path`,
+  `build_request`, `daemon_call`); `cli.rs` conserva el parseo y `run_client`, y reexporta esos
+  símbolos para no romper `nautaz::cli::*`.
+- `mcp` y `gherkin_runner` dependen de `client`, no de `cli`: la dirección queda explícita.
+- `src/` queda solo con `lib.rs`, `main.rs` y `tests.rs`; el binario conserva
+  `nautaz::cli`/`nautaz::mcp`/`nautaz::gherkin_runner` por reexport.
+- Resultado: 62 raíz + 12 interfaces + 20 runtime + 3 theme = **97**; nombres idénticos.
+- `cargo test -p nautaz-interfaces --no-default-features` ejecuta 3 pruebas (cli/client) y no
+  compila `gherkin` ni `url`.
