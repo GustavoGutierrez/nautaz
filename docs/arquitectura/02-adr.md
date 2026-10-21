@@ -16,7 +16,7 @@
 | ADR-009 | Lints de workspace y prueba de arquitectura en CI | propuesto | 0 |
 | ADR-010 | Sin sistema de plugins; el protocolo es el contrato de extensión | aceptado | — |
 | ADR-011 | Sin abstracción multinavegador | aceptado | — |
-| ADR-012 | Observabilidad estructurada con `tracing` | propuesto | 7 |
+| ADR-012 | Observabilidad estructurada con `tracing` | aceptado | 7 |
 
 ---
 
@@ -267,7 +267,16 @@ costura de prueba y de sustitución interna (CEF real vs. falso/CDP).
 2. `tracing` + `tracing-subscriber` con nivel por env (`NAUTAZ_LOG`).
 3. `log` + `env_logger`.
 
-**Decisión.** Opción 2, en una etapa posterior (7), fuera de la refactorización estructural.
+**Decisión.** Opción 2, implementada en la Etapa 7 (antes que la 6 por decisión explícita).
+
+**Implementación (commit `6fe129a`).**
+- `nautaz_runtime::init_logging()` instala un subscriber a **stderr**; `NAUTAZ_LOG` controla el
+  filtro (default `warn`).
+- Cada petición registra `request_id`, `method`, `space`, `duration_ms`, `ok` y `error_code`.
+- `stdout` queda reservado para las respuestas JSON del protocolo; ANSI solo cuando stderr es un
+  terminal.
+- El daemon y el bootstrap usan `tracing`; los `eprintln!` restantes son mensajes de cara al
+  usuario (CLI, Gherkin, desktop).
 
 **Consecuencias.**
 - Cada petición registra `request_id`, comando, espacio, duración y código de error.

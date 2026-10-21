@@ -5,7 +5,7 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Mapa del código
 
 - `crates/nautaz-protocol/src/`: contrato JSON (39 comandos), validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX puro. Sin CEF, sin `ureq`, sin `gherkin`.
-- `crates/nautaz-runtime/src/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), cancelación por generaciones, perfiles, cliente CrUX (feature `crux`) y modo diagnóstico. Sin CEF, Gherkin ni UI.
+- `crates/nautaz-runtime/src/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), cancelación por generaciones, perfiles, cliente CrUX (feature `crux`), modo diagnóstico y logging (`NAUTAZ_LOG`). Sin CEF, Gherkin ni UI.
 - `crates/nautaz-theme/src/`: tokens semánticos de marca, paleta documentada y contraste WCAG; compartido por el overlay CEF y la UI.
 - `crates/nautaz-interfaces/src/`: CLI (`cli`), cliente del socket (`client`), MCP stdio (`mcp`) y runner Gherkin (`gherkin_runner`); features `mcp`/`gherkin`.
 - `crates/nautaz-cef/src/`: motor CEF (`engine.rs` + `bootstrap.rs`), callbacks, probes, input, captura, DevTools e implementación de `BrowserEngine`. Solo con `cef-engine`.
@@ -23,8 +23,9 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Comandos
 
 ```bash
-cargo test --locked                                      # suite neutral: 62 raíz + 12 interfaces + 20 runtime + 3 theme
+cargo test --locked                                      # suite neutral: 62 raíz + 12 interfaces + 22 runtime + 3 theme
 cargo test --workspace --locked                          # incluye nautaz-cef/nautaz-desktop (pesado)
+NAUTAZ_LOG=info ./target/debug/nautaz serve ...          # logs a stderr; stdout solo JSON
 cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
 cargo build --locked --features cef-engine               # motor real (descarga CEF)
 cargo build --locked --features desktop                  # motor + UI nativa
@@ -78,7 +79,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 
 ## Estado verificado (Linux, 2026-10-21)
 
-- `cargo test --locked`: 97 pruebas pasan (62 raíz + 12 interfaces + 20 runtime + 3 theme). La suite completa con CEF/desktop se ejecuta con `cargo test --workspace --locked`.
+- `cargo test --locked`: 99 pruebas pasan (62 raíz + 12 interfaces + 22 runtime + 3 theme). La suite completa con CEF/desktop se ejecuta con `cargo test --workspace --locked`. Observabilidad: `NAUTAZ_LOG` (default `warn`), logs a stderr y stdout reservado al JSON.
 - `--features cef-engine`: compila y `smoke.py` pasa con Chromium real; input y click se renderizan.
 - S2 Slice A verificado con CEF real: `press`, `fill`, `clear` y rechazo de controles en `type` (`USE_PRESS`, `INVALID_KEY`).
 - S2 Slice B verificado con CEF real: F50 (`navigationId`, `requestedUrl`, URL final, título, `canGoBack`/`canGoForward`, eventos acotados, redirects, `back`/`forward`/`reload`) y F49 (`click`/`type`/`fill`/`clear` devuelven target y foco; `NO_TARGET`/`NO_FOCUS`; `press` sin foco). `examples/e2e_s2.py`: 69/69 en Xephyr `:9`; `smoke.py` OK; `e2e_s1.py` 25/26 en corrida no controlada (solo UC02 de ratón físico por puntero X; 26/26 con puntero parked, ver `docs/operacion-y-evidencia.md`).

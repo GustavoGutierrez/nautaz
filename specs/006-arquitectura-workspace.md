@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-21 — Etapas 0–5 completadas (repo, CI, protocol, runtime, theme, CEF, desktop e interfaces); Etapa 6 pendiente.
+> **Estado:** in-progress — 2026-10-21 — Etapas 0–5 y 7 completadas (estructura + observabilidad); Etapa 6 pendiente (StatusView/SpaceState).
 
 ## Objetivo
 
@@ -178,7 +178,7 @@ que no se ejecutó.
 | 4 | 2026-10-21 | `59484b7`, `2e0a6b3`, `b9a139b`, `5f445ff` | 97/97 | 7 paquetes; `cargo build --features cef-engine`; `smoke.py` PASS; `e2e_s1.py` 26/26; CI run `39688968291` green (`quality`, core Ubuntu/Windows, `cef-api-check`) | completada |
 | 5 | 2026-10-21 | `e9a2745`, `f0fbddc` | 97/97 | `nautaz-interfaces` con 12 pruebas; `cargo test --locked` (62 raíz + 12 interfaces + 20 runtime + 3 theme); `--no-default-features` 3 pruebas; clippy y `check --features cef-check,desktop`; CI run `39690902027` green | completada |
 | 6 | — | — | — | — | pendiente |
-| 7 | — | — | — | — | pendiente |
+| 7 | 2026-10-21 | `6fe129a` | 99/99 | `tracing` a stderr con `NAUTAZ_LOG` (default `warn`); cada petición registra `request_id`/`method`/`space`/`duration_ms`/`ok`/`error_code`; stdout solo JSON; `smoke.py` PASS | completada |
 
 ### Notas de la Etapa 1
 
@@ -266,3 +266,18 @@ que no se ejecutó.
 - Resultado: 62 raíz + 12 interfaces + 20 runtime + 3 theme = **97**; nombres idénticos.
 - `cargo test -p nautaz-interfaces --no-default-features` ejecuta 3 pruebas (cli/client) y no
   compila `gherkin` ni `url`.
+
+### Notas de la Etapa 7
+
+- `nautaz_runtime::init_logging()` instala `tracing-subscriber` a **stderr**; `NAUTAZ_LOG` controla
+  el filtro (default `warn`); ANSI solo si stderr es un terminal.
+- El daemon registra cada petición con `request_id`, `method`, `space`, `duration_ms`, `ok` y
+  `error_code`, incluida la ruta prioritaria de `cancel`.
+- El bootstrap de CEF registra modo/perfil/socket; los `eprintln!` del daemon y del bootstrap se
+  reemplazaron por `tracing`. Los mensajes de cara al usuario (CLI, Gherkin, desktop) siguen en
+  `eprintln!`.
+- `stdout` queda limpio: con `NAUTAZ_LOG=info`, `--service` produce 2 líneas JSON en stdout y los
+  logs en stderr; con el default `warn`, stderr queda vacío.
+- Pruebas nuevas: `init_logging_is_idempotent` y `command_method_and_space_use_the_wire_shape`.
+  Total 62 + 12 + 22 + 3 = **99**.
+- `smoke.py` sigue pasando con CEF real.

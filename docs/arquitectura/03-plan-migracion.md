@@ -289,7 +289,7 @@ Se completa a medida que se ejecutan las etapas.
 | 4 | `59484b7` | `native.rs` → `nautaz-cef` (`engine` + `bootstrap`); `desktop.rs` → `nautaz-desktop`; `theme.rs` → `nautaz-theme`; `ServeOptions` → runtime | `DesktopRunner` callback | `nautaz` → `nautaz-cef`/`nautaz-desktop`/`nautaz-theme` opcionales | completada |
 | 5 | `e9a2745` | `cli`, `mcp`, `gherkin_runner` → `nautaz-interfaces`; `client.rs` separado | facade `client` (`build_request`, `daemon_call`) | `nautaz` → `nautaz-interfaces` (default mcp+gherkin) | completada |
 | 6 | — | — | — | — | pendiente |
-| 7 | — | — | — | — | pendiente |
+| 7 | `6fe129a` | `init_logging` + logs de petición en el daemon; `tracing` en runtime y CEF | `NAUTAZ_LOG` (stderr) | `tracing`/`tracing-subscriber` | completada (antes que la 6 por decisión del usuario) |
 
 Nota: la Etapa 1 se ejecutó con `command.rs` y `observe.rs` como archivos únicos (1.001 y 492
 líneas) para no partir `match` exhaustivos en un movimiento puro. Su división interna queda para

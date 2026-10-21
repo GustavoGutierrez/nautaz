@@ -10,7 +10,7 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 
 | Componente | Estado |
 | --- | --- |
-| Núcleo Rust, validación, estado y buffers | Implementado; 97 pruebas pasan |
+| Núcleo Rust, validación, estado y buffers | Implementado; 99 pruebas pasan |
 | Protocolo JSONL persistente | Implementado; build diagnóstico ejecutable |
 | Backend CEF offscreen | Implementado; compila y corre en Linux (smoke real pasa, DeepL verificado); aislamiento, popups, descargas, permisos y diálogos validados (e2e_s1) |
 | Control de teclado S2 (Slice A) | `press`, `fill`, `clear` y rechazo de controles en `type`; verificado con CEF real (`e2e_s2.py`) |
