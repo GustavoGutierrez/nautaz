@@ -1148,12 +1148,14 @@ fn update_resource_response(buffer: &mut ResourceBuffer, id: u64, response: &Res
     };
     buffer.response(
         id,
-        (status > 0).then_some(status),
-        mime,
-        response_header(response, "cache-control"),
-        response_header(response, "expires"),
-        response_header(response, "age"),
-        response_error(response),
+        nautaz::ResourceResponse {
+            status: (status > 0).then_some(status),
+            mime,
+            cache_control: response_header(response, "cache-control"),
+            expires: response_header(response, "expires"),
+            age: response_header(response, "age"),
+            error: response_error(response),
+        },
     );
 }
 

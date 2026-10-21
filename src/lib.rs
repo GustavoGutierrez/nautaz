@@ -1794,6 +1794,17 @@ pub struct ResourceQuery {
     pub summary_only: bool,
 }
 
+/// Optional HTTP metadata reported for a resource response.
+#[derive(Debug, Default)]
+pub struct ResourceResponse {
+    pub status: Option<i32>,
+    pub mime: Option<String>,
+    pub cache_control: Option<String>,
+    pub expires: Option<String>,
+    pub age: Option<String>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ResourceBuffer {
     records: Vec<ResourceRecord>,
@@ -1837,34 +1848,25 @@ impl ResourceBuffer {
                 .push(truncate_text(&redact_url(url), MAX_RESOURCE_URL_BYTES));
         }
     }
-    pub fn response(
-        &mut self,
-        id: u64,
-        status: Option<i32>,
-        mime: Option<String>,
-        cache_control: Option<String>,
-        expires: Option<String>,
-        age: Option<String>,
-        error: Option<String>,
-    ) {
+    pub fn response(&mut self, id: u64, meta: ResourceResponse) {
         if let Some(record) = self.records.iter_mut().find(|item| item.id == id) {
-            if status.is_some() {
-                record.status = status;
+            if meta.status.is_some() {
+                record.status = meta.status;
             }
-            if mime.is_some() {
-                record.mime = mime;
+            if meta.mime.is_some() {
+                record.mime = meta.mime;
             }
-            if let Some(value) = cache_control {
+            if let Some(value) = meta.cache_control {
                 record.cache_control = Some(truncate_text(&value, MAX_RESOURCE_HEADER_BYTES));
             }
-            if let Some(value) = expires {
+            if let Some(value) = meta.expires {
                 record.expires = Some(truncate_text(&value, MAX_RESOURCE_HEADER_BYTES));
             }
-            if let Some(value) = age {
+            if let Some(value) = meta.age {
                 record.age = Some(truncate_text(&value, MAX_RESOURCE_HEADER_BYTES));
             }
-            if error.is_some() {
-                record.error = error;
+            if meta.error.is_some() {
+                record.error = meta.error;
             }
         }
     }
@@ -2500,15 +2502,14 @@ pub fn validate_emulation_patch(patch: &EmulationState, reset: bool) -> Result<(
             "dpr must be finite and in 0.5..=4.0",
         ));
     }
-    if let Some(user_agent) = patch.user_agent.as_deref() {
-        if user_agent.is_empty()
+    if let Some(user_agent) = patch.user_agent.as_deref()
+        && (user_agent.is_empty()
             || user_agent.len() > 1024
-            || user_agent.chars().any(char::is_control)
-        {
-            return Err(CommandError::invalid_emulation(
-                "userAgent must be 1..=1024 bytes without control characters",
-            ));
-        }
+            || user_agent.chars().any(char::is_control))
+    {
+        return Err(CommandError::invalid_emulation(
+            "userAgent must be 1..=1024 bytes without control characters",
+        ));
     }
     if let Some(language) = patch.accept_language.as_deref()
         && (language.trim().is_empty() || language.len() > 200)
@@ -2722,8 +2723,7 @@ const AGENT_CURSOR: [(i32, i32); 4] = [(0, 0), (0, 18), (5, 12), (13, 11)];
 fn cursor_point_in_polygon(px: f32, py: f32) -> bool {
     let mut inside = false;
     let mut j = AGENT_CURSOR.len() - 1;
-    for i in 0..AGENT_CURSOR.len() {
-        let (xi, yi) = AGENT_CURSOR[i];
+    for (i, (xi, yi)) in AGENT_CURSOR.iter().copied().enumerate() {
         let (xj, yj) = AGENT_CURSOR[j];
         if ((yi as f32 > py) != (yj as f32 > py))
             && (px < (xj - xi) as f32 * (py - yi as f32) / (yj - yi) as f32 + xi as f32)
@@ -3445,12 +3445,12 @@ impl Command {
                 }
             }
             Self::Cancel { space, reason } => {
-                if let Some(space) = space {
-                    if space.is_empty() || space.len() > 128 {
-                        return Err(CommandError::invalid_argument(
-                            "cancel space must be non-empty and at most 128 bytes",
-                        ));
-                    }
+                if let Some(space) = space
+                    && (space.is_empty() || space.len() > 128)
+                {
+                    return Err(CommandError::invalid_argument(
+                        "cancel space must be non-empty and at most 128 bytes",
+                    ));
                 }
                 if reason.as_ref().is_some_and(|reason| reason.len() > 1024) {
                     return Err(CommandError::invalid_argument(
@@ -4745,8 +4745,8 @@ mod tests {
         ] {
             assert_eq!(KeyChord::parse(name).unwrap().key, key, "{name}");
         }
-        assert_eq!(KeyChord::parse("Meta+A").unwrap().modifiers.meta, true);
-        assert_eq!(KeyChord::parse("Cmd+A").unwrap().modifiers.meta, true);
+        assert!(KeyChord::parse("Meta+A").unwrap().modifiers.meta);
+        assert!(KeyChord::parse("Cmd+A").unwrap().modifiers.meta);
         assert_eq!(
             KeyChord::parse("Control+Alt+Delete").unwrap().key,
             NamedKey::Delete
@@ -5947,7 +5947,7 @@ mod tests {
         let json = state.to_json_at(7, 1_200);
         assert_eq!(json["leaseOwner"], "agent-b");
         assert_eq!(json["leaseExpiresAt"], 3_100);
-        assert!(json.to_string().find("tok-b").is_none(), "{json}");
+        assert!(!json.to_string().contains("tok-b"), "{json}");
     }
 
     #[test]
@@ -6363,8 +6363,8 @@ mod tests {
 
     #[test]
     fn f30_stitch_copies_tiles_without_overruns() {
-        let red = CaptureImage::new(2, 2, vec![255, 0, 0, 255].repeat(4)).unwrap();
-        let blue = CaptureImage::new(1, 2, vec![0, 0, 255, 255].repeat(2)).unwrap();
+        let red = CaptureImage::new(2, 2, [255, 0, 0, 255].repeat(4)).unwrap();
+        let blue = CaptureImage::new(1, 2, [0, 0, 255, 255].repeat(2)).unwrap();
         let image = stitch_capture(
             3,
             2,
@@ -6406,7 +6406,7 @@ mod tests {
 
     #[test]
     fn f30_cursor_overlay_is_clipped_and_branded() {
-        let mut image = CaptureImage::new(40, 40, vec![0, 0, 0, 255].repeat(40 * 40)).unwrap();
+        let mut image = CaptureImage::new(40, 40, [0, 0, 0, 255].repeat(40 * 40)).unwrap();
         assert!(image.overlay_cursor(10, 10));
         let mut canal = 0;
         let mut sal = 0;
@@ -6421,7 +6421,7 @@ mod tests {
         }
         assert!(canal > 20, "canal pixels: {canal}");
         assert!(sal > 5, "sal pixels: {sal}");
-        assert!(image.overlay_cursor(-100, -100) == false);
+        assert!(!image.overlay_cursor(-100, -100));
         assert!(image.overlay_cursor(-2, -2));
     }
 
@@ -6587,13 +6587,12 @@ mod tests {
         }
         assert_eq!(buffer.records().len(), 4);
         assert!(buffer.records()[0].url.contains("redacted"));
-        assert_eq!(
+        assert!(
             buffer.records()[0]
                 .initiator
                 .as_deref()
                 .unwrap()
-                .contains("redacted"),
-            true
+                .contains("redacted")
         );
 
         let all = ResourceQuery {

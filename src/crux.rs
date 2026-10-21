@@ -20,16 +20,12 @@ pub const MAX_CRUX_PERCENTILES: usize = 8;
 pub const MAX_CRUX_RESPONSE_BYTES: u64 = 256 * 1024;
 pub const MAX_CRUX_TARGET_BYTES: usize = 8192;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FormFactor {
+    #[default]
     Phone,
     Desktop,
     Tablet,
-}
-impl Default for FormFactor {
-    fn default() -> Self {
-        Self::Phone
-    }
 }
 impl FormFactor {
     pub fn parse(value: &str) -> Result<Self, CommandError> {

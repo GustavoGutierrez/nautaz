@@ -397,10 +397,9 @@ fn press_after(text: &str, prefix: &str) -> Option<String> {
     if let Some(quoted) = rest
         .strip_prefix('"')
         .and_then(|value| value.strip_suffix('"'))
+        && !quoted.is_empty()
     {
-        if !quoted.is_empty() {
-            return Some(quoted.to_string());
-        }
+        return Some(quoted.to_string());
     }
     Some(rest.to_string())
 }
@@ -413,9 +412,7 @@ fn parse_clean_space(text: &str) -> Option<StepAction> {
         let Some(rest) = text.strip_prefix(prefix) else {
             continue;
         };
-        let Some((width, height)) = rest.split_once(separator) else {
-            return None;
-        };
+        let (width, height) = rest.split_once(separator)?;
         let width = width.trim().parse::<u32>().ok()?;
         let height = height.trim().parse::<u32>().ok()?;
         if width == 0 || height == 0 {
@@ -1162,8 +1159,8 @@ pub fn run(options: &GherkinOptions) -> i32 {
     match execute(options) {
         Ok(report) => {
             print!("{}", human_summary(&report));
-            if let Some(path) = &options.json_report {
-                if let Err(error) = std::fs::write(
+            if let Some(path) = &options.json_report
+                && let Err(error) = std::fs::write(
                     path,
                     serde_json::to_string_pretty(&json_report(
                         &report.feature,
@@ -1171,18 +1168,17 @@ pub fn run(options: &GherkinOptions) -> i32 {
                         &report.scenarios,
                     ))
                     .unwrap_or_else(|_| "{}".into()),
-                ) {
-                    eprintln!("GHERKIN_REPORT: {}: {error}", path.display());
-                    return 2;
-                }
+                )
+            {
+                eprintln!("GHERKIN_REPORT: {}: {error}", path.display());
+                return 2;
             }
-            if let Some(path) = &options.junit_report {
-                if let Err(error) =
+            if let Some(path) = &options.junit_report
+                && let Err(error) =
                     std::fs::write(path, junit_report(&report.feature, &report.scenarios))
-                {
-                    eprintln!("GHERKIN_REPORT: {}: {error}", path.display());
-                    return 2;
-                }
+            {
+                eprintln!("GHERKIN_REPORT: {}: {error}", path.display());
+                return 2;
             }
             if report.passed() { 0 } else { 1 }
         }
