@@ -278,14 +278,18 @@ Se completa a medida que se ejecutan las etapas.
 
 | Etapa | Commit | Módulos movidos | Abstracciones | Dependencias | Estado |
 |---|---|---|---|---|---|
-| 0 | — | — | — | — | pendiente |
-| 1 | — | — | — | — | pendiente |
+| 0 | `56b4455`, `f5f1225`, `7f7b215` | — | — | CI con `quality` | completada |
+| 1 | `5a66b33` | `lib.rs` → `protocol/{act,capture,command,consent,diagnostic,emulation,error,input,limits,metrics,observe,plan,probes,request,snapshot,status,wait}` + `tests.rs` | ninguna | ninguna (mismo crate) | completada |
 | 2 | — | — | — | — | pendiente |
 | 3 | — | — | — | — | pendiente |
 | 4 | — | — | — | — | pendiente |
 | 5 | — | — | — | — | pendiente |
 | 6 | — | — | — | — | pendiente |
 | 7 | — | — | — | — | pendiente |
+
+Nota: la Etapa 1 se ejecutó con `command.rs` y `observe.rs` como archivos únicos (1.001 y 492
+líneas) para no partir `match` exhaustivos en un movimiento puro. Su división interna queda para
+la Etapa 2 si aporta valor al extraer el crate.
 
 ## 5. Criterios de aborto
 

@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-21 — Etapa 0 completada en local (repositorio Git, CI y clippy); primera ejecución de CI en curso. Etapa 1 pendiente.
+> **Estado:** in-progress — 2026-10-21 — Etapas 0 y 1 completadas (repositorio, CI, clippy y `lib.rs` dividido en `src/protocol/*` + `src/tests.rs`); Etapa 2 pendiente.
 
 ## Objetivo
 
@@ -171,11 +171,25 @@ que no se ejecutó.
 
 | Etapa | Fecha | Commit | Tests | Evidencia | Estado |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 2026-10-21 | `56b4455` base, `f5f1225` CI, `7f7b215` clippy | 91/91 | `git tag pre-refactor`; push a `origin/main`; `cargo fmt --check` OK; `cargo clippy --all-targets -- -D warnings` OK; `cargo check --features cef-check,desktop` OK; CI con job `quality` (primera ejecución en curso) | completada en local; CI en curso |
-| 1 | — | — | — | — | pendiente |
+| 0 | 2026-10-21 | `56b4455` base, `f5f1225` CI, `7f7b215` clippy | 91/91 | `git tag pre-refactor`; push a `origin/main`; `cargo fmt --check` OK; `cargo clippy --all-targets -- -D warnings` OK; `cargo check --features cef-check,desktop` OK; CI con job `quality` | completada |
+| 1 | 2026-10-21 | `5a66b33` | 91/91 | `lib.rs` 7.119 → 14 líneas; 18 módulos en `src/protocol/`; tests en `src/tests.rs`; nombres de las 91 pruebas idénticos; `fmt`, `clippy -D warnings`, `test` y `check --features cef-check,desktop` en verde | completada |
 | 2 | — | — | — | — | pendiente |
 | 3 | — | — | — | — | pendiente |
 | 4 | — | — | — | — | pendiente |
 | 5 | — | — | — | — | pendiente |
 | 6 | — | — | — | — | pendiente |
 | 7 | — | — | — | — | pendiente |
+
+### Notas de la Etapa 1
+
+- `command.rs` (1.001 líneas) y `observe.rs` (492 líneas) quedaron como archivo único para no
+  partir `match` exhaustivos en un movimiento puro. Su división interna se hará al extraer
+  `nautaz-protocol` (Etapa 2) o después.
+- `EVENTFLAG_*` se movió a `input.rs` (es la implementación de `KeyModifiers`), no a `error.rs`.
+- `MONOTONIC_START`/`monotonic_ms` se movió a `observe.rs` con sus únicos consumidores.
+- 8 helpers privados pasaron a `pub(crate)` porque `#[serde(default = "...")]` los resuelve por
+  nombre en el módulo que los usa: `default_click_count`, `default_drag_steps`,
+  `default_capture_format`, `validate_navigation_url`, `validate_text`, `default_snapshot_limit`,
+  `default_snapshot_depth`, `default_timeout_ms`. Ningún ítem privado pasó a `pub`.
+- No se añadió ningún `#[allow]`, no se usó `cargo fix`/`clippy --fix` y no se tocó ningún archivo
+  fuera de `src/lib.rs`, `src/protocol/*` y `src/tests.rs`.
