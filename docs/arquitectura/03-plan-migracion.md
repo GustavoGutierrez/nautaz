@@ -272,6 +272,10 @@ testeable, CEF aislado. Las etapas 5–7 se pueden posponer sin romper nada.
 `✅` = debe ejecutarse y pasar. `—` = no aplica. Los E2E con CEF requieren display y
 `LD_LIBRARY_PATH`; no se sustituyen por `cef-check`.
 
+Desde la Etapa 4, `cargo test --locked` ejecuta la suite neutral (`default-members`: raíz,
+protocol, runtime, theme); `cargo test --workspace` incluye `nautaz-cef`/`nautaz-desktop` y es
+pesado. CI usa la primera en Ubuntu/Windows y valida CEF/desktop en `cef-api-check` (Ubuntu).
+
 ## 4. Registro de refactorización
 
 Se completa a medida que se ejecutan las etapas.

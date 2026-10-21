@@ -175,7 +175,7 @@ que no se ejecutó.
 | 1 | 2026-10-21 | `5a66b33` | 91/91 | `lib.rs` 7.119 → 14 líneas; 18 módulos en `src/protocol/`; tests en `src/tests.rs`; nombres de las 91 pruebas idénticos; `fmt`, `clippy -D warnings`, `test` y `check --features cef-check,desktop` en verde | completada |
 | 2 | 2026-10-21 | `73f5b5a` | 91/91 | `crates/nautaz-protocol` con solo `serde`, `serde_json`, `url`, `uuid`; `cargo tree -p nautaz-protocol` sin `cef`/`ureq`/`gherkin`/`eframe`; `cargo test --workspace`, `clippy --workspace -D warnings`, `check --features cef-check,desktop` y purity gate en verde | completada |
 | 3 | 2026-10-21 | `5a56a5a` | 97/97 | `nautaz-runtime` con `BrowserEngine`, `serve`/`service` genéricos, `FakeEngine` y 6 pruebas de daemon; 91 nombres originales preservados + 6 nuevos; `cargo test --workspace`, `clippy --workspace`, `check cef` y purity runtime en verde | completada |
-| 4 | 2026-10-21 | `59484b7` | 97/97 | 7 paquetes; `cargo build --features cef-engine`; `smoke.py` PASS; `e2e_s1.py` 26/26; `check --features cef-check,desktop`; clippy workspace y con features CEF; matriz de features | completada |
+| 4 | 2026-10-21 | `59484b7`, `2e0a6b3`, `b9a139b`, `5f445ff` | 97/97 | 7 paquetes; `cargo build --features cef-engine`; `smoke.py` PASS; `e2e_s1.py` 26/26; CI run `39688968291` green (`quality`, core Ubuntu/Windows, `cef-api-check`) | completada |
 | 5 | — | — | — | — | pendiente |
 | 6 | — | — | — | — | pendiente |
 | 7 | — | — | — | — | pendiente |
@@ -246,3 +246,9 @@ que no se ejecutó.
   **26/26**. La comprobación visual de `--features desktop` queda pendiente (requiere abrir
   ventana).
 - Las 97 pruebas se mantienen; la lista de nombres es idéntica.
+- CI: `default-members` excluye `nautaz-cef`/`nautaz-desktop`; `core` usa `cargo test --locked`
+  (97 pruebas neutrales en Ubuntu/Windows) y `cef-api-check` ejecuta `cargo check` + clippy de
+  CEF/desktop en Ubuntu. Se retiró macOS de la matriz porque el runner no se asignaba y GitHub
+  cancelaba el job a los 15 minutos.
+- Rust 1.99 introdujo `float_literal_f32_fallback`; los `Stroke::new(1.0, ...)` de desktop se
+  anotaron como `1.0_f32` (16 literales) para no depender del fallback.
