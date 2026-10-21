@@ -1,0 +1,2566 @@
+use super::*;
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::time::Instant;
+#[test]
+fn validates_url_and_viewport() {
+    for u in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://a:b@host/",
+    ] {
+        assert!(
+            Command::Navigate {
+                space: "x".into(),
+                url: u.into(),
+                lease: None
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    assert!(
+        Viewport {
+            width: 0,
+            height: 800
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Command::Navigate {
+            space: "x".into(),
+            url: "http://localhost:3000".into(),
+            lease: None
+        }
+        .validate()
+        .is_ok()
+    );
+}
+#[test]
+fn bounds_spaces_and_preserves_identity() {
+    let mut r = Registry::default();
+    let a = r.create(Viewport::default()).unwrap();
+    for _ in 1..MAX_SPACES {
+        r.create(Viewport::default()).unwrap();
+    }
+    assert!(r.create(Viewport::default()).is_err());
+    r.close(&a.id).unwrap();
+    assert!(r.close(&a.id).is_err());
+    assert!(r.create(Viewport::default()).is_ok());
+}
+#[test]
+fn frame_replaces_and_converts_bgra() {
+    let mut f = Frame::default();
+    f.replace(1, 1, &[1, 2, 3, 255]).unwrap();
+    assert_eq!(f.rgba(), [3, 2, 1, 255]);
+    f.replace(1, 1, &[4, 5, 6, 255]).unwrap();
+    assert_eq!(f.bgra.len(), 4);
+    assert_eq!(f.generation, 2);
+    assert!(f.replace(3841, 1, &[]).is_err());
+    assert!(f.replace(1, 1, &[1, 2, 3]).is_err());
+}
+#[test]
+fn navigation_resets_error_and_cursor() {
+    let mut s = SpaceState::new(Viewport::default());
+    s.error = Some("old".into());
+    s.cursor = Some((1, 1));
+    s.begin_navigation("https://example.com".into());
+    assert_eq!(s.phase, Phase::Loading);
+    assert!(s.error.is_none());
+    assert!(s.cursor.is_none());
+    assert!(s.point(1280, 0).is_err());
+}
+#[test]
+fn protocol_and_honest_unavailable_backend() {
+    let r: Request = serde_json::from_str(
+        r#"{"id":"1","method":"space.create","params":{"viewport":{"width":800,"height":600}}}"#,
+    )
+    .unwrap();
+    assert!(diagnostic(r.command).is_err());
+    assert_eq!(
+        diagnostic(Command::Capabilities).unwrap()["browserAvailable"],
+        false
+    );
+    assert!(serde_json::from_str::<Request>(r#"{"id":"1","method":"eval","params":{}}"#).is_err());
+}
+#[test]
+fn screenshot_min_generation_is_optional() {
+    let r: Request =
+        serde_json::from_str(r#"{"id":"1","method":"screenshot","params":{"space":"s"}}"#).unwrap();
+    assert!(matches!(
+        r.command,
+        Command::Screenshot {
+            min_generation: None,
+            ..
+        }
+    ));
+    let r: Request = serde_json::from_str(
+        r#"{"id":"1","method":"screenshot","params":{"space":"s","min_generation":7}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        r.command,
+        Command::Screenshot {
+            min_generation: Some(7),
+            ..
+        }
+    ));
+}
+#[test]
+fn frame_requires_minimum_generation() {
+    let mut f = Frame::default();
+    // No frame yet: even an unconstrained capture has nothing to return.
+    assert!(
+        f.require_generation(None)
+            .unwrap_err()
+            .starts_with("NO_FRAME")
+    );
+    f.replace(1, 1, &[0, 0, 0, 255]).unwrap();
+    f.replace(1, 1, &[0, 0, 0, 255]).unwrap();
+    assert!(f.require_generation(None).is_ok());
+    assert!(f.require_generation(Some(2)).is_ok());
+    let e = f.require_generation(Some(3)).unwrap_err();
+    assert_eq!(e, "STALE_FRAME: frame generation 2 < required 3");
+}
+#[test]
+fn status_json_reports_frame_generation() {
+    let s = SpaceState::new(Viewport::default());
+    let v = s.to_json(0);
+    assert_eq!(v["frameGeneration"], 0);
+    assert_eq!(v["phase"], "created");
+    assert_eq!(s.to_json(42)["frameGeneration"], 42);
+    assert_eq!(v["id"], s.id);
+}
+
+fn command(json: &str) -> Request {
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn f23_type_rejects_ascii_controls_with_use_press() {
+    for control in ["\r", "\t", "\n", "\u{0}", "\u{1}", "\u{1b}", "\u{7f}"] {
+        let command = Command::Type {
+            space: "s".into(),
+            text: format!("a{control}b"),
+            reference: None,
+            revision: None,
+            lease: None,
+        };
+        let error = command.validate().unwrap_err();
+        assert_eq!(error.code, "USE_PRESS", "control {control:?}");
+    }
+    for printable in ["hola", "español", "line one", "emoji 🙂"] {
+        Command::Type {
+            space: "s".into(),
+            text: printable.into(),
+            reference: None,
+            revision: None,
+            lease: None,
+        }
+        .validate()
+        .unwrap();
+    }
+}
+
+#[test]
+fn f23_press_parses_named_keys_and_chords() {
+    let enter = KeyChord::parse("Enter").unwrap();
+    assert_eq!(enter.key, NamedKey::Enter);
+    assert_eq!(enter.modifiers, KeyModifiers::default());
+    assert_eq!(enter.key.virtual_key(), 0x0D);
+
+    let select_all = KeyChord::parse("Ctrl+A").unwrap();
+    assert_eq!(select_all.key, NamedKey::Character('A'));
+    assert!(select_all.modifiers.control);
+    assert!(!select_all.modifiers.shift);
+    assert_eq!(select_all.key.virtual_key(), 0x41);
+
+    let back_tab = KeyChord::parse("Shift+Tab").unwrap();
+    assert_eq!(back_tab.key, NamedKey::Tab);
+    assert!(back_tab.modifiers.shift);
+    assert_eq!(back_tab.key.virtual_key(), 0x09);
+
+    let chord = KeyChord::parse("Ctrl+Shift+A").unwrap();
+    assert!(chord.modifiers.control && chord.modifiers.shift);
+
+    for (name, key) in [
+        ("Return", NamedKey::Enter),
+        ("Esc", NamedKey::Escape),
+        ("Backspace", NamedKey::Backspace),
+        ("Del", NamedKey::Delete),
+        ("Left", NamedKey::ArrowLeft),
+        ("Up", NamedKey::ArrowUp),
+        ("Right", NamedKey::ArrowRight),
+        ("Down", NamedKey::ArrowDown),
+        ("Home", NamedKey::Home),
+        ("End", NamedKey::End),
+        ("PageUp", NamedKey::PageUp),
+        ("PageDown", NamedKey::PageDown),
+        ("Insert", NamedKey::Insert),
+        ("Space", NamedKey::Space),
+        ("F1", NamedKey::Function(1)),
+        ("F12", NamedKey::Function(12)),
+        ("0", NamedKey::Character('0')),
+        ("z", NamedKey::Character('z')),
+    ] {
+        assert_eq!(KeyChord::parse(name).unwrap().key, key, "{name}");
+    }
+    assert!(KeyChord::parse("Meta+A").unwrap().modifiers.meta);
+    assert!(KeyChord::parse("Cmd+A").unwrap().modifiers.meta);
+    assert_eq!(
+        KeyChord::parse("Control+Alt+Delete").unwrap().key,
+        NamedKey::Delete
+    );
+
+    for invalid in [
+        "", "Banana", "F13", "Ctrl+", "Ctrl++", "+A", "AB", "Hyper+A", "Ctrl+ ",
+    ] {
+        let error = KeyChord::parse(invalid).unwrap_err();
+        assert_eq!(error.code, "INVALID_KEY", "{invalid:?}");
+    }
+    let error = Command::Press {
+        space: "s".into(),
+        key: "Banana".into(),
+        lease: None,
+    }
+    .validate()
+    .unwrap_err();
+    assert_eq!(error.code, "INVALID_KEY");
+}
+
+#[test]
+fn press_sends_expected_virtual_keys_and_characters() {
+    assert_eq!(NamedKey::Enter.virtual_key(), 0x0D);
+    assert_eq!(NamedKey::Tab.virtual_key(), 0x09);
+    assert_eq!(NamedKey::Escape.virtual_key(), 0x1B);
+    assert_eq!(NamedKey::Backspace.virtual_key(), 0x08);
+    assert_eq!(NamedKey::Delete.virtual_key(), 0x2E);
+    assert_eq!(NamedKey::ArrowLeft.virtual_key(), 0x25);
+    assert_eq!(NamedKey::ArrowUp.virtual_key(), 0x26);
+    assert_eq!(NamedKey::ArrowRight.virtual_key(), 0x27);
+    assert_eq!(NamedKey::ArrowDown.virtual_key(), 0x28);
+    assert_eq!(NamedKey::Home.virtual_key(), 0x24);
+    assert_eq!(NamedKey::End.virtual_key(), 0x23);
+    assert_eq!(NamedKey::PageUp.virtual_key(), 0x21);
+    assert_eq!(NamedKey::PageDown.virtual_key(), 0x22);
+    assert_eq!(NamedKey::Insert.virtual_key(), 0x2D);
+    assert_eq!(NamedKey::Space.virtual_key(), 0x20);
+    assert_eq!(NamedKey::Function(12).virtual_key(), 0x7B);
+    assert_eq!(NamedKey::Character('a').virtual_key(), 0x41);
+    assert_eq!(NamedKey::Character('7').virtual_key(), 0x37);
+    assert_eq!(NamedKey::Enter.character(), Some('\r'));
+    assert_eq!(NamedKey::Space.character(), Some(' '));
+    assert_eq!(NamedKey::Character('a').character(), Some('a'));
+    assert_eq!(NamedKey::Tab.character(), None);
+    assert_eq!(
+        KeyChord::parse("Shift+A").unwrap().text_character(),
+        Some('A')
+    );
+    // Control chords are shortcuts, not text: never emit a CHAR event for them.
+    assert_eq!(KeyChord::parse("Ctrl+A").unwrap().text_character(), None);
+}
+
+#[test]
+fn f23_fill_and_clear_serde_and_validation() {
+    let fill = command(r#"{"id":"1","method":"fill","params":{"space":"s","text":"hola"}}"#);
+    assert!(
+        matches!(&fill.command, Command::Fill { space, text, .. } if space == "s" && text == "hola")
+    );
+    fill.command.validate().unwrap();
+
+    let clear = command(r#"{"id":"1","method":"clear","params":{"space":"s"}}"#);
+    assert!(matches!(&clear.command, Command::Clear { space, .. } if space == "s"));
+    clear.command.validate().unwrap();
+
+    let with_control =
+        command(r#"{"id":"1","method":"fill","params":{"space":"s","text":"a\tb"}}"#);
+    assert_eq!(
+        with_control.command.validate().unwrap_err().code,
+        "USE_PRESS"
+    );
+
+    let limit = "a".repeat(10_000);
+    Command::Fill {
+        space: "s".into(),
+        text: limit,
+        reference: None,
+        revision: None,
+        lease: None,
+    }
+    .validate()
+    .unwrap();
+    let error = Command::Fill {
+        space: "s".into(),
+        text: format!("{}b", "a".repeat(10_000)),
+        reference: None,
+        revision: None,
+        lease: None,
+    }
+    .validate()
+    .unwrap_err();
+    assert_eq!(error.code, "COMMAND_ERROR");
+    assert_eq!(error.message, "Text exceeds 10000 bytes");
+    assert_eq!(
+        Command::Type {
+            space: "s".into(),
+            text: "a".repeat(10_001),
+            reference: None,
+            revision: None,
+            lease: None,
+        }
+        .validate()
+        .unwrap_err()
+        .message,
+        "Text exceeds 10000 bytes"
+    );
+
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"id":"1","method":"clear","params":{"space":"s","text":"x"}}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn respond_serializes_typed_error_codes_and_keeps_command_error() {
+    let start = Instant::now();
+    let typed = serde_json::to_value(respond(
+        "1".into(),
+        start,
+        Err(CommandError::new("USE_PRESS", "control character")),
+    ))
+    .unwrap();
+    assert_eq!(typed["ok"], false);
+    assert_eq!(typed["error"]["code"], "USE_PRESS");
+    assert_eq!(typed["error"]["message"], "control character");
+
+    let legacy = serde_json::to_value(respond("2".into(), start, Err("boom".to_string()))).unwrap();
+    assert_eq!(legacy["ok"], false);
+    assert_eq!(legacy["error"]["code"], "COMMAND_ERROR");
+    assert_eq!(legacy["error"]["message"], "boom");
+}
+
+#[test]
+fn f50_command_navigation_allocates_one_id_and_records_events() {
+    let mut s = SpaceState::new(Viewport::default());
+    s.begin_navigation("http://example.test/one".into());
+    // The command records intent; the CEF callback owns the allocation.
+    assert_eq!(s.navigation_id, 0);
+    assert_eq!(s.requested_url, "http://example.test/one");
+    assert_eq!(s.phase, Phase::Loading);
+
+    s.mark_navigation_requested();
+    s.observe_navigation_start("http://example.test/one");
+    assert_eq!(s.navigation_id, 1);
+    // A repeated start callback for the same navigation must not increment.
+    s.observe_navigation_start("http://example.test/one");
+    assert_eq!(s.navigation_id, 1);
+
+    s.observe_address_change("http://example.test/one");
+    s.observe_title("One");
+    s.observe_load_end("http://example.test/one");
+
+    assert_eq!(s.url, "http://example.test/one");
+    assert_eq!(s.title, "One");
+    assert_eq!(s.phase, Phase::Loaded);
+    assert_eq!(
+        s.navigation_events
+            .iter()
+            .map(|e| e.event_type)
+            .collect::<Vec<_>>(),
+        vec![
+            NavigationEventType::Start,
+            NavigationEventType::Commit,
+            NavigationEventType::Finish
+        ]
+    );
+    assert!(s.navigation_events.iter().all(|e| e.navigation_id == 1));
+    assert_eq!(
+        s.navigation_events.last().unwrap().title.as_deref(),
+        Some("One")
+    );
+    assert_eq!(s.requested_url, "http://example.test/one");
+}
+
+#[test]
+fn f50_loading_state_and_load_start_never_double_increment() {
+    // Order A: loading-state callback arrives before on_load_start.
+    let mut a = SpaceState::new(Viewport::default());
+    a.begin_navigation("http://example.test/a".into());
+    a.observe_loading_state(true, false, false);
+    assert_eq!(a.navigation_id, 0);
+    a.observe_navigation_start("http://example.test/a");
+    assert_eq!(a.navigation_id, 1);
+    a.observe_loading_state(true, false, false);
+    assert_eq!(a.navigation_id, 1);
+    a.observe_loading_state(false, false, false);
+    assert_eq!(a.phase, Phase::Loaded);
+    assert_eq!(
+        a.navigation_events.last().unwrap().event_type,
+        NavigationEventType::Finish
+    );
+
+    // Order B: on_load_start arrives first.
+    let mut b = SpaceState::new(Viewport::default());
+    b.begin_navigation("http://example.test/b".into());
+    b.observe_navigation_start("http://example.test/b");
+    assert_eq!(b.navigation_id, 1);
+    b.observe_loading_state(true, false, false);
+    assert_eq!(b.navigation_id, 1);
+
+    // A new user navigation while the previous one is still active gets a new id.
+    b.mark_navigation_requested();
+    b.observe_navigation_start("http://example.test/c");
+    assert_eq!(b.navigation_id, 2);
+}
+
+#[test]
+fn f50_click_and_same_document_navigation_increment_ids() {
+    let mut s = SpaceState::new(Viewport::default());
+    s.observe_navigation_start("http://example.test/one");
+    s.observe_address_change("http://example.test/one");
+    s.observe_title("One");
+    s.observe_load_end("http://example.test/one");
+    assert_eq!(s.navigation_id, 1);
+    assert_eq!(s.phase, Phase::Loaded);
+
+    // Click/link navigation: requestedUrl is not rewritten by a click.
+    s.mark_navigation_requested();
+    s.observe_navigation_start("http://example.test/two");
+    assert_eq!(s.navigation_id, 2);
+    s.observe_address_change("http://example.test/two");
+    s.observe_title("Two");
+    s.observe_load_end("http://example.test/two");
+    assert_eq!(s.url, "http://example.test/two");
+    assert_eq!(s.requested_url, "");
+
+    // Same-document navigation (fragment/history): no load callbacks, still one id.
+    let before = s.navigation_id;
+    s.observe_address_change("http://example.test/two#section");
+    assert_eq!(s.navigation_id, before + 1);
+    assert_eq!(s.url, "http://example.test/two#section");
+    assert_eq!(s.phase, Phase::Loaded);
+    let last_three = &s.navigation_events[s.navigation_events.len() - 3..];
+    assert_eq!(
+        last_three.iter().map(|e| e.event_type).collect::<Vec<_>>(),
+        vec![
+            NavigationEventType::Start,
+            NavigationEventType::Commit,
+            NavigationEventType::Finish
+        ]
+    );
+    assert!(last_three.iter().all(|e| e.navigation_id == before + 1));
+}
+
+#[test]
+fn f50_back_forward_reload_serde_and_can_flags() {
+    let back = command(r#"{"id":"1","method":"back","params":{"space":"s"}}"#);
+    assert!(matches!(&back.command, Command::Back { space, .. } if space == "s"));
+    let forward = command(r#"{"id":"1","method":"forward","params":{"space":"s"}}"#);
+    assert!(matches!(&forward.command, Command::Forward { space, .. } if space == "s"));
+    let reload = command(r#"{"id":"1","method":"reload","params":{"space":"s"}}"#);
+    assert!(matches!(&reload.command, Command::Reload { space, .. } if space == "s"));
+
+    let mut s = SpaceState::new(Viewport::default());
+    s.observe_loading_state(true, false, false);
+    assert_eq!(s.navigation_id, 0);
+    s.observe_navigation_start("http://example.test/one");
+    assert_eq!(s.navigation_id, 1);
+    s.observe_loading_state(false, true, false);
+    assert!(s.can_go_back);
+    assert!(!s.can_go_forward);
+
+    // Back/forward/reload also arrive through loading state + on_load_start.
+    s.observe_loading_state(true, true, true);
+    assert_eq!(s.navigation_id, 1);
+    s.observe_navigation_start("http://example.test/two");
+    assert_eq!(s.navigation_id, 2);
+    s.observe_loading_state(false, true, false);
+    assert_eq!(s.navigation_id, 2);
+}
+
+#[test]
+fn f50_redirects_are_bounded_and_keep_the_navigation_id() {
+    let mut pending = SpaceState::new(Viewport::default());
+    pending.begin_navigation("http://example.test/redirect".into());
+    pending.mark_navigation_requested();
+    pending.observe_redirect("http://example.test/two");
+    assert!(pending.redirects.is_empty());
+    pending.observe_navigation_start("http://example.test/two");
+    assert_eq!(pending.redirects, vec!["http://example.test/two"]);
+    assert_eq!(pending.navigation_id, 1);
+
+    let mut s = SpaceState::new(Viewport::default());
+    s.observe_navigation_start("http://example.test/start");
+    let id = s.navigation_id;
+    for index in 0..(MAX_REDIRECTS + 5) {
+        s.observe_redirect(&format!("http://example.test/r{index}"));
+    }
+    assert_eq!(s.navigation_id, id);
+    assert_eq!(s.redirects.len(), MAX_REDIRECTS);
+    assert_eq!(
+        s.redirects.last().unwrap(),
+        &format!("http://example.test/r{}", MAX_REDIRECTS + 4)
+    );
+
+    // A new navigation clears the redirect chain.
+    s.observe_load_end("http://example.test/start");
+    s.observe_navigation_start("http://example.test/next");
+    assert!(s.redirects.is_empty());
+}
+
+#[test]
+fn f50_failure_records_fail_and_ignores_error_page_reload() {
+    let mut s = SpaceState::new(Viewport::default());
+    s.begin_navigation("http://example.test/fail".into());
+    s.observe_navigation_start("http://example.test/fail");
+    let id = s.navigation_id;
+    s.observe_load_failure("http://example.test/fail", "ERR_FAILED: boom");
+    assert_eq!(s.phase, Phase::Failed);
+    assert_eq!(s.error.as_deref(), Some("ERR_FAILED: boom"));
+    assert_eq!(
+        s.navigation_events.last().unwrap().event_type,
+        NavigationEventType::Fail
+    );
+    assert_eq!(s.navigation_events.last().unwrap().navigation_id, id);
+
+    // Chromium's internal error page triggers loading=true; it is not a new navigation.
+    s.observe_loading_state(true, false, false);
+    assert_eq!(s.navigation_id, id);
+    assert_eq!(s.phase, Phase::Failed);
+    s.observe_loading_state(false, false, false);
+    assert_eq!(s.navigation_id, id);
+    assert_eq!(s.phase, Phase::Failed);
+}
+
+#[test]
+fn f50_navigation_events_are_bounded_and_json_uses_contract_names() {
+    let mut s = SpaceState::new(Viewport::default());
+    for index in 0..20 {
+        let url = format!("http://example.test/{index}");
+        s.observe_navigation_start(&url);
+        s.observe_address_change(&url);
+        s.observe_title(&format!("Page {index}"));
+        s.observe_load_end(&url);
+    }
+    assert_eq!(s.navigation_id, 20);
+    assert_eq!(s.navigation_events.len(), MAX_NAVIGATION_EVENTS);
+    assert!(
+        s.navigation_events
+            .windows(2)
+            .all(|pair| pair[0].navigation_id <= pair[1].navigation_id)
+    );
+    assert_eq!(
+        s.navigation_events.last().unwrap().event_type,
+        NavigationEventType::Finish
+    );
+
+    let json = s.to_json(7);
+    for field in [
+        "navigationId",
+        "requestedUrl",
+        "url",
+        "title",
+        "canGoBack",
+        "canGoForward",
+        "navigationEvents",
+        "redirects",
+        "phase",
+    ] {
+        assert!(json.get(field).is_some(), "missing {field}: {json}");
+    }
+    assert_eq!(json["navigationId"], 20);
+    assert_eq!(json["url"], "http://example.test/19");
+    assert_eq!(json["title"], "Page 19");
+    assert_eq!(
+        json["navigationEvents"].as_array().unwrap().len(),
+        MAX_NAVIGATION_EVENTS
+    );
+    let event = &json["navigationEvents"].as_array().unwrap()[0];
+    assert!(event.get("navigationId").is_some());
+    assert!(event.get("type").is_some());
+    assert!(event.get("url").is_some());
+}
+
+#[test]
+fn f50_late_title_fills_navigation_events() {
+    let mut s = SpaceState::new(Viewport::default());
+    s.observe_navigation_start("http://example.test/late");
+    s.observe_address_change("http://example.test/late");
+    s.observe_load_end("http://example.test/late");
+    assert!(
+        s.navigation_events
+            .iter()
+            .filter(|event| event.event_type != NavigationEventType::Fail)
+            .all(|event| event.title.is_none())
+    );
+    // CEF can deliver the title after loading=false; the events still learn it.
+    s.observe_title("Late title");
+    assert!(
+        s.navigation_events
+            .iter()
+            .filter(|event| event.event_type != NavigationEventType::Fail)
+            .all(|event| event.title.as_deref() == Some("Late title"))
+    );
+    assert_eq!(s.title, "Late title");
+}
+
+#[test]
+fn f49_typed_target_and_focus_errors() {
+    let target = CommandError::no_target(12, 34);
+    assert_eq!(target.code, "NO_TARGET");
+    assert!(target.message.contains("12") && target.message.contains("34"));
+
+    let focus = CommandError::no_focus();
+    assert_eq!(focus.code, "NO_FOCUS");
+    assert!(focus.message.to_lowercase().contains("focus"));
+
+    let probe = CommandError::probe_failed("timeout");
+    assert_eq!(probe.code, "PROBE_FAILED");
+    assert!(probe.message.contains("timeout"));
+}
+
+#[test]
+fn f49_probe_payloads_are_validated() {
+    let node = json!({
+        "tag": "input",
+        "role": "textbox",
+        "name": "Value",
+        "ref": "input#n",
+        "rect": {"x": 20, "y": 20, "width": 300, "height": 40},
+        "editable": true
+    });
+
+    let failed = json!({"error": "boom"});
+    assert_eq!(parse_focus_probe(&failed).unwrap_err().code, "PROBE_FAILED");
+    assert_eq!(parse_focus_probe(&json!({"focus": null})).unwrap(), None);
+    assert_eq!(
+        parse_focus_probe(&json!({"focus": node.clone()}))
+            .unwrap()
+            .unwrap()["tag"],
+        "input"
+    );
+    let malformed = json!({"focus": {"tag": 1}});
+    assert_eq!(
+        parse_focus_probe(&malformed).unwrap_err().code,
+        "PROBE_FAILED"
+    );
+    assert_eq!(
+        parse_focus_probe(&json!({"unexpected": true}))
+            .unwrap_err()
+            .code,
+        "PROBE_FAILED"
+    );
+
+    let (target, focus) =
+        parse_click_probe(&json!({"target": node.clone(), "focus": null})).unwrap();
+    assert_eq!(target.unwrap()["tag"], "input");
+    assert!(focus.is_none());
+
+    let (target, focus) =
+        parse_click_probe(&json!({"target": null, "focus": node.clone()})).unwrap();
+    assert!(target.is_none());
+    assert_eq!(focus.unwrap()["ref"], "input#n");
+
+    let error = parse_click_probe(&json!({"target": {"tag": "input"}, "focus": null})).unwrap_err();
+    assert_eq!(error.code, "PROBE_FAILED");
+}
+
+#[test]
+fn f21_snapshot_command_serde_and_validation() {
+    let request = command(r#"{"id":"1","method":"snapshot","params":{"space":"s"}}"#);
+    match &request.command {
+        Command::Snapshot {
+            scope,
+            role,
+            text,
+            limit,
+            max_depth,
+            include_values,
+            cursor,
+            ..
+        } => {
+            assert!(scope.is_none() && role.is_none() && text.is_none());
+            assert_eq!(*limit, DEFAULT_SNAPSHOT_LIMIT);
+            assert_eq!(*max_depth, DEFAULT_SNAPSHOT_DEPTH);
+            assert!(!include_values);
+            assert_eq!(*cursor, 0);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    request.command.validate().unwrap();
+
+    for (limit, depth) in [(0, 8), (501, 8), (100, 0), (100, 33)] {
+        let error = Command::Snapshot {
+            space: "s".into(),
+            scope: None,
+            role: None,
+            text: None,
+            limit,
+            max_depth: depth,
+            include_values: false,
+            cursor: 0,
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(
+            error.code, "INVALID_ARGUMENT",
+            "limit={limit} depth={depth}"
+        );
+    }
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"id":"1","method":"snapshot","params":{"space":"s","bogus":1}}"#
+        )
+        .is_err()
+    );
+}
+
+fn snapshot_node(
+    reference: &str,
+    tag: &str,
+    role: &str,
+    name: &str,
+    value: Option<&str>,
+    sensitive: bool,
+) -> SnapshotNode {
+    SnapshotNode {
+        reference: reference.into(),
+        path: reference.into(),
+        tag: tag.into(),
+        role: role.into(),
+        name: name.into(),
+        value: value.map(str::to_string),
+        rect: SnapshotRect {
+            x: 1,
+            y: 2,
+            width: 30,
+            height: 40,
+        },
+        editable: tag == "input",
+        visible: true,
+        depth: 0,
+        child_count: 0,
+        sensitive,
+    }
+}
+
+fn snapshot_fixture() -> Vec<SnapshotNode> {
+    vec![
+        snapshot_node(
+            "input#pw",
+            "input",
+            "textbox",
+            "Password",
+            Some("hunter2"),
+            true,
+        ),
+        snapshot_node(
+            "input#token",
+            "input",
+            "textbox",
+            "API token",
+            Some("tok-123"),
+            false,
+        ),
+        snapshot_node(
+            "input#email",
+            "input",
+            "textbox",
+            "Email",
+            Some("a@b.test"),
+            false,
+        ),
+        snapshot_node("button#save", "button", "button", "Save", None, false),
+        snapshot_node("input#q", "input", "textbox", "Query", Some("hello"), false),
+    ]
+}
+
+#[test]
+fn f21_snapshot_filters_redaction_and_pagination() {
+    let query = SnapshotQuery {
+        limit: 3,
+        include_values: true,
+        ..Default::default()
+    };
+    let page = build_snapshot_page_with_budget(snapshot_fixture(), &query, false, 1_000_000);
+    assert_eq!(page["derivation"], "dom-js");
+    assert_eq!(page["count"], 3);
+    assert_eq!(page["total"], 5);
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["nextCursor"], 3);
+    let nodes = page["nodes"].as_array().unwrap();
+    assert_eq!(nodes[0]["value"], "[redacted]");
+    assert_eq!(nodes[1]["value"], "[redacted]");
+    assert_eq!(nodes[2]["value"], "[redacted]");
+    assert!(nodes[0].get("sensitive").is_none());
+
+    // Page 2: cursor skips the first page; a normal query value survives.
+    let query = SnapshotQuery {
+        limit: 2,
+        cursor: 3,
+        include_values: true,
+        ..Default::default()
+    };
+    let page = build_snapshot_page_with_budget(snapshot_fixture(), &query, false, 1_000_000);
+    assert_eq!(page["count"], 2);
+    assert_eq!(page["nextCursor"], serde_json::Value::Null);
+    assert_eq!(page["nodes"][0]["role"], "button");
+    assert_eq!(page["nodes"][1]["value"], "hello");
+
+    // Values are omitted unless requested.
+    let query = SnapshotQuery::default();
+    let page = build_snapshot_page_with_budget(snapshot_fixture(), &query, false, 1_000_000);
+    assert!(
+        page["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|node| node.get("value").is_none())
+    );
+
+    // Pure filters still apply after the page-derived probe.
+    let query = SnapshotQuery {
+        role: Some("button".into()),
+        ..Default::default()
+    };
+    let page = build_snapshot_page_with_budget(snapshot_fixture(), &query, false, 1_000_000);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["nodes"][0]["name"], "Save");
+
+    let query = SnapshotQuery {
+        text: Some("api TOKEN".into()),
+        ..Default::default()
+    };
+    let page = build_snapshot_page_with_budget(snapshot_fixture(), &query, false, 1_000_000);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["nodes"][0]["ref"], "input#token");
+
+    // Output budget trims a page and reports the next cursor.
+    let query = SnapshotQuery {
+        limit: 5,
+        include_values: true,
+        ..Default::default()
+    };
+    let page = build_snapshot_page_with_budget(snapshot_fixture(), &query, false, 260);
+    let count = page["count"].as_u64().unwrap();
+    assert!(count < 5);
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["nextCursor"], count);
+    assert!(serde_json::to_vec(&page).unwrap().len() <= 260);
+
+    // A probe scan cut-off also marks the snapshot truncated.
+    let page = build_snapshot_page_with_budget(
+        snapshot_fixture(),
+        &SnapshotQuery::default(),
+        true,
+        1_000_000,
+    );
+    assert_eq!(page["truncated"], true);
+}
+
+#[test]
+fn f25_wait_condition_serde_validation_and_url_modes() {
+    let selector: WaitCondition =
+        serde_json::from_str(r##"{"kind":"selector","selector":"#n"}"##).unwrap();
+    assert_eq!(selector.kind_name(), "selector");
+    selector.validate().unwrap();
+    let text: WaitCondition = serde_json::from_str(r#"{"kind":"text","text":"hola"}"#).unwrap();
+    assert_eq!(text.kind_name(), "text");
+    let role: WaitCondition =
+        serde_json::from_str(r#"{"kind":"role","role":"textbox","name":"Value"}"#).unwrap();
+    role.validate().unwrap();
+    let url: WaitCondition =
+        serde_json::from_str(r#"{"kind":"url","url":"/two","mode":"equals"}"#).unwrap();
+    assert!(matches!(
+        url,
+        WaitCondition::Url {
+            mode: UrlMatchMode::Equals,
+            ..
+        }
+    ));
+    assert!(UrlMatchMode::Contains.matches("http://a/two?x=1", "/two"));
+    assert!(!UrlMatchMode::Contains.matches("http://a/one", "/two"));
+    assert!(UrlMatchMode::Equals.matches("http://a/two", "http://a/two"));
+    assert!(!UrlMatchMode::Equals.matches("http://a/two?x=1", "http://a/two"));
+
+    let all: WaitCondition = serde_json::from_str(
+        r#"{"kind":"all","conditions":[{"kind":"load"},{"kind":"text","text":"x"}]}"#,
+    )
+    .unwrap();
+    all.validate().unwrap();
+    assert_eq!(all.kind_name(), "all");
+
+    assert_eq!(
+        WaitCondition::Selector {
+            selector: "  ".into()
+        }
+        .validate()
+        .unwrap_err()
+        .code,
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        WaitCondition::All { conditions: vec![] }
+            .validate()
+            .unwrap_err()
+            .code,
+        "INVALID_ARGUMENT"
+    );
+    for unsupported in [
+        WaitCondition::Response { url: None },
+        WaitCondition::NetworkQuiet { idle_ms: Some(500) },
+    ] {
+        assert_eq!(
+            unsupported.validate().unwrap_err().code,
+            "UNSUPPORTED_CONDITION"
+        );
+    }
+
+    let timeout = CommandError::wait_timeout(120, 100);
+    assert_eq!(timeout.code, "WAIT_TIMEOUT");
+    assert!(timeout.message.contains("120") && timeout.message.contains("100"));
+}
+
+#[test]
+fn f54_act_command_serde_validation_and_timeouts() {
+    let request = command(
+        r#"{"id":"1","method":"act","params":{"space":"s","action":{"kind":"click","x":10,"y":20}}}"#,
+    );
+    match &request.command {
+        Command::Act {
+            action,
+            wait,
+            timeout_ms,
+            include,
+            ..
+        } => {
+            assert_eq!(action.kind_name(), "click");
+            assert!(wait.is_none());
+            assert_eq!(*timeout_ms, DEFAULT_TIMEOUT_MS);
+            assert!(!include.snapshot && !include.screenshot);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    request.command.validate().unwrap();
+
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"id":"1","method":"act","params":{"space":"s","action":{"kind":"typ","text":"x"}}}"#
+        )
+        .is_err()
+    );
+
+    let with_controls = Command::Act {
+        space: "s".into(),
+        action: ActAction::Type {
+            text: "a\rb".into(),
+        },
+        wait: None,
+        timeout_ms: DEFAULT_TIMEOUT_MS,
+        include: ActInclude::default(),
+        lease: None,
+    };
+    assert_eq!(with_controls.validate().unwrap_err().code, "USE_PRESS");
+    let bad_key = Command::Act {
+        space: "s".into(),
+        action: ActAction::Press {
+            key: "Banana".into(),
+        },
+        wait: None,
+        timeout_ms: DEFAULT_TIMEOUT_MS,
+        include: ActInclude::default(),
+        lease: None,
+    };
+    assert_eq!(bad_key.validate().unwrap_err().code, "INVALID_KEY");
+    let bad_url = Command::Act {
+        space: "s".into(),
+        action: ActAction::Navigate {
+            url: "file:///etc/passwd".into(),
+        },
+        wait: None,
+        timeout_ms: DEFAULT_TIMEOUT_MS,
+        include: ActInclude::default(),
+        lease: None,
+    };
+    assert_eq!(bad_url.validate().unwrap_err().code, "COMMAND_ERROR");
+
+    let unsupported = Command::Act {
+        space: "s".into(),
+        action: ActAction::Clear,
+        wait: Some(WaitCondition::Response { url: None }),
+        timeout_ms: DEFAULT_TIMEOUT_MS,
+        include: ActInclude::default(),
+        lease: None,
+    };
+    assert_eq!(
+        unsupported.validate().unwrap_err().code,
+        "UNSUPPORTED_CONDITION"
+    );
+    let too_long = Command::Wait {
+        space: "s".into(),
+        condition: WaitCondition::Load,
+        timeout_ms: MAX_TIMEOUT_MS + 1,
+        poll_ms: None,
+    };
+    assert_eq!(too_long.validate().unwrap_err().code, "INVALID_ARGUMENT");
+
+    let timeout = CommandError::act_timeout(700, 500);
+    assert_eq!(timeout.code, "ACT_TIMEOUT");
+    assert!(timeout.message.contains("700") && timeout.message.contains("500"));
+}
+
+#[test]
+fn f22_reference_parsing_and_revision_validation() {
+    for valid in ["r1", "r42", "r999999"] {
+        validate_reference(valid).unwrap();
+    }
+    for invalid in ["", "r0", "r", "r-1", "1", "node", "R1", "r1x"] {
+        assert_eq!(
+            validate_reference(invalid).unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{invalid:?}"
+        );
+    }
+
+    let mut state = SpaceState::new(Viewport::default());
+    state.observe_navigation_start("http://example.test/one");
+    state.record_snapshot(5);
+    state.validate_ref_revision("r1", Some(5)).unwrap();
+    assert_eq!(
+        state.validate_ref_revision("r1", Some(4)).unwrap_err().code,
+        "STALE_REFERENCE"
+    );
+    // A new document invalidates the previous snapshot revision.
+    state.observe_load_end("http://example.test/one");
+    state.mark_navigation_requested();
+    state.observe_navigation_start("http://example.test/two");
+    assert_eq!(
+        state.validate_ref_revision("r1", Some(5)).unwrap_err().code,
+        "STALE_REFERENCE"
+    );
+
+    let fresh = SpaceState::new(Viewport::default());
+    assert_eq!(
+        fresh.validate_ref_revision("r1", Some(0)).unwrap_err().code,
+        "STALE_REFERENCE"
+    );
+    assert!(fresh.validate_ref_revision("r1", None).is_ok());
+
+    let error = CommandError::stale_reference("r3", 4, 5);
+    assert_eq!(error.code, "STALE_REFERENCE");
+    assert!(error.message.contains("r3") && error.message.contains("4"));
+}
+
+#[test]
+fn f22_click_type_fill_clear_accept_refs_and_validate_conflicts() {
+    let request = command(
+        r#"{"id":"1","method":"click","params":{"space":"s","ref":"r4","revision":7,"button":"right","clickCount":2,"modifiers":{"control":true}}}"#,
+    );
+    match &request.command {
+        Command::Click {
+            reference,
+            revision,
+            button,
+            click_count,
+            modifiers,
+            x,
+            y,
+            ..
+        } => {
+            assert_eq!(reference.as_deref(), Some("r4"));
+            assert_eq!(*revision, Some(7));
+            assert_eq!(*button, MouseButton::Right);
+            assert_eq!(*click_count, 2);
+            assert!(modifiers.control);
+            assert!(x.is_none() && y.is_none());
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    request.command.validate().unwrap();
+
+    let default_click =
+        command(r#"{"id":"1","method":"click","params":{"space":"s","x":10,"y":20}}"#);
+    match &default_click.command {
+        Command::Click {
+            button,
+            click_count,
+            modifiers,
+            ..
+        } => {
+            assert_eq!(*button, MouseButton::Left);
+            assert_eq!(*click_count, 1);
+            assert_eq!(*modifiers, KeyModifiers::default());
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    for conflict in [
+        Command::Click {
+            space: "s".into(),
+            x: Some(1),
+            y: Some(2),
+            reference: Some("r1".into()),
+            revision: None,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: KeyModifiers::default(),
+            lease: None,
+        },
+        Command::Click {
+            space: "s".into(),
+            x: None,
+            y: None,
+            reference: None,
+            revision: None,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: KeyModifiers::default(),
+            lease: None,
+        },
+    ] {
+        assert_eq!(conflict.validate().unwrap_err().code, "INVALID_ARGUMENT");
+    }
+
+    let type_by_ref = Command::Type {
+        space: "s".into(),
+        text: "hola".into(),
+        reference: Some("r2".into()),
+        revision: Some(9),
+        lease: None,
+    };
+    type_by_ref.validate().unwrap();
+    let fill_by_ref = Command::Fill {
+        space: "s".into(),
+        text: "hola".into(),
+        reference: Some("r2".into()),
+        revision: None,
+        lease: None,
+    };
+    fill_by_ref.validate().unwrap();
+    let clear_by_ref = Command::Clear {
+        space: "s".into(),
+        reference: Some("r2".into()),
+        revision: None,
+        lease: None,
+    };
+    clear_by_ref.validate().unwrap();
+    let malformed = Command::Type {
+        space: "s".into(),
+        text: "x".into(),
+        reference: Some("nope".into()),
+        revision: None,
+        lease: None,
+    };
+    assert_eq!(malformed.validate().unwrap_err().code, "INVALID_ARGUMENT");
+}
+
+#[test]
+fn f23_select_hover_drag_serde_and_validation() {
+    let select =
+        command(r#"{"id":"1","method":"select","params":{"space":"s","ref":"r3","value":"b"}}"#);
+    match &select.command {
+        Command::Select {
+            reference,
+            value,
+            label,
+            ..
+        } => {
+            assert_eq!(reference, "r3");
+            assert_eq!(value.as_deref(), Some("b"));
+            assert!(label.is_none());
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    select.command.validate().unwrap();
+
+    for invalid in [
+        Command::Select {
+            space: "s".into(),
+            reference: "r3".into(),
+            revision: None,
+            value: None,
+            label: None,
+            lease: None,
+        },
+        Command::Select {
+            space: "s".into(),
+            reference: "r3".into(),
+            revision: None,
+            value: Some("b".into()),
+            label: Some("B".into()),
+            lease: None,
+        },
+    ] {
+        assert_eq!(invalid.validate().unwrap_err().code, "INVALID_ARGUMENT");
+    }
+
+    let hover_ref =
+        command(r#"{"id":"1","method":"hover","params":{"space":"s","ref":"r1","revision":2}}"#);
+    hover_ref.command.validate().unwrap();
+    let hover_point =
+        command(r#"{"id":"1","method":"hover","params":{"space":"s","x":10,"y":20}}"#);
+    hover_point.command.validate().unwrap();
+    assert_eq!(
+        Command::Hover {
+            space: "s".into(),
+            x: Some(10),
+            y: Some(20),
+            reference: Some("r1".into()),
+            revision: None,
+            lease: None,
+        }
+        .validate()
+        .unwrap_err()
+        .code,
+        "INVALID_ARGUMENT"
+    );
+
+    let drag = command(
+        r#"{"id":"1","method":"drag","params":{"space":"s","from":{"ref":"r1"},"to":{"x":50,"y":60},"steps":5}}"#,
+    );
+    drag.command.validate().unwrap();
+    match &drag.command {
+        Command::Drag {
+            from, to, steps, ..
+        } => {
+            assert_eq!(from.reference.as_deref(), Some("r1"));
+            assert_eq!(to.x, Some(50));
+            assert_eq!(*steps, 5);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    assert_eq!(
+        Command::Drag {
+            space: "s".into(),
+            from: DragPoint {
+                x: None,
+                y: None,
+                reference: None
+            },
+            to: DragPoint {
+                x: Some(1),
+                y: Some(2),
+                reference: None
+            },
+            steps: 8,
+            button: MouseButton::Left,
+            modifiers: KeyModifiers::default(),
+            revision: None,
+            lease: None,
+        }
+        .validate()
+        .unwrap_err()
+        .code,
+        "INVALID_ARGUMENT"
+    );
+}
+
+#[test]
+fn f51_scroll_commands_and_edge_validation() {
+    let absolute =
+        command(r#"{"id":"1","method":"scrollTo","params":{"space":"s","x":0,"y":400}}"#);
+    assert!(matches!(
+        &absolute.command,
+        Command::ScrollTo {
+            x: Some(0),
+            y: Some(400),
+            ..
+        }
+    ));
+    absolute.command.validate().unwrap();
+
+    let by = command(r#"{"id":"1","method":"scrollBy","params":{"space":"s","dx":0,"dy":250}}"#);
+    by.command.validate().unwrap();
+    let edge = command(r#"{"id":"1","method":"scrollTo","params":{"space":"s","edge":"bottom"}}"#);
+    assert!(matches!(
+        &edge.command,
+        Command::ScrollTo {
+            edge: Some(ScrollEdge::Bottom),
+            ..
+        }
+    ));
+    edge.command.validate().unwrap();
+    let by_ref = command(r#"{"id":"1","method":"scrollTo","params":{"space":"s","ref":"r2"}}"#);
+    by_ref.command.validate().unwrap();
+
+    assert_eq!(
+        Command::ScrollTo {
+            space: "s".into(),
+            x: Some(0),
+            y: Some(10),
+            reference: Some("r2".into()),
+            edge: None,
+            revision: None,
+            lease: None,
+        }
+        .validate()
+        .unwrap_err()
+        .code,
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        Command::ScrollTo {
+            space: "s".into(),
+            x: Some(-1),
+            y: None,
+            reference: None,
+            edge: None,
+            revision: None,
+            lease: None,
+        }
+        .validate()
+        .unwrap_err()
+        .code,
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        Command::ScrollBy {
+            space: "s".into(),
+            dx: 0,
+            dy: 10001,
+            lease: None,
+        }
+        .validate()
+        .unwrap_err()
+        .code,
+        "INVALID_ARGUMENT"
+    );
+    // Legacy scroll keeps positive = up and is intentionally still accepted.
+    let legacy = command(r#"{"id":"1","method":"scroll","params":{"space":"s","delta_y":100}}"#);
+    legacy.command.validate().unwrap();
+}
+
+#[test]
+fn f52_mouse_move_wheel_and_click_modifiers() {
+    let move_cmd = command(
+        r#"{"id":"1","method":"mouseMove","params":{"space":"s","x":10,"y":20,"modifiers":{"shift":true}}}"#,
+    );
+    match &move_cmd.command {
+        Command::MouseMove {
+            x, y, modifiers, ..
+        } => {
+            assert_eq!((*x, *y), (10, 20));
+            assert!(modifiers.shift);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    move_cmd.command.validate().unwrap();
+
+    let wheel = command(
+        r#"{"id":"1","method":"wheel","params":{"space":"s","x":10,"y":20,"deltaX":5,"deltaY":-120,"modifiers":{"alt":true}}}"#,
+    );
+    wheel.command.validate().unwrap();
+    assert_eq!(
+        Command::Wheel {
+            space: "s".into(),
+            x: 10,
+            y: 20,
+            delta_x: 20000,
+            delta_y: 0,
+            modifiers: KeyModifiers::default(),
+            lease: None,
+        }
+        .validate()
+        .unwrap_err()
+        .code,
+        "INVALID_ARGUMENT"
+    );
+    assert!(serde_json::from_str::<KeyModifiers>(r#"{"left":true}"#).is_err());
+}
+#[test]
+fn f20_lease_claim_expiry_and_safe_status() {
+    let mut state = SpaceState::new(Viewport::default());
+    state.observe_navigation_start("http://example.test/one");
+    let expires = state.claim_lease("agent-a", 1_000, 100, "tok-a").unwrap();
+    assert_eq!(expires, 1_100);
+    assert_eq!(state.lease_status(200), (Some("agent-a"), Some(1_100)));
+    assert_eq!(
+        state
+            .claim_lease("agent-b", 1_000, 200, "tok-b")
+            .unwrap_err()
+            .code,
+        "LEASE_BUSY"
+    );
+    assert_eq!(
+        state.check_lease(None, 200).unwrap_err().code,
+        "LEASE_REQUIRED"
+    );
+    assert_eq!(
+        state.check_lease(Some("wrong"), 200).unwrap_err().code,
+        "LEASE_MISMATCH"
+    );
+    state.check_lease(Some("tok-a"), 200).unwrap();
+    // Expiry clears lazily and allows a new claim.
+    state.check_lease(None, 1_100).unwrap();
+    assert_eq!(state.lease_status(1_100), (None, None));
+    state.claim_lease("agent-b", 2_000, 1_100, "tok-b").unwrap();
+
+    let json = state.to_json_at(7, 1_200);
+    assert_eq!(json["leaseOwner"], "agent-b");
+    assert_eq!(json["leaseExpiresAt"], 3_100);
+    assert!(!json.to_string().contains("tok-b"), "{json}");
+}
+
+#[test]
+fn f20_lease_release_and_validation() {
+    let mut state = SpaceState::new(Viewport::default());
+    state
+        .claim_lease("agent-a", 30_000, 1_000, "tok-a")
+        .unwrap();
+    assert_eq!(
+        state.release_lease("wrong", 1_100).unwrap_err().code,
+        "LEASE_MISMATCH"
+    );
+    state.release_lease("tok-a", 1_100).unwrap();
+    state.check_lease(None, 1_100).unwrap();
+    assert_eq!(
+        state.release_lease("tok-a", 1_100).unwrap_err().code,
+        "LEASE_MISMATCH"
+    );
+
+    for (owner, ttl) in [("", 30_000), ("a", 0), ("a", MAX_LEASE_TTL_MS + 1)] {
+        assert_eq!(
+            state
+                .claim_lease(owner, ttl, 1_000, "tok")
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+    }
+
+    let claim =
+        command(r#"{"id":"1","method":"space.claim","params":{"space":"s","owner":"agent-a"}}"#);
+    match &claim.command {
+        Command::Claim { owner, ttl_ms, .. } => {
+            assert_eq!(owner, "agent-a");
+            assert_eq!(*ttl_ms, DEFAULT_LEASE_TTL_MS);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    let release =
+        command(r#"{"id":"1","method":"space.release","params":{"space":"s","lease":"tok"}}"#);
+    assert!(matches!(&release.command, Command::Release { lease, .. } if lease == "tok"));
+}
+
+#[test]
+fn f20_mutating_commands_accept_an_optional_lease() {
+    let click =
+        command(r#"{"id":"1","method":"click","params":{"space":"s","x":1,"y":2,"lease":"tok"}}"#);
+    assert!(click.command.requires_lease());
+    assert_eq!(click.command.lease_token(), Some("tok"));
+    let status = command(r#"{"id":"1","method":"status","params":{"space":"s"}}"#);
+    assert!(!status.command.requires_lease());
+    assert_eq!(status.command.lease_token(), None);
+    let close =
+        command(r#"{"id":"1","method":"space.close","params":{"space":"s","lease":"tok"}}"#);
+    assert!(close.command.requires_lease());
+    assert_eq!(close.command.lease_token(), Some("tok"));
+    let claim = command(r#"{"id":"1","method":"space.claim","params":{"space":"s","owner":"a"}}"#);
+    assert!(!claim.command.requires_lease());
+}
+#[test]
+fn f20_every_mutating_command_accepts_a_lease() {
+    let mutating = [
+        r#"{"id":"1","method":"navigate","params":{"space":"s","url":"http://a","lease":"tok"}}"#,
+        r#"{"id":"1","method":"viewport","params":{"space":"s","viewport":{"width":400,"height":300},"lease":"tok"}}"#,
+        r#"{"id":"1","method":"click","params":{"space":"s","x":1,"y":2,"lease":"tok"}}"#,
+        r#"{"id":"1","method":"type","params":{"space":"s","text":"x","lease":"tok"}}"#,
+        r#"{"id":"1","method":"press","params":{"space":"s","key":"Enter","lease":"tok"}}"#,
+        r#"{"id":"1","method":"fill","params":{"space":"s","text":"x","lease":"tok"}}"#,
+        r#"{"id":"1","method":"clear","params":{"space":"s","lease":"tok"}}"#,
+        r#"{"id":"1","method":"select","params":{"space":"s","ref":"r1","value":"b","lease":"tok"}}"#,
+        r#"{"id":"1","method":"hover","params":{"space":"s","x":1,"y":2,"lease":"tok"}}"#,
+        r#"{"id":"1","method":"drag","params":{"space":"s","from":{"x":1,"y":2},"to":{"x":3,"y":4},"lease":"tok"}}"#,
+        r#"{"id":"1","method":"mouseMove","params":{"space":"s","x":1,"y":2,"lease":"tok"}}"#,
+        r#"{"id":"1","method":"wheel","params":{"space":"s","x":1,"y":2,"deltaY":-100,"lease":"tok"}}"#,
+        r#"{"id":"1","method":"scroll","params":{"space":"s","delta_y":-100,"lease":"tok"}}"#,
+        r#"{"id":"1","method":"scrollTo","params":{"space":"s","y":10,"lease":"tok"}}"#,
+        r#"{"id":"1","method":"scrollBy","params":{"space":"s","dy":10,"lease":"tok"}}"#,
+        r#"{"id":"1","method":"back","params":{"space":"s","lease":"tok"}}"#,
+        r#"{"id":"1","method":"forward","params":{"space":"s","lease":"tok"}}"#,
+        r#"{"id":"1","method":"reload","params":{"space":"s","lease":"tok"}}"#,
+        r#"{"id":"1","method":"act","params":{"space":"s","action":{"kind":"clear"},"lease":"tok"}}"#,
+        r#"{"id":"1","method":"space.close","params":{"space":"s","lease":"tok"}}"#,
+    ];
+    for json in mutating {
+        let request = command(json);
+        assert!(request.command.requires_lease(), "{json}");
+        assert_eq!(request.command.lease_token(), Some("tok"), "{json}");
+    }
+    for json in [
+        r#"{"id":"1","method":"capabilities"}"#,
+        r#"{"id":"1","method":"space.list"}"#,
+        r#"{"id":"1","method":"status","params":{"space":"s"}}"#,
+        r#"{"id":"1","method":"screenshot","params":{"space":"s"}}"#,
+        r#"{"id":"1","method":"snapshot","params":{"space":"s"}}"#,
+        r#"{"id":"1","method":"wait","params":{"space":"s","condition":{"kind":"load"}}}"#,
+    ] {
+        let request = command(json);
+        assert!(!request.command.requires_lease(), "{json}");
+    }
+}
+#[test]
+fn f19_plan_schema_defaults_and_validation() {
+    let request = command(
+        r#"{"id":"1","method":"plan","params":{"space":"s","steps":[{"op":"navigate","url":"http://a"},{"op":"wait","condition":{"kind":"load"}}]}}"#,
+    );
+    match &request.command {
+        Command::Plan {
+            deadline_ms,
+            stop_on_error,
+            variables,
+            steps,
+            lease,
+            ..
+        } => {
+            assert_eq!(*deadline_ms, DEFAULT_PLAN_DEADLINE_MS);
+            assert!(*stop_on_error);
+            assert!(variables.is_empty());
+            assert!(lease.is_none());
+            assert_eq!(steps.len(), 2);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    request.command.validate().unwrap();
+    assert!(request.command.requires_lease());
+
+    let step = PlanStep::Navigate {
+        url: "http://a".into(),
+        as_var: None,
+    };
+    let too_many = Command::Plan {
+        space: "s".into(),
+        lease: None,
+        deadline_ms: DEFAULT_PLAN_DEADLINE_MS,
+        stop_on_error: true,
+        variables: BTreeMap::new(),
+        steps: vec![step; MAX_PLAN_STEPS + 1],
+    };
+    assert_eq!(too_many.validate().unwrap_err().code, "INVALID_ARGUMENT");
+    for deadline in [0, MAX_PLAN_DEADLINE_MS + 1] {
+        let plan = Command::Plan {
+            space: "s".into(),
+            lease: None,
+            deadline_ms: deadline,
+            stop_on_error: true,
+            variables: BTreeMap::new(),
+            steps: vec![PlanStep::Press {
+                key: "Escape".into(),
+                as_var: None,
+            }],
+        };
+        assert_eq!(plan.validate().unwrap_err().code, "INVALID_ARGUMENT");
+    }
+    let mut variables = BTreeMap::new();
+    variables.insert("bad-name".into(), "x".into());
+    let plan = Command::Plan {
+        space: "s".into(),
+        lease: None,
+        deadline_ms: DEFAULT_PLAN_DEADLINE_MS,
+        stop_on_error: true,
+        variables,
+        steps: vec![PlanStep::Press {
+            key: "Escape".into(),
+            as_var: None,
+        }],
+    };
+    assert_eq!(plan.validate().unwrap_err().code, "INVALID_ARGUMENT");
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"id":"1","method":"plan","params":{"space":"s","steps":[{"op":"evil"}]}}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn f19_variable_interpolation_is_single_pass_and_strict() {
+    let mut variables = BTreeMap::new();
+    variables.insert("base".into(), "http://a".into());
+    variables.insert("name".into(), "Ada".into());
+    variables.insert("nested".into(), "${base}".into());
+    assert_eq!(
+        interpolate("${base}/login", &variables).unwrap(),
+        "http://a/login"
+    );
+    assert_eq!(interpolate("hola ${name}", &variables).unwrap(), "hola Ada");
+    // Variable values are not recursively expanded.
+    assert_eq!(interpolate("${nested}", &variables).unwrap(), "${base}");
+    assert_eq!(
+        interpolate("${missing}", &variables).unwrap_err().code,
+        "PLAN_VARIABLE_MISSING"
+    );
+    assert_eq!(
+        interpolate("${unterminated", &variables).unwrap_err().code,
+        "INVALID_ARGUMENT"
+    );
+    assert!(valid_variable_name("agent_1"));
+    for invalid in ["", "1x", "a-b", "a b", "${x}"] {
+        assert!(!valid_variable_name(invalid), "{invalid:?}");
+    }
+
+    let step: PlanStep = serde_json::from_str(
+        r#"{"op":"fill","text":"hola ${name}","ref":"${ref}","revision":3,"as":"result"}"#,
+    )
+    .unwrap();
+    variables.insert("ref".into(), "r7".into());
+    let filled = step.interpolate(&variables).unwrap();
+    match filled {
+        PlanStep::Fill {
+            text,
+            reference,
+            revision,
+            as_var,
+            ..
+        } => {
+            assert_eq!(text, "hola Ada");
+            assert_eq!(reference.as_deref(), Some("r7"));
+            assert_eq!(revision, Some(3));
+            assert_eq!(as_var.as_deref(), Some("result"));
+        }
+        other => panic!("unexpected step: {other:?}"),
+    }
+
+    let wait: PlanStep = serde_json::from_str(
+        r#"{"op":"wait","condition":{"kind":"all","conditions":[{"kind":"selector","selector":".${name}"},{"kind":"url","url":"${base}/x"}]}}"#,
+    )
+    .unwrap();
+    let wait = wait.interpolate(&variables).unwrap();
+    match wait {
+        PlanStep::Wait { condition, .. } => match condition {
+            WaitCondition::All { conditions } => {
+                assert!(
+                    matches!(&conditions[0], WaitCondition::Selector { selector } if selector == ".Ada")
+                );
+                assert!(
+                    matches!(&conditions[1], WaitCondition::Url { url, .. } if url == "http://a/x")
+                );
+            }
+            other => panic!("unexpected condition: {other:?}"),
+        },
+        other => panic!("unexpected step: {other:?}"),
+    }
+}
+
+#[test]
+fn f19_step_validation_and_wait_budget() {
+    let wait: PlanStep =
+        serde_json::from_str(r#"{"op":"wait","condition":{"kind":"load"}}"#).unwrap();
+    let command = wait.to_command("s", None, 300).unwrap();
+    match command {
+        Command::Wait { timeout_ms, .. } => assert_eq!(timeout_ms, 300),
+        other => panic!("unexpected command: {other:?}"),
+    }
+    let wait_with_timeout: PlanStep =
+        serde_json::from_str(r#"{"op":"wait","condition":{"kind":"load"},"timeoutMs":5000}"#)
+            .unwrap();
+    match wait_with_timeout.to_command("s", None, 250).unwrap() {
+        Command::Wait { timeout_ms, .. } => assert_eq!(timeout_ms, 250),
+        other => panic!("unexpected command: {other:?}"),
+    }
+    assert_eq!(
+        wait_with_timeout.to_command("s", None, 0).unwrap_err().code,
+        "PLAN_TIMEOUT"
+    );
+    assert!(should_stop_plan(true, true));
+    assert!(!should_stop_plan(true, false));
+    assert!(!should_stop_plan(false, true));
+
+    let invalid_selector: PlanStep =
+        serde_json::from_str(r#"{"op":"wait","condition":{"kind":"selector","selector":"  "}}"#)
+            .unwrap();
+    assert_eq!(
+        invalid_selector.validate().unwrap_err().code,
+        "INVALID_ARGUMENT"
+    );
+    let invalid_ref: PlanStep =
+        serde_json::from_str(r#"{"op":"click","ref":"not-a-ref","as":"result"}"#).unwrap();
+    assert_eq!(invalid_ref.validate().unwrap_err().code, "INVALID_ARGUMENT");
+    let invalid_as: PlanStep =
+        serde_json::from_str(r#"{"op":"press","key":"Escape","as":"bad-name"}"#).unwrap();
+    assert_eq!(invalid_as.validate().unwrap_err().code, "INVALID_ARGUMENT");
+
+    // Placeholders are allowed in URL, key and ref fields; validation uses neutral
+    // values and the interpolated command is validated at execution time.
+    for step in [
+        r#"{"op":"navigate","url":"${base}/login"}"#,
+        r#"{"op":"press","key":"${key}"}"#,
+        r#"{"op":"click","ref":"${ref}"}"#,
+        r#"{"op":"fill","text":"hola","ref":"${ref}"}"#,
+    ] {
+        let step: PlanStep = serde_json::from_str(step).unwrap();
+        step.validate().unwrap();
+    }
+}
+
+#[test]
+fn f19_all_supported_step_ops_validate() {
+    for json in [
+        r#"{"op":"navigate","url":"http://a"}"#,
+        r#"{"op":"wait","condition":{"kind":"selector","selector":".n"}}"#,
+        r#"{"op":"click","x":1,"y":2}"#,
+        r#"{"op":"click","ref":"r1","revision":0}"#,
+        r#"{"op":"type","text":"x"}"#,
+        r#"{"op":"fill","text":"x","ref":"r1"}"#,
+        r#"{"op":"clear","ref":"r1"}"#,
+        r#"{"op":"press","key":"Enter"}"#,
+        r#"{"op":"select","ref":"r1","value":"b"}"#,
+        r#"{"op":"select","ref":"r1","label":"Beta"}"#,
+        r#"{"op":"hover","x":1,"y":2}"#,
+        r#"{"op":"hover","ref":"r1"}"#,
+        r#"{"op":"drag","from":{"ref":"r1"},"to":{"x":20,"y":30},"steps":4}"#,
+        r#"{"op":"scrollTo","edge":"bottom"}"#,
+        r#"{"op":"scrollTo","ref":"r1"}"#,
+        r#"{"op":"scrollBy","dy":100}"#,
+        r#"{"op":"snapshot","limit":10,"as":"snap"}"#,
+        r#"{"op":"screenshot","as":"shot"}"#,
+    ] {
+        let step: PlanStep = serde_json::from_str(json).unwrap();
+        step.validate()
+            .unwrap_or_else(|error| panic!("{json}: {error:?}"));
+    }
+}
+#[test]
+fn f30_capture_bounds_reject_oversized_dimensions() {
+    assert!(validate_capture_size(8192, 2048).is_ok());
+    let error = validate_capture_size(8193, 1).unwrap_err();
+    assert_eq!(error.code, "CAPTURE_TOO_LARGE");
+    assert!(error.message.contains("8193x1"), "{}", error.message);
+    let error = validate_capture_size(4097, 4096).unwrap_err();
+    assert_eq!(error.code, "CAPTURE_TOO_LARGE");
+    assert!(error.message.contains("4097x4096"), "{}", error.message);
+    assert_eq!(
+        validate_capture_size(0, 10).unwrap_err().code,
+        "CAPTURE_TOO_LARGE"
+    );
+    assert_eq!(
+        CaptureImage::new(8193, 1, vec![0; 8193 * 4])
+            .unwrap_err()
+            .code,
+        "CAPTURE_TOO_LARGE"
+    );
+    assert_eq!(
+        CaptureImage::new(2, 2, vec![0; 15]).unwrap_err().code,
+        "INVALID_CAPTURE_IMAGE"
+    );
+}
+
+#[test]
+fn f30_crop_is_bounded_and_pixel_exact() {
+    let mut rgba = vec![0u8; 4 * 3 * 4];
+    for y in 0..3u32 {
+        for x in 0..4u32 {
+            let offset = ((y * 4 + x) * 4) as usize;
+            rgba[offset] = (x * 10) as u8;
+            rgba[offset + 1] = (y * 10) as u8;
+            rgba[offset + 2] = 99;
+            rgba[offset + 3] = 255;
+        }
+    }
+    let image = CaptureImage::new(4, 3, rgba).unwrap();
+    let crop = image
+        .crop(&CaptureClip {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        })
+        .unwrap();
+    assert_eq!((crop.width, crop.height), (2, 2));
+    assert_eq!(&crop.rgba[0..4], &[10, 10, 99, 255]);
+    assert_eq!(&crop.rgba[4..8], &[20, 10, 99, 255]);
+    let edge = image
+        .crop(&CaptureClip {
+            x: 3,
+            y: 2,
+            width: 1,
+            height: 1,
+        })
+        .unwrap();
+    assert_eq!(&edge.rgba[0..4], &[30, 20, 99, 255]);
+
+    for clip in [
+        CaptureClip {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 1,
+        },
+        CaptureClip {
+            x: -1,
+            y: 0,
+            width: 1,
+            height: 1,
+        },
+    ] {
+        let error = image.crop(&clip).unwrap_err();
+        assert_eq!(error.code, "INVALID_CAPTURE_CLIP", "{error:?}");
+    }
+    let outside = image
+        .crop(&CaptureClip {
+            x: 3,
+            y: 1,
+            width: 2,
+            height: 2,
+        })
+        .unwrap_err();
+    assert_eq!(outside.code, "CAPTURE_CLIP_OUT_OF_BOUNDS");
+    assert!(outside.message.contains("4x3"), "{}", outside.message);
+}
+
+#[test]
+fn f30_stitch_copies_tiles_without_overruns() {
+    let red = CaptureImage::new(2, 2, [255, 0, 0, 255].repeat(4)).unwrap();
+    let blue = CaptureImage::new(1, 2, [0, 0, 255, 255].repeat(2)).unwrap();
+    let image = stitch_capture(
+        3,
+        2,
+        &[
+            CaptureTile {
+                x: 0,
+                y: 0,
+                image: red,
+            },
+            CaptureTile {
+                x: 2,
+                y: 0,
+                image: blue,
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!((image.width, image.height), (3, 2));
+    assert_eq!(&image.rgba[0..4], &[255, 0, 0, 255]);
+    assert_eq!(&image.rgba[(2 * 4)..(2 * 4 + 4)], &[0, 0, 255, 255]);
+    assert_eq!(&image.rgba[(3 * 4)..(3 * 4 + 4)], &[255, 0, 0, 255]);
+
+    let overflow = stitch_capture(
+        3,
+        2,
+        &[CaptureTile {
+            x: 2,
+            y: 0,
+            image: CaptureImage::new(2, 1, vec![0; 8]).unwrap(),
+        }],
+    )
+    .unwrap_err();
+    assert_eq!(overflow.code, "CAPTURE_TILE_OUT_OF_BOUNDS");
+    assert_eq!(
+        stitch_capture(3, 2, &[]).unwrap_err().code,
+        "INVALID_CAPTURE_IMAGE"
+    );
+}
+
+#[test]
+fn f30_cursor_overlay_is_clipped_and_branded() {
+    let mut image = CaptureImage::new(40, 40, [0, 0, 0, 255].repeat(40 * 40)).unwrap();
+    assert!(image.overlay_cursor(10, 10));
+    let mut canal = 0;
+    let mut sal = 0;
+    for pixel in image.rgba.as_chunks::<4>().0 {
+        if pixel[0..3] == [theme::CANAL.r, theme::CANAL.g, theme::CANAL.b] {
+            canal += 1;
+        }
+        if pixel[0..3] == [theme::SAL.r, theme::SAL.g, theme::SAL.b] {
+            sal += 1;
+        }
+        assert_eq!(pixel[3], 255);
+    }
+    assert!(canal > 20, "canal pixels: {canal}");
+    assert!(sal > 5, "sal pixels: {sal}");
+    assert!(!image.overlay_cursor(-100, -100));
+    assert!(image.overlay_cursor(-2, -2));
+}
+
+#[test]
+fn f30_screenshot_mode_validation_and_backward_compatibility() {
+    let legacy: Request = serde_json::from_str(
+        r#"{"id":"1","method":"screenshot","params":{"space":"s","min_generation":7}}"#,
+    )
+    .unwrap();
+    match &legacy.command {
+        Command::Screenshot {
+            mode,
+            cursor,
+            format,
+            min_generation,
+            ..
+        } => {
+            assert_eq!(*mode, CaptureMode::Viewport);
+            assert!(!*cursor);
+            assert_eq!(format, "png");
+            assert_eq!(*min_generation, Some(7));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    legacy.command.validate().unwrap();
+
+    let element: Request = serde_json::from_str(
+        r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"element","ref":"r12","revision":4}}"#,
+    )
+    .unwrap();
+    element.command.validate().unwrap();
+    let clip: Request = serde_json::from_str(
+        r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"clip","clip":{"x":1,"y":2,"width":30,"height":40}}}"#,
+    )
+    .unwrap();
+    clip.command.validate().unwrap();
+
+    for (json, code) in [
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","format":"jpeg"}}"#,
+            "UNSUPPORTED_FORMAT",
+        ),
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","format":"webp"}}"#,
+            "UNSUPPORTED_FORMAT",
+        ),
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"element"}}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"element","ref":"bad"}}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"clip"}}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"clip","clip":{"x":-1,"y":0,"width":2,"height":2}}}"#,
+            "INVALID_CAPTURE_CLIP",
+        ),
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"fullPage","minGeneration":1}}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"viewport","clip":{"x":0,"y":0,"width":2,"height":2}}}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"id":"1","method":"screenshot","params":{"space":"s","mode":"clip","clip":{"x":0,"y":0,"width":9000,"height":2}}}"#,
+            "CAPTURE_TOO_LARGE",
+        ),
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert_eq!(request.command.validate().unwrap_err().code, code, "{json}");
+    }
+}
+fn resource_record(
+    id: u64,
+    url: &str,
+    resource_type: &str,
+    status: Option<i32>,
+    started_at_ms: u64,
+) -> ResourceRecord {
+    ResourceRecord {
+        id,
+        url: url.to_string(),
+        method: "GET".into(),
+        resource_type: resource_type.into(),
+        mime: Some("application/octet-stream".into()),
+        status,
+        error: None,
+        initiator: Some("https://example.test/?token=init".into()),
+        started_at_ms,
+        duration_ms: Some(12),
+        received_bytes: Some(100),
+        cache_control: None,
+        expires: None,
+        age: None,
+        redirects: Vec::new(),
+        main_frame: Some(false),
+        is_navigation: false,
+        completed: true,
+    }
+}
+
+#[test]
+fn f26_redaction_removes_sensitive_query_values_and_console_secrets() {
+    let redacted = redact_url(
+        "https://example.test/path?token=abc123&ok=1&email=me%40example.test&api_key=k&session=s",
+    );
+    assert!(
+        redacted.contains("token=%5Bredacted%5D") || redacted.contains("token=[redacted]"),
+        "{redacted}"
+    );
+    assert!(!redacted.contains("abc123"), "{redacted}");
+    assert!(!redacted.contains("me%40example.test"), "{redacted}");
+    assert!(!redacted.contains("api_key=k"), "{redacted}");
+    assert!(!redacted.contains("session=s"), "{redacted}");
+    assert!(redacted.contains("ok=1"), "{redacted}");
+
+    let console =
+        redact_console_message("password=hunter2 token: abc123 Authorization: Bearer topsecret");
+    assert!(!console.contains("hunter2"), "{console}");
+    assert!(!console.contains("abc123"), "{console}");
+    assert!(!console.contains("topsecret"), "{console}");
+    assert!(console.contains("redacted"), "{console}");
+    let (long, truncated) = sanitize_console_message(&"x".repeat(MAX_CONSOLE_MESSAGE_BYTES + 100));
+    assert!(truncated);
+    assert!(long.len() <= MAX_CONSOLE_MESSAGE_BYTES);
+    assert!(long.ends_with("[truncated]"), "{long}");
+}
+
+#[test]
+fn f26_resource_filters_pagination_and_summary() {
+    let mut buffer = ResourceBuffer::default();
+    for (index, (kind, status, started)) in [
+        ("script", Some(200), 10),
+        ("stylesheet", Some(404), 20),
+        ("image", Some(200), 30),
+        ("script", Some(500), 40),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut record = resource_record(
+            index as u64 + 1,
+            &format!("https://example.test/{kind}?token=secret{index}&id={index}"),
+            kind,
+            status,
+            started,
+        );
+        record.mime = Some(match kind {
+            "script" => "application/javascript".into(),
+            "stylesheet" => "text/css".into(),
+            _ => "image/png".into(),
+        });
+        buffer.start(record);
+    }
+    assert_eq!(buffer.records().len(), 4);
+    assert!(buffer.records()[0].url.contains("redacted"));
+    assert!(
+        buffer.records()[0]
+            .initiator
+            .as_deref()
+            .unwrap()
+            .contains("redacted")
+    );
+
+    let all = ResourceQuery {
+        limit: 2,
+        ..ResourceQuery::default()
+    };
+    let page = buffer.query(&all);
+    assert_eq!(page["count"], 2);
+    assert_eq!(page["total"], 4);
+    assert_eq!(page["nextCursor"], 2);
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["uniqueUrls"], 4);
+
+    let filtered = ResourceQuery {
+        resource_type: Some("script".into()),
+        status: Some(200),
+        limit: 50,
+        ..ResourceQuery::default()
+    };
+    let page = buffer.query(&filtered);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["records"][0]["resourceType"], "script");
+
+    let since = ResourceQuery {
+        since: Some(25),
+        limit: 50,
+        ..ResourceQuery::default()
+    };
+    let page = buffer.query(&since);
+    assert_eq!(page["total"], 2);
+
+    let url = ResourceQuery {
+        url_contains: Some("style".into()),
+        limit: 50,
+        ..ResourceQuery::default()
+    };
+    assert_eq!(buffer.query(&url)["total"], 1);
+
+    let summary = ResourceQuery {
+        summary_only: true,
+        limit: 50,
+        ..ResourceQuery::default()
+    };
+    let page = buffer.query(&summary);
+    assert_eq!(page["summary"]["total"], 4);
+    assert_eq!(page["summary"]["uniqueUrls"], 4);
+    assert_eq!(page["summary"]["byType"]["script"], 2);
+    assert_eq!(page["summary"]["byMime"]["script"], 2);
+    assert_eq!(page["summary"]["byStatus"]["4xx"], 1);
+    assert!(page.get("records").is_none());
+}
+
+#[test]
+fn f26_resource_buffer_is_bounded() {
+    let mut buffer = ResourceBuffer::default();
+    for index in 0..(MAX_RESOURCES + 5) {
+        buffer.start(resource_record(
+            index as u64,
+            &format!("https://example.test/{index}"),
+            "other",
+            Some(200),
+            index as u64,
+        ));
+    }
+    assert_eq!(buffer.records().len(), MAX_RESOURCES);
+    assert_eq!(buffer.dropped(), 5);
+    assert_eq!(buffer.records()[0].id, 5);
+}
+
+#[test]
+fn f26_console_filtering_redaction_and_bounds() {
+    let mut buffer = ConsoleBuffer::default();
+    buffer.push(
+        "error",
+        Some("https://example.test/app.js?token=source-secret"),
+        Some(7),
+        "password=hunter2 boom",
+        10,
+    );
+    buffer.push("info", None, None, "hello", 20);
+    let errors = buffer.query(Some("error"), None, 10);
+    assert_eq!(errors["count"], 1);
+    let record = &errors["records"][0];
+    assert!(!record["message"].as_str().unwrap().contains("hunter2"));
+    assert!(!record["source"].as_str().unwrap().contains("source-secret"));
+    assert_eq!(record["line"], 7);
+    assert_eq!(record["level"], "error");
+    for index in 0..MAX_CONSOLE_MESSAGES {
+        buffer.push(
+            "log",
+            None,
+            None,
+            &format!("message {index}"),
+            30 + index as u64,
+        );
+    }
+    assert_eq!(buffer.messages().len(), MAX_CONSOLE_MESSAGES);
+    assert!(buffer.dropped() >= 2);
+    let recent = buffer.query(None, Some(30 + MAX_CONSOLE_MESSAGES as u64 - 2), 10);
+    assert_eq!(recent["count"], 2);
+}
+
+#[test]
+fn f26_mime_and_resource_type_mapping() {
+    assert_eq!(mime_family("text/css; charset=utf-8"), "stylesheet");
+    assert_eq!(mime_family("application/javascript"), "script");
+    assert_eq!(mime_family("text/javascript"), "script");
+    assert_eq!(mime_family("image/png"), "image");
+    assert_eq!(mime_family("font/woff2"), "font");
+    assert_eq!(mime_family("application/json"), "json");
+    assert_eq!(mime_family("text/html"), "document");
+    assert_eq!(mime_family("video/mp4"), "media");
+    assert_eq!(mime_family("application/octet-stream"), "other");
+}
+
+#[test]
+fn f26_commands_validate_resources_console_and_assets() {
+    for json in [
+        r#"{"id":"1","method":"resources","params":{"space":"s","limit":20,"since":5,"type":"script","status":200,"urlContains":"app","summaryOnly":true}}"#,
+        r#"{"id":"1","method":"console","params":{"space":"s","level":"error","since":5,"limit":20,"clear":false}}"#,
+        r#"{"id":"1","method":"assets","params":{"space":"s"}}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        request.command.validate().unwrap();
+    }
+    for json in [
+        r#"{"id":"1","method":"resources","params":{"space":"s","limit":0}}"#,
+        r#"{"id":"1","method":"resources","params":{"space":"s","limit":501}}"#,
+        r#"{"id":"1","method":"console","params":{"space":"s","limit":0}}"#,
+        r#"{"id":"1","method":"console","params":{"space":"s","level":"nope"}}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            request.command.validate().unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{json}"
+        );
+    }
+}
+#[test]
+fn f29_emulation_patch_validation_and_merge() {
+    let patch = EmulationState {
+        dpr: Some(2.0),
+        user_agent: Some("NautazTest/1.0".into()),
+        accept_language: Some("en-US,en;q=0.9".into()),
+        timezone: Some("America/New_York".into()),
+        color_scheme: Some("dark".into()),
+        reduced_motion: Some("reduce".into()),
+        touch: Some(true),
+    };
+    validate_emulation_patch(&patch, false).unwrap();
+    let mut state = EmulationState::default();
+    merge_emulation(&mut state, &patch);
+    assert_eq!(state.dpr, Some(2.0));
+    assert_eq!(state.color_scheme.as_deref(), Some("dark"));
+    assert_eq!(state.touch, Some(true));
+    state.reset();
+    assert_eq!(state, EmulationState::default());
+
+    for patch in [
+        EmulationState {
+            dpr: Some(0.0),
+            ..Default::default()
+        },
+        EmulationState {
+            dpr: Some(5.0),
+            ..Default::default()
+        },
+        EmulationState {
+            user_agent: Some("x".repeat(1025)),
+            ..Default::default()
+        },
+        EmulationState {
+            accept_language: Some("x".repeat(201)),
+            ..Default::default()
+        },
+        EmulationState {
+            timezone: Some(" ".into()),
+            ..Default::default()
+        },
+        EmulationState {
+            color_scheme: Some("sepia".into()),
+            ..Default::default()
+        },
+        EmulationState {
+            reduced_motion: Some("sometimes".into()),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            validate_emulation_patch(&patch, false).unwrap_err().code,
+            "INVALID_EMULATION",
+            "{patch:?}"
+        );
+    }
+    assert_eq!(
+        validate_emulation_patch(&EmulationState::default(), false)
+            .unwrap_err()
+            .code,
+        "INVALID_EMULATION"
+    );
+    assert_eq!(
+        validate_emulation_patch(
+            &EmulationState {
+                dpr: Some(2.0),
+                ..Default::default()
+            },
+            true
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_EMULATION"
+    );
+    validate_emulation_patch(&EmulationState::default(), true).unwrap();
+}
+
+#[test]
+fn f29_emulation_status_shape_and_lease_gate() {
+    let state = SpaceState::new(Viewport::default());
+    let json = state.to_json(0);
+    assert!(json["emulation"].is_object(), "{json}");
+    assert!(json["emulation"]["dpr"].is_null());
+    assert!(json["emulation"]["userAgent"].is_null());
+    let request: Request = serde_json::from_str(
+        r#"{"id":"1","method":"emulation","params":{"space":"s","dpr":1.5,"userAgent":"X","acceptLanguage":"es-ES","timezone":"UTC","colorScheme":"light","reducedMotion":"no-preference","touch":false}}"#,
+    )
+    .unwrap();
+    request.command.validate().unwrap();
+    assert!(request.command.requires_lease());
+}
+
+#[test]
+fn f29_emulation_command_validation_and_reset() {
+    for json in [
+        r#"{"id":"1","method":"emulation","params":{"space":"s","reset":true}}"#,
+        r#"{"id":"1","method":"emulation","params":{"space":"s","dpr":2.0}}"#,
+        r#"{"id":"1","method":"emulation","params":{"space":"s","colorScheme":"dark","reducedMotion":"reduce"}}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        request.command.validate().unwrap();
+    }
+    for (json, code) in [
+        (
+            r#"{"id":"1","method":"emulation","params":{"space":"s"}}"#,
+            "INVALID_EMULATION",
+        ),
+        (
+            r#"{"id":"1","method":"emulation","params":{"space":"s","reset":true,"dpr":1.0}}"#,
+            "INVALID_EMULATION",
+        ),
+        (
+            r#"{"id":"1","method":"emulation","params":{"space":"s","dpr":0.1}}"#,
+            "INVALID_EMULATION",
+        ),
+        (
+            r#"{"id":"1","method":"emulation","params":{"space":"s","colorScheme":"sepia"}}"#,
+            "INVALID_EMULATION",
+        ),
+        (
+            r#"{"id":"1","method":"emulation","params":{"space":"s","reducedMotion":"maybe"}}"#,
+            "INVALID_EMULATION",
+        ),
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert_eq!(request.command.validate().unwrap_err().code, code, "{json}");
+    }
+}
+fn consent_event(index: u64) -> ConsentEvent {
+    ConsentEvent {
+        timestamp_ms: index,
+        action: "reject".into(),
+        target: "Reject all".into(),
+        target_ref: None,
+        target_selector: Some("#reject".into()),
+        target_text: Some("Reject all".into()),
+        url: "https://example.test/".into(),
+        navigation_id: 1,
+        result: "clicked".into(),
+    }
+}
+
+#[test]
+fn f55_consent_validation_requires_explicit_target_and_marketing() {
+    validate_consent("reject", Some("r1"), None, None, false).unwrap();
+    validate_consent("reject", None, Some("#reject"), None, false).unwrap();
+    validate_consent("reject", None, None, Some("Reject all"), false).unwrap();
+    assert_eq!(
+        validate_consent("accept", None, Some("#accept"), None, false)
+            .unwrap_err()
+            .code,
+        "CONSENT_MARKETING_NOT_CONFIRMED"
+    );
+    validate_consent("accept", None, Some("#accept"), None, true).unwrap();
+    for (reference, selector, text) in [
+        (None, None, None),
+        (Some("r1"), Some("#a"), None),
+        (None, Some("#a"), Some("Accept")),
+    ] {
+        assert_eq!(
+            validate_consent("reject", reference, selector, text, false)
+                .unwrap_err()
+                .code,
+            "INVALID_CONSENT_TARGET"
+        );
+    }
+    assert_eq!(
+        validate_consent("reject", Some("bad"), None, None, false)
+            .unwrap_err()
+            .code,
+        "INVALID_CONSENT_TARGET"
+    );
+    assert_eq!(
+        validate_consent("reject", None, Some(" "), None, false)
+            .unwrap_err()
+            .code,
+        "INVALID_CONSENT_TARGET"
+    );
+    assert_eq!(
+        validate_consent("reject", None, None, Some(" "), false)
+            .unwrap_err()
+            .code,
+        "INVALID_CONSENT_TARGET"
+    );
+    assert_eq!(
+        validate_consent("maybe", None, Some("#a"), None, false)
+            .unwrap_err()
+            .code,
+        "INVALID_CONSENT_TARGET"
+    );
+}
+
+#[test]
+fn f55_consent_events_are_bounded_and_status_is_visible() {
+    let mut timeline = ConsentTimeline::default();
+    for index in 0..(MAX_CONSENT_EVENTS + 3) {
+        timeline.push(consent_event(index as u64));
+    }
+    assert_eq!(timeline.events().len(), MAX_CONSENT_EVENTS);
+    assert_eq!(timeline.dropped(), 3);
+    assert_eq!(timeline.events()[0].timestamp_ms, 3);
+
+    let mut state = SpaceState::new(Viewport::default());
+    state.consent.push(consent_event(9));
+    state.consent.push(consent_event(10));
+    let json = state.to_json(0);
+    assert_eq!(json["consentEvents"].as_array().unwrap().len(), 2);
+    assert_eq!(json["consentEventsDropped"], 0);
+    assert_eq!(json["consentEvents"][0]["action"], "reject");
+    assert_eq!(json["consentEvents"][0]["url"], "https://example.test/");
+}
+
+#[test]
+fn f55_consent_command_validation_and_lease() {
+    let request: Request = serde_json::from_str(
+        r#"{"id":"1","method":"consent","params":{"space":"s","action":"reject","selector":".reject"}}"#,
+    )
+    .unwrap();
+    request.command.validate().unwrap();
+    assert!(request.command.requires_lease());
+    let request: Request = serde_json::from_str(
+        r#"{"id":"1","method":"consent","params":{"space":"s","action":"accept","text":"Accept all","acceptMarketing":true}}"#,
+    )
+    .unwrap();
+    request.command.validate().unwrap();
+    for json in [
+        r#"{"id":"1","method":"consent","params":{"space":"s","action":"accept","selector":".a"}}"#,
+        r#"{"id":"1","method":"consent","params":{"space":"s","action":"reject","selector":".a","text":"A"}}"#,
+        r#"{"id":"1","method":"consent","params":{"space":"s","action":"reject"}}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            request.command.validate().unwrap_err().code,
+            if json.contains("accept") {
+                "CONSENT_MARKETING_NOT_CONFIRMED"
+            } else {
+                "INVALID_CONSENT_TARGET"
+            },
+            "{json}"
+        );
+    }
+}
+#[test]
+fn f33_metric_normalization_and_validity() {
+    let ttfb = Metric::number("ttfb", Some(123.5), "ms", "navigation-timing", "navigation");
+    assert!(ttfb.valid);
+    assert!(ttfb.available);
+    assert_eq!(ttfb.value, Some(json!(123.5)));
+    let negative = Metric::number("load", Some(-1.0), "ms", "navigation-timing", "navigation");
+    assert!(!negative.valid);
+    assert!(negative.reason.as_deref().unwrap().contains("negative"));
+    let missing = Metric::number("lcp", None, "ms", "performance-observer", "page");
+    assert!(!missing.valid);
+    assert!(missing.reason.is_some());
+
+    let inp = unavailable_inp();
+    assert_eq!(inp.name, "inp");
+    assert_eq!(inp.unit, "ms");
+    assert!(!inp.valid);
+    assert!(!inp.available);
+    assert_eq!(inp.reason.as_deref(), Some("no interaction"));
+    assert!(inp.value.is_none());
+
+    let heap = Metric::number(
+        "jsHeapUsed",
+        Some(1024.0),
+        "bytes",
+        "performance.memory",
+        "environment",
+    );
+    assert!(heap.valid);
+    assert_eq!(heap.source, "performance.memory");
+}
+
+#[test]
+fn f33_metric_scopes_and_resource_bound() {
+    assert_eq!(validate_metric_scope("page").unwrap(), MetricScope::Page);
+    assert_eq!(
+        validate_metric_scope("resources").unwrap(),
+        MetricScope::Resources
+    );
+    assert_eq!(validate_metric_scope("all").unwrap(), MetricScope::All);
+    assert_eq!(
+        validate_metric_scope("bogus").unwrap_err().code,
+        "INVALID_METRIC_SCOPE"
+    );
+
+    let entries: Vec<Value> = (0..5)
+        .map(|index| json!({"name":format!("r{index}"),"startTime":index}))
+        .collect();
+    let (bounded, total, truncated) = bound_resource_entries(entries.clone(), 3);
+    assert_eq!(bounded.len(), 3);
+    assert_eq!(total, 5);
+    assert!(truncated);
+    let (all, total, truncated) = bound_resource_entries(entries, 10);
+    assert_eq!(all.len(), 5);
+    assert_eq!(total, 5);
+    assert!(!truncated);
+}
+
+#[test]
+fn f33_metrics_command_validation() {
+    for json in [
+        r#"{"id":"1","method":"metrics","params":{"space":"s"}}"#,
+        r#"{"id":"1","method":"metrics","params":{"space":"s","scope":"page","limit":50}}"#,
+        r#"{"id":"1","method":"metrics","params":{"space":"s","scope":"resources","limit":500,"since":10}}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        request.command.validate().unwrap();
+        assert!(!request.command.requires_lease());
+    }
+    for (json, code) in [
+        (
+            r#"{"id":"1","method":"metrics","params":{"space":"s","scope":"bogus"}}"#,
+            "INVALID_METRIC_SCOPE",
+        ),
+        (
+            r#"{"id":"1","method":"metrics","params":{"space":"s","limit":0}}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"id":"1","method":"metrics","params":{"space":"s","limit":501}}"#,
+            "INVALID_ARGUMENT",
+        ),
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert_eq!(request.command.validate().unwrap_err().code, code, "{json}");
+    }
+}
+#[test]
+fn f34_crux_command_validation() {
+    let valid = [
+        r#"{"id":"1","method":"crux","params":{"url":"https://example.com/page","formFactor":"DESKTOP","metrics":["largest_contentful_paint"]}}"#,
+        r#"{"id":"1","method":"crux","params":{"origin":"https://example.com"}}"#,
+        r#"{"id":"1","method":"crux","params":{"url":"http://127.0.0.1:1234/","allowInternal":true}}"#,
+    ];
+    for json in valid {
+        let request: Request = serde_json::from_str(json).unwrap();
+        request.command.validate().unwrap();
+        assert!(!request.command.requires_lease());
+    }
+    for (json, code) in [
+        (
+            r#"{"id":"1","method":"crux","params":{}}"#,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            r#"{"id":"1","method":"crux","params":{"url":"http://localhost:3000/"}}"#,
+            "CRUX_INTERNAL_URL",
+        ),
+        (
+            r#"{"id":"1","method":"crux","params":{"url":"ftp://example.com/file"}}"#,
+            "CRUX_INTERNAL_URL",
+        ),
+        (
+            r#"{"id":"1","method":"crux","params":{"url":"https://example.com/","formFactor":"WATCH"}}"#,
+            "INVALID_ARGUMENT",
+        ),
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert_eq!(request.command.validate().unwrap_err().code, code, "{json}");
+    }
+}
+#[test]
+fn f37_cancel_command_is_control_and_not_lease_gated() {
+    let request: Request = serde_json::from_str(
+        r#"{"id":"1","method":"cancel","params":{"space":"s","reason":"stop"}}"#,
+    )
+    .unwrap();
+    request.command.validate().unwrap();
+    assert!(!request.command.requires_lease());
+    assert_eq!(request.command.lease_token(), None);
+    let global: Request =
+        serde_json::from_str(r#"{"id":"1","method":"cancel","params":{}}"#).unwrap();
+    global.command.validate().unwrap();
+    assert!(!global.command.requires_lease());
+    let empty: Request =
+        serde_json::from_str(r#"{"id":"1","method":"cancel","params":{"space":""}}"#).unwrap();
+    assert_eq!(
+        empty.command.validate().unwrap_err().code,
+        "INVALID_ARGUMENT"
+    );
+}

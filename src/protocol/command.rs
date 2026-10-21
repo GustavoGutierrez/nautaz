@@ -1,0 +1,1001 @@
+use super::*;
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+}
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 800,
+        }
+    }
+}
+impl Viewport {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(240..=3840).contains(&self.width) || !(200..=2160).contains(&self.height) {
+            Err("Viewport outside 240..3840 × 200..2160".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", deny_unknown_fields)]
+pub enum Command {
+    #[serde(rename = "capabilities")]
+    Capabilities,
+    #[serde(rename = "space.list")]
+    List,
+    #[serde(rename = "space.create")]
+    Create {
+        #[serde(default)]
+        viewport: Viewport,
+    },
+    #[serde(rename = "space.close")]
+    Close {
+        space: String,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "navigate")]
+    Navigate {
+        space: String,
+        url: String,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "status")]
+    Status { space: String },
+    #[serde(rename = "viewport")]
+    Resize {
+        space: String,
+        viewport: Viewport,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "click")]
+    Click {
+        space: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        button: MouseButton,
+        #[serde(rename = "clickCount", default = "default_click_count")]
+        click_count: u32,
+        #[serde(default)]
+        modifiers: KeyModifiers,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "type")]
+    Type {
+        space: String,
+        text: String,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "press")]
+    Press {
+        space: String,
+        key: String,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "fill")]
+    Fill {
+        space: String,
+        text: String,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "clear")]
+    Clear {
+        space: String,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "hover")]
+    Hover {
+        space: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "mouseMove")]
+    MouseMove {
+        space: String,
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        modifiers: KeyModifiers,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "wheel")]
+    Wheel {
+        space: String,
+        x: i32,
+        y: i32,
+        #[serde(rename = "deltaX", default)]
+        delta_x: i32,
+        #[serde(rename = "deltaY", default)]
+        delta_y: i32,
+        #[serde(default)]
+        modifiers: KeyModifiers,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "drag")]
+    Drag {
+        space: String,
+        from: DragPoint,
+        to: DragPoint,
+        #[serde(default = "default_drag_steps")]
+        steps: u32,
+        #[serde(default)]
+        button: MouseButton,
+        #[serde(default)]
+        modifiers: KeyModifiers,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "select")]
+    Select {
+        space: String,
+        #[serde(rename = "ref")]
+        reference: String,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "scrollTo")]
+    ScrollTo {
+        space: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        edge: Option<ScrollEdge>,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "scrollBy")]
+    ScrollBy {
+        space: String,
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "space.claim")]
+    Claim {
+        space: String,
+        owner: String,
+        #[serde(rename = "ttlMs", default = "default_lease_ttl")]
+        ttl_ms: u64,
+    },
+    #[serde(rename = "space.release")]
+    Release { space: String, lease: String },
+    #[serde(rename = "back")]
+    Back {
+        space: String,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "forward")]
+    Forward {
+        space: String,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "reload")]
+    Reload {
+        space: String,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "scroll")]
+    Scroll {
+        space: String,
+        delta_y: i32,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "screenshot")]
+    Screenshot {
+        space: String,
+        #[serde(default)]
+        mode: CaptureMode,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        clip: Option<CaptureClip>,
+        #[serde(default)]
+        cursor: bool,
+        #[serde(default = "default_capture_format")]
+        format: String,
+        /// Viewport-only freshness gate; the latest painted frame must be at least this generation.
+        #[serde(rename = "minGeneration", alias = "min_generation", default)]
+        min_generation: Option<u64>,
+    },
+    #[serde(rename = "cancel")]
+    Cancel {
+        #[serde(default)]
+        space: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    #[serde(rename = "crux")]
+    Crux {
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        origin: Option<String>,
+        #[serde(rename = "formFactor", default = "default_crux_form_factor")]
+        form_factor: String,
+        #[serde(default)]
+        metrics: Vec<String>,
+        #[serde(rename = "allowInternal", default)]
+        allow_internal: bool,
+    },
+    #[serde(rename = "metrics")]
+    Metrics {
+        space: String,
+        #[serde(default = "default_metric_scope")]
+        scope: String,
+        #[serde(default = "default_metrics_limit")]
+        limit: u32,
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    #[serde(rename = "consent")]
+    Consent {
+        space: String,
+        action: String,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(rename = "acceptMarketing", default)]
+        accept_marketing: bool,
+        #[serde(default)]
+        revision: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "emulation")]
+    Emulation {
+        space: String,
+        #[serde(default)]
+        dpr: Option<f64>,
+        #[serde(rename = "userAgent", default)]
+        user_agent: Option<String>,
+        #[serde(rename = "acceptLanguage", default)]
+        accept_language: Option<String>,
+        #[serde(default)]
+        timezone: Option<String>,
+        #[serde(rename = "colorScheme", default)]
+        color_scheme: Option<String>,
+        #[serde(rename = "reducedMotion", default)]
+        reduced_motion: Option<String>,
+        #[serde(default)]
+        touch: Option<bool>,
+        #[serde(default)]
+        reset: bool,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "resources")]
+    Resources {
+        space: String,
+        #[serde(default)]
+        since: Option<u64>,
+        #[serde(default)]
+        cursor: u32,
+        #[serde(default = "default_resource_limit")]
+        limit: u32,
+        #[serde(rename = "type", default)]
+        resource_type: Option<String>,
+        #[serde(default)]
+        status: Option<i32>,
+        #[serde(rename = "urlContains", default)]
+        url_contains: Option<String>,
+        #[serde(rename = "summaryOnly", default)]
+        summary_only: bool,
+    },
+    #[serde(rename = "console")]
+    Console {
+        space: String,
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        since: Option<u64>,
+        #[serde(default = "default_console_limit")]
+        limit: u32,
+        #[serde(default)]
+        clear: bool,
+    },
+    #[serde(rename = "assets")]
+    Assets { space: String },
+    #[serde(rename = "snapshot")]
+    Snapshot {
+        space: String,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        role: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default = "default_snapshot_limit")]
+        limit: u32,
+        #[serde(rename = "maxDepth", default = "default_snapshot_depth")]
+        max_depth: u32,
+        #[serde(rename = "includeValues", default)]
+        include_values: bool,
+        #[serde(default)]
+        cursor: u32,
+    },
+    #[serde(rename = "wait")]
+    Wait {
+        space: String,
+        condition: WaitCondition,
+        #[serde(rename = "timeoutMs", default = "default_timeout_ms")]
+        timeout_ms: u64,
+        #[serde(rename = "pollMs", default)]
+        poll_ms: Option<u64>,
+    },
+    #[serde(rename = "plan")]
+    Plan {
+        space: String,
+        #[serde(default)]
+        lease: Option<String>,
+        #[serde(rename = "deadlineMs", default = "default_plan_deadline")]
+        deadline_ms: u64,
+        #[serde(rename = "stopOnError", default = "default_true")]
+        stop_on_error: bool,
+        #[serde(default)]
+        variables: BTreeMap<String, String>,
+        steps: Vec<PlanStep>,
+    },
+    #[serde(rename = "act")]
+    Act {
+        space: String,
+        action: ActAction,
+        #[serde(default)]
+        wait: Option<WaitCondition>,
+        #[serde(rename = "timeoutMs", default = "default_timeout_ms")]
+        timeout_ms: u64,
+        #[serde(default)]
+        include: ActInclude,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "shutdown")]
+    Shutdown,
+}
+impl Command {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        match self {
+            Self::Create { viewport } | Self::Resize { viewport, .. } => viewport.validate()?,
+            Self::Navigate { url, .. } => validate_navigation_url(url)?,
+            Self::Type {
+                text,
+                reference,
+                revision,
+                ..
+            }
+            | Self::Fill {
+                text,
+                reference,
+                revision,
+                ..
+            } => {
+                validate_text(text)?;
+                validate_optional_reference(reference, *revision)?;
+            }
+            Self::Clear {
+                reference,
+                revision,
+                ..
+            } => validate_optional_reference(reference, *revision)?,
+            Self::Press { key, .. } => {
+                KeyChord::parse(key)?;
+            }
+            Self::Click {
+                x,
+                y,
+                reference,
+                revision,
+                click_count,
+                ..
+            } => {
+                validate_point_or_ref(*x, *y, reference, *revision)?;
+                if !(1..=3).contains(click_count) {
+                    return Err(CommandError::invalid_argument("clickCount must be 1..=3"));
+                }
+            }
+            Self::Hover {
+                x,
+                y,
+                reference,
+                revision,
+                ..
+            } => validate_point_or_ref(*x, *y, reference, *revision)?,
+            Self::MouseMove { x, y, .. } => validate_viewport_point(*x, *y)?,
+            Self::Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                ..
+            } => {
+                validate_viewport_point(*x, *y)?;
+                if delta_x.unsigned_abs() > 10_000 || delta_y.unsigned_abs() > 10_000 {
+                    return Err(CommandError::invalid_argument("wheel delta exceeds 10000"));
+                }
+            }
+            Self::Drag {
+                from,
+                to,
+                steps,
+                revision,
+                ..
+            } => {
+                validate_drag_point(from)?;
+                validate_drag_point(to)?;
+                if !(1..=64).contains(steps) {
+                    return Err(CommandError::invalid_argument("steps must be 1..=64"));
+                }
+                if revision.is_some() && from.reference.is_none() && to.reference.is_none() {
+                    return Err(CommandError::invalid_argument(
+                        "revision requires at least one ref in drag",
+                    ));
+                }
+            }
+            Self::Select {
+                reference,
+                value,
+                label,
+                ..
+            } => {
+                validate_reference(reference)?;
+                let has_value = value.as_deref().is_some_and(|value| !value.is_empty());
+                let has_label = label.as_deref().is_some_and(|label| !label.is_empty());
+                if has_value == has_label {
+                    return Err(CommandError::invalid_argument(
+                        "select requires exactly one of value or label",
+                    ));
+                }
+                for option in [value, label].into_iter().flatten() {
+                    if option.len() > 1_000 {
+                        return Err(CommandError::invalid_argument("select option is too long"));
+                    }
+                }
+            }
+            Self::ScrollTo {
+                x,
+                y,
+                reference,
+                edge,
+                revision,
+                ..
+            } => {
+                validate_optional_reference(reference, *revision)?;
+                if reference.is_some() && (x.is_some() || y.is_some() || edge.is_some()) {
+                    return Err(CommandError::invalid_argument(
+                        "scrollTo ref cannot be combined with x/y/edge",
+                    ));
+                }
+                if edge.is_some() && (x.is_some() || y.is_some()) {
+                    return Err(CommandError::invalid_argument(
+                        "scrollTo edge cannot be combined with x/y",
+                    ));
+                }
+                if reference.is_none() && edge.is_none() && x.is_none() && y.is_none() {
+                    return Err(CommandError::invalid_argument(
+                        "scrollTo requires ref, edge, x or y",
+                    ));
+                }
+                for coordinate in [x, y].into_iter().flatten() {
+                    if *coordinate < 0 {
+                        return Err(CommandError::invalid_argument(
+                            "scrollTo coordinates must be >= 0",
+                        ));
+                    }
+                }
+            }
+            Self::ScrollBy { dx, dy, .. } => {
+                if dx.unsigned_abs() > 10_000 || dy.unsigned_abs() > 10_000 {
+                    return Err(CommandError::invalid_argument(
+                        "scrollBy delta exceeds 10000",
+                    ));
+                }
+            }
+            Self::Snapshot {
+                scope,
+                role,
+                text,
+                limit,
+                max_depth,
+                ..
+            } => {
+                SnapshotQuery {
+                    scope: scope.clone(),
+                    role: role.clone(),
+                    text: text.clone(),
+                    limit: *limit,
+                    max_depth: *max_depth,
+                    include_values: false,
+                    cursor: 0,
+                }
+                .validate()?;
+            }
+            Self::Wait {
+                condition,
+                timeout_ms,
+                poll_ms,
+                ..
+            } => {
+                validate_timeout(*timeout_ms)?;
+                if let Some(poll) = poll_ms
+                    && !(10..=2_000).contains(poll)
+                {
+                    return Err(CommandError::invalid_argument("pollMs must be 10..=2000"));
+                }
+                condition.validate()?;
+            }
+            Self::Act {
+                action,
+                wait,
+                timeout_ms,
+                ..
+            } => {
+                validate_timeout(*timeout_ms)?;
+                action.validate()?;
+                if let Some(condition) = wait {
+                    condition.validate()?;
+                }
+            }
+            Self::Claim { owner, ttl_ms, .. } => {
+                if owner.trim().is_empty() || owner.len() > 200 {
+                    return Err(CommandError::invalid_argument(
+                        "lease owner must be 1..=200 bytes",
+                    ));
+                }
+                if !(1..=MAX_LEASE_TTL_MS).contains(ttl_ms) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "lease ttlMs must be 1..={MAX_LEASE_TTL_MS}"
+                    )));
+                }
+            }
+            Self::Release { lease, .. } => {
+                if lease.is_empty() {
+                    return Err(CommandError::invalid_argument(
+                        "lease token cannot be empty",
+                    ));
+                }
+            }
+            Self::Cancel { space, reason } => {
+                if let Some(space) = space
+                    && (space.is_empty() || space.len() > 128)
+                {
+                    return Err(CommandError::invalid_argument(
+                        "cancel space must be non-empty and at most 128 bytes",
+                    ));
+                }
+                if reason.as_ref().is_some_and(|reason| reason.len() > 1024) {
+                    return Err(CommandError::invalid_argument(
+                        "cancel reason must be at most 1024 bytes",
+                    ));
+                }
+            }
+            Self::Crux {
+                url,
+                origin,
+                form_factor,
+                metrics,
+                allow_internal,
+            } => {
+                crate::crux::CruxRequest::new(
+                    url.clone(),
+                    origin.clone(),
+                    form_factor,
+                    metrics.clone(),
+                    *allow_internal,
+                )?;
+            }
+            Self::Metrics { scope, limit, .. } => {
+                validate_metric_scope(scope)?;
+                if !(1..=MAX_METRICS_LIMIT).contains(limit) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "metrics limit must be 1..={MAX_METRICS_LIMIT}"
+                    )));
+                }
+            }
+            Self::Consent {
+                action,
+                reference,
+                selector,
+                text,
+                accept_marketing,
+                ..
+            } => validate_consent(
+                action,
+                reference.as_deref(),
+                selector.as_deref(),
+                text.as_deref(),
+                *accept_marketing,
+            )?,
+            Self::Emulation {
+                dpr,
+                user_agent,
+                accept_language,
+                timezone,
+                color_scheme,
+                reduced_motion,
+                touch,
+                reset,
+                ..
+            } => validate_emulation_patch(
+                &EmulationState {
+                    dpr: *dpr,
+                    user_agent: user_agent.clone(),
+                    accept_language: accept_language.clone(),
+                    timezone: timezone.clone(),
+                    color_scheme: color_scheme.clone(),
+                    reduced_motion: reduced_motion.clone(),
+                    touch: *touch,
+                },
+                *reset,
+            )?,
+            Self::Resources {
+                limit,
+                resource_type,
+                url_contains,
+                ..
+            } => {
+                if !(1..=MAX_RESOURCE_LIMIT).contains(limit) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "resources limit must be 1..={MAX_RESOURCE_LIMIT}"
+                    )));
+                }
+                if resource_type
+                    .as_deref()
+                    .is_some_and(|value| value.trim().is_empty())
+                {
+                    return Err(CommandError::invalid_argument(
+                        "resources type cannot be empty",
+                    ));
+                }
+                if url_contains
+                    .as_deref()
+                    .is_some_and(|value| value.len() > 500)
+                {
+                    return Err(CommandError::invalid_argument(
+                        "resources urlContains exceeds 500 bytes",
+                    ));
+                }
+            }
+            Self::Console { level, limit, .. } => {
+                if !(1..=MAX_CONSOLE_MESSAGES as u32).contains(limit) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "console limit must be 1..={MAX_CONSOLE_MESSAGES}"
+                    )));
+                }
+                if let Some(level) = level
+                    && !matches!(
+                        level.to_ascii_lowercase().as_str(),
+                        "debug" | "log" | "info" | "warning" | "error" | "verbose" | "fatal"
+                    )
+                {
+                    return Err(CommandError::invalid_argument(format!(
+                        "unknown console level {level:?}"
+                    )));
+                }
+            }
+            Self::Assets { .. } => {}
+            Self::Screenshot {
+                mode,
+                reference,
+                revision,
+                clip,
+                format,
+                min_generation,
+                ..
+            } => {
+                if !format.eq_ignore_ascii_case("png") {
+                    return Err(CommandError::unsupported_format(format));
+                }
+                match mode {
+                    CaptureMode::Viewport => {
+                        if reference.is_some() || revision.is_some() || clip.is_some() {
+                            return Err(CommandError::invalid_argument(
+                                "viewport capture does not accept ref, revision or clip",
+                            ));
+                        }
+                    }
+                    CaptureMode::FullPage => {
+                        if reference.is_some() || revision.is_some() || clip.is_some() {
+                            return Err(CommandError::invalid_argument(
+                                "fullPage capture does not accept ref, revision or clip",
+                            ));
+                        }
+                        if min_generation.is_some() {
+                            return Err(CommandError::invalid_argument(
+                                "minGeneration is only supported for viewport captures",
+                            ));
+                        }
+                    }
+                    CaptureMode::Element => {
+                        if clip.is_some() {
+                            return Err(CommandError::invalid_argument(
+                                "element capture does not accept clip",
+                            ));
+                        }
+                        if min_generation.is_some() {
+                            return Err(CommandError::invalid_argument(
+                                "minGeneration is only supported for viewport captures",
+                            ));
+                        }
+                        let Some(reference) = reference else {
+                            return Err(CommandError::invalid_argument(
+                                "element capture requires ref",
+                            ));
+                        };
+                        validate_reference(reference)?;
+                    }
+                    CaptureMode::Clip => {
+                        if reference.is_some() || revision.is_some() {
+                            return Err(CommandError::invalid_argument(
+                                "clip capture does not accept ref or revision",
+                            ));
+                        }
+                        if min_generation.is_some() {
+                            return Err(CommandError::invalid_argument(
+                                "minGeneration is only supported for viewport captures",
+                            ));
+                        }
+                        let Some(clip) = clip else {
+                            return Err(CommandError::invalid_argument(
+                                "clip capture requires clip",
+                            ));
+                        };
+                        clip.validate()?;
+                    }
+                }
+            }
+            Self::Plan {
+                deadline_ms,
+                stop_on_error: _,
+                variables,
+                steps,
+                ..
+            } => {
+                if !(1..=MAX_PLAN_DEADLINE_MS).contains(deadline_ms) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "plan deadlineMs must be 1..={MAX_PLAN_DEADLINE_MS}"
+                    )));
+                }
+                if steps.is_empty() || steps.len() > MAX_PLAN_STEPS {
+                    return Err(CommandError::invalid_argument(format!(
+                        "plan requires 1..={MAX_PLAN_STEPS} steps"
+                    )));
+                }
+                if variables.len() > MAX_PLAN_VARIABLES {
+                    return Err(CommandError::invalid_argument(format!(
+                        "plan variables exceed {MAX_PLAN_VARIABLES}"
+                    )));
+                }
+                for (name, value) in variables {
+                    validate_variable_name(name)?;
+                    if value.len() > 10_000 {
+                        return Err(CommandError::invalid_argument(format!(
+                            "plan variable {name:?} exceeds 10000 bytes"
+                        )));
+                    }
+                }
+                for step in steps {
+                    step.validate()?;
+                }
+            }
+            Self::Scroll { delta_y, .. } if delta_y.unsigned_abs() > 10000 => {
+                return Err("Scroll exceeds limit".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    /// Mutating commands are gated only when a lease is active. Claim/release and read-only
+    /// commands are never gated.
+    pub fn requires_lease(&self) -> bool {
+        !matches!(
+            self,
+            Self::Capabilities
+                | Self::List
+                | Self::Create { .. }
+                | Self::Status { .. }
+                | Self::Screenshot { .. }
+                | Self::Cancel { .. }
+                | Self::Crux { .. }
+                | Self::Metrics { .. }
+                | Self::Resources { .. }
+                | Self::Console { .. }
+                | Self::Assets { .. }
+                | Self::Snapshot { .. }
+                | Self::Wait { .. }
+                | Self::Claim { .. }
+                | Self::Release { .. }
+                | Self::Shutdown
+        )
+    }
+    pub fn lease_token(&self) -> Option<&str> {
+        match self {
+            Self::Close { lease, .. }
+            | Self::Navigate { lease, .. }
+            | Self::Resize { lease, .. }
+            | Self::Click { lease, .. }
+            | Self::Type { lease, .. }
+            | Self::Press { lease, .. }
+            | Self::Fill { lease, .. }
+            | Self::Clear { lease, .. }
+            | Self::Hover { lease, .. }
+            | Self::MouseMove { lease, .. }
+            | Self::Wheel { lease, .. }
+            | Self::Drag { lease, .. }
+            | Self::Select { lease, .. }
+            | Self::ScrollTo { lease, .. }
+            | Self::ScrollBy { lease, .. }
+            | Self::Back { lease, .. }
+            | Self::Forward { lease, .. }
+            | Self::Reload { lease, .. }
+            | Self::Consent { lease, .. }
+            | Self::Emulation { lease, .. }
+            | Self::Scroll { lease, .. }
+            | Self::Plan { lease, .. }
+            | Self::Act { lease, .. } => lease.as_deref(),
+            _ => None,
+        }
+    }
+}
+fn default_lease_ttl() -> u64 {
+    DEFAULT_LEASE_TTL_MS
+}
+fn default_plan_deadline() -> u64 {
+    DEFAULT_PLAN_DEADLINE_MS
+}
+pub(crate) fn default_capture_format() -> String {
+    "png".to_string()
+}
+fn default_resource_limit() -> u32 {
+    DEFAULT_RESOURCE_LIMIT
+}
+fn default_console_limit() -> u32 {
+    100
+}
+fn default_crux_form_factor() -> String {
+    "PHONE".to_string()
+}
+fn default_metric_scope() -> String {
+    "all".to_string()
+}
+fn default_metrics_limit() -> u32 {
+    DEFAULT_METRICS_LIMIT
+}
+fn default_true() -> bool {
+    true
+}
+fn validate_viewport_point(x: i32, y: i32) -> Result<(), CommandError> {
+    if x < 0 || y < 0 {
+        return Err(CommandError::invalid_argument("coordinates must be >= 0"));
+    }
+    Ok(())
+}
+fn validate_optional_reference(
+    reference: &Option<String>,
+    revision: Option<u64>,
+) -> Result<(), CommandError> {
+    if let Some(reference) = reference {
+        validate_reference(reference)?;
+    } else if revision.is_some() {
+        return Err(CommandError::invalid_argument("revision requires a ref"));
+    }
+    Ok(())
+}
+fn validate_point_or_ref(
+    x: Option<i32>,
+    y: Option<i32>,
+    reference: &Option<String>,
+    revision: Option<u64>,
+) -> Result<(), CommandError> {
+    validate_optional_reference(reference, revision)?;
+    match (reference, x, y) {
+        (Some(_), None, None) => Ok(()),
+        (Some(_), _, _) => Err(CommandError::invalid_argument(
+            "use either ref or x/y, not both",
+        )),
+        (None, Some(x), Some(y)) => validate_viewport_point(x, y),
+        _ => Err(CommandError::invalid_argument("x and y are required")),
+    }
+}
+fn validate_drag_point(point: &DragPoint) -> Result<(), CommandError> {
+    validate_point_or_ref(point.x, point.y, &point.reference, None)
+}
+fn validate_timeout(timeout_ms: u64) -> Result<(), CommandError> {
+    if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+        return Err(CommandError::invalid_argument(format!(
+            "timeoutMs must be 1..={MAX_TIMEOUT_MS}"
+        )));
+    }
+    Ok(())
+}
+pub(crate) fn validate_navigation_url(url: &str) -> Result<(), CommandError> {
+    let parsed = url::Url::parse(url).map_err(|_| "Invalid URL")?;
+    if !["http", "https"].contains(&parsed.scheme())
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Only HTTP(S) without credentials".into());
+    }
+    Ok(())
+}
+/// Text commands insert literal text, never control keys. Control characters are
+/// rejected instead of being silently typed; use `press` for Enter/Tab/Escape.
+pub(crate) fn validate_text(text: &str) -> Result<(), CommandError> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(format!("Text exceeds {MAX_TEXT_BYTES} bytes").into());
+    }
+    if let Some(character) = text.chars().find(|c| c.is_ascii_control()) {
+        return Err(CommandError::use_press(character));
+    }
+    Ok(())
+}

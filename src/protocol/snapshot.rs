@@ -1,0 +1,199 @@
+use super::*;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SnapshotRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// One DOM-derived snapshot node. `ref` is an informational path, not an F22 actionable
+/// reference. `sensitive` is internal probe metadata and is never serialized.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotNode {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub path: String,
+    pub tag: String,
+    pub role: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    pub rect: SnapshotRect,
+    pub editable: bool,
+    pub visible: bool,
+    pub depth: u32,
+    pub child_count: u32,
+    #[serde(default, skip_serializing)]
+    pub sensitive: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SnapshotQuery {
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default = "default_snapshot_limit")]
+    pub limit: u32,
+    #[serde(default = "default_snapshot_depth")]
+    pub max_depth: u32,
+    #[serde(default)]
+    pub include_values: bool,
+    #[serde(default)]
+    pub cursor: u32,
+}
+impl Default for SnapshotQuery {
+    fn default() -> Self {
+        Self {
+            scope: None,
+            role: None,
+            text: None,
+            limit: DEFAULT_SNAPSHOT_LIMIT,
+            max_depth: DEFAULT_SNAPSHOT_DEPTH,
+            include_values: false,
+            cursor: 0,
+        }
+    }
+}
+impl SnapshotQuery {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        if !(1..=MAX_SNAPSHOT_LIMIT).contains(&self.limit) {
+            return Err(CommandError::invalid_argument(format!(
+                "snapshot limit must be 1..={MAX_SNAPSHOT_LIMIT}"
+            )));
+        }
+        if !(1..=MAX_SNAPSHOT_DEPTH).contains(&self.max_depth) {
+            return Err(CommandError::invalid_argument(format!(
+                "snapshot maxDepth must be 1..={MAX_SNAPSHOT_DEPTH}"
+            )));
+        }
+        for (name, value) in [
+            ("scope", &self.scope),
+            ("role", &self.role),
+            ("text", &self.text),
+        ] {
+            if value.as_deref().is_some_and(|v| v.len() > 2_000) {
+                return Err(CommandError::invalid_argument(format!(
+                    "snapshot {name} is too long"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn default_snapshot_limit() -> u32 {
+    DEFAULT_SNAPSHOT_LIMIT
+}
+pub(crate) fn default_snapshot_depth() -> u32 {
+    DEFAULT_SNAPSHOT_DEPTH
+}
+pub(crate) fn default_timeout_ms() -> u64 {
+    DEFAULT_TIMEOUT_MS
+}
+
+fn snapshot_matches(node: &SnapshotNode, query: &SnapshotQuery) -> bool {
+    if query
+        .role
+        .as_deref()
+        .is_some_and(|role| !node.role.eq_ignore_ascii_case(role.trim()))
+    {
+        return false;
+    }
+    if let Some(text) = query
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        && !node.name.to_lowercase().contains(&text.to_lowercase())
+    {
+        return false;
+    }
+    true
+}
+fn snapshot_value_is_sensitive(node: &SnapshotNode) -> bool {
+    if node.sensitive {
+        return true;
+    }
+    let form_value = node.editable
+        || node.value.is_some()
+        || matches!(node.tag.as_str(), "input" | "textarea" | "select");
+    if !form_value {
+        return false;
+    }
+    let hint = format!("{} {} {}", node.tag, node.role, node.name).to_lowercase();
+    [
+        "password", "passwd", "secret", "token", "api key", "api_key", "api-key", "email",
+        "e-mail", "credit", "card", "cvv", "cvc", "ssn", "one-time",
+    ]
+    .iter()
+    .any(|needle| hint.contains(needle))
+}
+fn redact_snapshot_node(node: &mut SnapshotNode, include_values: bool) {
+    if !include_values {
+        node.value = None;
+        return;
+    }
+    if snapshot_value_is_sensitive(node) {
+        node.value = Some("[redacted]".to_string());
+    }
+}
+
+/// Build one bounded snapshot page from page-derived candidate nodes. Filtering, redaction,
+/// pagination and the output budget are pure host-side operations so they can be tested
+/// without CEF. `scan_truncated` means the probe stopped collecting candidates early.
+pub fn build_snapshot_page_with_budget(
+    nodes: Vec<SnapshotNode>,
+    query: &SnapshotQuery,
+    scan_truncated: bool,
+    budget: usize,
+) -> Value {
+    let filtered: Vec<SnapshotNode> = nodes
+        .into_iter()
+        .filter(|node| node.visible && snapshot_matches(node, query))
+        .collect();
+    let total = filtered.len();
+    let start = (query.cursor as usize).min(total);
+    let limit = query.limit.max(1) as usize;
+    let mut page: Vec<SnapshotNode> = filtered.into_iter().skip(start).take(limit).collect();
+    for node in &mut page {
+        redact_snapshot_node(node, query.include_values);
+    }
+    let mut next = (start + page.len() < total).then_some((start + page.len()) as u32);
+    loop {
+        let value = json!({
+            "derivation": "dom-js",
+            "scope": query.scope,
+            "count": page.len(),
+            "total": total,
+            "truncated": next.is_some() || scan_truncated,
+            "nextCursor": next,
+            "nodes": page,
+        });
+        let fits = serde_json::to_vec(&value)
+            .map(|bytes| bytes.len() <= budget)
+            .unwrap_or(false);
+        if fits || page.is_empty() {
+            return value;
+        }
+        page.pop();
+        next = (start + page.len() < total).then_some((start + page.len()) as u32);
+    }
+}
+pub fn build_snapshot_page(
+    nodes: Vec<SnapshotNode>,
+    query: &SnapshotQuery,
+    scan_truncated: bool,
+) -> Value {
+    build_snapshot_page_with_budget(nodes, query, scan_truncated, MAX_SNAPSHOT_BYTES)
+}
