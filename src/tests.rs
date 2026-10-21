@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::diagnostic::diagnostic;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -1858,7 +1859,7 @@ fn f30_stitch_copies_tiles_without_overruns() {
 #[test]
 fn f30_cursor_overlay_is_clipped_and_branded() {
     let mut image = CaptureImage::new(40, 40, [0, 0, 0, 255].repeat(40 * 40)).unwrap();
-    assert!(image.overlay_cursor(10, 10));
+    assert!(image.overlay_cursor(10, 10, theme::AGENT_CURSOR));
     let mut canal = 0;
     let mut sal = 0;
     for pixel in image.rgba.as_chunks::<4>().0 {
@@ -1872,8 +1873,8 @@ fn f30_cursor_overlay_is_clipped_and_branded() {
     }
     assert!(canal > 20, "canal pixels: {canal}");
     assert!(sal > 5, "sal pixels: {sal}");
-    assert!(!image.overlay_cursor(-100, -100));
-    assert!(image.overlay_cursor(-2, -2));
+    assert!(!image.overlay_cursor(-100, -100, theme::AGENT_CURSOR));
+    assert!(image.overlay_cursor(-2, -2, theme::AGENT_CURSOR));
 }
 
 #[test]

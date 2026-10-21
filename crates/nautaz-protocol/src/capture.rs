@@ -1,7 +1,5 @@
 use super::*;
 
-use crate::theme;
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -95,8 +93,8 @@ impl CaptureImage {
     }
 
     /// Composite the Nautaz agent cursor. Returns whether any pixel was painted.
-    pub fn overlay_cursor(&mut self, x: i32, y: i32) -> bool {
-        overlay_agent_cursor(&mut self.rgba, self.width, self.height, x, y)
+    pub fn overlay_cursor(&mut self, x: i32, y: i32, palette: CursorPalette) -> bool {
+        overlay_agent_cursor(&mut self.rgba, self.width, self.height, x, y, palette)
     }
 }
 
@@ -171,14 +169,7 @@ fn cursor_point_in_polygon(px: f32, py: f32) -> bool {
     inside
 }
 
-fn set_capture_pixel(
-    rgba: &mut [u8],
-    width: u32,
-    height: u32,
-    x: i32,
-    y: i32,
-    color: theme::Rgb,
-) -> bool {
+fn set_capture_pixel(rgba: &mut [u8], width: u32, height: u32, x: i32, y: i32, color: Rgb) -> bool {
     if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
         return false;
     }
@@ -196,6 +187,7 @@ fn draw_capture_line(
     height: u32,
     from: (i32, i32),
     to: (i32, i32),
+    color: Rgb,
 ) -> bool {
     let (mut x0, mut y0) = from;
     let (x1, y1) = to;
@@ -206,7 +198,7 @@ fn draw_capture_line(
     let mut error = dx + dy;
     let mut painted = false;
     loop {
-        painted |= set_capture_pixel(rgba, width, height, x0, y0, theme::SAL);
+        painted |= set_capture_pixel(rgba, width, height, x0, y0, color);
         if x0 == x1 && y0 == y1 {
             break;
         }
@@ -223,7 +215,14 @@ fn draw_capture_line(
     painted
 }
 
-pub fn overlay_agent_cursor(rgba: &mut [u8], width: u32, height: u32, x: i32, y: i32) -> bool {
+pub fn overlay_agent_cursor(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    palette: CursorPalette,
+) -> bool {
     let min_x = AGENT_CURSOR.iter().map(|point| point.0).min().unwrap_or(0);
     let max_x = AGENT_CURSOR.iter().map(|point| point.0).max().unwrap_or(0);
     let min_y = AGENT_CURSOR.iter().map(|point| point.1).min().unwrap_or(0);
@@ -238,7 +237,7 @@ pub fn overlay_agent_cursor(rgba: &mut [u8], width: u32, height: u32, x: i32, y:
             let local_x = px as f32 + 0.5 - x as f32;
             let local_y = py as f32 + 0.5 - y as f32;
             if cursor_point_in_polygon(local_x, local_y) {
-                painted |= set_capture_pixel(rgba, width, height, px, py, theme::CANAL);
+                painted |= set_capture_pixel(rgba, width, height, px, py, palette.fill);
             }
         }
     }
@@ -251,6 +250,7 @@ pub fn overlay_agent_cursor(rgba: &mut [u8], width: u32, height: u32, x: i32, y:
             height,
             (x + from.0, y + from.1),
             (x + to.0, y + to.1),
+            palette.outline,
         );
     }
     painted

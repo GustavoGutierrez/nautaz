@@ -1,8 +1,9 @@
 mod act;
 mod capture;
+mod color;
 mod command;
 mod consent;
-mod diagnostic;
+mod crux;
 mod emulation;
 mod error;
 mod input;
@@ -18,9 +19,10 @@ mod wait;
 
 pub use act::*;
 pub use capture::*;
+pub use color::*;
 pub use command::*;
 pub use consent::*;
-pub use diagnostic::*;
+pub use crux::*;
 pub use emulation::*;
 pub use error::*;
 pub use input::*;

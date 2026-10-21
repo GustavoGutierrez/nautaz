@@ -7,39 +7,7 @@
 //! their own palette.
 
 /// One sRGB color. Values are gamma-encoded bytes, as published by the manual.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rgb {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
-
-impl Rgb {
-    pub const fn new(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b }
-    }
-
-    /// WCAG 2.2 relative luminance, sRGB.
-    pub fn relative_luminance(self) -> f32 {
-        fn channel(value: u8) -> f32 {
-            let c = value as f32 / 255.0;
-            if c <= 0.040_45 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        0.2126 * channel(self.r) + 0.7152 * channel(self.g) + 0.0722 * channel(self.b)
-    }
-
-    /// WCAG 2.2 contrast ratio between two opaque colors.
-    pub fn contrast(self, other: Self) -> f32 {
-        let a = self.relative_luminance();
-        let b = other.relative_luminance();
-        let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
-        (hi + 0.05) / (lo + 0.05)
-    }
-}
+pub use nautaz_protocol::{CursorPalette, Rgb};
 
 // Documented palette. Keep these values aligned with the manual and tokens.
 pub const ABISAL: Rgb = Rgb::new(0x10, 0x3E, 0x48);
@@ -52,6 +20,12 @@ pub const BORDE: Rgb = Rgb::new(0xCB, 0xD7, 0xDB);
 pub const ERROR: Rgb = Rgb::new(0xB2, 0x3C, 0x35);
 pub const AVISO: Rgb = Rgb::new(0x85, 0x5A, 0x16);
 pub const INFO: Rgb = Rgb::new(0x28, 0x5F, 0x99);
+
+/// Agent cursor overlay palette consumed by protocol capture.
+pub const AGENT_CURSOR: CursorPalette = CursorPalette {
+    fill: CANAL,
+    outline: SAL,
+};
 
 /// Base 4 px grid and the documented spacing steps.
 pub const SPACING: [u8; 6] = [4, 8, 12, 16, 24, 32];

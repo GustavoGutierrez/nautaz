@@ -8,8 +8,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Protocol purity
+        run: |
+          if cargo tree -p nautaz-protocol --edges normal | grep -Eq '(^|[ /])(cef|ureq|gherkin|eframe|wgpu) v'; then
+            echo "nautaz-protocol must not depend on engine, UI or HTTP crates"
+            exit 1
+          fi
 
   core:
     strategy:
@@ -20,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked
+      - run: cargo test --workspace --locked
   cef-api-check:
     runs-on: ubuntu-24.04
     steps:

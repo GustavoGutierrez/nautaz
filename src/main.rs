@@ -1,7 +1,9 @@
 use nautaz::MAX_REQUEST_BYTES;
 use nautaz::cli::{Invocation, parse_invocation, run_client};
 #[cfg(not(feature = "cef-engine"))]
-use nautaz::{Request, diagnostic, respond};
+use nautaz::diagnostic::diagnostic;
+#[cfg(not(feature = "cef-engine"))]
+use nautaz::{Request, respond};
 #[cfg(feature = "cef-engine")]
 use std::io::Write;
 use std::io::{self, BufRead};

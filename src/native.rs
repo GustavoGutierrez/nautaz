@@ -3,6 +3,7 @@ use cef::{rc::Rc as _, *};
 use nautaz::cancel::{CancelRegistry, CancelToken};
 use nautaz::cli::ServeOptions;
 use nautaz::profile::{ENV_PROFILE, ProfileGuard, ProfileInfo, select_profile};
+use nautaz::theme;
 use nautaz::{
     ActAction, ActInclude, CaptureClip, CaptureImage, CaptureMode, CaptureTile, Command,
     CommandError, ConsentEvent, DEFAULT_POLL_MS, DragPoint, EmulationState, Frame as SurfaceFrame,
@@ -1715,7 +1716,7 @@ fn cursor_relative(
     let Some((x, y)) = cursor else {
         return false;
     };
-    image.overlay_cursor(x - offset_x, y - offset_y)
+    image.overlay_cursor(x - offset_x, y - offset_y, theme::AGENT_CURSOR)
 }
 
 fn capture_viewport(
@@ -1904,7 +1905,7 @@ fn capture_full_page_inner(
     if cursor {
         let cursor_pos = page.shared.lock().unwrap().state.cursor;
         if let Some((x, y)) = cursor_pos {
-            cursor_included = image.overlay_cursor(x, original.scroll_y + y);
+            cursor_included = image.overlay_cursor(x, original.scroll_y + y, theme::AGENT_CURSOR);
         }
     }
     Ok((image, last_generation, tiles.len(), cursor_included))

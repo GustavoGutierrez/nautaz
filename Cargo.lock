@@ -1718,6 +1718,7 @@ dependencies = [
  "cef",
  "eframe",
  "gherkin",
+ "nautaz-protocol",
  "png",
  "serde",
  "serde_json",
@@ -1725,6 +1726,16 @@ dependencies = [
  "url",
  "uuid",
  "wgpu",
+]
+
+[[package]]
+name = "nautaz-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
+ "uuid",
 ]
 
 [[package]]

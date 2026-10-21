@@ -646,7 +646,7 @@ impl Command {
                 metrics,
                 allow_internal,
             } => {
-                crate::crux::CruxRequest::new(
+                CruxRequest::new(
                     url.clone(),
                     origin.clone(),
                     form_factor,

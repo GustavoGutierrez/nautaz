@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/nautaz-protocol"]
+resolver = "2"
+
 [package]
 name = "nautaz"
 version = "0.1.0"
@@ -12,6 +16,7 @@ cef-check = ["cef-engine", "cef/dox"]
 desktop = ["cef-engine", "dep:eframe", "dep:wgpu"]
 
 [dependencies]
+nautaz-protocol = { path = "crates/nautaz-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
