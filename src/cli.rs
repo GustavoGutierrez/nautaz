@@ -94,6 +94,7 @@ pub fn resolve_socket_path(
     Ok(path)
 }
 
+#[cfg(unix)]
 fn default_socket() -> Result<PathBuf, CommandError> {
     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let user = std::env::var("USER").ok();
@@ -468,6 +469,7 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn f16_socket_defaults_and_overrides() {
         let xdg =
@@ -498,24 +500,27 @@ mod tests {
 
     #[test]
     fn f16_serve_and_cli_argument_parsing() {
-        let invocation = parse_invocation(
-            &args(&[
-                "serve",
-                "--socket",
-                "/tmp/nautaz.sock",
-                "--profile",
-                "/tmp/profile",
-            ]),
-            Some(Path::new("/run/user/1000")),
-            Some("alice"),
-        )
-        .unwrap();
-        match invocation {
-            Invocation::Serve(options) => {
-                assert_eq!(options.socket, Path::new("/tmp/nautaz.sock"));
-                assert_eq!(options.profile.as_deref(), Some(Path::new("/tmp/profile")));
+        #[cfg(unix)]
+        {
+            let invocation = parse_invocation(
+                &args(&[
+                    "serve",
+                    "--socket",
+                    "/tmp/nautaz.sock",
+                    "--profile",
+                    "/tmp/profile",
+                ]),
+                Some(Path::new("/run/user/1000")),
+                Some("alice"),
+            )
+            .unwrap();
+            match invocation {
+                Invocation::Serve(options) => {
+                    assert_eq!(options.socket, Path::new("/tmp/nautaz.sock"));
+                    assert_eq!(options.profile.as_deref(), Some(Path::new("/tmp/profile")));
+                }
+                other => panic!("unexpected invocation: {other:?}"),
             }
-            other => panic!("unexpected invocation: {other:?}"),
         }
 
         let invocation = parse_invocation(

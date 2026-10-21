@@ -3384,8 +3384,6 @@ impl Command {
                 text,
                 limit,
                 max_depth,
-                include_values: _,
-                cursor: _,
                 ..
             } => {
                 SnapshotQuery {
@@ -4445,7 +4443,7 @@ impl Frame {
     }
     pub fn rgba(&self) -> Vec<u8> {
         let mut b = self.bgra.clone();
-        for px in b.chunks_exact_mut(4) {
+        for px in b.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
         b
@@ -6410,7 +6408,7 @@ mod tests {
         assert!(image.overlay_cursor(10, 10));
         let mut canal = 0;
         let mut sal = 0;
-        for pixel in image.rgba.chunks_exact(4) {
+        for pixel in image.rgba.as_chunks::<4>().0 {
             if pixel[0..3] == [theme::CANAL.r, theme::CANAL.g, theme::CANAL.b] {
                 canal += 1;
             }

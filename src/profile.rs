@@ -293,6 +293,9 @@ mod tests {
         }
     }
 
+    // Windows returns OS error 33 when the lock file is opened while another handle holds it.
+    // Cross-platform locking is tracked by S3 (F45/F47).
+    #[cfg(unix)]
     #[test]
     fn f53_persistent_lock_contention_and_stale_recovery() {
         let dir = unique_dir("persistent");
