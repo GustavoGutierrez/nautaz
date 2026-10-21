@@ -237,7 +237,7 @@ impl eframe::App for Viewer {
                                 let content_width = tile_width - 34.0;
                                 Frame::new()
                                     .fill(fill(palette.surface))
-                                    .stroke(Stroke::new(1.0, fill(palette.border)))
+                                    .stroke(Stroke::new(1.0_f32, fill(palette.border)))
                                     .corner_radius(theme::RADIUS_PANEL)
                                     .inner_margin(Margin::symmetric(16, 16))
                                     .show(ui, |ui| {
@@ -516,7 +516,7 @@ fn status_chip(
 fn paint_status_icon(painter: &egui::Painter, rect: egui::Rect, phase: &Phase, color: Color32) {
     let center = rect.center();
     let radius = 4.5;
-    let stroke = Stroke::new(1.5, color);
+    let stroke = Stroke::new(1.5_f32, color);
     match phase {
         Phase::Created => {
             painter.circle_stroke(center, radius, stroke);
@@ -598,7 +598,7 @@ fn paint_agent_cursor(
             point + egui::vec2(13.0, 11.0),
         ],
         fill(palette.action),
-        Stroke::new(1.0, fill(palette.on_action)),
+        Stroke::new(1.0_f32, fill(palette.on_action)),
     ));
     let label_rect =
         egui::Rect::from_min_size(point + egui::vec2(14.0, 12.0), egui::vec2(52.0, 18.0));
@@ -708,7 +708,7 @@ fn visuals(palette: theme::Theme, dark: bool) -> egui::Visuals {
     visuals.text_edit_bg_color = Some(surface_muted);
     visuals.code_bg_color = surface_muted;
     visuals.override_text_color = Some(text);
-    visuals.window_stroke = Stroke::new(1.0, border);
+    visuals.window_stroke = Stroke::new(1.0_f32, border);
     visuals.window_corner_radius = egui::CornerRadius::same(theme::RADIUS_PANEL);
     visuals.menu_corner_radius = egui::CornerRadius::same(theme::RADIUS_PANEL);
     visuals.hyperlink_color = action;
@@ -716,38 +716,38 @@ fn visuals(palette: theme::Theme, dark: bool) -> egui::Visuals {
     visuals.error_fg_color = danger;
     visuals.selection.bg_fill =
         Color32::from_rgba_unmultiplied(palette.action.r, palette.action.g, palette.action.b, 64);
-    visuals.selection.stroke = Stroke::new(2.0, focus);
-    visuals.text_cursor.stroke = Stroke::new(2.0, focus);
+    visuals.selection.stroke = Stroke::new(2.0_f32, focus);
+    visuals.text_cursor.stroke = Stroke::new(2.0_f32, focus);
 
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = surface;
     widgets.noninteractive.weak_bg_fill = surface;
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, border);
-    widgets.noninteractive.fg_stroke = Stroke::new(1.0, text_muted);
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
+    widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text_muted);
     widgets.noninteractive.corner_radius = egui::CornerRadius::same(theme::RADIUS_CONTROL);
 
     widgets.inactive.bg_fill = surface_muted;
     widgets.inactive.weak_bg_fill = surface_muted;
-    widgets.inactive.bg_stroke = Stroke::new(1.0, border);
-    widgets.inactive.fg_stroke = Stroke::new(1.0, text);
+    widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border);
+    widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text);
     widgets.inactive.corner_radius = egui::CornerRadius::same(theme::RADIUS_CONTROL);
 
     widgets.hovered.bg_fill = surface_muted;
     widgets.hovered.weak_bg_fill = surface_muted;
-    widgets.hovered.bg_stroke = Stroke::new(1.0, focus);
-    widgets.hovered.fg_stroke = Stroke::new(1.0, text);
+    widgets.hovered.bg_stroke = Stroke::new(1.0_f32, focus);
+    widgets.hovered.fg_stroke = Stroke::new(1.0_f32, text);
     widgets.hovered.corner_radius = egui::CornerRadius::same(theme::RADIUS_CONTROL);
 
     widgets.active.bg_fill = surface_muted;
     widgets.active.weak_bg_fill = surface_muted;
-    widgets.active.bg_stroke = Stroke::new(2.0, focus);
-    widgets.active.fg_stroke = Stroke::new(1.0, text);
+    widgets.active.bg_stroke = Stroke::new(2.0_f32, focus);
+    widgets.active.fg_stroke = Stroke::new(1.0_f32, text);
     widgets.active.corner_radius = egui::CornerRadius::same(theme::RADIUS_CONTROL);
 
     widgets.open.bg_fill = surface_muted;
     widgets.open.weak_bg_fill = surface_muted;
-    widgets.open.bg_stroke = Stroke::new(1.0, focus);
-    widgets.open.fg_stroke = Stroke::new(1.0, text);
+    widgets.open.bg_stroke = Stroke::new(1.0_f32, focus);
+    widgets.open.fg_stroke = Stroke::new(1.0_f32, text);
     widgets.open.corner_radius = egui::CornerRadius::same(theme::RADIUS_CONTROL);
 
     visuals
