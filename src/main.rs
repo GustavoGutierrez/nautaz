@@ -3,15 +3,10 @@ use nautaz::cli::{Invocation, parse_invocation, run_client};
 use nautaz::diagnostic::diagnostic;
 #[cfg(not(feature = "cef-engine"))]
 use nautaz::{Request, respond};
+#[cfg(not(feature = "cef-engine"))]
 use std::io;
-#[cfg(feature = "cef-engine")]
-use std::io::Write;
 #[cfg(not(feature = "cef-engine"))]
 use std::time::Instant;
-#[cfg(feature = "desktop")]
-mod desktop;
-#[cfg(feature = "cef-engine")]
-mod native;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,7 +38,7 @@ fn main() {
         Invocation::Serve(options) => {
             #[cfg(feature = "cef-engine")]
             {
-                if let Err(error) = native::run_serve(options) {
+                if let Err(error) = nautaz_cef::run_serve(options) {
                     eprintln!("{error}");
                     std::process::exit(1)
                 }
@@ -56,9 +51,16 @@ fn main() {
             }
         }
         Invocation::Native => {
-            #[cfg(feature = "cef-engine")]
+            #[cfg(feature = "desktop")]
             {
-                if let Err(e) = native::run() {
+                if let Err(e) = nautaz_cef::run_with_desktop(nautaz_desktop::run) {
+                    eprintln!("{e}");
+                    std::process::exit(1)
+                };
+            }
+            #[cfg(all(feature = "cef-engine", not(feature = "desktop")))]
+            {
+                if let Err(e) = nautaz_cef::run() {
                     eprintln!("{e}");
                     std::process::exit(1)
                 };
@@ -91,11 +93,4 @@ fn diagnostic_loop() {
             }
         }
     }
-}
-#[cfg(feature = "cef-engine")]
-fn output(value: &impl serde::Serialize) {
-    let mut stdout = io::stdout().lock();
-    let _ = serde_json::to_writer(&mut stdout, value);
-    let _ = writeln!(stdout);
-    let _ = stdout.flush();
 }

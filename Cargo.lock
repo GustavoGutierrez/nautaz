@@ -1715,16 +1715,41 @@ dependencies = [
 name = "nautaz"
 version = "0.1.0"
 dependencies = [
- "cef",
- "eframe",
  "gherkin",
+ "nautaz-cef",
+ "nautaz-desktop",
  "nautaz-protocol",
  "nautaz-runtime",
+ "nautaz-theme",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "nautaz-cef"
+version = "0.1.0"
+dependencies = [
+ "cef",
+ "nautaz-protocol",
+ "nautaz-runtime",
+ "nautaz-theme",
  "png",
  "serde",
  "serde_json",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "nautaz-desktop"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "nautaz-cef",
+ "nautaz-protocol",
+ "nautaz-theme",
+ "png",
+ "serde_json",
  "wgpu",
 ]
 
@@ -1748,6 +1773,13 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "nautaz-theme"
+version = "0.1.0"
+dependencies = [
+ "nautaz-protocol",
 ]
 
 [[package]]

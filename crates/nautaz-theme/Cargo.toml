@@ -1,0 +1,9 @@
+[package]
+name = "nautaz-theme"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Nautaz brand tokens, semantic roles and WCAG contrast helpers"
+
+[dependencies]
+nautaz-protocol = { path = "../nautaz-protocol" }

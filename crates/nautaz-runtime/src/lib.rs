@@ -8,6 +8,7 @@ pub mod cancel;
 pub mod daemon;
 pub mod diagnostic;
 pub mod engine;
+pub mod options;
 pub mod profile;
 
 #[cfg(feature = "crux")]
@@ -17,3 +18,4 @@ pub mod crux;
 pub use daemon::{SocketFile, bind_socket, serve};
 pub use daemon::{read_request, service};
 pub use engine::BrowserEngine;
+pub use options::ServeOptions;

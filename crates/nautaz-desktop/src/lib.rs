@@ -3,24 +3,26 @@
 //! The frame follows the Nautaz brand manual v2.1: Abisal signature bar,
 //! Sal/Bruma surfaces, Canal action, Manrope type and the Paso app icon.
 //! The pages keep their own colors; this theme owns only the Nautaz frame.
-use crate::native::Engine;
 use eframe::egui::{
     self, Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout,
     Margin, RichText, Stroke, TextureHandle, TextureOptions,
 };
-use nautaz::theme::{self, Rgb};
-use nautaz::{Command, Phase, Request, respond};
+use nautaz_cef::Engine;
+use nautaz_protocol::{Command, Phase, Request, respond};
+use nautaz_theme::{self as theme, Rgb};
 use std::{
     collections::BTreeMap,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
-const ICON_128: &[u8] = include_bytes!("../docs/manual-marca/assets/nautaz-icono-128.png");
-const ICON_256: &[u8] = include_bytes!("../docs/manual-marca/assets/nautaz-icono-256.png");
-const MANROPE_REGULAR: &[u8] = include_bytes!("../docs/manual-marca/assets/Manrope-Regular.ttf");
-const MANROPE_SEMIBOLD: &[u8] = include_bytes!("../docs/manual-marca/assets/Manrope-SemiBold.ttf");
-const MANROPE_BOLD: &[u8] = include_bytes!("../docs/manual-marca/assets/Manrope-Bold.ttf");
+const ICON_128: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
+const ICON_256: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-256.png");
+const MANROPE_REGULAR: &[u8] =
+    include_bytes!("../../../docs/manual-marca/assets/Manrope-Regular.ttf");
+const MANROPE_SEMIBOLD: &[u8] =
+    include_bytes!("../../../docs/manual-marca/assets/Manrope-SemiBold.ttf");
+const MANROPE_BOLD: &[u8] = include_bytes!("../../../docs/manual-marca/assets/Manrope-Bold.ttf");
 
 const FAMILY_REGULAR: &str = "nautaz-manrope";
 const FAMILY_SEMIBOLD: &str = "nautaz-manrope-semibold";
@@ -53,7 +55,9 @@ impl eframe::App for Viewer {
                         }
                         Err(e) => respond("invalid".into(), start, Err(e.to_string())),
                     };
-                    crate::output(&reply);
+                    if let Ok(line) = serde_json::to_string(&reply) {
+                        println!("{line}");
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -814,8 +818,6 @@ pub fn run(engine: Engine, rx: mpsc::Receiver<Vec<u8>>) -> Result<(), String> {
             }))
         }),
     );
-    // Normal UI close has already drained CEF on_before_close callbacks.
-    // If native UI creation fails, no page could have been created.
-    cef::shutdown();
+    // The CEF host calls shutdown after this function returns.
     result.map_err(|e| e.to_string())
 }

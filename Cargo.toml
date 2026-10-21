@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/nautaz-protocol", "crates/nautaz-runtime"]
+members = [
+    "crates/nautaz-protocol",
+    "crates/nautaz-runtime",
+    "crates/nautaz-theme",
+    "crates/nautaz-cef",
+    "crates/nautaz-desktop",
+]
 resolver = "2"
 
 [package]
@@ -11,22 +17,19 @@ description = "Nautaz Browser: Rust agent workspace with embedded Chromium via C
 
 [features]
 default = []
-cef-engine = ["dep:cef", "dep:png"]
-cef-check = ["cef-engine", "cef/dox"]
-desktop = ["cef-engine", "dep:eframe", "dep:wgpu"]
+cef-engine = ["dep:nautaz-cef"]
+cef-check = ["cef-engine", "nautaz-cef/cef-check"]
+desktop = ["cef-engine", "dep:nautaz-desktop", "nautaz-cef/desktop"]
 
 [dependencies]
 nautaz-protocol = { path = "crates/nautaz-protocol" }
 nautaz-runtime = { path = "crates/nautaz-runtime", features = ["crux"] }
-serde = { version = "1", features = ["derive"] }
+nautaz-theme = { path = "crates/nautaz-theme" }
+nautaz-cef = { path = "crates/nautaz-cef", optional = true }
+nautaz-desktop = { path = "crates/nautaz-desktop", optional = true }
 serde_json = "1"
 url = "2"
 gherkin = "0.16"
-uuid = { version = "1", features = ["v4", "serde"] }
-cef = { version = "=154.5.0", optional = true, default-features = false, features = ["sandbox"] }
-png = { version = "0.18", optional = true }
-eframe = { version = "0.33", optional = true, default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
-wgpu = { version = "27", optional = true, default-features = false, features = ["vulkan", "gles"] }
 
 [profile.release]
 lto = "thin"

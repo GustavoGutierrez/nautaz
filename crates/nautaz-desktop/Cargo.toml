@@ -1,0 +1,15 @@
+[package]
+name = "nautaz-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Nautaz desktop shell: egui/wgpu mosaic over the CEF engine"
+
+[dependencies]
+nautaz-protocol = { path = "../nautaz-protocol" }
+nautaz-cef = { path = "../nautaz-cef" }
+nautaz-theme = { path = "../nautaz-theme" }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+wgpu = { version = "27", default-features = false, features = ["vulkan", "gles"] }
+serde_json = "1"
+png = "0.18"

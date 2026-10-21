@@ -1,0 +1,9 @@
+//! Bootstrap options shared by the CLI and the CEF host.
+
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeOptions {
+    pub socket: PathBuf,
+    pub profile: Option<PathBuf>,
+}

@@ -1,6 +1,7 @@
 //! Native CLI and Unix-socket daemon helpers (F16).
 
 use crate::CommandError;
+use crate::ServeOptions;
 use std::path::{Path, PathBuf};
 
 const SOCKET_NAME: &str = "nautaz.sock";
@@ -14,12 +15,6 @@ pub enum Invocation {
     Gherkin(GherkinOptions),
     /// Legacy `--service` stdin mode or desktop mode.
     Native,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServeOptions {
-    pub socket: PathBuf,
-    pub profile: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

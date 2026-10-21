@@ -1,0 +1,22 @@
+[package]
+name = "nautaz-cef"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "CEF adapter for Nautaz: browser engine, handlers, probes and capture"
+
+[features]
+default = []
+cef-check = ["cef/dox"]
+desktop = []
+
+[dependencies]
+nautaz-protocol = { path = "../nautaz-protocol" }
+nautaz-runtime = { path = "../nautaz-runtime", features = ["crux"] }
+nautaz-theme = { path = "../nautaz-theme" }
+cef = { version = "=154.5.0", default-features = false, features = ["sandbox"] }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }

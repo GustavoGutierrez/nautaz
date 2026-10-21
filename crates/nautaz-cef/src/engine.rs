@@ -1,23 +1,23 @@
-//! CEF runs only on the main/UI thread. Stdin worker sends owned requests.
+//! CEF engine: browser host, command dispatch, probes, capture and DevTools.
+
 use cef::{rc::Rc as _, *};
-use nautaz::cancel::{CancelRegistry, CancelToken};
-use nautaz::cli::ServeOptions;
-use nautaz::profile::{ENV_PROFILE, ProfileGuard, ProfileInfo, select_profile};
-use nautaz::theme;
-use nautaz::{
+use nautaz_protocol::{
     ActAction, ActInclude, CaptureClip, CaptureImage, CaptureMode, CaptureTile, Command,
     CommandError, ConsentEvent, DEFAULT_POLL_MS, DragPoint, EmulationState, Frame as SurfaceFrame,
     KeyChord, KeyModifiers, MAX_METRICS_LIMIT, MAX_PLAN_VARIABLE_BYTES, MAX_SPACES, Metric,
     MetricScope, MouseButton, NamedKey, Phase, PlanStep, ResourceBuffer, ResourceQuery,
-    ResourceRecord, ScrollEdge, SnapshotNode, SnapshotQuery, SpaceState, Viewport, WaitCondition,
-    bound_resource_entries, build_snapshot_page, merge_emulation, monotonic_ms, parse_click_probe,
-    parse_focus_probe, redact_url, should_stop_plan, stitch_capture, unavailable_inp, unix_time_ms,
-    validate_capture_size, validate_metric_scope, validate_reference,
+    ResourceRecord, ResourceResponse, ScrollEdge, SnapshotNode, SnapshotQuery, SpaceState,
+    Viewport, WaitCondition, bound_resource_entries, build_snapshot_page, merge_emulation,
+    monotonic_ms, parse_click_probe, parse_focus_probe, redact_url, should_stop_plan,
+    stitch_capture, unavailable_inp, unix_time_ms, validate_capture_size, validate_metric_scope,
+    validate_reference,
 };
+use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
+use nautaz_runtime::profile::ProfileInfo;
+use nautaz_theme as theme;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    io,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -974,7 +974,7 @@ fn send_click_sequence(
     }
 }
 
-type Shared = Arc<Mutex<Surface>>;
+pub type Shared = Arc<Mutex<Surface>>;
 pub struct Surface {
     pub state: SpaceState,
     pub frame: SurfaceFrame,
@@ -1145,7 +1145,7 @@ fn update_resource_response(buffer: &mut ResourceBuffer, id: u64, response: &Res
     };
     buffer.response(
         id,
-        nautaz::ResourceResponse {
+        ResourceResponse {
             status: (status > 0).then_some(status),
             mime,
             cache_control: response_header(response, "cache-control"),
@@ -3180,9 +3180,11 @@ impl Engine {
                 }
                 self.close_page(&space)
             }
-            Command::Cancel { space, reason } => {
-                Ok(nautaz::cancel::cancel_result(&self.cancel, space, reason))
-            }
+            Command::Cancel { space, reason } => Ok(nautaz_runtime::cancel::cancel_result(
+                &self.cancel,
+                space,
+                reason,
+            )),
             Command::Crux {
                 url,
                 origin,
@@ -3190,7 +3192,7 @@ impl Engine {
                 metrics,
                 allow_internal,
             } => {
-                let request = nautaz::crux::CruxRequest::new(
+                let request = nautaz_runtime::crux::CruxRequest::new(
                     url,
                     origin,
                     &form_factor,
@@ -3199,7 +3201,7 @@ impl Engine {
                 )?;
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(nautaz::crux::query_cached(&request));
+                    let _ = tx.send(nautaz_runtime::crux::query_cached(&request));
                 });
                 loop {
                     self.tick();
@@ -3606,7 +3608,7 @@ impl Engine {
         }
     }
 }
-impl nautaz::BrowserEngine for Engine {
+impl nautaz_runtime::BrowserEngine for Engine {
     fn tick(&mut self) {
         Engine::tick(self)
     }
@@ -3622,152 +3624,4 @@ impl nautaz::BrowserEngine for Engine {
     fn closing_done(&self) -> bool {
         Engine::closing_done(self)
     }
-}
-
-#[derive(Debug, Clone)]
-enum RunMode {
-    Stdin,
-    Serve(std::path::PathBuf),
-}
-
-pub fn run() -> Result<(), String> {
-    run_with(RunMode::Stdin, None)
-}
-
-pub fn run_serve(options: ServeOptions) -> Result<(), String> {
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = options;
-        return Err(
-            "serve over Unix sockets is implemented for Linux first; this target is gated".into(),
-        );
-    }
-    #[cfg(target_os = "linux")]
-    {
-        run_with(RunMode::Serve(options.socket), options.profile)
-    }
-}
-
-fn run_with(mode: RunMode, cli_profile_override: Option<std::path::PathBuf>) -> Result<(), String> {
-    #[cfg(target_os="windows")]
- return Err("Windows sandbox bootstrap integration is pending. Do not disable sandbox to bypass this gate.".into());
-    #[cfg(target_os = "macos")]
-    return Err("macOS app/helper bundle and NSApplication integration are pending.".into());
-    #[cfg(target_os = "linux")]
-    {
-        // No insecure example flags: no remote-debugging port, no --no-sandbox,
-        // no ignore-certificate-errors, no disable-web-security.
-        if std::env::args().any(|a| a == "--no-sandbox") {
-            return Err("Sandbox may not be disabled".into());
-        }
-        let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
-        let args = cef::args::Args::new();
-        let exit = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
-        if exit >= 0 {
-            std::process::exit(exit)
-        }
-        let cli_profile = match cli_profile_override {
-            Some(path) => Some(path),
-            None => profile_arg()?,
-        };
-        let env_profile = std::env::var_os(ENV_PROFILE);
-        let nonce = uuid::Uuid::new_v4().to_string();
-        let selection = select_profile(
-            cli_profile.as_deref(),
-            env_profile.as_deref(),
-            std::process::id(),
-            &nonce,
-        )
-        .map_err(|error| error.to_string())?;
-        let profile = ProfileGuard::acquire(selection).map_err(|error| error.to_string())?;
-        let profile_info = profile.info();
-        let socket_path = match &mode {
-            RunMode::Serve(path) => Some(path.clone()),
-            RunMode::Stdin => None,
-        };
-        let (listener, socket_file) = if let Some(path) = socket_path.as_deref() {
-            let (listener, socket_file) = nautaz::bind_socket(path)?;
-            (Some(listener), Some(socket_file))
-        } else {
-            (None, None)
-        };
-        let root_cache_path =
-            CefString::from(profile.path().to_string_lossy().to_string().as_str());
-        let settings = Settings {
-            windowless_rendering_enabled: 1,
-            external_message_pump: 1,
-            no_sandbox: 0,
-            root_cache_path,
-            ..Default::default()
-        };
-        if initialize(
-            Some(args.as_main_args()),
-            Some(&settings),
-            None,
-            std::ptr::null_mut(),
-        ) != 1
-        {
-            return Err("CEF initialize failed".into());
-        }
-        let cancel = Arc::new(CancelRegistry::new());
-        let engine = Engine::new(profile_info, cancel.clone());
-        if let Some(listener) = listener {
-            nautaz::serve(engine, listener, cancel, shutdown);
-            drop(socket_file);
-            if let Err(error) = profile.finish() {
-                eprintln!("{error}");
-            }
-            return Ok(());
-        }
-        let (tx, rx) = mpsc::sync_channel(32);
-        std::thread::spawn(move || {
-            let stdin = io::stdin();
-            let mut input = stdin.lock();
-            loop {
-                match nautaz::read_request(&mut input) {
-                    Ok(Some(line)) => {
-                        if tx.send(line).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        eprintln!("{e}");
-                        break;
-                    }
-                }
-            }
-        });
-        #[cfg(feature = "desktop")]
-        if !std::env::args().any(|a| a == "--service") {
-            let result = crate::desktop::run(engine, rx);
-            if let Err(error) = profile.finish() {
-                eprintln!("{error}");
-            }
-            return result;
-        }
-        nautaz::service(engine, rx, super::output, shutdown);
-        if let Err(error) = profile.finish() {
-            eprintln!("{error}");
-        }
-        Ok(())
-    }
-}
-fn profile_arg() -> Result<Option<std::path::PathBuf>, String> {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--profile" {
-            let value = args
-                .next()
-                .ok_or("PROFILE_INVALID: --profile requires a directory")?;
-            return Ok(Some(value.into()));
-        }
-        if let Some(value) = arg.strip_prefix("--profile=") {
-            if value.is_empty() {
-                return Err("PROFILE_INVALID: --profile requires a directory".into());
-            }
-            return Ok(Some(value.into()));
-        }
-    }
-    Ok(None)
 }
