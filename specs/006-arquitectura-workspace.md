@@ -176,7 +176,7 @@ que no se ejecutó.
 | 2 | 2026-10-21 | `73f5b5a` | 91/91 | `crates/nautaz-protocol` con solo `serde`, `serde_json`, `url`, `uuid`; `cargo tree -p nautaz-protocol` sin `cef`/`ureq`/`gherkin`/`eframe`; `cargo test --workspace`, `clippy --workspace -D warnings`, `check --features cef-check,desktop` y purity gate en verde | completada |
 | 3 | 2026-10-21 | `5a56a5a` | 97/97 | `nautaz-runtime` con `BrowserEngine`, `serve`/`service` genéricos, `FakeEngine` y 6 pruebas de daemon; 91 nombres originales preservados + 6 nuevos; `cargo test --workspace`, `clippy --workspace`, `check cef` y purity runtime en verde | completada |
 | 4 | 2026-10-21 | `59484b7`, `2e0a6b3`, `b9a139b`, `5f445ff` | 97/97 | 7 paquetes; `cargo build --features cef-engine`; `smoke.py` PASS; `e2e_s1.py` 26/26; CI run `39688968291` green (`quality`, core Ubuntu/Windows, `cef-api-check`) | completada |
-| 5 | 2026-10-21 | `e9a2745` | 97/97 | `nautaz-interfaces` con 12 pruebas; `cargo test --locked` (62 raíz + 12 interfaces + 20 runtime + 3 theme); `--no-default-features` 3 pruebas; clippy y `check --features cef-check,desktop` en verde | completada |
+| 5 | 2026-10-21 | `e9a2745`, `f0fbddc` | 97/97 | `nautaz-interfaces` con 12 pruebas; `cargo test --locked` (62 raíz + 12 interfaces + 20 runtime + 3 theme); `--no-default-features` 3 pruebas; clippy y `check --features cef-check,desktop`; CI run `39690902027` green | completada |
 | 6 | — | — | — | — | pendiente |
 | 7 | — | — | — | — | pendiente |
 
