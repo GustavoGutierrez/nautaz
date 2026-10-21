@@ -178,7 +178,7 @@ que no se ejecutó.
 | 4 | 2026-10-21 | `59484b7`, `2e0a6b3`, `b9a139b`, `5f445ff` | 97/97 | 7 paquetes; `cargo build --features cef-engine`; `smoke.py` PASS; `e2e_s1.py` 26/26; CI run `39688968291` green (`quality`, core Ubuntu/Windows, `cef-api-check`) | completada |
 | 5 | 2026-10-21 | `e9a2745`, `f0fbddc` | 97/97 | `nautaz-interfaces` con 12 pruebas; `cargo test --locked` (62 raíz + 12 interfaces + 20 runtime + 3 theme); `--no-default-features` 3 pruebas; clippy y `check --features cef-check,desktop`; CI run `39690902027` green | completada |
 | 6 | — | — | — | — | pendiente |
-| 7 | 2026-10-21 | `6fe129a` | 99/99 | `tracing` a stderr con `NAUTAZ_LOG` (default `warn`); cada petición registra `request_id`/`method`/`space`/`duration_ms`/`ok`/`error_code`; stdout solo JSON; `smoke.py` PASS | completada |
+| 7 | 2026-10-21 | `6fe129a`, `0531f2a` | 99/99 | `tracing` a stderr con `NAUTAZ_LOG` (default `warn`); cada petición registra `request_id`/`method`/`space`/`duration_ms`/`ok`/`error_code`; stdout solo JSON; `smoke.py` PASS; CI run `39693415709` green | completada |
 
 ### Notas de la Etapa 1
 
