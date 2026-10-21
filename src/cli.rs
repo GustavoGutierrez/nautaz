@@ -498,29 +498,27 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn f16_serve_and_cli_argument_parsing() {
-        #[cfg(unix)]
-        {
-            let invocation = parse_invocation(
-                &args(&[
-                    "serve",
-                    "--socket",
-                    "/tmp/nautaz.sock",
-                    "--profile",
-                    "/tmp/profile",
-                ]),
-                Some(Path::new("/run/user/1000")),
-                Some("alice"),
-            )
-            .unwrap();
-            match invocation {
-                Invocation::Serve(options) => {
-                    assert_eq!(options.socket, Path::new("/tmp/nautaz.sock"));
-                    assert_eq!(options.profile.as_deref(), Some(Path::new("/tmp/profile")));
-                }
-                other => panic!("unexpected invocation: {other:?}"),
+        let invocation = parse_invocation(
+            &args(&[
+                "serve",
+                "--socket",
+                "/tmp/nautaz.sock",
+                "--profile",
+                "/tmp/profile",
+            ]),
+            Some(Path::new("/run/user/1000")),
+            Some("alice"),
+        )
+        .unwrap();
+        match invocation {
+            Invocation::Serve(options) => {
+                assert_eq!(options.socket, Path::new("/tmp/nautaz.sock"));
+                assert_eq!(options.profile.as_deref(), Some(Path::new("/tmp/profile")));
             }
+            other => panic!("unexpected invocation: {other:?}"),
         }
 
         let invocation = parse_invocation(
