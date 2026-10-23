@@ -94,8 +94,11 @@ fn fixture_path(name: &str) -> String {
 #[test]
 fn status_json_matches_golden_fixtures() {
     for (name, state) in states() {
+        // Windows checkouts may materialize the fixture with CRLF because of git's
+        // autocrlf setting; the golden bytes are defined with LF.
         let expected = std::fs::read_to_string(fixture_path(name))
-            .unwrap_or_else(|error| panic!("missing fixture {name}: {error}"));
+            .unwrap_or_else(|error| panic!("missing fixture {name}: {error}"))
+            .replace("\r\n", "\n");
         let actual = serde_json::to_string_pretty(&status_json(&state)).expect("serialize status");
         assert_eq!(
             actual.trim_end(),
