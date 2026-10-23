@@ -40,7 +40,8 @@ the response has `ok:true`; response JSON is printed to stdout.
 2. `space.create` — store `result.space`.
 3. `navigate` — then `wait` for `load`, a selector, text or URL. Do not sleep blindly.
 4. `snapshot` — read `revision` and `navigationId`; pick a `ref` (`rN`). `path` is only a
-   human-readable DOM path, not actionable.
+   human-readable DOM path, not actionable. Nodes inside same-origin iframes or open shadow roots
+   carry `frame`/`shadow`; cross-origin frames are not traversed.
 5. Act by `ref` (or by coordinates when needed) and pass `revision`.
 6. Verify with `wait`/`snapshot`/`status`, not with assumptions or old frames.
 
@@ -376,7 +377,7 @@ wait conditions remain unsupported.
 ## Limits and current gaps
 
 Snapshot: max 500 nodes per page, 5000 visited, depth 1–32, output ~128 KiB. Text commands:
-10,000 bytes. No native AX, iframes, shadow DOM, OSR popups, touch or recording yet; the Gherkin runner is available.
+10,000 bytes. No native AX, cross-origin/OOPIF frames, closed shadow roots, OSR popups, touch or recording yet. Same-origin iframes and open shadow roots are walked; nodes carry `frame` and `shadow` when they live inside one.
 Resources/console/assets are read-only observability, not recording. `fullPage` is tile-stitched and does not promise fixed/sticky/lazy-load identity;
 element capture does not tile and returns a precise error if it does not fit. `act` `click` accepts
 `ref`+`revision` or coordinates; `type`/`fill`/`clear`/`press` still target focus, and direct
