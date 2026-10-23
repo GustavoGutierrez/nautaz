@@ -191,7 +191,7 @@ Acciones:
    `mcp` y `gherkin` pasan a depender de `client`, no de `cli`.
 4. Features `mcp` y `gherkin` con `default = true` en el binario para no cambiar comportamiento.
 5. Borrar el `lib.rs` raíz (ya vacío) y actualizar imports a nombres de crate.
-6. Añadir `crates/nautaz/tests/architecture.rs` con la tabla de aristas permitidas.
+6. Añadir `tests/architecture.rs` con la tabla de aristas permitidas.
 
 **Validación:** `cargo test --workspace`; `cargo test -p nautaz-interfaces --no-default-features`;
 `cargo tree`; check CEF; E2E de CLI/MCP/Gherkin sin CEF.

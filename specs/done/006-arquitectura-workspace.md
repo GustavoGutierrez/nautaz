@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-23 — Etapas 0–7 completadas; pendiente ARQ-08 (falta la prueba de arquitectura) y la decisión sobre `Registry`.
+> **Estado:** done — 2026-10-23 — Etapas 0–7 completadas; ARQ-01…ARQ-12 verificados, incluida ARQ-08 con `tests/architecture.rs`.
 
 ## Objetivo
 
@@ -75,7 +75,7 @@ advertencias; `cargo check --features cef-check,desktop` OK.
 | ARQ-05 | Interfaces fuera del núcleo | `nautaz-interfaces` contiene CLI, MCP, Gherkin y cliente; `cargo test -p nautaz-interfaces --no-default-features --locked` pasa |
 | ARQ-06 | UI separada | `nautaz-desktop` contiene la UI; `nautaz-theme` contiene los tokens compartidos; ni `nautaz-protocol` ni `nautaz-runtime` dependen de `eframe`/`wgpu` |
 | ARQ-07 | Binario de composición | `src/main.rs` ≤ 150 líneas, sin `match Command` ni lógica de negocio |
-| ARQ-08 | Fronteras verificadas | `crates/nautaz/tests/architecture.rs` falla al añadir una arista prohibida de la tabla del documento de arquitectura |
+| ARQ-08 | Fronteras verificadas | `tests/architecture.rs` falla al añadir una arista prohibida de la tabla del documento de arquitectura |
 | ARQ-09 | Contrato preservado | Pruebas doradas de `capabilities`, `status`, `plan` y `snapshot` idénticas antes/después; 39 comandos y `protocol: 1` intactos |
 | ARQ-10 | Comportamiento preservado | `cargo build` sin features sigue devolviendo `ENGINE_UNAVAILABLE`; `serve`, `mcp`, `gherkin` y `cli` funcionan igual; los scripts de `examples/` no cambian |
 | ARQ-11 | Estado vs DTO | `StatusView` existe en `protocol`; `SpaceState` vive en `runtime`; el JSON de `status` coincide byte a byte con la prueba dorada |
@@ -169,9 +169,16 @@ que no se ejecutó.
    runtime (recomendado: eliminar; hoy solo lo usa su test).
 4. ~~Decidir si la Etapa 6 entra en el alcance inicial o se pospone.~~ Ejecutada el 2026-10-23; el
    JSON de `status` quedó idéntico byte a byte.
-5. **Deuda detectada:** ARQ-08 exige `tests/architecture.rs` contra los manifiestos y ese archivo
-   no existe en el repositorio. La frontera entre crates hoy solo la cubren los purity gates de
-   CI sobre `cargo tree`; falta la prueba que falla al añadir una arista prohibida.
+5. ~~Deuda detectada: ARQ-08 exige la prueba de arquitectura contra los manifiestos.~~ Resuelta el
+   2026-10-23 con `tests/architecture.rs`, que lee `cargo metadata --no-deps` y falla al añadir
+   una arista interna no permitida. Comprobado en rojo añadiendo `nautaz-runtime → nautaz-theme`.
+
+## Cierre
+
+- 2026-10-23: ARQ-08 cubierto con `tests/architecture.rs` (2 pruebas: aristas internas exactas y
+  dependencias prohibidas). Total del suite: **104** (62 raíz + 2 arquitectura + 3 contrato +
+  12 interfaces + 22 runtime + 3 theme). `Registry` queda como follow-up: se movió a
+  `runtime::spaces` y sigue sin uso de producción.
 
 ## Registro de ejecución
 

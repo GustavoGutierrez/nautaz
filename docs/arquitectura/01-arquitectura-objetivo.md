@@ -189,7 +189,7 @@ Reglas (verificadas por `tests/architecture.rs`, no por convención):
 
 | Crate | Puede depender de | Prohibido |
 |---|---|---|
-| `nautaz-protocol` | serde, serde_json, url, uuid | `cef`, `ureq`, `gherkin`, `eframe`, `std::fs`, `std::net`, `std::process` |
+| `nautaz-protocol` | serde, serde_json, url | `cef`, `ureq`, `gherkin`, `eframe`, `std::fs`, `std::net`, `std::process` |
 | `nautaz-runtime` | `nautaz-protocol`, `ureq` (feature `crux`) | `cef`, `eframe`, `gherkin` |
 | `nautaz-theme` | `nautaz-protocol` | `cef`, `eframe`, `wgpu` |
 | `nautaz-cef` | `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme`, `cef`, `png` | `nautaz-interfaces`, `nautaz-desktop`, `ureq` directo |

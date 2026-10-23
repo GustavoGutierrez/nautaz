@@ -34,8 +34,8 @@ Diseño propuesto. La implementación se ejecuta por etapas según
 Estado actual: **Etapas 0–7 completadas**. Existen `nautaz-protocol`, `nautaz-runtime`,
 `nautaz-theme`, `nautaz-cef`, `nautaz-interfaces` y `nautaz-desktop`; el binario compone, la
 observabilidad usa `NAUTAZ_LOG` y `status` se sirve mediante `StatusView` mientras el modelo
-interno vive en `nautaz-runtime::spaces`. Queda pendiente ARQ-08: la prueba de arquitectura contra
-los manifiestos no existe; las fronteras solo las cubren los purity gates de CI.
+interno vive en `nautaz-runtime::spaces`. Las fronteras de la tabla de aristas están verificadas
+por `tests/architecture.rs` (ARQ-08), no solo por convención.
 
 ## Regla de oro
 

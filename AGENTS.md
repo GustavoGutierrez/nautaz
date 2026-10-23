@@ -79,7 +79,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 
 ## Estado verificado (Linux, 2026-10-21)
 
-- `cargo test --locked`: 102 pruebas pasan (62 raíz + 3 contrato de `status` + 12 interfaces + 22 runtime + 3 theme). La suite completa con CEF/desktop se ejecuta con `cargo test --workspace --locked`. Observabilidad: `NAUTAZ_LOG` (default `warn`), logs a stderr y stdout reservado al JSON.
+- `cargo test --locked`: 104 pruebas pasan (62 raíz + 2 arquitectura + 3 contrato de `status` + 12 interfaces + 22 runtime + 3 theme). La suite completa con CEF/desktop se ejecuta con `cargo test --workspace --locked`. Observabilidad: `NAUTAZ_LOG` (default `warn`), logs a stderr y stdout reservado al JSON.
 - `--features cef-engine`: compila y `smoke.py` pasa con Chromium real; input y click se renderizan.
 - S2 Slice A verificado con CEF real: `press`, `fill`, `clear` y rechazo de controles en `type` (`USE_PRESS`, `INVALID_KEY`).
 - S2 Slice B verificado con CEF real: F50 (`navigationId`, `requestedUrl`, URL final, título, `canGoBack`/`canGoForward`, eventos acotados, redirects, `back`/`forward`/`reload`) y F49 (`click`/`type`/`fill`/`clear` devuelven target y foco; `NO_TARGET`/`NO_FOCUS`; `press` sin foco). `examples/e2e_s2.py`: 69/69 en Xephyr `:9`; `smoke.py` OK; `e2e_s1.py` 25/26 en corrida no controlada (solo UC02 de ratón físico por puntero X; 26/26 con puntero parked, ver `docs/operacion-y-evidencia.md`).
