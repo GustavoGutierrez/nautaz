@@ -174,7 +174,48 @@ document.addEventListener('auxclick', event => report('aux', String(event.button
 document.addEventListener('click', event => report('pageclick', event.target.id || event.target.tagName));
 </script>"""
 
+PAGE_FRAME_INNER = """<!doctype html><meta charset="utf-8"><title>Inner</title>
+<style>
+body{margin:0;font:16px sans-serif}
+button{position:absolute;left:20px;top:20px;width:150px;height:40px;font:inherit}
+input{position:absolute;left:20px;top:80px;width:240px;height:40px;font:inherit}
+#inner-out{position:absolute;left:20px;top:140px}
+</style>
+<button id="inner-save">Inner save</button>
+<input id="inner-input" aria-label="Inner value" autocomplete="off">
+<p id="inner-out">Idle</p>
+<script>
+document.getElementById('inner-save').addEventListener('click', () => {
+  fetch('/report?tag=frameclick&value=1');
+  setTimeout(() => { document.getElementById('inner-out').textContent = 'Inner saved'; }, 150);
+});
+document.getElementById('inner-input').addEventListener('input', event =>
+  fetch('/report?tag=frameinput&value=' + encodeURIComponent(event.target.value)));
+</script>"""
+
+PAGE_FRAMES = """<!doctype html><meta charset="utf-8"><title>Frames</title>
+<style>
+body{margin:0;font:16px sans-serif}
+iframe{position:absolute;width:420px;height:260px;border:0}
+#same{left:40px;top:60px}
+#cross{left:500px;top:60px}
+#shost{position:absolute;left:40px;top:360px;width:240px;height:80px}
+</style>
+<iframe id="same" src="/frame-inner"></iframe>
+<iframe id="cross" src="__CROSS__"></iframe>
+<div id="shost"></div>
+<script>
+const host = document.getElementById('shost');
+const root = host.attachShadow({mode:'open'});
+root.innerHTML = '<button id="shadow-btn">Shadow</button><p id="shadow-out">Idle</p>';
+root.getElementById('shadow-btn').addEventListener('click', () => {
+  root.getElementById('shadow-out').textContent = 'Shadow clicked';
+  fetch('/report?tag=shadowclick&value=1');
+});
+</script>"""
+
 PAGES = {
+    "/frame-inner": PAGE_FRAME_INNER,
     "/form": FORM,
     "/one": PAGE_ONE,
     "/two": PAGE_TWO,
@@ -188,6 +229,7 @@ PAGES = {
 
 events = []
 lock = threading.Lock()
+CROSS_BASE = ""
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -199,6 +241,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 events.append((query.get("tag", [""])[0], query.get("value", [""])[0]))
             self.send_response(204)
             self.end_headers()
+            return
+        if url.path == "/frames":
+            body = PAGE_FRAMES.replace("__CROSS__", CROSS_BASE + "/frame-inner")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body.encode())
             return
         if url.path == "/redirect":
             self.send_response(302)
@@ -312,6 +361,11 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
+    # A second port is a distinct origin: its iframe must never be traversed.
+    global CROSS_BASE
+    server_cross = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    threading.Thread(target=server_cross.serve_forever, daemon=True).start()
+    CROSS_BASE = f"http://127.0.0.1:{server_cross.server_port}"
     results = []
 
     def check(name, condition, detail=""):
@@ -985,6 +1039,83 @@ def main():
               and int(wheel_values[-1].split(",")[1]) != 0,
               {"response": wheel, "events": wheel_values})
 
+        # ---- F24 same-origin iframes and open shadow DOM
+        call("navigate", {"space": space, "url": base + "/frames"})
+        wait_status(space, lambda s: s["phase"] == "loaded" and s["url"] == base + "/frames")
+
+        def frames_snapshot():
+            snap = call("snapshot", {"space": space})
+            return snap if find_node(snap, name="Inner save") else None
+
+        frames = wait_until(frames_snapshot, 10)
+        frames_revision = frames["revision"]
+        inner_save = find_node(frames, name="Inner save")
+        check("F24 snapshot includes same-origin iframe content",
+              inner_save is not None and inner_save.get("frame") == "iframe#same", inner_save)
+        check("F24 iframe node path carries the frame chain",
+              inner_save is not None and inner_save["path"].startswith("frame(iframe#same)>"), inner_save)
+        inner_saves = [node for node in frames["nodes"] if node.get("name") == "Inner save"]
+        check("F24 cross-origin iframe is not traversed", len(inner_saves) == 1,
+              [node.get("frame") for node in inner_saves])
+        shadow_button = find_node(frames, name="Shadow")
+        check("F24 snapshot includes open shadow DOM",
+              shadow_button is not None and shadow_button.get("shadow") is True, shadow_button)
+        check("F24 shadow path carries the host chain",
+              shadow_button is not None and "::shadow>" in shadow_button["path"], shadow_button)
+
+        inner_input = find_node(frames, name="Inner value")
+        frame_inputs_before = len(events_with("frameinput"))
+        filled_frame = call("fill", {
+            "space": space,
+            "ref": inner_input["ref"],
+            "revision": frames_revision,
+            "text": "inside",
+        })
+        check("F24 fill by ref inside an iframe",
+              filled_frame["target"]["ref"] == inner_input["ref"], filled_frame)
+        check("F24 iframe input receives the text",
+              wait_event("frameinput", "inside", after=frame_inputs_before), events_with("frameinput"))
+
+        frame_clicks_before = len(events_with("frameclick"))
+        clicked_frame = call("click", {
+            "space": space,
+            "ref": inner_save["ref"],
+            "revision": frames_revision,
+        })
+        check("F24 click by ref inside an iframe",
+              clicked_frame["target"]["ref"] == inner_save["ref"], clicked_frame)
+        check("F24 iframe click reaches the button",
+              wait_event("frameclick", "1", after=frame_clicks_before), events_with("frameclick"))
+        time.sleep(0.5)
+        stale_frame = call("click", {
+            "space": space,
+            "ref": inner_save["ref"],
+            "revision": frames_revision,
+        }, ok=False)
+        check("F24 iframe DOM mutation invalidates refs",
+              stale_frame.get("code") == "STALE_REFERENCE", stale_frame)
+
+        refreshed_frames = call("snapshot", {"space": space})
+        shadow_button = find_node(refreshed_frames, name="Shadow")
+        shadow_clicks_before = len(events_with("shadowclick"))
+        clicked_shadow = call("click", {
+            "space": space,
+            "ref": shadow_button["ref"],
+            "revision": refreshed_frames["revision"],
+        })
+        check("F24 click by ref in open shadow DOM",
+              clicked_shadow["target"]["ref"] == shadow_button["ref"], clicked_shadow)
+        check("F24 shadow click reaches the button",
+              wait_event("shadowclick", "1", after=shadow_clicks_before), events_with("shadowclick"))
+        time.sleep(0.3)
+        stale_shadow = call("click", {
+            "space": space,
+            "ref": shadow_button["ref"],
+            "revision": refreshed_frames["revision"],
+        }, ok=False)
+        check("F24 shadow DOM mutation invalidates refs",
+              stale_shadow.get("code") == "STALE_REFERENCE", stale_shadow)
+
         fail_before = call("status", {"space": space})["navigationId"]
         call("navigate", {"space": space, "url": "http://127.0.0.1:1/unreachable"})
         failed_status = wait_until(
@@ -1017,6 +1148,8 @@ def main():
             terminate(app, "nautaz")
         server.shutdown()
         server.server_close()
+        server_cross.shutdown()
+        server_cross.server_close()
         if xephyr is not None:
             terminate(xephyr, "Xephyr")
         for pid_file in ("app.pid", "xephyr.pid"):

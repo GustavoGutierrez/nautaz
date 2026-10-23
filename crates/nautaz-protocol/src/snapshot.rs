@@ -30,8 +30,19 @@ pub struct SnapshotNode {
     pub visible: bool,
     pub depth: u32,
     pub child_count: u32,
+    /// Iframe chain that contains the node (`iframe#same>iframe#inner`). Omitted for the
+    /// top-level document. Cross-origin frames are never traversed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    /// True when the node lives inside an open shadow root.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shadow: bool,
     #[serde(default, skip_serializing)]
     pub sensitive: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

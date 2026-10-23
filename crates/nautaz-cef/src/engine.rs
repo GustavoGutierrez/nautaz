@@ -156,7 +156,7 @@ const PROBE_TEMPLATE: &str = r#"
     const labelledBy = el.getAttribute('aria-labelledby');
     if (labelledBy) {
       const text = labelledBy.split(/\s+/)
-        .map(id => document.getElementById(id))
+        .map(id => el.ownerDocument.getElementById(id))
         .filter(Boolean)
         .map(node => (node.textContent || '').trim())
         .join(' ').trim();
@@ -174,22 +174,36 @@ const PROBE_TEMPLATE: &str = r#"
     if (text) return text.slice(0, 200);
     return (el.getAttribute('name') || el.getAttribute('title') || '').slice(0, 200);
   };
-  const refOf = (el, tag) => {
-    if (el.id) return tag + '#' + el.id;
+  const pathOf = (el, tag, level) => {
+    level = level || 0;
+    if (!el || level > 8) return '...';
     const parts = [];
     let node = el;
-    while (node && node.nodeType === 1 && parts.length < 4) {
-      let part = node.tagName.toLowerCase();
-      const parent = node.parentElement;
-      if (parent) {
-        const siblings = Array.from(parent.children).filter(child => child.tagName === node.tagName);
-        if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')';
+    const doc = el.ownerDocument;
+    if (!el.id) {
+      while (node && node.nodeType === 1 && parts.length < 4) {
+        let part = node.tagName.toLowerCase();
+        const parent = node.parentElement;
+        if (parent) {
+          const siblings = Array.from(parent.children).filter(child => child.tagName === node.tagName);
+          if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')';
+        }
+        parts.unshift(part);
+        if (node === doc.body || node === doc.documentElement) break;
+        node = node.parentElement;
       }
-      parts.unshift(part);
-      if (node === document.body) break;
-      node = node.parentElement;
     }
-    return parts.join('>');
+    let path = el.id ? tag + '#' + el.id : parts.join('>');
+    const root = el.getRootNode ? el.getRootNode() : null;
+    if (root && root.host) {
+      path = pathOf(root.host, root.host.tagName.toLowerCase(), level + 1) + '::shadow>' + path;
+    }
+    const view = doc ? doc.defaultView : null;
+    const frame = view ? view.frameElement : null;
+    if (frame) {
+      path = 'frame(' + pathOf(frame, frame.tagName.toLowerCase(), level + 1) + ')>' + path;
+    }
+    return path;
   };
   const ensureRegistry = () => {
     if (!window.__nautazRefRegistryV1 || !(window.__nautazRefRegistryV1.nodes instanceof Map)) {
@@ -198,23 +212,30 @@ const PROBE_TEMPLATE: &str = r#"
         next: 1,
         nodes: new Map(),
         byElement: new WeakMap(),
-        observer: null
+        observer: null,
+        observed: new WeakSet()
       };
       registry.observer = new MutationObserver(() => {
         registry.revision += 1;
         registry.nodes.clear();
         registry.byElement = new WeakMap();
       });
-      registry.observer.observe(document.documentElement, {
-        subtree: true,
-        childList: true,
-        attributes: true,
-        characterData: true
-      });
       window.__nautazRefRegistryV1 = registry;
     }
     return window.__nautazRefRegistryV1;
   };
+  const observeRoot = (root) => {
+    const registry = ensureRegistry();
+    if (!root || registry.observed.has(root)) return;
+    registry.observed.add(root);
+    registry.observer.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true
+    });
+  };
+  observeRoot(document.documentElement);
   const refFor = (el) => {
     const registry = ensureRegistry();
     const existing = registry.byElement.get(el);
@@ -236,25 +257,65 @@ const PROBE_TEMPLATE: &str = r#"
     if (!entry.el || !entry.el.isConnected) stale();
     return entry.el;
   };
+  const deepActive = (doc) => {
+    let active = doc.activeElement;
+    for (let level = 0; level < 8 && active; level++) {
+      if (active.shadowRoot && active.shadowRoot.activeElement) {
+        active = active.shadowRoot.activeElement;
+        continue;
+      }
+      if (active.tagName === 'IFRAME') {
+        let inner = null;
+        try { inner = active.contentDocument ? active.contentDocument.activeElement : null; } catch (_) { inner = null; }
+        if (inner) {
+          active = inner;
+          continue;
+        }
+      }
+      break;
+    }
+    return active;
+  };
+  const frameOffset = (el) => {
+    let x = 0;
+    let y = 0;
+    let view = el.ownerDocument ? el.ownerDocument.defaultView : null;
+    for (let level = 0; level < 8 && view && view !== window; level++) {
+      let frame = null;
+      try { frame = view.frameElement; } catch (_) { frame = null; }
+      if (!frame) break;
+      const rect = frame.getBoundingClientRect();
+      x += rect.left + (frame.clientLeft || 0);
+      y += rect.top + (frame.clientTop || 0);
+      view = frame.ownerDocument.defaultView;
+    }
+    return { x, y };
+  };
   const info = (el) => {
     if (!el || el.nodeType !== 1) return null;
-    if (el === document.documentElement || el === document.body) return null;
+    const doc = el.ownerDocument;
+    if (!doc || el === doc.documentElement || el === doc.body) return null;
     const tag = el.tagName.toLowerCase();
     const rect = el.getBoundingClientRect();
+    const offset = frameOffset(el);
     return {
       tag,
       role: roleOf(el, tag),
       name: nameOf(el),
       ref: refFor(el),
-      path: refOf(el, tag),
+      path: pathOf(el, tag),
       rect: {
-        x: Math.round(rect.x),
-        y: Math.round(rect.y),
+        x: Math.round(rect.x + offset.x),
+        y: Math.round(rect.y + offset.y),
         width: Math.round(rect.width),
         height: Math.round(rect.height)
       },
       editable: isEditable(el)
     };
+  };
+  const styleOf = (el) => {
+    const view = el.ownerDocument ? el.ownerDocument.defaultView : window;
+    return (view || window).getComputedStyle(el);
   };
   const actionable = (el) => {
     if (!el || el.nodeType !== 1) return false;
@@ -262,11 +323,11 @@ const PROBE_TEMPLATE: &str = r#"
     if (tag === 'html' || tag === 'body') return false;
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
     if (!isVisible(el)) return false;
-    return getComputedStyle(el).pointerEvents !== 'none';
+    return styleOf(el).pointerEvents !== 'none';
   };
   const isRendered = (el) => {
     if (!el || el.nodeType !== 1) return false;
-    const style = getComputedStyle(el);
+    const style = styleOf(el);
     return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
   };
   const isVisible = (el) => {
@@ -316,7 +377,7 @@ if (!root) {
   let total = 0;
   let visited = 0;
   let scanTruncated = false;
-  const visit = (el, depth) => {
+  const visit = (el, depth, frame, shadow) => {
     if (depth > options.maxDepth) return;
     if (visited >= 5000) { scanTruncated = true; return; }
     visited += 1;
@@ -335,6 +396,8 @@ if (!root) {
             ...node,
             depth,
             childCount: el.children.length,
+            frame: frame,
+            shadow: shadow,
             visible: true,
             sensitive: isSensitiveField(el),
             value: safeValue(el, options.includeValues)
@@ -344,12 +407,25 @@ if (!root) {
         }
       }
     }
-    for (const child of el.children) visit(child, depth + 1);
+    for (const child of el.children) visit(child, depth + 1, frame, shadow);
+    if (el.shadowRoot) {
+      observeRoot(el.shadowRoot);
+      for (const child of el.shadowRoot.children) visit(child, depth + 1, frame, true);
+    }
+    if (el.tagName === 'IFRAME') {
+      let innerDoc = null;
+      try { innerDoc = el.contentDocument; } catch (_) { innerDoc = null; }
+      if (innerDoc && innerDoc.body) {
+        observeRoot(innerDoc.documentElement);
+        const innerFrame = pathOf(el, 'iframe');
+        for (const child of innerDoc.body.children) visit(child, depth + 1, innerFrame, false);
+      }
+    }
   };
   if (root === document.body || root === document.documentElement) {
-    for (const child of root.children) visit(child, 0);
+    for (const child of root.children) visit(child, 0, null, false);
   } else {
-    visit(root, 0);
+    visit(root, 0, null, false);
   }
   const payload = { nodes, total, scanTruncated, revision: ensureRegistry().revision };
   while (payload.nodes.length > 0 && JSON.stringify(payload).length > 120000) {
@@ -392,10 +468,11 @@ if (!actionable(el)) {
   send({ error: 'NO_TARGET:' + __REF__ });
 } else {
   const rect = el.getBoundingClientRect();
+  const offset = frameOffset(el);
   send({
-    point: { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) },
+    point: { x: Math.round(rect.x + offset.x + rect.width / 2), y: Math.round(rect.y + offset.y + rect.height / 2) },
     target: info(el),
-    focus: info(document.activeElement),
+    focus: info(deepActive(document)),
     revision: __REVISION__
   });
 }
@@ -407,7 +484,7 @@ if (!isEditable(el)) {
   send({ error: 'NO_FOCUS:' + __REF__ });
 } else {
   el.focus();
-  send({ focus: info(document.activeElement), target: info(el), revision: __REVISION__ });
+  send({ focus: info(deepActive(document)), target: info(el), revision: __REVISION__ });
 }
 "#;
 
@@ -432,7 +509,7 @@ if (el.tagName.toLowerCase() !== 'select') {
     el.focus();
     send({
       target: info(el),
-      focus: info(document.activeElement),
+      focus: info(deepActive(document)),
       value: el.value,
       label: (option.text || '').trim(),
       revision: __REVISION__
@@ -702,17 +779,17 @@ setTimeout(() => {
 }, 300);
 "#;
 
-const FOCUS_PROBE_BODY: &str = "send({ focus: info(document.activeElement) });";
+const FOCUS_PROBE_BODY: &str = "send({ focus: info(deepActive(document)) });";
 
 const CLICK_PROBE_BODY: &str = r#"
 const x = __X__, y = __Y__;
 const hit = document.elementFromPoint(x, y);
 if (!actionable(hit)) {
-  send({ target: null, focus: info(document.activeElement) });
+  send({ target: null, focus: info(deepActive(document)) });
 } else {
   const clickable = hit.closest('a[href],button,input,textarea,select,label,summary,[role],[tabindex],[contenteditable="true"],[onclick]');
   const target = actionable(clickable) ? clickable : hit;
-  send({ target: info(target), focus: info(document.activeElement) });
+  send({ target: info(target), focus: info(deepActive(document)) });
 }
 "#;
 

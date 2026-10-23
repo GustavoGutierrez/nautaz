@@ -733,6 +733,8 @@ fn snapshot_node(
         visible: true,
         depth: 0,
         child_count: 0,
+        frame: None,
+        shadow: false,
         sensitive,
     }
 }
@@ -849,6 +851,50 @@ fn f21_snapshot_filters_redaction_and_pagination() {
         1_000_000,
     );
     assert_eq!(page["truncated"], true);
+}
+
+#[test]
+fn f24_snapshot_nodes_carry_frame_and_shadow_context() {
+    let nodes: Vec<SnapshotNode> = serde_json::from_value(json!([
+        {
+            "ref": "r1",
+            "path": "button#inner-save",
+            "tag": "button",
+            "role": "button",
+            "name": "Inner save",
+            "rect": {"x": 60, "y": 80, "width": 140, "height": 40},
+            "editable": false,
+            "visible": true,
+            "depth": 2,
+            "childCount": 0,
+            "frame": "iframe#same",
+            "shadow": false
+        },
+        {
+            "ref": "r2",
+            "path": "button#shadow-btn",
+            "tag": "button",
+            "role": "button",
+            "name": "Shadow",
+            "rect": {"x": 520, "y": 60, "width": 100, "height": 40},
+            "editable": false,
+            "visible": true,
+            "depth": 1,
+            "childCount": 0,
+            "shadow": true
+        }
+    ]))
+    .unwrap();
+    assert_eq!(nodes[0].frame.as_deref(), Some("iframe#same"));
+    assert!(!nodes[0].shadow);
+    assert!(nodes[1].frame.is_none());
+    assert!(nodes[1].shadow);
+
+    let page = build_snapshot_page(nodes, &SnapshotQuery::default(), false);
+    assert_eq!(page["nodes"][0]["frame"], "iframe#same");
+    assert!(page["nodes"][0].get("shadow").is_none(), "{page}");
+    assert!(page["nodes"][1].get("frame").is_none(), "{page}");
+    assert_eq!(page["nodes"][1]["shadow"], true);
 }
 
 #[test]
