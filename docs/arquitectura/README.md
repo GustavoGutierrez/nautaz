@@ -31,9 +31,11 @@ Diseño propuesto. La implementación se ejecuta por etapas según
 [`03-plan-migracion.md`](03-plan-migracion.md); cada etapa termina con `fmt`, `clippy`, `test` y
 `check` de CEF en verde, y se registra en la tabla de la sección 4 de ese documento.
 
-Estado actual: **Etapas 0–5 y 7 completadas**. Existen `nautaz-protocol`, `nautaz-runtime`,
-`nautaz-theme`, `nautaz-cef`, `nautaz-interfaces` y `nautaz-desktop`; el binario compone y la
-observabilidad usa `NAUTAZ_LOG`. Queda la **Etapa 6**: separar `SpaceState` de `StatusView`.
+Estado actual: **Etapas 0–7 completadas**. Existen `nautaz-protocol`, `nautaz-runtime`,
+`nautaz-theme`, `nautaz-cef`, `nautaz-interfaces` y `nautaz-desktop`; el binario compone, la
+observabilidad usa `NAUTAZ_LOG` y `status` se sirve mediante `StatusView` mientras el modelo
+interno vive en `nautaz-runtime::spaces`. Queda pendiente ARQ-08: la prueba de arquitectura contra
+los manifiestos no existe; las fronteras solo las cubren los purity gates de CI.
 
 ## Regla de oro
 

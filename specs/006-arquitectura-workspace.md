@@ -1,6 +1,6 @@
 # 006 — Arquitectura modular y workspace
 
-> **Estado:** in-progress — 2026-10-21 — Etapas 0–5 y 7 completadas (estructura + observabilidad); Etapa 6 pendiente (StatusView/SpaceState).
+> **Estado:** in-progress — 2026-10-23 — Etapas 0–7 completadas; pendiente ARQ-08 (falta la prueba de arquitectura) y la decisión sobre `Registry`.
 
 ## Objetivo
 
@@ -157,15 +157,21 @@ que no se ejecutó.
 - **CEF y `--locked`:** no cambiar versiones; validar con `cef-check` y, cuando toque el motor,
   con E2E real.
 - **Entorno E2E:** requiere display y `LD_LIBRARY_PATH`; si falta, documentarlo y no declarar verde.
-- **Alcance:** la Etapa 6 es opcional y de riesgo alto de contrato; se aborta si el JSON difiere.
+- **Alcance:** la Etapa 6 era opcional y de riesgo alto de contrato. Se ejecutó el 2026-10-23 y
+  no se abortó: las doradas confirmaron el JSON idéntico byte a byte.
 
 ## Decisiones abiertas
 
 1. ~~Aprobar la arquitectura híbrida y el árbol de paquetes.~~ Aprobada el 2026-10-21; el árbol pasó de 6 a 7 paquetes al extraer `nautaz-theme` en la Etapa 4.
 2. ~~Autorizar `git init` + commit base (Etapa 0).~~ Autorizado el 2026-10-21.
-3. Decidir si `Registry` se elimina o se promueve a registro real del runtime (recomendado:
-   eliminar; hoy solo lo usa su test).
-4. Decidir si la Etapa 6 entra en el alcance inicial o se pospone.
+3. `Registry` se movió a `runtime::spaces` con la Etapa 6, pero sigue sin uso de producción: el
+   registro real es `Engine.pages`. Decidir si se elimina o se promueve a registro real del
+   runtime (recomendado: eliminar; hoy solo lo usa su test).
+4. ~~Decidir si la Etapa 6 entra en el alcance inicial o se pospone.~~ Ejecutada el 2026-10-23; el
+   JSON de `status` quedó idéntico byte a byte.
+5. **Deuda detectada:** ARQ-08 exige `tests/architecture.rs` contra los manifiestos y ese archivo
+   no existe en el repositorio. La frontera entre crates hoy solo la cubren los purity gates de
+   CI sobre `cargo tree`; falta la prueba que falla al añadir una arista prohibida.
 
 ## Registro de ejecución
 
@@ -177,7 +183,7 @@ que no se ejecutó.
 | 3 | 2026-10-21 | `5a56a5a` | 97/97 | `nautaz-runtime` con `BrowserEngine`, `serve`/`service` genéricos, `FakeEngine` y 6 pruebas de daemon; 91 nombres originales preservados + 6 nuevos; `cargo test --workspace`, `clippy --workspace`, `check cef` y purity runtime en verde | completada |
 | 4 | 2026-10-21 | `59484b7`, `2e0a6b3`, `b9a139b`, `5f445ff` | 97/97 | 7 paquetes; `cargo build --features cef-engine`; `smoke.py` PASS; `e2e_s1.py` 26/26; CI run `39688968291` green (`quality`, core Ubuntu/Windows, `cef-api-check`) | completada |
 | 5 | 2026-10-21 | `e9a2745`, `f0fbddc` | 97/97 | `nautaz-interfaces` con 12 pruebas; `cargo test --locked` (62 raíz + 12 interfaces + 20 runtime + 3 theme); `--no-default-features` 3 pruebas; clippy y `check --features cef-check,desktop`; CI run `39690902027` green | completada |
-| 6 | — | — | — | — | pendiente |
+| 6 | 2026-10-23 | `982c87a` | 102/102 | `StatusView` en `protocol/status.rs`; `Lease`/`SpaceState`/`Registry` en `runtime::spaces`; `SpaceState` sin `Serialize` ni atributos `serde`; doradas en `tests/fixtures/status/` para `created`/`loading`/`loaded`/`failed`/`closing` idénticas byte a byte; `cargo test --locked` 62 raíz + 3 contrato + 12 interfaces + 22 runtime + 3 theme; fmt, clippy `-D warnings`, `check --features cef-check,desktop` y purity gates en verde; `smoke.py` PASS; `e2e_s1.py` 26/26 con CEF real | completada |
 | 7 | 2026-10-21 | `6fe129a`, `0531f2a` | 99/99 | `tracing` a stderr con `NAUTAZ_LOG` (default `warn`); cada petición registra `request_id`/`method`/`space`/`duration_ms`/`ok`/`error_code`; stdout solo JSON; `smoke.py` PASS; CI run `39693415709` green | completada |
 
 ### Notas de la Etapa 1
@@ -266,6 +272,26 @@ que no se ejecutó.
 - Resultado: 62 raíz + 12 interfaces + 20 runtime + 3 theme = **97**; nombres idénticos.
 - `cargo test -p nautaz-interfaces --no-default-features` ejecuta 3 pruebas (cli/client) y no
   compila `gherkin` ni `url`.
+
+### Notas de la Etapa 6
+
+- Se capturaron cinco fixtures (`created`, `loading`, `loaded`, `failed`, `closing`) desde la
+  implementación previa, con `id`, tiempo y `frameGeneration` fijos. La prueba dorada compara el
+  JSON completo, no campos sueltos: 19 claves y el mismo orden de `serde_json::Value`.
+- `StatusView` vive en `nautaz-protocol` y declara solo el contrato (incluidos `frameGeneration`,
+  `leaseOwner`, `leaseExpiresAt`, `consentEvents` y `consentEventsDropped`). `SpaceState` deja de
+  implementar `Serialize` y pierde todos los `#[serde(skip)]`/`#[serde(default)]`.
+- `Lease`, `SpaceState` y `Registry` se movieron a `nautaz-runtime::spaces`; `SpaceState::status_view`
+  construye el DTO y `to_json`/`to_json_at` solo serializan ese DTO, así que los cuatro puntos de
+  llamada de CEF (`status`, `space.list`, `act`, `consent`) siguen sin cambios.
+- `nautaz-protocol` deja de depender de `uuid`; `nautaz-runtime` la usa como dependencia normal.
+- `nautaz-cef` importa `SpaceState` desde `nautaz_runtime::spaces`; desktop, interfaces y daemon no
+  cambiaron.
+- Prueba nueva `status_view_matches_status_json`: compara `to_value(StatusView)` con el JSON de
+  `to_json_at` y después compara los bytes. Total 62 raíz + 3 contrato + 12 interfaces + 22 runtime
+  + 3 theme = **102**.
+- Evidencia real: `smoke.py` PASS y `e2e_s1.py` 26/26 con CEF (`status.phase`, `status.cursor`,
+  `status.frameGeneration`, `space.list` y `failed` + `error`).
 
 ### Notas de la Etapa 7
 

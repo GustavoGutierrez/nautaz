@@ -10,7 +10,7 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 
 | Componente | Estado |
 | --- | --- |
-| Núcleo Rust, validación, estado y buffers | Implementado; 99 pruebas pasan |
+| Núcleo Rust, validación, estado y buffers | Implementado; 102 pruebas pasan |
 | Protocolo JSONL persistente | Implementado; build diagnóstico ejecutable |
 | Backend CEF offscreen | Implementado; compila y corre en Linux (smoke real pasa, DeepL verificado); aislamiento, popups, descargas, permisos y diálogos validados (e2e_s1) |
 | Control de teclado S2 (Slice A) | `press`, `fill`, `clear` y rechazo de controles en `type`; verificado con CEF real (`e2e_s2.py`) |
@@ -526,8 +526,8 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 
 ## Diseño del código
 
-- `crates/nautaz-protocol/`: contrato JSON (39 comandos), validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
-- `crates/nautaz-runtime/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), cancelación, perfiles, CrUX (feature `crux`) y modo diagnóstico. Sin CEF ni UI.
+- `crates/nautaz-protocol/`: contrato JSON (39 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
+- `crates/nautaz-runtime/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), espacios y leases (`spaces`), cancelación, perfiles, CrUX (feature `crux`) y modo diagnóstico. Sin CEF ni UI.
 - `crates/nautaz-theme/`: tokens semánticos Nautaz (claro/oscuro), paleta documentada y contraste WCAG; compartido por CEF y desktop.
 - `crates/nautaz-interfaces/`: CLI, cliente del socket, MCP stdio y runner Gherkin; features `mcp`/`gherkin`.
 - `crates/nautaz-cef/`: CEF, callbacks de carga/render/cierre, políticas, input, PNG, cancelación cooperativa e implementación de `BrowserEngine`.
