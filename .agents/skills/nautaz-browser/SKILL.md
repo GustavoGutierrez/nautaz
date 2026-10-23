@@ -56,6 +56,7 @@ the response has `ok:true`; response JSON is printed to stdout.
 
 ```json
 {"method":"act","params":{"space":"SP","action":{"kind":"press","key":"Enter"},"wait":{"kind":"url","url":"/welcome"},"timeoutMs":8000,"include":{"snapshot":true}}}
+{"method":"act","params":{"space":"SP","action":{"kind":"click","ref":"r15","revision":0},"wait":{"kind":"text","text":"Saved"},"timeoutMs":5000,"include":{"snapshot":true}}}
 ```
 
 `click` accepts `button` (`left`/`right`/`middle`), `clickCount` (1–3) and
@@ -377,8 +378,9 @@ wait conditions remain unsupported.
 Snapshot: max 500 nodes per page, 5000 visited, depth 1–32, output ~128 KiB. Text commands:
 10,000 bytes. No native AX, iframes, shadow DOM, OSR popups, touch or recording yet; the Gherkin runner is available.
 Resources/console/assets are read-only observability, not recording. `fullPage` is tile-stitched and does not promise fixed/sticky/lazy-load identity;
-element capture does not tile and returns a precise error if it does not fit. `act` actions
-are coordinate/text based; use direct commands with refs when you need target feedback.
+element capture does not tile and returns a precise error if it does not fit. `act` `click` accepts
+`ref`+`revision` or coordinates; `type`/`fill`/`clear`/`press` still target focus, and direct
+commands remain the way to act by ref for the rest.
 Plans are sequential (no branching) and `act` is not a plan step. Resource coverage is CEF
 callbacks, not DevTools timing: missing XHR completion/redirect/uncaught-JS data is reported
 as missing, not invented. Emulation is direct protocol only (not an MCP tool); DPR uses

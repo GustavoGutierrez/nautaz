@@ -1,6 +1,6 @@
 # S2 — control para agentes, E2E y observabilidad
 
-> **Estado:** in-progress — 2026-10-21 — ejecución iniciada. Slice A: F23 parcial (`press`, `fill`, `clear`, rechazo de controles en `type`).
+> **Estado:** in-progress — 2026-10-23 — Slices A–P verificados, incluido F54 `act` por ref; pendientes F24, F31, F35, F36, F38, touch OSR, paridad Windows/macOS y gates.
 
 Estado: especificación a implementar sobre S1. Ampliada el 2026-10-20 con F49–F55 y UC12–UC15 a partir de brechas observadas operando el navegador (ver sección "Ampliación derivada de pruebas reales"). Depende del gate CEF Linux de S1 (done). Implementación en curso desde 2026-10-21; ver "Progreso de ejecución".
 
@@ -40,7 +40,7 @@ Pasar de input por coordenadas a un workspace operable con pocas llamadas, obser
 | F51 | Scroll controlado | Leer posición (`scrollX/Y`) y tamaño total; scroll a punto, a elemento y a extremos; convención de signo única y documentada (`delta_y` positivo = abajo, a decidir en el ADR; hoy S1 usa positivo = arriba) |
 | F52 | Ratón completo | Doble clic, clic derecho y medio, modificadores (Shift/Ctrl/Alt/Meta) y rueda en un punto. Hover y drag siguen en F23 |
 | F53 | Perfil aislado por instancia | Cada proceso usa su propio `root_cache_path` (temporal por defecto). Dos instancias simultáneas no se bloquean; un perfil persistente ocupado devuelve un error claro (no `CEF initialize failed` genérico) |
-| F54 | Actuar y observar en una llamada | Una operación ejecuta la acción, espera frame fresco y estable (o una condición de F25) y devuelve captura/snapshot y estado de navegación. Sustituye heurísticas de espera en el cliente; no requiere un plan completo de F19 |
+| F54 | Actuar y observar en una llamada | Una operación ejecuta la acción, espera frame fresco y estable (o una condición de F25) y devuelve captura/snapshot y estado de navegación. Sustituye heurísticas de espera en el cliente; no requiere un plan completo de F19. La acción `click` acepta `ref`+`revision` (F22) o coordenadas |
 | F55 | Avisos de consentimiento | Política explícita y opt-in para descartar banners de cookies; por defecto no se acepta marketing ni se oculta el banner. Cada decisión queda en el timeline de evidencia |
 
 ## Contrato unificado propuesto
@@ -155,8 +155,9 @@ Origen: sesiones de operación sobre DeepL y Google con el binario S1 (ver [005 
 | 2026-10-21 | N — F34 CrUX de campo | verificado | `cargo test` 83/83; `e2e_s2_crux.py` 15/15 con mock local y key dummy; URL/origen, header, caché TTL, guard interno/allow, no-data/quota/unavailable/malformed, sin key; sin llamada real |
 | 2026-10-21 | O — F37 cancelación real | verificado | `cargo test` 87/87; `e2e_s2_cancel.py` 13/13 con dos clientes CLI y Xephyr; listener separado, generaciones, CANCELLED/PLAN_CANCELLED, abortos ~0.05/0.09/0.10 s, semántica parcial, lease y no sticky |
 | 2026-10-21 | P — F32 runner Gherkin | verificado | `cargo test` 91/91; `e2e_s2_gherkin.py` 14/14; parser oficial 0.16, pasos ES/EN, Background/Outline, tags, secretos redactados, JSON/JUnit, exit 0/1/2; sin CEF/display |
+| 2026-10-23 | Q — F54 `act` por ref (F22) | verificado | `cargo test` 104/104; `e2e_s2.py` 158/158; `click` por `ref`/`revision` en `act`, `STALE_REFERENCE` tras mutación y navegación sin input, coordenadas siguen válidas |
 
-Cobertura parcial conocida: F21 es snapshot DOM/JS, no AX nativo; F23 no cubre touch OSR; F25 no implementa `response` ni `networkQuiet`; F26/F28 usan callbacks CEF (no timing DevTools; redirects/XHR incompletos en esta build); F30 fullPage no garantiza fixed/sticky/lazy-load; F53 limpia perfiles temporales solo en cierre limpio; F16/F17/F19/F20 son Linux/Unix first.
+Cobertura parcial conocida: F54 `act` cubre `click` por ref/revisión y por coordenadas; `type`/`fill`/`press`/`clear` siguen usando el foco. F21 es snapshot DOM/JS, no AX nativo; F23 no cubre touch OSR; F25 no implementa `response` ni `networkQuiet`; F26/F28 usan callbacks CEF (no timing DevTools; redirects/XHR incompletos en esta build); F30 fullPage no garantiza fixed/sticky/lazy-load; F53 limpia perfiles temporales solo en cierre limpio; F16/F17/F19/F20 son Linux/Unix first.
 
 Pendientes para cerrar 003: **F24** iframes/OOPIF/shadow DOM; **F31** grabación; **F35** downloads/uploads controlados; **F36** dialogs/popups/navegación nueva; **F38** replay de evidencia; touch OSR; paridad Windows/macOS del daemon; y los gates/benchmarks de la sección final. La spec no se mueve a `done/` hasta completarlos.
 

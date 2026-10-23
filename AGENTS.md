@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium vía CEF, mosaico nativo con egui/wgpu. Etapa actual: S1 cerrada en Linux; S2 en ejecución (Slices A–P verificados; `act` por ref sigue pendiente) y S3 en backlog. Empezar por `README.md`; separa lo implementado de lo pendiente.
+Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium vía CEF, mosaico nativo con egui/wgpu. Etapa actual: S1 cerrada en Linux; S2 en ejecución (Slices A–P verificados, incluido `act` por ref) y S3 en backlog. Empezar por `README.md`; separa lo implementado de lo pendiente.
 
 ## Mapa del código
 
@@ -83,7 +83,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - `--features cef-engine`: compila y `smoke.py` pasa con Chromium real; input y click se renderizan.
 - S2 Slice A verificado con CEF real: `press`, `fill`, `clear` y rechazo de controles en `type` (`USE_PRESS`, `INVALID_KEY`).
 - S2 Slice B verificado con CEF real: F50 (`navigationId`, `requestedUrl`, URL final, título, `canGoBack`/`canGoForward`, eventos acotados, redirects, `back`/`forward`/`reload`) y F49 (`click`/`type`/`fill`/`clear` devuelven target y foco; `NO_TARGET`/`NO_FOCUS`; `press` sin foco). `examples/e2e_s2.py`: 69/69 en Xephyr `:9`; `smoke.py` OK; `e2e_s1.py` 25/26 en corrida no controlada (solo UC02 de ratón físico por puntero X; 26/26 con puntero parked, ver `docs/operacion-y-evidencia.md`).
-- S2 Slice C verificado con CEF real: F21 `snapshot` DOM/JS acotado con filtros, paginación, presupuesto y redacción de valores sensibles; F25 `wait` por load/domReady/selector/text/role/url/all con WAIT_TIMEOUT y UNSUPPORTED_CONDITION para red; F54 `act` con acción F49/F23 compartida, espera por condición o frame fresco+200 ms, snapshot/screenshot y ACT_TIMEOUT. `examples/e2e_s2.py`: 115/115 en Xephyr `:9`.
+- S2 Slice C verificado con CEF real: F21 `snapshot` DOM/JS acotado con filtros, paginación, presupuesto y redacción de valores sensibles; F25 `wait` por load/domReady/selector/text/role/url/all con WAIT_TIMEOUT y UNSUPPORTED_CONDITION para red; F54 `act` con acción F49/F23 compartida, espera por condición o frame fresco+200 ms, snapshot/screenshot y ACT_TIMEOUT; `act` `click` acepta `ref`+`revision` (F22) y devuelve `target` como `click`. `examples/e2e_s2.py`: 158/158 en el estado actual.
 - S2 Slice D verificado con CEF real: F22 refs accionables con `revision`/`navigationId` y `STALE_REFERENCE`; F23 select/hover/drag; F51 `scrollTo`/`scrollBy` con métricas (Y positivo abajo, `scroll` legado sigue arriba); F52 botones/doble clic/modificadores/mouseMove/wheel. `examples/e2e_s2.py`: 153/153 en Xephyr `:9`.
 - F49/F21 usan un probe JS (`elementFromPoint`/`activeElement`/DOM walk + registro de refs con MutationObserver) y canal `console.log` nonce; `Frame::visit_dom` es render-process only. `ref` es accionable con revisión; `path` es informativo; el snapshot es DOM, no AX nativo.
 - Touch OSR queda como gap explícito: CEF expone `SendTouchEvent`, pero no se validó su entrega a eventos DOM táctiles y no se expone comando.
