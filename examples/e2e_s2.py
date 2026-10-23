@@ -782,6 +782,49 @@ def main():
         }, ok=False)
         check("F54 act wait timeout -> ACT_TIMEOUT", act_timeout.get("code") == "ACT_TIMEOUT", act_timeout)
 
+        # ---- F54 act by ref (F22)
+        call("navigate", {"space": space, "url": base + "/act"})
+        wait_status(space, lambda s: s["phase"] == "loaded" and s["url"] == base + "/act")
+        act_snapshot = call("snapshot", {"space": space})
+        act_revision = act_snapshot["revision"]
+        save_node = find_node(act_snapshot, path="button#save")
+        act_clicks_before = len(events_with("actclick"))
+        acted_ref = call("act", {
+            "space": space,
+            "action": {"kind": "click", "ref": save_node["ref"], "revision": act_revision},
+            "wait": {"kind": "text", "text": "Saved"},
+            "timeoutMs": 5000,
+        })
+        check("F54 act click by ref",
+              acted_ref["action"]["result"]["target"]["ref"] == save_node["ref"]
+              and acted_ref["action"]["result"]["target"]["tag"] == "button", acted_ref["action"])
+        check("F54 act click by ref effect",
+              wait_event("actclick", "BUTTON", after=act_clicks_before), events_with("actclick"))
+
+        stale_mutation_act = call("act", {
+            "space": space,
+            "action": {"kind": "click", "ref": save_node["ref"], "revision": act_revision},
+            "timeoutMs": 2000,
+        }, ok=False)
+        check("F54 act ref stale after DOM mutation",
+              stale_mutation_act.get("code") == "STALE_REFERENCE", stale_mutation_act)
+
+        call("navigate", {"space": space, "url": base + "/two"})
+        wait_status(space, lambda s: s["phase"] == "loaded" and s["url"] == base + "/two")
+        stale_nav_act = call("act", {
+            "space": space,
+            "action": {"kind": "click", "ref": save_node["ref"], "revision": act_revision},
+            "timeoutMs": 2000,
+        }, ok=False)
+        check("F54 act ref stale after navigation", stale_nav_act.get("code") == "STALE_REFERENCE", stale_nav_act)
+        stale_nav_act_page = call("act", {
+            "space": space,
+            "action": {"kind": "click", "ref": save_node["ref"]},
+            "timeoutMs": 2000,
+        }, ok=False)
+        check("F54 act page registry rejects another document ref",
+              stale_nav_act_page.get("code") == "STALE_REFERENCE", stale_nav_act_page)
+
         # ---- F22 actionable refs and revision staleness
         call("navigate", {"space": space, "url": base + "/form"})
         wait_status(space, lambda s: s["phase"] == "loaded" and s["url"] == base + "/form")

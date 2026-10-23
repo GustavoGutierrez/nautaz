@@ -1,16 +1,34 @@
 use super::*;
 
+use crate::command::validate_point_or_ref;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ActAction {
-    Click { x: i32, y: i32 },
-    Type { text: String },
-    Fill { text: String },
-    Press { key: String },
+    Click {
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(rename = "ref", default)]
+        reference: Option<String>,
+        #[serde(default)]
+        revision: Option<u64>,
+    },
+    Type {
+        text: String,
+    },
+    Fill {
+        text: String,
+    },
+    Press {
+        key: String,
+    },
     Clear,
-    Navigate { url: String },
+    Navigate {
+        url: String,
+    },
 }
 impl ActAction {
     pub fn kind_name(&self) -> &'static str {
@@ -31,7 +49,13 @@ impl ActAction {
                 Ok(())
             }
             Self::Navigate { url } => validate_navigation_url(url),
-            Self::Click { .. } | Self::Clear => Ok(()),
+            Self::Click {
+                x,
+                y,
+                reference,
+                revision,
+            } => validate_point_or_ref(*x, *y, reference, *revision),
+            Self::Clear => Ok(()),
         }
     }
 }

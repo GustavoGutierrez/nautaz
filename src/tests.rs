@@ -1003,6 +1003,83 @@ fn f54_act_command_serde_validation_and_timeouts() {
 }
 
 #[test]
+fn f54_act_click_accepts_ref_and_revision() {
+    let request = command(
+        r#"{"id":"1","method":"act","params":{"space":"s","action":{"kind":"click","ref":"r12","revision":3}}}"#,
+    );
+    match &request.command {
+        Command::Act {
+            action:
+                ActAction::Click {
+                    x,
+                    y,
+                    reference,
+                    revision,
+                },
+            ..
+        } => {
+            assert_eq!(*x, None);
+            assert_eq!(*y, None);
+            assert_eq!(reference.as_deref(), Some("r12"));
+            assert_eq!(*revision, Some(3));
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    request.command.validate().unwrap();
+
+    let request = command(
+        r#"{"id":"2","method":"act","params":{"space":"s","action":{"kind":"click","x":10,"y":20}}}"#,
+    );
+    match &request.command {
+        Command::Act {
+            action:
+                ActAction::Click {
+                    x,
+                    y,
+                    reference,
+                    revision,
+                },
+            ..
+        } => {
+            assert_eq!(*x, Some(10));
+            assert_eq!(*y, Some(20));
+            assert!(reference.is_none());
+            assert!(revision.is_none());
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    request.command.validate().unwrap();
+
+    for (params, expected) in [
+        (
+            r#"{"space":"s","action":{"kind":"click","ref":"r1","x":1,"y":2}}"#,
+            "use either ref or x/y",
+        ),
+        (
+            r#"{"space":"s","action":{"kind":"click"}}"#,
+            "x and y are required",
+        ),
+        (
+            r#"{"space":"s","action":{"kind":"click","revision":3}}"#,
+            "revision requires a ref",
+        ),
+        (
+            r#"{"space":"s","action":{"kind":"click","ref":"nope"}}"#,
+            "invalid ref",
+        ),
+    ] {
+        let request = command(&format!(r#"{{"id":"1","method":"act","params":{params}}}"#));
+        let error = request.command.validate().unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{params}: {error:?}");
+        assert!(
+            error.message.contains(expected),
+            "{params}: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
 fn f22_reference_parsing_and_revision_validation() {
     for valid in ["r1", "r42", "r999999"] {
         validate_reference(valid).unwrap();

@@ -2733,12 +2733,17 @@ fn perform_act(
     let timeout = Duration::from_millis(timeout_ms);
     let baseline = page.shared.lock().unwrap().frame.generation;
     let result = match action {
-        ActAction::Click { x, y } => perform_click(
+        ActAction::Click {
+            x,
+            y,
+            reference,
+            revision,
+        } => perform_click(
             page,
-            Some(*x),
-            Some(*y),
-            None,
-            None,
+            *x,
+            *y,
+            reference.as_deref(),
+            *revision,
             ClickOptions {
                 button: MouseButton::Left,
                 click_count: 1,

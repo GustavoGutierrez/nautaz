@@ -951,7 +951,7 @@ fn validate_optional_reference(
     }
     Ok(())
 }
-fn validate_point_or_ref(
+pub(crate) fn validate_point_or_ref(
     x: Option<i32>,
     y: Option<i32>,
     reference: &Option<String>,
