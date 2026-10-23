@@ -22,4 +22,4 @@ pub use daemon::{read_request, service};
 pub use engine::BrowserEngine;
 pub use logging::init_logging;
 pub use options::ServeOptions;
-pub use spaces::{Registry, SpaceState};
+pub use spaces::SpaceState;

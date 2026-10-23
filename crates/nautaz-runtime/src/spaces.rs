@@ -6,11 +6,10 @@
 
 use nautaz_protocol::{
     CommandError, ConsentTimeline, ConsoleBuffer, EmulationState, MAX_LEASE_TTL_MS,
-    MAX_NAVIGATION_EVENTS, MAX_REDIRECTS, MAX_SPACES, NavigationEvent, NavigationEventType, Phase,
+    MAX_NAVIGATION_EVENTS, MAX_REDIRECTS, NavigationEvent, NavigationEventType, Phase,
     ResourceBuffer, StatusView, Viewport, unix_time_ms, validate_reference,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 struct Lease {
@@ -496,23 +495,5 @@ impl SpaceState {
             title,
             error,
         });
-    }
-}
-#[derive(Default)]
-pub struct Registry {
-    pub spaces: BTreeMap<String, SpaceState>,
-}
-impl Registry {
-    pub fn create(&mut self, viewport: Viewport) -> Result<SpaceState, String> {
-        viewport.validate()?;
-        if self.spaces.len() >= MAX_SPACES {
-            return Err("Space limit reached".into());
-        }
-        let s = SpaceState::new(viewport);
-        self.spaces.insert(s.id.clone(), s.clone());
-        Ok(s)
-    }
-    pub fn close(&mut self, id: &str) -> Result<SpaceState, String> {
-        self.spaces.remove(id).ok_or_else(|| "Unknown space".into())
     }
 }

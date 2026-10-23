@@ -164,9 +164,8 @@ que no se ejecutó.
 
 1. ~~Aprobar la arquitectura híbrida y el árbol de paquetes.~~ Aprobada el 2026-10-21; el árbol pasó de 6 a 7 paquetes al extraer `nautaz-theme` en la Etapa 4.
 2. ~~Autorizar `git init` + commit base (Etapa 0).~~ Autorizado el 2026-10-21.
-3. `Registry` se movió a `runtime::spaces` con la Etapa 6, pero sigue sin uso de producción: el
-   registro real es `Engine.pages`. Decidir si se elimina o se promueve a registro real del
-   runtime (recomendado: eliminar; hoy solo lo usa su test).
+3. ~~Decidir si `Registry` se elimina o se promueve.~~ Eliminado el 2026-10-23: no tenía uso de
+   producción (el registro real es `Engine.pages`) y solo lo usaba su propia prueba.
 4. ~~Decidir si la Etapa 6 entra en el alcance inicial o se pospone.~~ Ejecutada el 2026-10-23; el
    JSON de `status` quedó idéntico byte a byte.
 5. ~~Deuda detectada: ARQ-08 exige la prueba de arquitectura contra los manifiestos.~~ Resuelta el
@@ -176,9 +175,9 @@ que no se ejecutó.
 ## Cierre
 
 - 2026-10-23: ARQ-08 cubierto con `tests/architecture.rs` (2 pruebas: aristas internas exactas y
-  dependencias prohibidas). Total del suite: **104** (62 raíz + 2 arquitectura + 3 contrato +
-  12 interfaces + 22 runtime + 3 theme). `Registry` queda como follow-up: se movió a
-  `runtime::spaces` y sigue sin uso de producción.
+  dependencias prohibidas). `Registry` se eliminó por no tener uso de producción, junto con su
+  prueba. Total del suite: **103** (61 raíz + 2 arquitectura + 3 contrato + 12 interfaces +
+  22 runtime + 3 theme). El límite de 8 espacios sigue verificado por `e2e_s1.py` (F03).
 
 ## Registro de ejecución
 
@@ -288,7 +287,8 @@ que no se ejecutó.
 - `StatusView` vive en `nautaz-protocol` y declara solo el contrato (incluidos `frameGeneration`,
   `leaseOwner`, `leaseExpiresAt`, `consentEvents` y `consentEventsDropped`). `SpaceState` deja de
   implementar `Serialize` y pierde todos los `#[serde(skip)]`/`#[serde(default)]`.
-- `Lease`, `SpaceState` y `Registry` se movieron a `nautaz-runtime::spaces`; `SpaceState::status_view`
+- `Lease` y `SpaceState` se movieron a `nautaz-runtime::spaces`, y `Registry` se eliminó por no
+  tener uso de producción; `SpaceState::status_view`
   construye el DTO y `to_json`/`to_json_at` solo serializan ese DTO, así que los cuatro puntos de
   llamada de CEF (`status`, `space.list`, `act`, `consent`) siguen sin cambios.
 - `nautaz-protocol` deja de depender de `uuid`; `nautaz-runtime` la usa como dependencia normal.

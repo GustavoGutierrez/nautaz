@@ -40,18 +40,6 @@ fn validates_url_and_viewport() {
     );
 }
 #[test]
-fn bounds_spaces_and_preserves_identity() {
-    let mut r = Registry::default();
-    let a = r.create(Viewport::default()).unwrap();
-    for _ in 1..MAX_SPACES {
-        r.create(Viewport::default()).unwrap();
-    }
-    assert!(r.create(Viewport::default()).is_err());
-    r.close(&a.id).unwrap();
-    assert!(r.close(&a.id).is_err());
-    assert!(r.create(Viewport::default()).is_ok());
-}
-#[test]
 fn frame_replaces_and_converts_bgra() {
     let mut f = Frame::default();
     f.replace(1, 1, &[1, 2, 3, 255]).unwrap();

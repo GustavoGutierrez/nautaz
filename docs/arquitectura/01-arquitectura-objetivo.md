@@ -101,7 +101,7 @@ nautaz/
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── engine.rs            # trait BrowserEngine
-│   │       ├── spaces.rs            # SpaceRegistry, lease policy, SpaceState
+│   │       ├── spaces.rs            # SpaceState, lease policy
 │   │       ├── daemon.rs            # bucle de peticiones genérico sobre E: BrowserEngine
 │   │       ├── transport/
 │   │       │   ├── mod.rs
