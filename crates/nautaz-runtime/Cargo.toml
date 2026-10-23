@@ -17,6 +17,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = { version = "2", optional = true }
 ureq = { version = "3.4.2", optional = true, default-features = false, features = ["rustls", "json"] }
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-uuid = { version = "1", features = ["v4"] }

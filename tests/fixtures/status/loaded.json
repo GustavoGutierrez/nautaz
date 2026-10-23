@@ -1,0 +1,68 @@
+{
+  "canGoBack": true,
+  "canGoForward": false,
+  "consentEvents": [
+    {
+      "action": "reject",
+      "navigationId": 1,
+      "result": "clicked",
+      "target": "selector",
+      "targetRef": null,
+      "targetSelector": "#reject-all",
+      "targetText": null,
+      "timestampMs": 1700000000000,
+      "url": "https://example.test/final"
+    }
+  ],
+  "consentEventsDropped": 0,
+  "cursor": [
+    120,
+    280
+  ],
+  "emulation": {
+    "acceptLanguage": null,
+    "colorScheme": "dark",
+    "dpr": 2.0,
+    "reducedMotion": null,
+    "timezone": null,
+    "touch": null,
+    "userAgent": null
+  },
+  "error": null,
+  "frameGeneration": 7,
+  "id": "00000000-0000-4000-8000-000000000001",
+  "leaseExpiresAt": 1700000060000,
+  "leaseOwner": "agent-a",
+  "navigationEvents": [
+    {
+      "navigationId": 1,
+      "title": "Loaded page",
+      "type": "start",
+      "url": "https://example.test/start"
+    },
+    {
+      "navigationId": 1,
+      "title": "Loaded page",
+      "type": "commit",
+      "url": "https://example.test/start"
+    },
+    {
+      "navigationId": 1,
+      "title": "Loaded page",
+      "type": "finish",
+      "url": "https://example.test/final"
+    }
+  ],
+  "navigationId": 1,
+  "phase": "loaded",
+  "redirects": [
+    "https://example.test/moved"
+  ],
+  "requestedUrl": "https://example.test/start",
+  "title": "Loaded page",
+  "url": "https://example.test/final",
+  "viewport": {
+    "height": 800,
+    "width": 1280
+  }
+}

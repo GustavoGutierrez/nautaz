@@ -1,0 +1,32 @@
+{
+  "canGoBack": false,
+  "canGoForward": false,
+  "consentEvents": [],
+  "consentEventsDropped": 0,
+  "cursor": null,
+  "emulation": {
+    "acceptLanguage": null,
+    "colorScheme": null,
+    "dpr": null,
+    "reducedMotion": null,
+    "timezone": null,
+    "touch": null,
+    "userAgent": null
+  },
+  "error": null,
+  "frameGeneration": 7,
+  "id": "00000000-0000-4000-8000-000000000001",
+  "leaseExpiresAt": null,
+  "leaseOwner": null,
+  "navigationEvents": [],
+  "navigationId": 0,
+  "phase": "closing",
+  "redirects": [],
+  "requestedUrl": "",
+  "title": "",
+  "url": "",
+  "viewport": {
+    "height": 800,
+    "width": 1280
+  }
+}

@@ -6,14 +6,15 @@ use nautaz_protocol::{
     CommandError, ConsentEvent, DEFAULT_POLL_MS, DragPoint, EmulationState, Frame as SurfaceFrame,
     KeyChord, KeyModifiers, MAX_METRICS_LIMIT, MAX_PLAN_VARIABLE_BYTES, MAX_SPACES, Metric,
     MetricScope, MouseButton, NamedKey, Phase, PlanStep, ResourceBuffer, ResourceQuery,
-    ResourceRecord, ResourceResponse, ScrollEdge, SnapshotNode, SnapshotQuery, SpaceState,
-    Viewport, WaitCondition, bound_resource_entries, build_snapshot_page, merge_emulation,
-    monotonic_ms, parse_click_probe, parse_focus_probe, redact_url, should_stop_plan,
-    stitch_capture, unavailable_inp, unix_time_ms, validate_capture_size, validate_metric_scope,
+    ResourceRecord, ResourceResponse, ScrollEdge, SnapshotNode, SnapshotQuery, Viewport,
+    WaitCondition, bound_resource_entries, build_snapshot_page, merge_emulation, monotonic_ms,
+    parse_click_probe, parse_focus_probe, redact_url, should_stop_plan, stitch_capture,
+    unavailable_inp, unix_time_ms, validate_capture_size, validate_metric_scope,
     validate_reference,
 };
 use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
 use nautaz_runtime::profile::ProfileInfo;
+use nautaz_runtime::spaces::SpaceState;
 use nautaz_theme as theme;
 use serde_json::{Value, json};
 use std::{

@@ -11,6 +11,7 @@ pub mod engine;
 pub mod logging;
 pub mod options;
 pub mod profile;
+pub mod spaces;
 
 #[cfg(feature = "crux")]
 pub mod crux;
@@ -21,3 +22,4 @@ pub use daemon::{read_request, service};
 pub use engine::BrowserEngine;
 pub use logging::init_logging;
 pub use options::ServeOptions;
+pub use spaces::{Registry, SpaceState};
