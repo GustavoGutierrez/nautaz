@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Acceso - corpus Nautaz</title>
+<!-- T1 login. Fixed layout: coordinates in bench/tasks.py depend on these positions. -->
+<style>
+body{margin:0;font:16px sans-serif}
+.a{position:absolute;box-sizing:border-box;margin:0}
+input.a,button.a{height:36px}
+</style>
+<h1 class="a" style="left:40px;top:20px;font-size:24px">Acceso</h1>
+<p class="a" id="error" style="left:400px;top:100px;color:#b00"></p>
+<form method="post" action="/login">
+  <label class="a" for="email" style="left:40px;top:76px">Correo</label>
+  <input class="a" id="email" name="email" type="email" aria-label="Correo" style="left:40px;top:100px;width:300px">
+  <label class="a" for="password" style="left:40px;top:146px">Contraseña</label>
+  <input class="a" id="password" name="password" type="password" aria-label="Contraseña" style="left:40px;top:170px;width:300px">
+  <button class="a" style="left:40px;top:230px;width:120px">Entrar</button>
+</form>
+<script>
+if (location.search.includes('error=1')) document.getElementById('error').textContent = 'Credenciales incorrectas';
+</script>
+</html>

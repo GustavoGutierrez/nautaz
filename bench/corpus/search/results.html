@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Resultados - corpus Nautaz</title>
+<!-- Results are rendered by JS 700 ms after the corpus is fetched: `load` alone is not enough. -->
+<style>body{margin:0;font:16px sans-serif;padding:20px 40px}li{margin:6px 0}.snippet{display:block;color:#555}</style>
+<p id="state">Buscando…</p>
+<ol id="results"></ol>
+<script>
+const q = new URLSearchParams(location.search).get('q') || '';
+document.title = q + ' - Buscador local';
+fetch('/search/corpus.json').then(r => r.json()).then(corpus => {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = corpus.filter(item => words.every(w => item.title.toLowerCase().includes(w)));
+  setTimeout(() => {
+    const list = document.getElementById('results');
+    hits.forEach((hit, i) => {
+      const li = document.createElement('li');
+      li.innerHTML = '<a></a><span class="snippet"></span>';
+      li.querySelector('a').href = '/search/doc/' + i;
+      li.querySelector('a').textContent = hit.title;
+      li.querySelector('.snippet').textContent = hit.snippet;
+      list.appendChild(li);
+    });
+    document.getElementById('state').textContent = hits.length ? hits.length + ' resultados' : 'Sin resultados';
+  }, 700);
+});
+</script>
+</html>

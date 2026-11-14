@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Panel - corpus Nautaz</title>
+<!-- T5 SPA: history.pushState routing; the orders view renders 300 ms after the route change.
+     Served for /app and /app/* so deep links work. -->
+<style>
+body{margin:0;font:16px sans-serif}
+.a{position:absolute;box-sizing:border-box;margin:0;display:block;height:30px;line-height:30px}
+#view{position:absolute;left:40px;top:80px}
+</style>
+<nav>
+  <a class="a" href="/app" data-route="/app" style="left:40px;top:20px;width:100px">Inicio</a>
+  <a class="a" href="/app/orders" data-route="/app/orders" style="left:160px;top:20px;width:100px">Pedidos</a>
+  <a class="a" href="/app/settings" data-route="/app/settings" style="left:280px;top:20px;width:100px">Ajustes</a>
+</nav>
+<main id="view"></main>
+<script>
+const views = {
+  '/app': () => '<h1>Inicio</h1><p>Resumen del panel.</p>',
+  '/app/orders': () => '<h1>Pedidos</h1><p id="count">12 pedidos pendientes</p><ul><li>Pedido 1041</li><li>Pedido 1042</li><li>Pedido 1043</li></ul>',
+  '/app/settings': () => '<h1>Ajustes</h1><p>Sin cambios.</p>',
+};
+function render(path) {
+  const view = document.getElementById('view');
+  view.innerHTML = '<p>Cargando…</p>';
+  setTimeout(() => { view.innerHTML = (views[path] || views['/app'])(); document.title = path + ' - Panel'; }, 300);
+}
+document.querySelectorAll('a[data-route]').forEach(a => a.addEventListener('click', e => {
+  e.preventDefault();
+  history.pushState({}, '', a.dataset.route);
+  render(a.dataset.route);
+}));
+window.addEventListener('popstate', () => render(location.pathname));
+render(location.pathname);
+</script>
+</html>

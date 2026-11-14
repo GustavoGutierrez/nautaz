@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Recursos - corpus Nautaz</title>
+<!-- T8 resource diagnostics (UC08): 3 classic scripts + 2 stylesheets at load, then one dynamic
+     module import 1500 ms after load. Ground truth in bench/tasks.py. -->
+<link rel="stylesheet" href="/assets/base.css">
+<link rel="stylesheet" href="/assets/theme.css">
+<script src="/assets/one.js"></script>
+<script src="/assets/two.js"></script>
+<script src="/assets/three.js"></script>
+<style>body{margin:0;font:16px sans-serif;padding:20px 40px}</style>
+<h1>Recursos</h1>
+<p id="marker">initial</p>
+<script>
+addEventListener('load', () => setTimeout(() => {
+  import('/assets/late.mjs').then(m => { document.getElementById('marker').textContent = 'late-loaded ' + m.name; });
+}, 1500));
+</script>
+</html>

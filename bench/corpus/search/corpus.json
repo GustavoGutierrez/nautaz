@@ -1,0 +1,12 @@
+[
+  {"title": "Rust ownership explained", "snippet": "Borrowing and lifetimes in Rust."},
+  {"title": "Chromium Embedded Framework", "snippet": "CEF embeds Chromium in native apps."},
+  {"title": "Rust async runtimes", "snippet": "Tokio, smol and executors."},
+  {"title": "Browser automation for agents", "snippet": "Refs, snapshots and waits."},
+  {"title": "Rust error handling", "snippet": "Result, ? and thiserror."},
+  {"title": "Unix domain sockets", "snippet": "Local IPC with file permissions."},
+  {"title": "Rust macros by example", "snippet": "Declarative macro_rules!."},
+  {"title": "Token budgets for agents", "snippet": "Rounds matter more than transport."},
+  {"title": "Rust testing patterns", "snippet": "Unit, integration and doc tests."},
+  {"title": "WebSocket framing", "snippet": "RFC 6455 in a nutshell."}
+]
