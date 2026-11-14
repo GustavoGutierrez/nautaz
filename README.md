@@ -10,13 +10,14 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 
 | Componente | Estado |
 | --- | --- |
-| Núcleo Rust, validación, estado y buffers | Implementado; 142 pruebas pasan (`cargo test --locked`) |
+| Núcleo Rust, validación, estado y buffers | Implementado; 163 pruebas pasan (`cargo test --locked`) |
 | Protocolo JSONL persistente | Implementado; build diagnóstico ejecutable |
 | Backend CEF offscreen | Implementado; compila y corre en Linux (smoke real pasa, DeepL verificado); aislamiento, popups, descargas, permisos y diálogos validados (e2e_s1) |
 | Control de teclado S2 (Slice A) | `press`, `fill`, `clear` y rechazo de controles en `type`; verificado con CEF real (`e2e_s2.py`) |
 | Navegación y feedback S2 (Slice B) | `navigationId`, URL final, título, `back`/`forward`/`reload`, eventos y redirects; `click`/`type`/`fill`/`clear`/`press` devuelven target/foco real. Verificado (`e2e_s2.py` 69/69) |
 | Observación y acción S2 (Slice C) | `snapshot` DOM acotado con redacción, `wait` por selector/texto/rol/URL y `act` con espera+captura/snapshot. Verificado (`e2e_s2.py` 115/115) |
-| Control avanzado S2 (Slice D) | Refs accionables con revisión, `act` por `ref`, `select`/`hover`/`drag`, `scrollTo`/`scrollBy` y ratón completo (botones, doble clic, modificadores, wheel). Verificado (`e2e_s2.py` 171/171); touch no expuesto |
+| Control avanzado S2 (Slice D) | Refs accionables con revisión, `act` por `ref`, `select`/`hover`/`drag`, `scrollTo`/`scrollBy` y ratón completo (botones, doble clic, modificadores, wheel). Verificado (`e2e_s2.py` 171/171); touch en Slice Y |
+| Touch OSR S2 (Slice Y) | `touch` con `tap` (punto o ref), `longPress`, `swipe` y `pinch` (dos ids) por `SendTouchEvent`: eventos `touch*`/`pointer*` con `pointerType:"touch"`, click sintetizado en tap, scroll en swipe; sin fallback a ratón; también en `act`/`plan`. Verificado (`e2e_s2_touch.py` 28/28) |
 | Iframes y shadow DOM S2 (Slice R) | `snapshot`/refs atraviesan iframes same-origin y shadow roots abiertos; un iframe cross-origin no se recorre. Verificado (`e2e_s2.py` 171/171) |
 | Dialogs y popups S2 (Slice S) | `dialog` acepta/descarta alert/confirm/prompt/beforeunload (`promptText`, `NO_DIALOG`); `policy` por espacio (`dialogs` manual\|accept\|dismiss con timeout, `popups` child\|sameSpace\|block); `window.open`/`target=_blank` nunca se pierden: emiten `popupEvents` y, en `child`, abren un espacio hijo con `openerSpace` (sin `window.opener`). Verificado (`e2e_s2_dialogs.py` 26/26) |
 | Descargas y uploads S2 (Slice T) | Nunca abre diálogos del sistema: descargas `deny` por defecto y, con `policy.downloads=allow`, guardadas solo bajo `<downloads>/<space>` (`NAUTAZ_DOWNLOADS`/`--downloads-dir`) con nombre saneado, cuotas por archivo/espacio y sha256 en `status.downloads`; `upload` arma archivos de `<uploads>` (`NAUTAZ_UPLOADS`/`--uploads-dir`) para el siguiente `<input type=file>` y rechaza traversal/symlinks con `PATH_NOT_ALLOWED`. Verificado (`e2e_s2_files.py` 25/25) |
@@ -542,6 +543,7 @@ python3 examples/e2e_s2_dialogs.py $PWD/target/debug/nautaz   # solo display exi
 python3 examples/e2e_s2_files.py $PWD/target/debug/nautaz     # solo display existente, sin --xephyr
 python3 examples/e2e_s2_frames.py $PWD/target/debug/nautaz    # solo display existente, sin --xephyr
 python3 examples/e2e_s2_evidence.py $PWD/target/debug/nautaz  # solo display existente, sin --xephyr
+python3 examples/e2e_s2_touch.py $PWD/target/debug/nautaz     # F23 touch OSR; solo display existente, sin --xephyr
 python3 examples/e2e_s2_recording.py $PWD/target/debug/nautaz # requiere --features cef-engine,recording y ffprobe; sin --xephyr
 ```
 
@@ -549,7 +551,7 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 
 ## Diseño del código
 
-- `crates/nautaz-protocol/`: contrato JSON (45 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
+- `crates/nautaz-protocol/`: contrato JSON (46 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
 - `crates/nautaz-runtime/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), espacios y leases (`spaces`), cancelación, perfiles, CrUX (feature `crux`) y modo diagnóstico. Sin CEF ni UI.
 - `crates/nautaz-theme/`: tokens semánticos Nautaz (claro/oscuro), paleta documentada y contraste WCAG; compartido por CEF y desktop.
 - `crates/nautaz-interfaces/`: CLI, cliente del socket, MCP stdio y runner Gherkin; features `mcp`/`gherkin`.
@@ -571,7 +573,7 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 
 Errores y comportamiento añadidos por los gates S2: `TARGET_OBSCURED` (clic/hover/drag por ref cuyo punto lo tapa otro elemento; `details.obscuredBy` trae ref/role/name/path y no se envía input), `RENDERER_CRASHED` (renderer muerto: `phase:"crashed"`, fallo inmediato de probes/`wait`/`press`; `navigate`/`reload` recuperan) y `actionApplied:true` en errores de `act` posteriores a enviar la acción. `act` sin `wait` devuelve `wait.stable` (`false` si se aceptó el frame por el límite de asentamiento de 1 s). Los targets de `type`/`fill` marcan `sensitive:true` en campos sensibles; ese texto y las variables de `plan` con nombre sensible se redactan por valor en toda salida. `cancel` no libera el lease: es un canal sin autenticar y liberar el lease permitiría a cualquier cliente quitárselo al dueño; el dueño libera con `space.release` justo después del `CANCELLED`.
 
-Para continuar: touch OSR, paridad Windows/macOS (en curso en otra rama), benchmarks y los gaps de cobertura parcial de la spec 003. F16–F38 y F49–F55 están implementados y los gates S2 pasan. Bootstrap Windows/macOS y PoC headless pueden adelantarse. Mantener las decisiones de arquitectura y publicar resultados de medición antes de afirmar mejoras sobre otros productos.
+Para continuar: paridad Windows/macOS (en curso en otra rama), benchmarks y los gaps de cobertura parcial de la spec 003. F16–F38 y F49–F55 están implementados y los gates S2 pasan. Bootstrap Windows/macOS y PoC headless pueden adelantarse. Mantener las decisiones de arquitectura y publicar resultados de medición antes de afirmar mejoras sobre otros productos.
 
 ## Licencia del proyecto
 
