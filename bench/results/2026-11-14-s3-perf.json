@@ -3,7 +3,7 @@
   "date": "2026-11-14",
   "commit": "7dc8b09",
   "dirty": false,
-  "binary": "/home/meridian/Documentos/Proyectos/Personal/nautaz/.claude/worktrees/agent-a57ce7b76ca72a118/target/debug/nautaz",
+  "binary": "target/debug/nautaz",
   "os": "Linux 6.8.0-149-generic x86_64",
   "cpus": 20,
   "python": "3.10.12",

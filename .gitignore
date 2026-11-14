@@ -1,11 +1,36 @@
+# Build output
 /target/
-/artifacts/
-*.log
-/.atl/
+dist/
 
-__pycache__/
-*.pyc
-# Local Pi runtime state
+# Runtime output: screenshots, recordings, evidence, downloads, uploads
+/artifacts/
+*.webm
+*.webm.part
+*.log
+
+# Local agent/tool state
 .atl/
 .claude/
-dist/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Secrets and signing keys: never commit
+.env
+.env.*
+*.pem
+*.p12
+*.key
+*.key.json
+*-signing-key*
+
+# Persistent browser profiles and local sockets
+*.sock
+.nautaz-profile.lock
+
+# Editor/OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
