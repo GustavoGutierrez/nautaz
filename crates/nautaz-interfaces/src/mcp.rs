@@ -257,19 +257,22 @@ fn condition_schema() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "kind": {"type": "string", "enum": ["load","domReady","selector","text","role","url"]},
+                        "kind": {"type": "string", "enum": ["load","domReady","selector","text","role","url","networkQuiet"]},
                         "selector": {"type": "string"},
                         "text": {"type": "string"},
                         "role": {"type": "string"},
                         "name": {"type": "string"},
                         "url": {"type": "string"},
-                        "mode": {"type": "string", "enum": ["contains","equals"]}
+                        "mode": {"type": "string", "enum": ["contains","equals"]},
+                        "idleMs": {"type": "integer", "minimum": 100, "maximum": 10000},
+                        "maxInflight": {"type": "integer", "minimum": 0, "maximum": 8}
                     },
                     "required": ["kind"],
                     "additionalProperties": false
                 }
             },
-            "idleMs": {"type": "integer", "minimum": 1, "maximum": 30000}
+            "idleMs": {"type": "integer", "minimum": 100, "maximum": 10000},
+            "maxInflight": {"type": "integer", "minimum": 0, "maximum": 8}
         },
         "required": ["kind"],
         "additionalProperties": false
@@ -308,6 +311,7 @@ pub fn tool_definitions() -> Value {
             "limit": {"type": "integer", "minimum": 1, "maximum": 500},
             "maxDepth": {"type": "integer", "minimum": 1, "maximum": 32},
             "includeValues": {"type": "boolean"},
+            "valueMaxChars": {"type": "integer", "minimum": 1, "maximum": 20000},
             "cursor": {"type": "integer", "minimum": 0},
             "crossOriginFrames": {"type": "boolean"},
             "condition": condition_schema(),
@@ -636,6 +640,7 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "limit",
                     "maxDepth",
                     "includeValues",
+                    "valueMaxChars",
                     "cursor",
                     "crossOriginFrames",
                 ],
@@ -651,6 +656,7 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "limit",
                     "maxDepth",
                     "includeValues",
+                    "valueMaxChars",
                     "cursor",
                     "crossOriginFrames",
                 ],

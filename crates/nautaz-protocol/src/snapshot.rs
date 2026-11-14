@@ -43,6 +43,14 @@ pub struct SnapshotNode {
     /// F24: true when the node lives in a frame of another origin than the top level.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cross_origin: bool,
+    /// E1: `name` was cut at `MAX_SNAPSHOT_NAME_CHARS`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub name_truncated: bool,
+    /// E1: `value` was cut at the query's `valueMaxChars`; `valueLength` is the full length.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub value_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_length: Option<u32>,
     #[serde(default, skip_serializing)]
     pub sensitive: bool,
 }
@@ -71,6 +79,12 @@ pub struct SnapshotQuery {
     /// F24 opt-in: also run the probe inside cross-origin frames and merge their nodes.
     #[serde(default)]
     pub cross_origin_frames: bool,
+    /// E1: characters of each editable value to return (`includeValues`), 1..=20000.
+    #[serde(default = "default_snapshot_value_chars")]
+    pub value_max_chars: u32,
+}
+pub fn default_snapshot_value_chars() -> u32 {
+    DEFAULT_SNAPSHOT_VALUE_CHARS
 }
 impl Default for SnapshotQuery {
     fn default() -> Self {
@@ -83,6 +97,7 @@ impl Default for SnapshotQuery {
             include_values: false,
             cursor: 0,
             cross_origin_frames: false,
+            value_max_chars: DEFAULT_SNAPSHOT_VALUE_CHARS,
         }
     }
 }
@@ -96,6 +111,11 @@ impl SnapshotQuery {
         if !(1..=MAX_SNAPSHOT_DEPTH).contains(&self.max_depth) {
             return Err(CommandError::invalid_argument(format!(
                 "snapshot maxDepth must be 1..={MAX_SNAPSHOT_DEPTH}"
+            )));
+        }
+        if !(1..=MAX_SNAPSHOT_VALUE_CHARS).contains(&self.value_max_chars) {
+            return Err(CommandError::invalid_argument(format!(
+                "snapshot valueMaxChars must be 1..={MAX_SNAPSHOT_VALUE_CHARS}"
             )));
         }
         for (name, value) in [
@@ -219,10 +239,18 @@ fn snapshot_value_is_sensitive(node: &SnapshotNode) -> bool {
 fn redact_snapshot_node(node: &mut SnapshotNode, include_values: bool) {
     if !include_values {
         node.value = None;
+        node.value_truncated = false;
+        node.value_length = None;
         return;
     }
     if snapshot_value_is_sensitive(node) {
+        // Never reveal that a secret was long, nor its length.
         node.value = Some("[redacted]".to_string());
+        node.value_truncated = false;
+        node.value_length = None;
+    }
+    if !node.value_truncated {
+        node.value_length = None;
     }
 }
 
@@ -275,8 +303,13 @@ pub fn build_snapshot_window(
     }
     let mut next = (start + page.len() < total).then_some((start + page.len()) as u32);
     loop {
+        let fields_truncated = page
+            .iter()
+            .filter(|node| node.name_truncated || node.value_truncated)
+            .count();
         let value = json!({
             "derivation": "dom-js",
+            "fieldsTruncated": fields_truncated,
             "scope": query.scope,
             "count": page.len(),
             "total": total,

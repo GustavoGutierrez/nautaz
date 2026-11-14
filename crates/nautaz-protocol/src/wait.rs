@@ -47,10 +47,17 @@ pub enum WaitCondition {
         #[serde(default)]
         url: Option<String>,
     },
-    /// Parsed so the CLI can return a typed error instead of a generic serde failure.
+    /// B05: no request started, answered or finished for `idleMs`, with at most
+    /// `maxInflight` requests still waiting for response headers.
     NetworkQuiet {
-        #[serde(default)]
+        #[serde(default, rename = "idleMs", skip_serializing_if = "Option::is_none")]
         idle_ms: Option<u64>,
+        #[serde(
+            default,
+            rename = "maxInflight",
+            skip_serializing_if = "Option::is_none"
+        )]
+        max_inflight: Option<u32>,
     },
 }
 impl WaitCondition {
@@ -104,9 +111,24 @@ impl WaitCondition {
             Self::Response { .. } => Err(CommandError::unsupported_condition(
                 "response conditions require F26/F28 network instrumentation",
             )),
-            Self::NetworkQuiet { .. } => Err(CommandError::unsupported_condition(
-                "networkQuiet requires F26/F28 network instrumentation",
-            )),
+            Self::NetworkQuiet {
+                idle_ms,
+                max_inflight,
+            } => {
+                if let Some(idle) = idle_ms
+                    && !(MIN_NETWORK_IDLE_MS..=MAX_NETWORK_IDLE_MS).contains(idle)
+                {
+                    return Err(CommandError::invalid_argument(format!(
+                        "networkQuiet idleMs must be {MIN_NETWORK_IDLE_MS}..={MAX_NETWORK_IDLE_MS}"
+                    )));
+                }
+                if max_inflight.is_some_and(|max| max > MAX_NETWORK_QUIET_INFLIGHT) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "networkQuiet maxInflight must be 0..={MAX_NETWORK_QUIET_INFLIGHT}"
+                    )));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -115,6 +137,19 @@ impl WaitCondition {
             Self::DomReady | Self::Selector { .. } | Self::Text { .. } | Self::Role { .. } => true,
             Self::All { conditions } => conditions.iter().any(Self::needs_dom),
             _ => false,
+        }
+    }
+    /// `(idleMs, maxInflight)` with defaults applied, for `networkQuiet` only.
+    pub fn network_quiet_params(&self) -> Option<(u64, usize)> {
+        match self {
+            Self::NetworkQuiet {
+                idle_ms,
+                max_inflight,
+            } => Some((
+                idle_ms.unwrap_or(DEFAULT_NETWORK_IDLE_MS),
+                max_inflight.unwrap_or(0) as usize,
+            )),
+            _ => None,
         }
     }
     pub fn url_matches(&self, current: &str) -> bool {

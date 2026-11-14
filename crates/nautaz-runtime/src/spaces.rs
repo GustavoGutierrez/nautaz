@@ -7,9 +7,9 @@
 use nautaz_protocol::{
     CommandError, ConsentTimeline, ConsoleBuffer, DialogEvent, DownloadLedger, EmulationState,
     EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS, MAX_REDIRECTS,
-    NavigationEvent, NavigationEventType, PagePolicies, PendingDialog, Phase, PopupEvent,
-    RecordingStatus, ResourceBuffer, SecretValues, StatusView, Viewport, redact_display_url,
-    unix_time_ms, validate_reference,
+    NavigationEvent, NavigationEventType, NetworkActivity, PagePolicies, PendingDialog, Phase,
+    PopupEvent, RecordingStatus, ResourceBuffer, SecretValues, StatusView, Viewport,
+    redact_display_url, unix_time_ms, validate_reference,
 };
 use serde_json::Value;
 
@@ -30,6 +30,8 @@ pub struct SpaceState {
     pub error: Option<String>,
     pub cursor: Option<(i32, i32)>,
     pub resources: ResourceBuffer,
+    /// B05 pending requests and last activity for `wait networkQuiet`.
+    pub network: NetworkActivity,
     pub console: ConsoleBuffer,
     /// B4: values known to be secret in this space (memory only; cleared on close).
     pub secrets: SecretValues,
@@ -88,6 +90,7 @@ impl SpaceState {
             error: None,
             cursor: None,
             resources: ResourceBuffer::default(),
+            network: NetworkActivity::default(),
             console: ConsoleBuffer::default(),
             secrets: SecretValues::default(),
             emulation: EmulationState::default(),
@@ -277,9 +280,20 @@ impl SpaceState {
             (Some(_), Some(_)) => Err(CommandError::lease_mismatch()),
         }
     }
-    pub fn point(&self, x: i32, y: i32) -> Result<(), String> {
+    /// E3: typed `OUT_OF_VIEWPORT` (with the point and viewport) instead of a generic error.
+    pub fn point(&self, x: i32, y: i32) -> Result<(), CommandError> {
         if x < 0 || y < 0 || x as u32 >= self.viewport.width || y as u32 >= self.viewport.height {
-            Err("Point outside viewport".into())
+            Err(CommandError::new(
+                "OUT_OF_VIEWPORT",
+                format!(
+                    "point ({x},{y}) is outside the {}x{} viewport",
+                    self.viewport.width, self.viewport.height
+                ),
+            )
+            .with_details(serde_json::json!({
+                "point": {"x": x, "y": y},
+                "viewport": {"width": self.viewport.width, "height": self.viewport.height}
+            })))
         } else {
             Ok(())
         }

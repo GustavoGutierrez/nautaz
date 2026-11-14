@@ -448,6 +448,8 @@ pub enum Command {
         cursor: u32,
         #[serde(rename = "crossOriginFrames", default)]
         cross_origin_frames: bool,
+        #[serde(rename = "valueMaxChars", default = "default_snapshot_value_chars")]
+        value_max_chars: u32,
     },
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
@@ -651,6 +653,7 @@ impl Command {
                 text,
                 limit,
                 max_depth,
+                value_max_chars,
                 ..
             } => {
                 SnapshotQuery {
@@ -662,6 +665,7 @@ impl Command {
                     include_values: false,
                     cursor: 0,
                     cross_origin_frames: false,
+                    value_max_chars: *value_max_chars,
                 }
                 .validate()?;
             }

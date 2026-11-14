@@ -693,6 +693,7 @@ fn f21_snapshot_command_serde_and_validation() {
             include_values: false,
             cursor: 0,
             cross_origin_frames: false,
+            value_max_chars: DEFAULT_SNAPSHOT_VALUE_CHARS,
         }
         .validate()
         .unwrap_err();
@@ -738,6 +739,9 @@ fn snapshot_node(
         shadow: false,
         frame_id: None,
         cross_origin: false,
+        name_truncated: false,
+        value_truncated: false,
+        value_length: None,
         sensitive,
     }
 }
@@ -1086,15 +1090,13 @@ fn f25_wait_condition_serde_validation_and_url_modes() {
             .code,
         "INVALID_ARGUMENT"
     );
-    for unsupported in [
-        WaitCondition::Response { url: None },
-        WaitCondition::NetworkQuiet { idle_ms: Some(500) },
-    ] {
-        assert_eq!(
-            unsupported.validate().unwrap_err().code,
-            "UNSUPPORTED_CONDITION"
-        );
-    }
+    assert_eq!(
+        WaitCondition::Response { url: None }
+            .validate()
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED_CONDITION"
+    );
 
     let timeout = CommandError::wait_timeout(120, 100);
     assert_eq!(timeout.code, "WAIT_TIMEOUT");
@@ -4002,4 +4004,177 @@ fn b7_renderer_crash_sets_phase_and_navigate_recovers() {
     s.observe_load_end("http://127.0.0.1:9/b");
     assert_eq!(s.phase, Phase::Loaded);
     assert!(s.to_json(2)["error"].is_null());
+}
+
+#[test]
+fn b05_network_quiet_condition_serde_and_bounds() {
+    let quiet: WaitCondition =
+        serde_json::from_str(r#"{"kind":"networkQuiet","idleMs":300,"maxInflight":1}"#).unwrap();
+    quiet.validate().unwrap();
+    assert_eq!(quiet.kind_name(), "networkQuiet");
+    assert_eq!(quiet.network_quiet_params(), Some((300, 1)));
+    let defaults: WaitCondition = serde_json::from_str(r#"{"kind":"networkQuiet"}"#).unwrap();
+    defaults.validate().unwrap();
+    assert_eq!(
+        defaults.network_quiet_params(),
+        Some((DEFAULT_NETWORK_IDLE_MS, 0))
+    );
+    assert!(!defaults.needs_dom());
+    for bad in [
+        r#"{"kind":"networkQuiet","idleMs":99}"#,
+        r#"{"kind":"networkQuiet","idleMs":10001}"#,
+        r#"{"kind":"networkQuiet","maxInflight":9}"#,
+    ] {
+        let condition: WaitCondition = serde_json::from_str(bad).unwrap();
+        assert_eq!(
+            condition.validate().unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{bad}"
+        );
+    }
+    assert!(
+        serde_json::from_str::<WaitCondition>(r#"{"kind":"networkQuiet","idle_ms":300}"#).is_err()
+    );
+    let nested: WaitCondition = serde_json::from_str(
+        r#"{"kind":"all","conditions":[{"kind":"load"},{"kind":"networkQuiet","idleMs":200}]}"#,
+    )
+    .unwrap();
+    nested.validate().unwrap();
+}
+
+#[test]
+fn b05_network_activity_tracks_pending_requests_and_idle_window() {
+    let mut net = NetworkActivity::default();
+    net.reset(1_000);
+    // Navigation itself is activity: not quiet before the idle window elapses.
+    assert!(!net.quiet(1_200, 500, 0).quiet);
+    assert!(net.quiet(1_500, 500, 0).quiet);
+
+    net.start(1, 2_000);
+    net.start(2, 2_010);
+    let state = net.quiet(5_000, 500, 0);
+    assert!(!state.quiet);
+    assert_eq!(state.inflight, 2);
+    // maxInflight tolerates long-lived requests (long-poll) explicitly.
+    assert!(net.quiet(5_000, 500, 2).quiet);
+
+    // Response headers end the pending phase (CEF may never deliver load_complete).
+    net.responded(1, 2_100);
+    net.finish(2, 2_200);
+    assert_eq!(net.inflight(), 0);
+    assert!(!net.quiet(2_600, 500, 0).quiet);
+    let state = net.quiet(2_700, 500, 0);
+    assert!(state.quiet);
+    assert_eq!(state.idle_for_ms, 500);
+
+    // Late callbacks for unknown ids are activity but never underflow.
+    net.finish(99, 3_000);
+    assert_eq!(net.inflight(), 0);
+    assert!(!net.quiet(3_100, 500, 0).quiet);
+
+    // A new navigation forgets requests of the previous document.
+    net.start(3, 4_000);
+    net.reset(4_100);
+    assert_eq!(net.inflight(), 0);
+    assert!(net.quiet(4_600, 500, 0).quiet);
+
+    // Bounded: the oldest pending entry is evicted and counted.
+    for id in 0..(MAX_TRACKED_INFLIGHT as u64 + 3) {
+        net.start(100 + id, 5_000);
+    }
+    assert_eq!(net.inflight(), MAX_TRACKED_INFLIGHT);
+    assert_eq!(net.evicted(), 3);
+}
+
+#[test]
+fn e1_snapshot_marks_truncated_fields_and_never_for_redacted_values() {
+    let long_value = "x".repeat(500);
+    let mut long = snapshot_node(
+        "textarea#area",
+        "textarea",
+        "textbox",
+        "Area",
+        Some(&long_value),
+        false,
+    );
+    long.editable = true;
+    long.value_truncated = true;
+    long.value_length = Some(1200);
+    long.name_truncated = true;
+    let mut pw = snapshot_node(
+        "input#pw",
+        "input",
+        "textbox",
+        "Password",
+        Some("hunt"),
+        true,
+    );
+    pw.value_truncated = true;
+    pw.value_length = Some(900);
+    let plain = snapshot_node("input#q", "input", "textbox", "Query", Some("rust"), false);
+    let query = SnapshotQuery {
+        include_values: true,
+        ..Default::default()
+    };
+    let page = build_snapshot_page_with_budget(
+        vec![long.clone(), pw.clone(), plain.clone()],
+        &query,
+        false,
+        MAX_SNAPSHOT_BYTES,
+    );
+    let nodes = page["nodes"].as_array().unwrap();
+    assert_eq!(nodes[0]["valueTruncated"], true);
+    assert_eq!(nodes[0]["valueLength"], 1200);
+    assert_eq!(nodes[0]["nameTruncated"], true);
+    // A redacted value never reveals that it was long, nor its length.
+    assert_eq!(nodes[1]["value"], "[redacted]");
+    assert!(nodes[1].get("valueTruncated").is_none() && nodes[1].get("valueLength").is_none());
+    assert!(nodes[2].get("valueTruncated").is_none() && nodes[2].get("nameTruncated").is_none());
+    assert_eq!(page["fieldsTruncated"], 1);
+
+    let without = build_snapshot_page_with_budget(
+        vec![long, pw, plain],
+        &SnapshotQuery::default(),
+        false,
+        MAX_SNAPSHOT_BYTES,
+    );
+    let nodes = without["nodes"].as_array().unwrap();
+    assert!(nodes[0].get("value").is_none() && nodes[0].get("valueTruncated").is_none());
+    assert_eq!(nodes[0]["nameTruncated"], true);
+    assert_eq!(without["fieldsTruncated"], 1);
+}
+
+#[test]
+fn e1_snapshot_value_max_chars_bounds() {
+    let request = command(r#"{"id":"1","method":"snapshot","params":{"space":"s"}}"#);
+    match &request.command {
+        Command::Snapshot {
+            value_max_chars, ..
+        } => {
+            assert_eq!(*value_max_chars, DEFAULT_SNAPSHOT_VALUE_CHARS)
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    let request = command(
+        r#"{"id":"1","method":"snapshot","params":{"space":"s","valueMaxChars":20000,"includeValues":true}}"#,
+    );
+    request.command.validate().unwrap();
+    for bad in [0, MAX_SNAPSHOT_VALUE_CHARS + 1] {
+        let request = command(&format!(
+            r#"{{"id":"1","method":"snapshot","params":{{"space":"s","valueMaxChars":{bad}}}}}"#
+        ));
+        assert_eq!(
+            request.command.validate().unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn e3_point_outside_viewport_is_typed() {
+    let s = SpaceState::new(Viewport::default());
+    let error = s.point(1280, 0).unwrap_err();
+    assert_eq!(error.code, "OUT_OF_VIEWPORT");
+    assert!(s.point(10, 10).is_ok());
 }

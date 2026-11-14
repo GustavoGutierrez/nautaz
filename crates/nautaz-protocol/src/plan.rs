@@ -607,6 +607,7 @@ impl PlanStep {
                 include_values: *include_values,
                 cursor: *cursor,
                 cross_origin_frames: false,
+                value_max_chars: DEFAULT_SNAPSHOT_VALUE_CHARS,
             },
             Self::Screenshot {
                 mode,
@@ -893,9 +894,13 @@ fn interpolate_condition(
                 None => None,
             },
         },
-        WaitCondition::NetworkQuiet { idle_ms } => {
-            WaitCondition::NetworkQuiet { idle_ms: *idle_ms }
-        }
+        WaitCondition::NetworkQuiet {
+            idle_ms,
+            max_inflight,
+        } => WaitCondition::NetworkQuiet {
+            idle_ms: *idle_ms,
+            max_inflight: *max_inflight,
+        },
     })
 }
 fn neutralize_drag(point: &DragPoint) -> DragPoint {

@@ -10,10 +10,23 @@ pub const MAX_SNAPSHOT_LIMIT: u32 = 500;
 pub const DEFAULT_SNAPSHOT_DEPTH: u32 = MAX_SNAPSHOT_DEPTH;
 pub const MAX_SNAPSHOT_DEPTH: u32 = 32;
 pub const MAX_SNAPSHOT_BYTES: usize = 131_072;
+/// E1: characters of an editable `value` returned per snapshot node (default/max). Longer
+/// values are cut and marked `valueTruncated` with the full `valueLength`.
+pub const DEFAULT_SNAPSHOT_VALUE_CHARS: u32 = 500;
+pub const MAX_SNAPSHOT_VALUE_CHARS: u32 = 20_000;
+/// E1: characters of an accessible `name` per node; longer names are marked `nameTruncated`.
+pub const MAX_SNAPSHOT_NAME_CHARS: u32 = 200;
 pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 pub const MAX_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_POLL_MS: u64 = 100;
 pub const MAX_WAIT_CONDITIONS: usize = 8;
+/// B05 `networkQuiet`: default/min/max quiet window and tolerated pending requests.
+pub const DEFAULT_NETWORK_IDLE_MS: u64 = 500;
+pub const MIN_NETWORK_IDLE_MS: u64 = 100;
+pub const MAX_NETWORK_IDLE_MS: u64 = 10_000;
+pub const MAX_NETWORK_QUIET_INFLIGHT: u32 = 8;
+/// Pending requests tracked per space for `networkQuiet` (oldest evicted beyond this).
+pub const MAX_TRACKED_INFLIGHT: usize = 256;
 pub const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
 pub const MAX_LEASE_TTL_MS: u64 = 300_000;
 pub const DEFAULT_PLAN_DEADLINE_MS: u64 = 15_000;

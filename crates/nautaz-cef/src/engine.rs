@@ -173,9 +173,10 @@ const PROBE_TEMPLATE: &str = r#"
     if (tag === 'summary') return 'button';
     return '';
   };
+  // E1: the full accessible name; `info` cuts it at 200 and marks `nameTruncated`.
   const nameOf = (el) => {
     const aria = el.getAttribute('aria-label');
-    if (aria) return aria.trim().slice(0, 200);
+    if (aria) return aria.trim();
     const labelledBy = el.getAttribute('aria-labelledby');
     if (labelledBy) {
       const text = labelledBy.split(/\s+/)
@@ -183,19 +184,19 @@ const PROBE_TEMPLATE: &str = r#"
         .filter(Boolean)
         .map(node => (node.textContent || '').trim())
         .join(' ').trim();
-      if (text) return text.slice(0, 200);
+      if (text) return text;
     }
     if (el.labels && el.labels.length) {
       const text = Array.from(el.labels).map(label => (label.textContent || '').trim()).join(' ').trim();
-      if (text) return text.slice(0, 200);
+      if (text) return text;
     }
     const alt = el.getAttribute('alt');
-    if (alt) return alt.trim().slice(0, 200);
+    if (alt) return alt.trim();
     const placeholder = el.getAttribute('placeholder');
-    if (placeholder) return placeholder.trim().slice(0, 200);
+    if (placeholder) return placeholder.trim();
     const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-    if (text) return text.slice(0, 200);
-    return (el.getAttribute('name') || el.getAttribute('title') || '').slice(0, 200);
+    if (text) return text;
+    return (el.getAttribute('name') || el.getAttribute('title') || '');
   };
   const pathOf = (el, tag, level) => {
     level = level || 0;
@@ -332,10 +333,12 @@ const PROBE_TEMPLATE: &str = r#"
     const tag = el.tagName.toLowerCase();
     const rect = el.getBoundingClientRect();
     const offset = frameOffset(el);
+    const fullName = nameOf(el);
     return {
       tag,
       role: roleOf(el, tag),
-      name: nameOf(el),
+      name: fullName.slice(0, 200),
+      ...(fullName.length > 200 ? { nameTruncated: true } : {}),
       ref: refFor(el),
       path: pathOf(el, tag),
       rect: {
@@ -427,13 +430,16 @@ const PROBE_TEMPLATE: &str = r#"
       .filter(Boolean).join(' ').toLowerCase();
     return /pass(word)?|secret|token|api[-_]?key|credit|card|cvv|cvc|email|e-mail|ssn/.test(hint);
   };
-  const safeValue = (el, includeValues) => {
-    if (!includeValues || !isEditable(el)) return null;
-    if (isSensitiveField(el)) return '[redacted]';
+  // E1: `{ value, valueTruncated?, valueLength? }`; a redacted value never carries its length.
+  const safeValue = (el, includeValues, limit) => {
+    if (!includeValues || !isEditable(el)) return { value: null };
+    if (isSensitiveField(el)) return { value: '[redacted]' };
     try {
-      return String(el.value == null ? '' : el.value).slice(0, 500);
+      const full = String(el.value == null ? '' : el.value);
+      if (full.length <= limit) return { value: full };
+      return { value: full.slice(0, limit), valueTruncated: true, valueLength: full.length };
     } catch (_) {
-      return null;
+      return { value: null };
     }
   };
   try {
@@ -451,6 +457,7 @@ const options = {
   text: __TEXT__,
   maxDepth: __MAX_DEPTH__,
   includeValues: __INCLUDE_VALUES__,
+  valueMaxChars: __VALUE_MAX_CHARS__,
   skip: __SKIP__,
   take: __TAKE__
 };
@@ -490,7 +497,7 @@ if (!root) {
             shadow: shadow,
             visible: true,
             sensitive: isSensitiveField(el),
-            value: safeValue(el, options.includeValues)
+            ...safeValue(el, options.includeValues, options.valueMaxChars)
           });
         }
       }
@@ -567,6 +574,19 @@ const el = resolveRef(__REF__);
 if (!actionable(el)) {
   send({ error: 'NO_TARGET:' + __REF__ });
 } else {
+  // F23/B06 scroll-into-view: a ref whose centre is outside the top-level viewport is
+  // scrolled to the centre first (main-frame probe only; cross-origin frame probes keep
+  // their offset read from the live <iframe> and are not scrolled).
+  let scrolledIntoView = false;
+  if (window.top === window) {
+    const before = el.getBoundingClientRect();
+    const at = frameOffset(el);
+    const cx = before.x + at.x + before.width / 2, cy = before.y + at.y + before.height / 2;
+    if (cx < 0 || cy < 0 || cx >= window.innerWidth || cy >= window.innerHeight) {
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      scrolledIntoView = true;
+    }
+  }
   const rect = el.getBoundingClientRect();
   const offset = frameOffset(el);
   const localX = rect.x + rect.width / 2, localY = rect.y + rect.height / 2;
@@ -598,6 +618,7 @@ if (!actionable(el)) {
     hitOk,
     hit: hitOk ? null : info(hit),
     focus: info(deepActive(document)),
+    scrolledIntoView,
     revision: __REVISION__
   });
 }
@@ -1066,6 +1087,7 @@ fn snapshot_probe_body(query: &SnapshotQuery) -> String {
         .replace("__ROLE__", &json_literal(&query.role))
         .replace("__TEXT__", &json_literal(&query.text))
         .replace("__MAX_DEPTH__", &query.max_depth.to_string())
+        .replace("__VALUE_MAX_CHARS__", &query.value_max_chars.to_string())
         .replace(
             "__INCLUDE_VALUES__",
             if query.include_values {
@@ -1438,12 +1460,15 @@ fn resolve_ref_point(
     if let Some(node) = focus.as_mut() {
         target_frame.qualify(node);
     }
-    let Some(target) = target else {
+    let Some(mut target) = target else {
         return Err(CommandError::new(
             "NO_TARGET",
             format!("ref {reference} is not actionable"),
         ));
     };
+    if value.get("scrolledIntoView").and_then(Value::as_bool) == Some(true) {
+        target["scrolledIntoView"] = Value::Bool(true);
+    }
     let mut hit_probe = value.clone();
     hit_probe["target"] = target.clone();
     if let Some(hit) = hit_probe.get_mut("hit").filter(|hit| hit.is_object()) {
@@ -1915,6 +1940,7 @@ wrap_request_handler! {
    let mut surface=self.shared.lock().unwrap();
    record.url=surface.state.secrets.scrub(&record.url);
    record.initiator=record.initiator.map(|value|surface.state.secrets.scrub(&value));
+   surface.state.network.start(record.id,record.started_at_ms);
    surface.state.resources.start(record);
    drop(surface);
    Some(ResourcePolicy::new(self.shared.clone()))
@@ -1934,7 +1960,7 @@ wrap_request_handler! {
    match url::Url::parse(&value){Ok(u) if ["http","https"].contains(&u.scheme())=>{},_=>return 1}
    if frame.map(|f|f.is_main()!=0).unwrap_or(false){
     let mut s=self.shared.lock().unwrap();
-    if redirect!=0{s.state.observe_redirect(&value);}else{s.state.mark_navigation_requested();}
+    if redirect!=0{s.state.observe_redirect(&value);}else{s.state.mark_navigation_requested();s.state.network.reset(monotonic_ms());}
    }
    0
   }
@@ -1948,6 +1974,7 @@ wrap_resource_request_handler! {
    let Some(request)=request else{return};
    let id=request.identifier();
    let mut state=self.shared.lock().unwrap();
+   state.state.network.start(id,monotonic_ms());
    if let Some(new_url)=new_url {
     let new_url=state.state.secrets.scrub(&new_url.to_string());
     state.state.resources.redirect(id,&new_url);
@@ -1960,6 +1987,7 @@ wrap_resource_request_handler! {
    let (Some(request),Some(response))=(request,response) else{return 0};
    let id=request.identifier();
    let mut state=self.shared.lock().unwrap();
+   state.state.network.responded(id,monotonic_ms());
    update_resource_response(&mut state.state.resources,id,response);
    0
   }
@@ -1973,6 +2001,7 @@ wrap_resource_request_handler! {
    let request_status=request_status_name(status);
    let error=(status!=UrlrequestStatus::SUCCESS).then(|| request_status.to_string());
    let received=(received_content_length>=0).then_some(received_content_length);
+   state.state.network.finish(id,monotonic_ms());
    state.state.resources.complete_at(id,monotonic_ms(),received,error);
   }
  }
@@ -3021,16 +3050,28 @@ fn scroll_capture_to(page: &Page, x: i32, y: i32) -> Result<CaptureMetrics, Comm
     parse_capture_metrics(&value)
 }
 
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(1500);
+
 fn wait_capture_frame(page: &Page, baseline: u64, timeout: Duration) -> Result<u64, CommandError> {
     wait_for_fresh_frame(page, baseline, timeout, None)
         .map(|(generation, _)| generation)
         .map_err(|error| CommandError::new("CAPTURE_TIMEOUT", error.message))
 }
 
+/// E4: a new space can be `loaded` before its first OSR paint; wait for it, bounded.
+fn wait_first_frame(page: &Page, timeout: Duration) {
+    let started = Instant::now();
+    while page.shared.lock().unwrap().frame.generation == 0 && started.elapsed() < timeout {
+        do_message_loop_work();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn capture_frame(
     page: &Page,
     min_generation: Option<u64>,
 ) -> Result<(CaptureImage, u64), CommandError> {
+    wait_first_frame(page, FIRST_FRAME_TIMEOUT);
     let (width, height, generation, rgba) = {
         let s = page.shared.lock().unwrap();
         s.frame
@@ -4166,7 +4207,12 @@ fn condition_matches(
     cancel: Option<&CancelContext>,
 ) -> Result<bool, CommandError> {
     match condition {
-        WaitCondition::Load => Ok(page.shared.lock().unwrap().state.phase == Phase::Loaded),
+        // E4: `load` also implies that the first frame was painted, so an immediate
+        // screenshot does not race the first OSR paint.
+        WaitCondition::Load => {
+            let surface = page.shared.lock().unwrap();
+            Ok(surface.state.phase == Phase::Loaded && surface.frame.generation > 0)
+        }
         WaitCondition::Url { .. } => {
             Ok(condition.url_matches(&page.shared.lock().unwrap().state.url))
         }
@@ -4204,9 +4250,17 @@ fn condition_matches(
         WaitCondition::Response { .. } => Err(CommandError::unsupported_condition(
             "response conditions require F26/F28 network instrumentation",
         )),
-        WaitCondition::NetworkQuiet { .. } => Err(CommandError::unsupported_condition(
-            "networkQuiet requires F26/F28 network instrumentation",
-        )),
+        WaitCondition::NetworkQuiet { .. } => {
+            let (idle_ms, max_inflight) = condition
+                .network_quiet_params()
+                .unwrap_or((nautaz_protocol::DEFAULT_NETWORK_IDLE_MS, 0));
+            let state = page.shared.lock().unwrap();
+            Ok(state
+                .state
+                .network
+                .quiet(monotonic_ms(), idle_ms, max_inflight)
+                .quiet)
+        }
     }
 }
 
@@ -4232,14 +4286,28 @@ fn wait_for_condition(
             Ok(true) => {
                 let elapsed = started.elapsed().as_millis() as u64;
                 let state = page.shared.lock().unwrap();
-                return Ok(json!({
+                let mut matched = json!({
                     "matched":true,
                     "kind":condition.kind_name(),
                     "elapsedMs":elapsed,
                     "navigationId":state.state.navigation_id,
                     "url":redact_display_url(&state.state.url),
                     "title":state.state.title
-                }));
+                });
+                if let Some((idle_ms, max_inflight)) = condition.network_quiet_params() {
+                    let network = state
+                        .state
+                        .network
+                        .quiet(monotonic_ms(), idle_ms, max_inflight);
+                    matched["network"] = json!({
+                        "inflight":network.inflight,
+                        "idleForMs":network.idle_for_ms,
+                        "idleMs":idle_ms,
+                        "maxInflight":max_inflight,
+                        "evicted":state.state.network.evicted()
+                    });
+                }
+                return Ok(matched);
             }
             Ok(false) => {}
             Err(error) if error.code == "PROBE_FAILED" => last_probe_error = Some(error),
@@ -5617,6 +5685,7 @@ impl Engine {
                         include_values,
                         cursor,
                         cross_origin_frames,
+                        value_max_chars,
                         ..
                     } => {
                         let query = SnapshotQuery {
@@ -5628,6 +5697,7 @@ impl Engine {
                             include_values,
                             cursor,
                             cross_origin_frames,
+                            value_max_chars,
                         };
                         take_snapshot(p, &query)
                     }

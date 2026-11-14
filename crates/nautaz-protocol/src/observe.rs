@@ -15,6 +15,74 @@ pub fn monotonic_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// B05 per-space network activity for `wait networkQuiet`, fed by the CEF resource
+/// callbacks. A request is pending from its start until response headers or completion:
+/// body transfer after the headers is not observed, because this CEF build does not always
+/// deliver `on_resource_load_complete` for XHR/fetch. Any start/response/finish (also for
+/// unknown ids) counts as activity and restarts the quiet window.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkActivity {
+    pending: BTreeMap<u64, u64>,
+    last_activity_ms: u64,
+    evicted: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkQuietState {
+    pub quiet: bool,
+    pub inflight: usize,
+    pub idle_for_ms: u64,
+}
+
+impl NetworkActivity {
+    /// New main-frame navigation: forget the previous document's pending requests.
+    pub fn reset(&mut self, now_ms: u64) {
+        self.pending.clear();
+        self.touch(now_ms);
+    }
+    pub fn start(&mut self, id: u64, now_ms: u64) {
+        if !self.pending.contains_key(&id) && self.pending.len() >= MAX_TRACKED_INFLIGHT {
+            let oldest = self
+                .pending
+                .iter()
+                .min_by_key(|(id, started)| (**started, **id))
+                .map(|(id, _)| *id);
+            if let Some(oldest) = oldest {
+                self.pending.remove(&oldest);
+                self.evicted += 1;
+            }
+        }
+        self.pending.insert(id, now_ms);
+        self.touch(now_ms);
+    }
+    pub fn responded(&mut self, id: u64, now_ms: u64) {
+        self.pending.remove(&id);
+        self.touch(now_ms);
+    }
+    pub fn finish(&mut self, id: u64, now_ms: u64) {
+        self.pending.remove(&id);
+        self.touch(now_ms);
+    }
+    pub fn inflight(&self) -> usize {
+        self.pending.len()
+    }
+    pub fn evicted(&self) -> u64 {
+        self.evicted
+    }
+    pub fn quiet(&self, now_ms: u64, idle_ms: u64, max_inflight: usize) -> NetworkQuietState {
+        let idle_for_ms = now_ms.saturating_sub(self.last_activity_ms);
+        let inflight = self.pending.len();
+        NetworkQuietState {
+            quiet: inflight <= max_inflight && idle_for_ms >= idle_ms,
+            inflight,
+            idle_for_ms,
+        }
+    }
+    fn touch(&mut self, now_ms: u64) {
+        self.last_activity_ms = self.last_activity_ms.max(now_ms);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceRecord {

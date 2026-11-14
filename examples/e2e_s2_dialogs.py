@@ -219,7 +219,9 @@ def main():
         initial = status(space)
         check(
             "default policies manual/child with no dialog",
-            initial["policies"] == {"dialogs": "manual", "dialogTimeoutMs": 30000, "popups": "child"}
+            # F35 added download keys to `policies` later; compare the F36 subset only.
+            {k: initial["policies"].get(k) for k in ("dialogs", "dialogTimeoutMs", "popups")}
+            == {"dialogs": "manual", "dialogTimeoutMs": 30000, "popups": "child"}
             and initial["dialog"] is None
             and initial["dialogEvents"] == []
             and initial["popupEvents"] == []
