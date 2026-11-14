@@ -122,9 +122,15 @@ pub fn connect(path: &Path, _timeout: Duration) -> io::Result<UnixStream> {
 mod tests {
     use super::*;
 
+    fn short_id() -> String {
+        uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+    }
+
     #[test]
     fn bind_rejects_world_writable_parent_and_cleans_up() {
-        let dir = std::env::temp_dir().join(format!("nautaz-insecure-{}", uuid::Uuid::new_v4()));
+        // Short unique suffix: macOS $TMPDIR (/var/folders/../T/) is ~50 bytes and
+        // sun_path allows 103, so a full UUID overflows (SOCKET_PATH_TOO_LONG).
+        let dir = std::env::temp_dir().join(format!("nautaz-insecure-{}", short_id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
         let error = bind(&dir.join("nautaz.sock")).err().unwrap();
@@ -141,7 +147,7 @@ mod tests {
 
     #[test]
     fn new_socket_dir_is_private_and_accepted_streams_block() {
-        let dir = std::env::temp_dir().join(format!("nautaz-private-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("nautaz-private-{}", short_id()));
         let socket = dir.join("nautaz.sock");
         let (mut listener, guard) = bind(&socket).unwrap();
         assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);

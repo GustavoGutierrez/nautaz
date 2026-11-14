@@ -149,8 +149,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn exchange_reports_missing_daemon_as_socket_connect() {
-        let path =
-            std::env::temp_dir().join(format!("nautaz-missing-{}.sock", uuid::Uuid::new_v4()));
+        // Short suffix keeps the path under the macOS sun_path limit.
+        let id = &uuid::Uuid::new_v4().simple().to_string()[..12];
+        let path = std::env::temp_dir().join(format!("nautaz-missing-{id}.sock"));
         let error = exchange(&path, "{}", Duration::from_secs(1)).unwrap_err();
         assert_eq!(error.code, "SOCKET_CONNECT");
     }

@@ -3075,6 +3075,7 @@ fn f35_download_policy_and_quota_decisions() {
     assert_eq!(ledger.used_bytes(), 400);
 }
 
+#[cfg(unix)]
 fn f35_temp_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "nautaz-f35-{tag}-{}-{}",
@@ -3085,6 +3086,8 @@ fn f35_temp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+// Unix-only: the fixture needs symlinks (std::os::unix::fs::symlink).
+#[cfg(unix)]
 #[test]
 fn f35_upload_paths_stay_under_the_authorized_directory() {
     let base = f35_temp_dir("uploads");
