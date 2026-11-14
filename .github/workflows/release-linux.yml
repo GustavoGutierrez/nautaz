@@ -26,8 +26,8 @@ env:
   CARGO_TERM_COLOR: always
   # cef-dll-sys downloads the pinned CEF distribution here once; the cache keeps it.
   CEF_PATH: ${{ github.workspace }}/.cef
-  # Features of the published bundle (headless: serve/cli/mcp/gherkin + recording).
-  RELEASE_FEATURES: cef-engine,recording
+  # Features of the published bundle: desktop window + serve/cli/mcp/gherkin + recording.
+  RELEASE_FEATURES: desktop,recording
 
 jobs:
   version:
@@ -102,7 +102,9 @@ jobs:
             cmake ninja-build dpkg-dev python3 \
             libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libcups2 libgbm1 \
             libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libasound2 \
-            libpango-1.0-0 libcairo2 libdbus-1-3 fonts-liberation
+            libpango-1.0-0 libcairo2 libdbus-1-3 fonts-liberation \
+            libvulkan1 libegl1 libgl1 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 \
+            libwayland-client0 libwayland-cursor0 libwayland-egl1
       - uses: actions/cache@v4
         with:
           path: |
