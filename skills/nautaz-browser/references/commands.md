@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 46 methods)
+# Command reference (protocol 1, 47 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -58,7 +58,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `maxSpaces`, `protocol` |
+| `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `maxSpaces`, `protocol` |
 | `space.create` | `viewport` {width,height} (default 1280×800) | no | `{space}` |
 | `space.list` | none | no | array of status objects |
 | `space.close` | `space`, `lease?` | yes | `{closing:true}` |
@@ -90,7 +90,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 `canGoForward`, `frameGeneration`, `viewport`, `cursor`, `error`, `emulation`, `policies`,
 `dialog` (pending dialog or null), `dialogEvents`, `popupEvents`, `openerSpace`, `consentEvents`,
 `downloads` (≤ 32), `downloadBytesUsed`, `uploadArmed`, `fileChooserEvents`, `recording`,
-`leaseOwner`, `leaseExpiresAt` (never the token), each event list with a `*Dropped` counter.
+`layout`, `leaseOwner`, `leaseExpiresAt` (never the token), each event list with a `*Dropped` counter.
 URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
 
 `cancel` bumps a generation: with `space` only that space, without it every space. Running
@@ -350,6 +350,7 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `touch` | `gesture` |
 | `scrollTo` | `ref`/`edge`/`x`/`y`, `revision` |
 | `scrollBy` | `dx`, `dy` |
+| `layout` | `action` (`maximize` targets the plan space; `restore`/`status`), `fitViewport?` |
 | `snapshot` | `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `cursor` (no `valueMaxChars`/`crossOriginFrames`) |
 | `screenshot` | `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` |
 
@@ -493,3 +494,35 @@ F19 plan that never runs automatically: secrets appear as `${secret_N}` with an 
 `rendererCrashed`, `error`), `path`, `sha256`. Viewport ≤ 1920×1080 (`RECORDING_RESOLUTION`),
 2 concurrent recordings (`RECORDING_LIMIT`). Without the feature: `RECORDING_UNAVAILABLE`.
 Effective fps is capped by the 15 fps windowless frame rate.
+
+## Desktop layout
+
+### `layout` (no lease; `fitViewport:true` needs the space lease)
+
+Maximizes one space of the desktop mosaic or restores the grid. Presentation only: the page
+viewport, timers, network, JS, paints (`frameGeneration`), screenshots, recording, `wait` and
+`plan` of every space keep running, including the hidden ones (no `was_hidden`, no frame-rate
+change). The last action wins, whether it came from the window (tile button, header
+double-click, strip, Esc) or from an agent; `source` says which.
+
+| `action` | Params | Result |
+| --- | --- | --- |
+| `maximize` | `space`, `fitViewport?` (false), `lease?` | `{applied:true, changed, mode:"maximized", space, fitViewport, source, viewportChanges, by}` |
+| `restore` | none | `{applied:true, changed, mode:"grid", viewportChanges, …}` |
+| `status` | none | `{desktop, mode:"grid"\|"maximized", space?, fitViewport, source, changes, area?}` |
+
+```json
+{"method":"layout","params":{"action":"maximize","space":"SP"}}
+{"method":"layout","params":{"action":"maximize","space":"SP","fitViewport":true,"lease":"TOKEN"}}
+{"method":"layout","params":{"action":"status"}}
+{"method":"layout","params":{"action":"restore"}}
+```
+
+- `fitViewport:true` resizes the space's viewport to the maximized area (it changes page layout,
+  so it is lease-gated like `viewport`); `restore`, switching to another space or a plain
+  `maximize` put the previous viewport back unless someone changed it meanwhile. Closing the
+  maximized space returns to the grid. `NO_LAYOUT_AREA` until the window has drawn once.
+- Without the desktop window (`--service`, `serve`, headless) every action is a harmless no-op:
+  `{applied:false, reason:"NO_DESKTOP", mode:"grid"}`, never an error, so plans keep running.
+- `status.layout` (per space, with `maximized`) and `capabilities.layout` report the same state.
+  With F38 evidence active, the commands are logged on the maximized space.

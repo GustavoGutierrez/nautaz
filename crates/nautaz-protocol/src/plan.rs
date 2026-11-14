@@ -171,6 +171,15 @@ pub enum PlanStep {
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
+    /// Desktop mosaic layout of the plan's space (`maximize`) or the grid (`restore`,
+    /// `status`); a no-op result without the desktop UI.
+    Layout {
+        action: String,
+        #[serde(rename = "fitViewport", default)]
+        fit_viewport: Option<bool>,
+        #[serde(rename = "as", default)]
+        as_var: Option<String>,
+    },
 }
 impl PlanStep {
     pub fn op_name(&self) -> &'static str {
@@ -190,6 +199,7 @@ impl PlanStep {
             Self::ScrollBy { .. } => "scrollBy",
             Self::Snapshot { .. } => "snapshot",
             Self::Screenshot { .. } => "screenshot",
+            Self::Layout { .. } => "layout",
         }
     }
     pub fn as_var(&self) -> Option<&str> {
@@ -208,7 +218,8 @@ impl PlanStep {
             | Self::ScrollTo { as_var, .. }
             | Self::ScrollBy { as_var, .. }
             | Self::Snapshot { as_var, .. }
-            | Self::Screenshot { as_var, .. } => as_var.as_deref(),
+            | Self::Screenshot { as_var, .. }
+            | Self::Layout { as_var, .. } => as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -426,6 +437,7 @@ impl PlanStep {
                 poll_ms: *poll_ms,
                 as_var: as_var.clone(),
             },
+            Self::Layout { .. } => self.clone(),
         }
     }
     pub fn to_command(
@@ -628,6 +640,16 @@ impl PlanStep {
                 format: format.clone(),
                 min_generation: *min_generation,
             },
+            Self::Layout {
+                action,
+                fit_viewport,
+                ..
+            } => Command::Layout {
+                action: action.clone(),
+                space: (action == "maximize").then(|| space.to_string()),
+                fit_viewport: *fit_viewport,
+                lease: lease(),
+            },
         })
     }
     pub fn interpolate(&self, variables: &BTreeMap<String, String>) -> Result<Self, CommandError> {
@@ -811,6 +833,7 @@ impl PlanStep {
                 min_generation: *min_generation,
                 as_var: as_var.clone(),
             },
+            Self::Layout { .. } => self.clone(),
         })
     }
 }

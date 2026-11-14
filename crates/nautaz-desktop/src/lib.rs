@@ -9,16 +9,17 @@ use eframe::egui::{
 };
 use i18n::{Key, Locale, tr, tr_n};
 use nautaz_cef::Engine;
-use nautaz_protocol::{Command, Phase, Request, respond};
+use nautaz_protocol::{Command, LayoutState, Phase, Request, respond};
 use nautaz_theme::{self as theme, Rgb};
 use settings::{LocalePref, Prefs, ThemePref};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 pub mod i18n;
+mod layout_ui;
 pub mod settings;
 
 const ICON_128: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
@@ -42,6 +43,10 @@ struct Viewer {
     closing: bool,
     close_deadline: Option<Instant>,
     prefs: Prefs,
+    /// Shared with the engine (`layout` command); the last user or agent action wins.
+    layout: Arc<Mutex<LayoutState>>,
+    /// UI layout action, run through the engine after drawing (no surface lock held).
+    pending_layout: Option<Command>,
 }
 
 impl Viewer {
@@ -288,7 +293,8 @@ impl eframe::App for Viewer {
             match self.rx.try_recv() {
                 Ok(line) => {
                     let start = Instant::now();
-                    if let Some(reply) = self.ui_command(ctx, &line, start) {
+                    let reply = self.ui_layout_command(&line, start);
+                    if let Some(reply) = reply.or_else(|| self.ui_command(ctx, &line, start)) {
                         if let Ok(line) = serde_json::to_string(&reply) {
                             println!("{line}");
                         }
@@ -344,6 +350,21 @@ impl eframe::App for Viewer {
             .map(|s| s.lock().unwrap().state.id.clone())
             .collect();
         self.textures.retain(|id, _| ids.contains(id));
+        let maximized = self
+            .layout
+            .lock()
+            .unwrap()
+            .maximized()
+            .map(str::to_owned)
+            .filter(|id| ids.contains(id));
+        // Esc restores the grid. The window never forwards keyboard input to pages, so
+        // the key cannot reach a page; it is ignored while an egui text field has focus.
+        if maximized.is_some()
+            && !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.pending_layout = Some(layout_ui::layout_command("restore", None));
+        }
 
         egui::TopBottomPanel::top("identity")
             .frame(
@@ -424,6 +445,11 @@ impl eframe::App for Viewer {
                     });
                 });
                 ui.add_space(24.0);
+                let image_area = layout_ui::maximized_image_area(ui.available_size());
+                self.layout
+                    .lock()
+                    .unwrap()
+                    .set_area(image_area.x, image_area.y);
 
                 if surfaces.is_empty() {
                     ui.add_space(48.0);
@@ -451,10 +477,15 @@ impl eframe::App for Viewer {
                     return;
                 }
 
+                if let Some(space) = &maximized {
+                    self.maximized_view(ctx, ui, &surfaces, space, image_area, &palette, locale);
+                    return;
+                }
                 let gap = 16.0;
                 let available = ui.available_width();
                 let columns = if available >= 860.0 { 2 } else { 1 };
                 let tile_width = (available - gap * (columns as f32 - 1.0)) / columns as f32;
+                let mut maximize_request: Option<String> = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::Grid::new("mosaic")
                         .num_columns(columns)
@@ -482,6 +513,22 @@ impl eframe::App for Viewer {
                                     .show(ui, |ui| {
                                         ui.set_width(content_width);
                                         ui.vertical(|ui| {
+                                            // Double-click on the header toggles maximize;
+                                            // added first so the header controls stay on top.
+                                            let header = ui.interact(
+                                                egui::Rect::from_min_size(
+                                                    ui.cursor().min,
+                                                    egui::vec2(
+                                                        content_width,
+                                                        layout_ui::CONTROL_HEIGHT,
+                                                    ),
+                                                ),
+                                                ui.id().with(("tile-header", &s.state.id)),
+                                                egui::Sense::CLICK,
+                                            );
+                                            if header.double_clicked() {
+                                                maximize_request = Some(s.state.id.clone());
+                                            }
                                             ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new(tr_n(
@@ -503,6 +550,19 @@ impl eframe::App for Viewer {
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
                                                     |ui| {
+                                                        let tooltip = tr_n(
+                                                            locale,
+                                                            Key::MaximizeTooltip,
+                                                            index + 1,
+                                                        );
+                                                        if layout_ui::toggle_button(
+                                                            ui, false, &tooltip, &palette,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            maximize_request =
+                                                                Some(s.state.id.clone());
+                                                        }
                                                         status_chip(
                                                             ui,
                                                             &display_phase,
@@ -632,7 +692,11 @@ impl eframe::App for Viewer {
                             }
                         });
                 });
+                if let Some(space) = maximize_request {
+                    self.pending_layout = Some(layout_ui::layout_command("maximize", Some(space)));
+                }
             });
+        self.run_pending_layout();
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
@@ -995,6 +1059,8 @@ pub fn run(engine: Engine, rx: mpsc::Receiver<Vec<u8>>) -> Result<(), String> {
         "Nautaz Browser",
         options,
         Box::new(move |cc| {
+            let mut engine = engine;
+            let layout = engine.attach_layout();
             configure_context(&cc.egui_ctx);
             let prefs = Prefs::load(|name| std::env::var(name).ok());
             cc.egui_ctx.set_theme(theme_preference(prefs.theme()));
@@ -1009,6 +1075,8 @@ pub fn run(engine: Engine, rx: mpsc::Receiver<Vec<u8>>) -> Result<(), String> {
                 closing: false,
                 close_deadline: None,
                 prefs,
+                layout,
+                pending_layout: None,
             }))
         }),
     );

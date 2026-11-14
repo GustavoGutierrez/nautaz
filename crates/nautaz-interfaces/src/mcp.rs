@@ -282,9 +282,10 @@ fn condition_schema() -> Value {
 pub fn tool_definitions() -> Value {
     let workspace = tool(
         "workspace",
-        "Create, list, close or inspect browser spaces.",
+        "Create, list, close or inspect browser spaces; maximize/restore/layout drive the desktop mosaic (presentation only; fitViewport resizes the page and is lease-gated; no-op without desktop).",
         json!({
-            "action": {"type": "string", "enum": ["create","list","close","status"]},
+            "action": {"type": "string", "enum": ["create","list","close","status","maximize","restore","layout"]},
+            "fitViewport": {"type": "boolean"},
             "space": {"type": "string"},
             "viewport": {
                 "type": "object",
@@ -386,7 +387,7 @@ pub fn tool_definitions() -> Value {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 64,
-                "items": step_schema()
+                "items": with_layout_step(step_schema())
             }
         }),
         &["space", "steps"],
@@ -467,13 +468,22 @@ fn gesture_schema() -> Value {
     })
 }
 
+/// Plan `layout` step arguments (kept outside `step_schema` to stay under the `json!`
+/// recursion limit).
+fn with_layout_step(mut schema: Value) -> Value {
+    schema["properties"]["action"] =
+        json!({"type": "string", "enum": ["maximize","restore","status"]});
+    schema["properties"]["fitViewport"] = json!({"type": "boolean"});
+    schema
+}
+
 fn step_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
             "op": {"type": "string", "enum": [
                 "navigate","wait","click","type","fill","clear","press","select","hover","drag","touch",
-                "scrollTo","scrollBy","snapshot","screenshot"
+                "scrollTo","scrollBy","snapshot","screenshot","layout"
             ]},
             "as": {"type": "string"},
             "url": {"type": "string"},
@@ -615,6 +625,23 @@ fn map_workspace(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> 
             ensure_allowed(args, &["action", "space"])?;
             params.insert("space".into(), json!(require_str(args, "space")?));
             "status"
+        }
+        "maximize" => {
+            ensure_allowed(args, &["action", "space", "fitViewport", "lease"])?;
+            params.insert("action".into(), json!("maximize"));
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            copy(args, &mut params, &["fitViewport", "lease"]);
+            "layout"
+        }
+        "restore" | "layout" => {
+            ensure_allowed(args, &["action"])?;
+            let layout_action = if action == "restore" {
+                "restore"
+            } else {
+                "status"
+            };
+            params.insert("action".into(), json!(layout_action));
+            "layout"
         }
         other => return Err(invalid(format!("unknown workspace action {other:?}"))),
     };
@@ -1291,6 +1318,26 @@ mod tests {
         assert_eq!(metrics.method, "metrics");
         assert_eq!(metrics.params.as_ref().unwrap()["scope"], "page");
         assert_eq!(metrics.params.as_ref().unwrap()["limit"], 20);
+
+        let maximize = map_tool_call(
+            "workspace",
+            &json!({"action":"maximize","space":"s","fitViewport":true,"lease":"t"}),
+        )
+        .unwrap();
+        assert_eq!(maximize.method, "layout");
+        assert_eq!(
+            maximize.params.as_ref().unwrap(),
+            &json!({"action":"maximize","space":"s","fitViewport":true,"lease":"t"})
+        );
+        let restore = map_tool_call("workspace", &json!({"action":"restore"})).unwrap();
+        assert_eq!(
+            restore.params.as_ref().unwrap(),
+            &json!({"action":"restore"})
+        );
+        let layout = map_tool_call("workspace", &json!({"action":"layout"})).unwrap();
+        assert_eq!(layout.params.as_ref().unwrap(), &json!({"action":"status"}));
+        assert!(map_tool_call("workspace", &json!({"action":"maximize"})).is_err());
+        assert!(map_tool_call("workspace", &json!({"action":"restore","space":"s"})).is_err());
 
         // Unit variants must omit `params`; sending `{}` makes the daemon reject them.
         let list = map_tool_call("workspace", &json!({"action":"list"})).unwrap();

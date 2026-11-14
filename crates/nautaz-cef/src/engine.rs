@@ -4721,6 +4721,8 @@ impl CancelContext {
     }
 }
 
+mod layout;
+
 pub struct Engine {
     pages: BTreeMap<String, Page>,
     closing: Vec<Page>,
@@ -4729,6 +4731,9 @@ pub struct Engine {
     files: FileRoots,
     /// F38 evidence sessions by space; dropped when the space closes.
     evidence: BTreeMap<String, EvidenceRecorder>,
+    /// Desktop mosaic layout; `None` without the desktop UI (`layout` is then a no-op).
+    layout: Option<Arc<Mutex<nautaz_protocol::LayoutState>>>,
+    layout_source: nautaz_protocol::LayoutSource,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -4739,6 +4744,8 @@ impl Engine {
             cancel,
             files,
             evidence: BTreeMap::new(),
+            layout: None,
+            layout_source: nautaz_protocol::LayoutSource::Agent,
         }
     }
     pub fn tick(&mut self) {
@@ -4775,6 +4782,7 @@ impl Engine {
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
+        self.layout_space_closed(space);
         crate::recording::stop_for_close(&p.shared, nautaz_protocol::StopReason::SpaceClosed);
         if p.shared.lock().unwrap().state.dialog.is_some() {
             let _ = close_dialog(&p.shared, false, None, "reset");
@@ -5153,7 +5161,11 @@ impl Engine {
     /// Every command result and error leaves through the value-based secret scrub (B4/B5/B6):
     /// the union of all live spaces' tracked secrets, so multi-space outputs are covered.
     pub fn execute(&mut self, c: Command) -> Result<Value, CommandError> {
-        let result = self.execute_recorded(c);
+        let decoration = layout::LayoutDecoration::of(&c);
+        let mut result = self.execute_recorded(c);
+        if let Ok(value) = result.as_mut() {
+            self.layout_decorate(&decoration, value);
+        }
         let mut secrets = SecretValues::default();
         for page in self.pages.values() {
             secrets.extend_from(&page.shared.lock().unwrap().state.secrets);
@@ -5182,12 +5194,13 @@ impl Engine {
         let wire = serde_json::to_value(&c).unwrap_or(Value::Null);
         let Some(space) = wire["params"]["space"]
             .as_str()
+            .map(str::to_string)
+            .or_else(|| self.layout_evidence_space(&c))
             .filter(|space| {
                 self.evidence
-                    .get(*space)
+                    .get(space)
                     .is_some_and(EvidenceRecorder::active)
             })
-            .map(str::to_string)
         else {
             return self.execute_inner(c);
         };
@@ -5653,6 +5666,7 @@ impl Engine {
                 EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
                 lease,
             ),
+            command @ Command::Layout { .. } => self.execute_layout(command),
             command @ Command::Record { .. } => {
                 // E4 for recording: a fresh space can be loaded before its first OSR paint;
                 // wait for it (bounded) instead of failing `start` with NO_FRAME.

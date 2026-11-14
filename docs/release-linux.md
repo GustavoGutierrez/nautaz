@@ -29,6 +29,7 @@ cargo build --release --locked --features cef-engine,recording-source-build   # 
 - El perfil `release` ya usa `lto = "thin"`, `codegen-units = 1` y `strip = "debuginfo"`.
 - El paquete usa por defecto `desktop,recording` (ambas implican `cef-engine`): `nautaz` sin argumentos abre la ventana egui/wgpu (X11 o Wayland) y `serve`/`cli`/`mcp`/`gherkin`/`--service` siguen en el mismo binario. `--features cef-engine,recording` da un bundle solo headless.
 - Preferencias de la ventana (tema e idioma): `$XDG_CONFIG_HOME/nautaz/desktop.json`, o `~/.config/nautaz/desktop.json` si no está definido (`%APPDATA%\nautaz\desktop.json` si solo existe `APPDATA`). Fichero 0600 en directorio 0700, escritura atómica; el paquete no lo instala ni lo borra al desinstalar.
+- Maximizar un espacio en la ventana (botón del tile, doble clic en la cabecera, Esc o `layout` por protocolo) solo cambia la presentación: los demás espacios siguen funcionando sin pausa. `layout` sin ventana (`serve`, `--service`, headless) es un no-op `NO_DESKTOP`.
 
 ## Paquete (F39)
 

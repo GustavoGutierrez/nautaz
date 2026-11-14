@@ -36,6 +36,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Shell only | `nautaz cli METHOD 'PARAMS'` (`references/commands.md`) |
 | Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
+| Show one space big in the desktop window without pausing the others | `layout` `maximize`/`restore` (no lease; `fitViewport` resizes and needs the lease; no-op without desktop) |
 
 Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`): **plan** (fewest round trips) >
 **snapshot + refs** (filtered by `role`/`text`/`scope`/`limit`) > **act** (heavy responses) >
