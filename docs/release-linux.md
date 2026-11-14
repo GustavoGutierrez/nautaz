@@ -6,6 +6,7 @@ Guía operativa de la Parte B de la [spec 004](../specs/004-plataformas-rendimie
 
 | Pieza | Comando | Resultado |
 | --- | --- | --- |
+| Build local para instalar | `scripts/build-local-linux.sh` | Igual que la fila siguiente en `dist/` + comando `sudo apt install --reinstall ./dist/nautaz_<V>_amd64.deb` y sha256 ([flujo](#flujo-de-ramas-y-releases)) |
 | Build + paquete | `scripts/package-linux.sh` (por defecto `--features desktop,recording`) | `dist/nautaz-<V>-linux-x86_64.tar.gz`, `dist/nautaz_<V>_amd64.deb` y sus `.sha256` |
 | AppImage | `APPIMAGETOOL=<appimagetool> APPIMAGE_RUNTIME=<runtime-x86_64> scripts/package-linux.sh` (o `scripts/package-appimage.sh <bundle\|tar.gz> --out F`) | `dist/nautaz-<V>-x86_64.AppImage` y `.sha256` |
 | Smoke del paquete | `env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh dist/nautaz-<V>-linux-x86_64.tar.gz` | Extrae en un directorio temporal y prueba headless con entorno vacío |
@@ -159,19 +160,86 @@ nautaz update status --root ~/.local/opt/nautaz
 
 `--pubkey` acepta un fichero o base64 inline y se puede repetir (rotación de claves). Salida: una línea JSON en stdout; exit 0 éxito, 1 rechazo/fallo/rollback, 2 uso. El layout con symlinks es solo Unix (`UNSUPPORTED_PLATFORM` en Windows). Es para el bundle de usuario; el `.deb` se actualiza con apt.
 
-## CI (no ejecutada todavía)
+## Flujo de ramas y releases
 
-Workflows nuevos en `.github/workflows/`, validados en local con `actionlint` (contenedor `rhysd/actionlint`) y `shellcheck`, **sin ninguna ejecución en GitHub**:
+**Push a `develop` no ejecuta nada; abrir PR `develop`→`main` ejecuta toda la validación y empaquetado; al fusionarlo se publica el release.**
 
-- `release-linux.yml` (ubuntu-22.04): `cargo test`, paquete, smoke del paquete, `e2e_s3_linux.py` con el lanzador empaquetado, `e2e_s3_update.py`, contenedores 24.04/22.04, diff de reproducibilidad y artefactos.
-- `platforms.yml`: `cargo check`/`cargo test` de los crates sin CEF y tests de transporte en `windows-latest`, `macos-latest` y `ubuntu-22.04`. Será la primera ejecución real en Windows/macOS (el `ci.yml` existente dejó macOS fuera porque no se asignaban runners).
-- `supply-chain.yml`: `cargo deny` + SBOM, también semanal.
-- `libvpx-source-build.yml`: `--features cef-engine,recording-source-build` con nasm y libclang; comprueba que libvpx salió de fuente y no del prebuilt.
+1. El desarrollo diario va a `develop` (directo o con ramas de trabajo que se fusionan en `develop`). Ningún workflow se dispara con push a `develop` ni con PR hacia `develop`.
+2. Antes de abrir el PR, subir la versión y probar el paquete en local (abajo).
+3. Abrir el PR `develop`→`main`. Se ejecutan todos los workflows (tabla de CI). `release-linux` falla si la rama de origen no es `develop` o si el tag `v<versión>` ya existe (versión sin subir). Los `.deb`/`.tar.gz`/`.AppImage` quedan como artefactos del workflow (14 días) para revisarlos; no se publica nada.
+4. Al fusionar el PR, el push a `main` vuelve a compilar y empaquetar, y el job `publish` crea el GitHub Release `v<versión>` con el `.deb`, el `.tar.gz`, el `.AppImage` (si el runner tiene `appimagetool`; hoy no), sus `.sha256`, el SBOM (`nautaz-<V>-sbom.cdx.json`) y el informe de licencias (`nautaz-<V>-THIRD_PARTY_LICENSES.md`). Las notas son una cabecera corta más las generadas por GitHub (`gh release create --generate-notes`). Si el tag ya existe, falla sin publicar.
+
+### Subir la versión
+
+- La versión del release es la de `[package] version` del crate `nautaz` en el `Cargo.toml` raíz (hoy `0.1.1`); el workflow la lee con `cargo metadata`, no está escrita en ningún workflow. Los crates de `crates/*` tienen su propia versión interna (`0.1.0`) y no cuentan.
+- Tras editar `Cargo.toml`, actualizar `Cargo.lock` (`cargo check` o `cargo update -p nautaz --offline`) y commitear los dos: todo el CI usa `--locked`.
+
+### Build local para probar antes del PR
+
+```bash
+scripts/build-local-linux.sh            # desktop,recording -> dist/, sin tocar git ni la versión
+sudo apt install --reinstall ./dist/nautaz_<V>_amd64.deb   # el script imprime este comando exacto y el sha256
+```
+
+Es un envoltorio de `scripts/package-linux.sh`; acepta `--features` y pasa el resto de opciones (`--no-appimage`, `--no-strip`, `--cef-dir DIR`…). Solo se compila cuando se pide; ningún workflow lo ejecuta.
+
+### CI
+
+| Workflow | Disparadores | Jobs (checks) |
+| --- | --- | --- |
+| `ci.yml` | PR a `main`, manual | `quality`, `core (ubuntu-24.04)`, `core (windows-latest)`, `cef-api-check` |
+| `platforms.yml` | PR a `main`, manual | `neutral (windows-latest)`, `neutral (macos-latest)`, `neutral (ubuntu-22.04)` |
+| `supply-chain.yml` | PR a `main`, manual | `audit` (`cargo deny` + SBOM) |
+| `libvpx-source-build.yml` | PR a `main` que toca `Cargo.lock`, `crates/nautaz-cef/**` o el propio workflow; manual | `source-build` (~11 min) |
+| `release-linux.yml` | PR a `main`, push a `main` (fusión), manual | `version`, `package`; `publish` solo en push a `main` |
+
+- Ya no hay ejecuciones programadas: el escaneo semanal de avisos RustSec (`supply-chain`) y el build semanal de libvpx desde fuente **no se ejecutan solos**. Para ver avisos nuevos sin cambiar código, lanzarlos a mano (`gh workflow run supply-chain.yml --ref main`, o desde la pestaña Actions).
+- `workflow_dispatch` de `release-linux` solo valida y empaqueta; nunca publica.
+- Concurrencia: un push nuevo al mismo PR/rama cancela la ejecución anterior. El job `publish` tiene su propio grupo (`release-linux-publish`) sin cancelación: nunca se corta a mitad de publicar.
+- Sin bucles: no hay disparador por tags; el tag lo crea `gh release create` con `GITHUB_TOKEN`, cuyos eventos no lanzan workflows. `contents: write` solo lo tiene el job `publish`.
+- Features del bundle publicado: `RELEASE_FEATURES` en `release-linux.yml` (hoy `cef-engine,recording`, solo headless, igual que antes). El build local usa `desktop,recording`; para publicar la ventana, cambiar esa variable (no probado en CI: puede requerir paquetes de sistema adicionales).
+- Firma F46 en CI: no hay. El manifiesto firmado se genera a mano con `--sign-key` y una clave fuera del repositorio; nunca se commitean claves.
+- `actionlint` (contenedor `rhysd/actionlint`, 1.7.12, incluye `shellcheck` de los bloques `run`) pasa en local.
+
+### Protección de `main` (pendiente de aplicar; no la cambia ningún script)
+
+Exige PR, los checks de arriba en verde y ninguna fusión ni push directo, también para administradores. `libvpx-source-build` no se incluye porque tiene filtro de rutas (si no se dispara, el check quedaría pendiente para siempre); `neutral (macos-latest)` puede quitarse si los runners de macOS no se asignan.
+
+```bash
+gh api -X PUT repos/GustavoGutierrez/nautaz/branches/main/protection \
+  -H "Accept: application/vnd.github+json" --input - <<'JSON'
+{
+  "required_status_checks": {
+    "strict": true,
+    "checks": [
+      {"context": "quality"},
+      {"context": "core (ubuntu-24.04)"},
+      {"context": "core (windows-latest)"},
+      {"context": "cef-api-check"},
+      {"context": "neutral (windows-latest)"},
+      {"context": "neutral (macos-latest)"},
+      {"context": "neutral (ubuntu-22.04)"},
+      {"context": "audit"},
+      {"context": "version"},
+      {"context": "package"}
+    ]
+  },
+  "enforce_admins": true,
+  "required_pull_request_reviews": {"required_approving_review_count": 0},
+  "restrictions": null,
+  "required_linear_history": false,
+  "allow_force_pushes": false,
+  "allow_deletions": false
+}
+JSON
+```
+
+Que el PR venga de `develop` lo comprueba el check requerido `version`; la protección de ramas de GitHub no puede restringir la rama de origen.
 
 ## Pendiente
 
 - **F39**: smoke en una máquina Ubuntu limpia real (aquí: contenedores Docker sobre el kernel 6.8 de un host 22.04, que no reproducen la restricción AppArmor de 24.04), sesión de escritorio X11 y Wayland, y el perfil AppArmor cargado de verdad (en los contenedores no hay AppArmor, así que el `postinst` no lo instaló).
 - **F46**: canal de publicación (servidor/URL, firma con una clave real guardada fuera del repo, rotación), caducidad o “freeze” de manifiestos (hoy un manifiesto válido no caduca; la regla anti-downgrade cubre la repetición de versiones viejas), migración de perfil entre versiones y equivalentes en Windows/macOS (instalador firmado, sin symlinks).
 - **Reproducibilidad** del binario entre máquinas (`--remap-path-prefix`) y del `.deb` con otra versión de `dpkg-deb`.
-- **CI**: ninguna ejecución todavía; Windows/macOS, `source-build` de libvpx y el job de release solo tendrán evidencia tras el primer push.
+- **CI**: ninguna ejecución todavía; Windows/macOS, `source-build` de libvpx y el job de release solo tendrán evidencia tras el primer PR `develop`→`main` (y `publish`, tras su fusión).
 - Windows/macOS: firma de código, notarización y bundles (F40/F41) siguen bloqueados por máquinas y certificados.

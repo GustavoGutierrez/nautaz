@@ -6,6 +6,8 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 
 **Decisión:** Rust para el host, CEF para Chromium y egui/wgpu para el mosaico nativo. Sin Electron, Tauri, Node, Playwright ni Chrome instalado aparte.
 
+**Ramas:** el desarrollo va en `develop` (un push ahí no ejecuta CI); solo un PR `develop`→`main` ejecuta la validación, y al fusionarlo se publica el release `v<versión>` ([flujo](docs/release-linux.md#flujo-de-ramas-y-releases)).
+
 ## Estado de entrega
 
 | Componente | Estado |

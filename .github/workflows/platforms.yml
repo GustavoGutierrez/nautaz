@@ -4,10 +4,10 @@
 # theme and update (F46) crates natively.
 name: Platforms (neutral crates)
 
+# Only on PRs into main (pushing to develop runs nothing) and manual runs.
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
