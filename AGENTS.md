@@ -9,6 +9,7 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 - `crates/nautaz-theme/src/`: tokens semánticos de marca, paleta documentada y contraste WCAG; compartido por el overlay CEF y la UI.
 - `crates/nautaz-interfaces/src/`: CLI (`cli`), cliente del socket (`client`), MCP stdio (`mcp`) y runner Gherkin (`gherkin_runner`); features `mcp`/`gherkin`.
 - `crates/nautaz-cef/src/`: motor CEF (`engine.rs` + `bootstrap.rs`), callbacks, probes, input, captura, DevTools e implementación de `BrowserEngine`. Solo con `cef-engine`. `recording.rs`: grabación F31 (worker libvpx/libwebm), activa solo con la feature `recording`.
+- `crates/nautaz-update/src/`: F46 (spec 004) actualizaciones firmadas sin red: manifiesto `nautaz.update/v1` firmado con ed25519, verificación de artefacto, reglas de downgrade/`minCompatibleVersion` e instalación lado a lado con `current`/`previous`, health check y rollback (Unix). Hoja: sin CEF, sin `ureq`.
 - `crates/nautaz-desktop/src/`: marco Nautaz en egui/wgpu con Manrope, símbolo Paso, mosaico y cursor propio por espacio. Solo con `desktop`.
 - `src/lib.rs`: fachada del crate raíz. Reexporta `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme` y `nautaz-interfaces`; las pruebas raíz viven en `src/tests.rs`.
 - `src/main.rs`: punto de entrada; parsea la invocación, compone motor/daemon/UI y ejecuta el modo diagnóstico.
@@ -23,13 +24,17 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Comandos
 
 ```bash
-cargo test --locked                                      # suite neutral: 188 = 98 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 20 protocolo + 49 runtime + 3 theme
+cargo test --locked                                      # suite neutral: 223 = 98 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 20 protocolo + 49 runtime + 3 theme + 35 update
 cargo test --workspace --locked                          # incluye nautaz-cef/nautaz-desktop (pesado)
 NAUTAZ_LOG=info ./target/debug/nautaz serve ...          # logs a stderr; stdout solo JSON
 cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
 cargo build --locked --features cef-engine               # motor real (descarga CEF)
 cargo build --locked --features desktop                  # motor + UI nativa
 cargo build --locked --features cef-engine,recording     # + grabación F31 (libvpx estático; el build descarga el prebuilt)
+# Release Linux (spec 004, docs/release-linux.md): bundle tar.gz + .deb, SBOM, licencias, cargo deny
+scripts/package-linux.sh --features cef-engine,recording   # dist/nautaz-<V>-linux-x86_64.tar.gz y nautaz_<V>_amd64.deb
+scripts/audit.sh                                         # cargo deny (deny.toml) + metadatos de licencia
+./target/debug/nautaz update verify <firmado.json> <artefacto> --pubkey <clave.pub.json>   # F46, sin red
 
 # Ejecutar el motor real: libcef.so vive en target/<perfil>
 export LD_LIBRARY_PATH=$PWD/target/debug
@@ -100,6 +105,10 @@ python3 examples/e2e_s2_gaps005.py $PWD/target/debug/nautaz   # spec 005: networ
 env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_linux.py $PWD/target/debug/nautaz
 env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s2.py $PWD/target/debug/nautaz --headless
 python3 bench/perf.py --binary $PWD/target/debug/nautaz --runs 3 --spaces 1,4   # F48 latencia/CPU/RSS
+# spec 004 parte B (Linux): paquete, contenedores limpios y actualización firmada (local, claves desechables)
+env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh dist/nautaz-<V>-linux-x86_64.tar.gz
+scripts/smoke-linux-docker.sh dist/nautaz-<V>-linux-x86_64.tar.gz dist/nautaz_<V>_amd64.deb
+env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_update.py dist/nautaz-<V>-linux-x86_64.tar.gz
 ```
 
 No pasar `--xephyr` en tests automáticos: Xephyr abre una ventana negra visible y puede robar foco/cursor. Xephyr queda solo para inspección visual manual. Si se quiere aislamiento sin ventana, usar Xvfb (`Xvfb :99 -screen 0 1400x900x24`) cuando esté instalado; no está instalado en este entorno.
@@ -138,6 +147,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - S2 Slice W verificado con CEF real: F31 `record` start/stop/status (lease-gated) con la feature `recording`. El pacer fps se aplica en `on_paint`, la cola es de 4 frames con drops contados y un worker por grabación hace yuv BGRA→I420, libvpx estático VP8/VP9 y libwebm con timestamps reales (VFR). Límites: fps 1–30, viewport ≤ 1920x1080, `maxDurationMs` y `maxBytes` con autostop, 2 grabaciones simultáneas. `stop` devuelve ruta, contadores, duración, bytes y sha256. Hay sidecar `.json` y ficheros 0600. Sin la feature, `RECORDING_UNAVAILABLE`. `examples/e2e_s2_recording.py`: 30/30 (ffprobe/ffmpeg). La tasa efectiva la limita `windowless_frame_rate` 15. Avisos en `THIRD_PARTY_NOTICES.md`. Tras fusionar con F38/gates: `record` pasa por `Engine::execute` (queda en la evidencia), un crash del renderer finaliza la grabación con `stopReason:"rendererCrashed"` y `record start` con el renderer muerto da `RENDERER_CRASHED`; `e2e_s2_recording.py` 30/30, `e2e_s2_evidence.py` 21/21, `e2e_s2.py` 171/171 y gates 189 PASS / 0 FAIL / 1 GAP con el binario `cef-engine,recording`.
 - Siguen pendientes paridad Windows/macOS (en curso en otra rama), benchmarks y los gaps de cobertura parcial de la spec 003 (G1, secretos cortos o en campos no sensibles, hit-test bajo `<iframe>` cross-origin, `source-build` de libvpx en CI). F16–F38 y F49–F55 están hechos y los gates S2 pasan. La cobertura de recursos es CEF, no DevTools.
 - Spec 004 slice Linux (2026-11-14, rama `spec004-linux`): F43 headless sin `DISPLAY`/`WAYLAND_DISPLAY`/Xvfb (`--ozone-platform=headless --use-angle=swiftshader`, sandbox activo), F42 servicio, F44 crash aislado por espacio y F47 cuotas/retención/sin huérfanos. `e2e_s3_linux.py` 46 PASS / 0 FAIL / 1 GAP (SIGKILL deja el perfil temporal); `e2e_s2.py --headless` 171/171; perf en `docs/benchmarks-s3-perf.md` (headless ~50 % más CPU, mismas latencias).
+- Spec 004 parte B en Linux (2026-11-14, rama `spec004-release`): F39 bundle `tar.gz`/`.deb` reproducible (smoke del paquete 10/10, `e2e_s3_linux.py` con el lanzador empaquetado 46 PASS/1 GAP, contenedores Ubuntu 24.04 y 22.04 6/6), SBOM CycloneDX, informe de licencias y `cargo deny` limpio; F46 núcleo (`nautaz update`, `e2e_s3_update.py` 29/29). Workflows de CI añadidos sin ejecutar. Guía: `docs/release-linux.md`.
 - `--features desktop`: antes entraba en pánico (`No wgpu backend feature ... was enabled`) porque `eframe` con `default-features = false` no activaba ningún backend. Corregido añadiendo `wgpu` (features `vulkan`, `gles`) a `desktop` en `Cargo.toml`. Ahora abre la ventana "Nautaz Browser" con dos espacios en mosaico, estado `Loaded` y contenido renderizado.
 - `shutdown` en `desktop` colgaba: `update` enviaba `ViewportCommand::Close`, eframe lo devolvía como `close_requested` y el código lo cancelaba con `CancelClose` en bucle. Corregido en `src/desktop.rs` (no se cancela cuando CEF ya terminó de cerrar). `smoke.py --desktop` pasa completo.
 - Prueba manual real con DeepL (1280x800): `navigate`, `click` sobre selector de idioma, `type` con acentos ("español") y texto en el cuadro; tradujo "hola mundo" → "Hello, world". Sirve de ejemplo de flujo por coordenadas + screenshot.
