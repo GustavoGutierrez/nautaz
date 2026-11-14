@@ -65,6 +65,10 @@ impl eframe::App for Viewer {
                 Err(mpsc::TryRecvError::Disconnected) => break,
             }
         }
+        // SIGTERM/SIGINT/SIGHUP: close spaces and the window in order, like `serve`.
+        if nautaz_cef::termination_requested() {
+            self.closing = true;
+        }
         // Once CEF has drained, our own Close comes back as close_requested: let it through.
         let drained = self.closing && self.engine.closing_done();
         if ctx.input(|i| i.viewport().close_requested()) && !drained {

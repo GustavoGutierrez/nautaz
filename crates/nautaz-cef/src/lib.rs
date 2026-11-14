@@ -9,3 +9,9 @@ mod recording;
 
 pub use bootstrap::{run, run_serve, run_with_desktop};
 pub use engine::{Engine, FileRoots, Shared, Surface};
+
+/// SIGTERM/SIGINT/SIGHUP arrived (handlers installed after CEF initialize); the desktop shell
+/// polls it to close in order, like `serve`.
+pub fn termination_requested() -> bool {
+    nautaz_runtime::signals::termination_requested()
+}
