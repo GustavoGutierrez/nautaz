@@ -14,7 +14,7 @@
 
 | ID | Spec | Estado | Evidencia |
 | --- | --- | --- | --- |
-| 003 | [S2 — control, E2E y observabilidad](003-control-e2e-observabilidad.md) | in-progress | Slices A-T verificados: teclado, F50/F49, F21/F25/F54, F22/F23/F51/F52, F53 perfiles, F16/F20/F18 daemon/leases/skill, F19 planes, F17 MCP stdio, F30 capturas, F26/F27/F28 recursos/consola/assets, F29 emulación, F55 consentimiento, F33 métricas locales, F34 CrUX de campo, F37 cancelación real, F32 runner Gherkin, F54 `act` por ref, F24 iframes same-origin/shadow abierto, F36 dialogs/popups, F35 descargas/uploads; `e2e_s2.py` 171/171 + profiles 21/21 + cli 30/30 + plan 12/12 + mcp 33/33 + capture 13/13 + observability 16/16 + emulation 17/17 + consent 12/12 + metrics 21/21 + crux 15/15 + cancel 13/13 + gherkin 14/14 + dialogs 26/26 + files 25/25 |
+| 003 | [S2 — control, E2E y observabilidad](003-control-e2e-observabilidad.md) | in-progress | Slices A-U verificados: teclado, F50/F49, F21/F25/F54, F22/F23/F51/F52, F53 perfiles, F16/F20/F18 daemon/leases/skill, F19 planes, F17 MCP stdio, F30 capturas, F26/F27/F28 recursos/consola/assets, F29 emulación, F55 consentimiento, F33 métricas locales, F34 CrUX de campo, F37 cancelación real, F32 runner Gherkin, F54 `act` por ref, F24 iframes same-origin/shadow abierto/cross-origin OOPIF, F36 dialogs/popups, F35 descargas/uploads; `e2e_s2.py` 171/171 + profiles 21/21 + cli 30/30 + plan 12/12 + mcp 33/33 + capture 13/13 + observability 16/16 + emulation 17/17 + consent 12/12 + metrics 21/21 + crux 15/15 + cancel 13/13 + gherkin 14/14 + dialogs 26/26 + files 25/25 + frames 25/25 |
 
 ## Done
 
