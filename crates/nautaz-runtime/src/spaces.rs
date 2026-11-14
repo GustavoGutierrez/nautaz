@@ -78,6 +78,8 @@ pub struct SpaceState {
     snapshot_revision: u64,
     snapshot_navigation_id: u64,
     snapshot_known: bool,
+    /// Spec 007: lowest ref number a new page registry may issue (monotonic per space).
+    ref_floor: u64,
     lease: Option<Lease>,
 }
 impl SpaceState {
@@ -119,6 +121,7 @@ impl SpaceState {
             snapshot_revision: 0,
             snapshot_navigation_id: 0,
             snapshot_known: false,
+            ref_floor: 1,
             lease: None,
         }
     }
@@ -351,6 +354,15 @@ impl SpaceState {
         self.snapshot_revision = revision;
         self.snapshot_navigation_id = self.navigation_id;
         self.snapshot_known = true;
+    }
+    /// Spec 007: a probe reported its registry's next ref number. The floor only grows, so
+    /// a registry created for a new document never re-issues a number from an older one.
+    pub fn observe_ref_next(&mut self, next: u64) {
+        self.ref_floor = self.ref_floor.max(next);
+    }
+    /// Spec 007: first ref number a newly created page registry issues.
+    pub fn ref_floor(&self) -> u64 {
+        self.ref_floor
     }
     /// Host-side validation for a ref action that carries a revision. Page-side resolve also
     /// validates `isConnected` and the live document revision; this catches stale clients

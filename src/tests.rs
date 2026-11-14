@@ -4178,3 +4178,24 @@ fn e3_point_outside_viewport_is_typed() {
     assert_eq!(error.code, "OUT_OF_VIEWPORT");
     assert!(s.point(10, 10).is_ok());
 }
+
+#[test]
+fn spec007_r3_ref_floor_is_monotonic_and_survives_navigation() {
+    let mut state = SpaceState::new(Viewport::default());
+    assert_eq!(state.ref_floor(), 1, "a fresh space starts issuing at r1");
+    state.observe_navigation_start("http://example.test/one");
+    state.observe_ref_next(12);
+    assert_eq!(state.ref_floor(), 12);
+    // A later probe in another frame or an older response never lowers the floor.
+    state.observe_ref_next(5);
+    assert_eq!(state.ref_floor(), 12);
+    state.observe_ref_next(0);
+    assert_eq!(state.ref_floor(), 12);
+    // A new document starts its registry at the floor: old ref numbers never repeat.
+    state.observe_load_end("http://example.test/one");
+    state.mark_navigation_requested();
+    state.observe_navigation_start("http://example.test/two");
+    assert_eq!(state.ref_floor(), 12);
+    state.observe_ref_next(30);
+    assert_eq!(state.ref_floor(), 30);
+}

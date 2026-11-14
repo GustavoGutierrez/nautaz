@@ -27,8 +27,9 @@ use nautaz_protocol::{
     plan_secret_inputs,
 };
 use nautaz_protocol::{
-    FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, frame_id, frame_origin, is_cross_origin,
-    match_frame_hosts, parse_reference, qualify_frame_nodes, qualify_probe_node,
+    FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, RefCheck, frame_id, frame_origin,
+    frame_reference, is_cross_origin, match_frame_hosts, parse_reference, qualify_frame_nodes,
+    qualify_probe_node, ref_check,
 };
 use nautaz_protocol::{
     ResolvedTouch, TouchFrame, TouchGesture, TouchPhase, TouchSignal, TouchTracker, touch_frames,
@@ -121,7 +122,15 @@ fn backspace(host: &BrowserHost) {
 /// `__NONCE__` are replaced host-side; no user text is interpolated into the script.
 const PROBE_TEMPLATE: &str = r#"
 (() => {
-  const send = (value) => console.log('NAUTAZ_PROBE:__NONCE__:' + JSON.stringify(value));
+  // Spec 007: every payload carries the registry's next ref number (`__refNext`) so the
+  // host can keep ref numbers unique per space across documents; the host strips it.
+  const send = (value) => {
+    try {
+      const registry = window.__nautazRefRegistryV2;
+      if (registry && value && typeof value === 'object' && !Array.isArray(value)) value.__refNext = registry.next;
+    } catch (_) {}
+    console.log('NAUTAZ_PROBE:__NONCE__:' + JSON.stringify(value));
+  };
   const isEditable = (el) => {
     if (!el || el.nodeType !== 1) return false;
     if (el.isContentEditable) return true;
@@ -229,24 +238,24 @@ const PROBE_TEMPLATE: &str = r#"
     }
     return path;
   };
+  // Spec 007: refs are bound to element identity. The MutationObserver only advances the
+  // document's mutation counter (`revision`, used by strict mode); it never drops refs.
   const ensureRegistry = () => {
-    if (!window.__nautazRefRegistryV1 || !(window.__nautazRefRegistryV1.nodes instanceof Map)) {
-      const registry = {
+    let registry = window.__nautazRefRegistryV2;
+    if (!registry || !(registry.nodes instanceof Map)) {
+      registry = {
         revision: 0,
-        next: 1,
+        // Host-provided floor: numbers never repeat across documents of one space.
+        next: Math.max(1, __REF_FLOOR__),
         nodes: new Map(),
         byElement: new WeakMap(),
         observer: null,
         observed: new WeakSet()
       };
-      registry.observer = new MutationObserver(() => {
-        registry.revision += 1;
-        registry.nodes.clear();
-        registry.byElement = new WeakMap();
-      });
-      window.__nautazRefRegistryV1 = registry;
+      registry.observer = new MutationObserver(() => { registry.revision += 1; });
+      window.__nautazRefRegistryV2 = registry;
     }
-    return window.__nautazRefRegistryV1;
+    return registry;
   };
   const observeRoot = (root) => {
     const registry = ensureRegistry();
@@ -260,26 +269,59 @@ const PROBE_TEMPLATE: &str = r#"
     });
   };
   observeRoot(document.documentElement);
+  // A document is live when it is this probe's document or the current contentDocument of
+  // a connected <iframe> inside a live document (navigated-away documents are not).
+  const liveDocument = (doc) => {
+    for (let level = 0; doc && level < 16; level++) {
+      if (doc === document) return true;
+      const view = doc.defaultView;
+      if (!view) return false;
+      let frame = null;
+      try { frame = view.frameElement; } catch (_) { return false; }
+      if (!frame || !frame.isConnected) return false;
+      let current = null;
+      try { current = frame.contentDocument; } catch (_) { return false; }
+      if (current !== doc) return false;
+      doc = frame.ownerDocument;
+    }
+    return false;
+  };
+  // The element of a registry entry while it is still the one the ref was issued for and
+  // connected to the same live document; otherwise null (no rebind, ever).
+  const liveEntry = (entry) => {
+    if (!entry) return null;
+    const el = entry.el.deref();
+    const doc = entry.doc.deref();
+    if (!el || !doc || !el.isConnected || el.ownerDocument !== doc || !liveDocument(doc)) return null;
+    return el;
+  };
+  const pruneRegistry = (registry) => {
+    if (registry.nodes.size < 4096) return;
+    for (const [reference, entry] of registry.nodes) {
+      if (!liveEntry(entry)) registry.nodes.delete(reference);
+    }
+  };
   const refFor = (el) => {
     const registry = ensureRegistry();
     const existing = registry.byElement.get(el);
-    if (existing) {
-      const entry = registry.nodes.get(existing);
-      if (entry && entry.el === el && entry.revision === registry.revision) return existing;
-    }
+    if (existing && liveEntry(registry.nodes.get(existing)) === el) return existing;
+    pruneRegistry(registry);
     const reference = 'r' + registry.next++;
-    registry.nodes.set(reference, { el, revision: registry.revision });
+    registry.nodes.set(reference, { el: new WeakRef(el), doc: new WeakRef(el.ownerDocument) });
     registry.byElement.set(el, reference);
     return reference;
   };
-  const resolveRef = (reference) => {
+  // `expected` null = identity mode; a number = strict mode (no mutation since that revision).
+  const resolveRef = (reference, expected) => {
     const stale = () => { throw new Error('STALE_REFERENCE:' + reference); };
-    const registry = window.__nautazRefRegistryV1;
+    const registry = window.__nautazRefRegistryV2;
     if (!registry || !(registry.nodes instanceof Map)) stale();
     const entry = registry.nodes.get(reference);
-    if (!entry || entry.revision !== registry.revision) stale();
-    if (!entry.el || !entry.el.isConnected) stale();
-    return entry.el;
+    if (!entry) stale();
+    const el = liveEntry(entry);
+    if (!el) { registry.nodes.delete(reference); stale(); }
+    if (expected !== null && expected !== undefined && registry.revision !== expected) stale();
+    return el;
   };
   const deepActive = (doc) => {
     let active = doc.activeElement;
@@ -570,7 +612,7 @@ send({ matched });
 "#;
 
 const RESOLVE_REF_BODY: &str = r#"
-const el = resolveRef(__REF__);
+const el = resolveRef(__REF__, __EXPECT__);
 if (!actionable(el)) {
   send({ error: 'NO_TARGET:' + __REF__ });
 } else {
@@ -625,7 +667,7 @@ if (!actionable(el)) {
 "#;
 
 const FOCUS_REF_BODY: &str = r#"
-const el = resolveRef(__REF__);
+const el = resolveRef(__REF__, __EXPECT__);
 if (!isEditable(el)) {
   send({ error: 'NO_FOCUS:' + __REF__ });
 } else {
@@ -635,7 +677,7 @@ if (!isEditable(el)) {
 "#;
 
 const SELECT_REF_BODY: &str = r#"
-const el = resolveRef(__REF__);
+const el = resolveRef(__REF__, __EXPECT__);
 if (el.tagName.toLowerCase() !== 'select') {
   send({ error: 'INVALID_TARGET:not a select' });
 } else {
@@ -675,7 +717,7 @@ const metrics = () => ({
 });
 const options = { x: __X__, y: __Y__, edge: __EDGE__, ref: __REF__ };
 if (options.ref) {
-  const el = resolveRef(options.ref);
+  const el = resolveRef(options.ref, __EXPECT__);
   el.scrollIntoView({ block: 'center', inline: 'center' });
   send({ metrics: metrics(), revision: ensureRegistry().revision, target: info(el) });
 } else if (options.edge) {
@@ -721,7 +763,7 @@ send({
 "#;
 
 const CAPTURE_ELEMENT_BODY: &str = r#"
-const el = resolveRef(__REF__);
+const el = resolveRef(__REF__, __EXPECT__);
 el.scrollIntoView({ block: 'center', inline: 'center' });
 const rect = el.getBoundingClientRect();
 send({
@@ -781,7 +823,7 @@ send({
 "#;
 
 const CONSENT_REF_BODY: &str = r#"
-const el = resolveRef(__REF__);
+const el = resolveRef(__REF__, __EXPECT__);
 const actionable = (node) => {
   if (!node || !isVisible(node)) return false;
   const tag = node.tagName.toLowerCase();
@@ -960,7 +1002,7 @@ send({ hosts, revision: ensureRegistry().revision });
 
 /// F24: current content box of one hosting `<iframe>` (by ref) in this frame's viewport.
 const FRAME_HOST_BOX_BODY: &str = r#"
-const el = resolveRef(__REF__);
+const el = resolveRef(__REF__, __EXPECT__);
 send({ box: hostBox(el) });
 "#;
 
@@ -1000,8 +1042,15 @@ fn run_probe(
         surface.probe.expected = Some(nonce.clone());
         surface.probe.result = None;
     }
+    if body.contains("__EXPECT__") {
+        // Spec 007: a ref body must state its check; never default a strict request to identity.
+        shared.lock().unwrap().probe.expected = None;
+        return Err(CommandError::probe_failed("ref probe without a ref check"));
+    }
+    let floor = shared.lock().unwrap().state.ref_floor();
     let script = PROBE_TEMPLATE
         .replace("__BODY__", body)
+        .replace("__REF_FLOOR__", &floor.to_string())
         .replace("__NONCE__", &nonce);
     frame.execute_java_script(
         Some(&script.as_str().into()),
@@ -1028,9 +1077,17 @@ fn run_probe(
             if surface.probe.expected.as_deref() == Some(nonce.as_str()) {
                 // Still waiting for the matching console message.
             } else if let Some(payload) = surface.probe.result.take() {
-                return serde_json::from_str(&payload).map_err(|error| {
+                let mut value: Value = serde_json::from_str(&payload).map_err(|error| {
                     CommandError::probe_failed(format!("invalid probe JSON: {error}"))
-                });
+                })?;
+                if let Some(next) = value
+                    .as_object_mut()
+                    .and_then(|object| object.remove("__refNext"))
+                    .and_then(|next| next.as_u64())
+                {
+                    surface.state.observe_ref_next(next);
+                }
+                return Ok(value);
             } else {
                 return Err(CommandError::probe_failed(
                     "probe channel closed without payload",
@@ -1303,7 +1360,12 @@ fn take_frames(page: &Page) -> Result<Value, CommandError> {
 
 /// F24: content-box offset of frame `number` in top-level viewport coordinates, re-read
 /// from the live hosting `<iframe>` (one probe per nesting level, bounded to 4).
-fn frame_offset(page: &Page, number: u32, level: u32) -> Result<(i32, i32), CommandError> {
+fn frame_offset(
+    page: &Page,
+    number: u32,
+    level: u32,
+    revision: Option<u64>,
+) -> Result<(i32, i32), CommandError> {
     if number == 0 {
         return Ok((0, 0));
     }
@@ -1322,10 +1384,13 @@ fn frame_offset(page: &Page, number: u32, level: u32) -> Result<(i32, i32), Comm
         .cloned()
         .ok_or_else(|| stale_frame(number))?;
     let root_frame = frame_by_number(page, binding.root)?;
-    let body = FRAME_HOST_BOX_BODY.replace(
-        "__REF__",
-        &serde_json::to_string(&binding.host_ref).unwrap(),
-    );
+    let host_check = host_ref_check(page, &binding, revision)?;
+    let body = FRAME_HOST_BOX_BODY
+        .replace(
+            "__REF__",
+            &serde_json::to_string(&binding.host_ref).unwrap(),
+        )
+        .replace("__EXPECT__", &host_check.js_literal());
     let value = run_probe(&page.shared, &root_frame, &body, Duration::from_secs(2))?;
     if let Some(error) = probe_error(&value) {
         return Err(if error.code == "STALE_REFERENCE" {
@@ -1340,8 +1405,51 @@ fn frame_offset(page: &Page, number: u32, level: u32) -> Result<(i32, i32), Comm
     let y = value["box"]["y"]
         .as_i64()
         .ok_or_else(|| CommandError::probe_failed("frame box missing y"))?;
-    let (root_x, root_y) = frame_offset(page, binding.root, level + 1)?;
+    let (root_x, root_y) = frame_offset(page, binding.root, level + 1, revision)?;
     Ok((root_x + x as i32, root_y + y as i32))
+}
+
+/// Spec 007: check for the `<iframe>` hosting a cross-origin frame. Strict requests resolve
+/// it against the hosting root's own snapshot revision (the request revision for `f0`).
+fn host_ref_check(
+    page: &Page,
+    binding: &FrameBinding,
+    revision: Option<u64>,
+) -> Result<RefCheck, CommandError> {
+    if binding.root == 0 {
+        return ref_check(&binding.host_ref, revision, None);
+    }
+    let root_revision = page
+        .shared
+        .lock()
+        .unwrap()
+        .frame_bindings
+        .get(&binding.root)
+        .and_then(|root| root.revision);
+    ref_check(
+        &frame_reference(binding.root, &binding.host_ref),
+        revision,
+        root_revision,
+    )
+}
+
+/// Spec 007: page-side check for a ref (identity, or strict with the right revision).
+fn ref_expectation(
+    page: &Page,
+    reference: &str,
+    revision: Option<u64>,
+) -> Result<RefCheck, CommandError> {
+    let frame_revision = match parse_reference(reference)?.0 {
+        Some(number) => page
+            .shared
+            .lock()
+            .unwrap()
+            .frame_bindings
+            .get(&number)
+            .and_then(|binding| binding.revision),
+        None => None,
+    };
+    ref_check(reference, revision, frame_revision)
 }
 
 fn stale_frame(number: u32) -> CommandError {
@@ -1378,6 +1486,7 @@ struct RefTarget {
     local: String,
     number: Option<u32>,
     offset: (i32, i32),
+    check: RefCheck,
 }
 
 impl RefTarget {
@@ -1389,25 +1498,35 @@ impl RefTarget {
     fn literal(&self) -> String {
         serde_json::to_string(&self.local).unwrap()
     }
+    fn expect(&self) -> String {
+        self.check.js_literal()
+    }
 }
 
-fn ref_target(page: &Page, reference: &str) -> Result<RefTarget, CommandError> {
+fn ref_target(
+    page: &Page,
+    reference: &str,
+    revision: Option<u64>,
+) -> Result<RefTarget, CommandError> {
     let (number, local) = parse_reference(reference)?;
+    let check = ref_expectation(page, reference, revision)?;
     match number {
         None => Ok(RefTarget {
             frame: page.browser.main_frame().ok_or("Missing frame")?,
             local: local.to_string(),
             number: None,
             offset: (0, 0),
+            check,
         }),
         Some(number) => {
             let frame = frame_by_number(page, number)?;
-            let offset = frame_offset(page, number, 0)?;
+            let offset = frame_offset(page, number, 0, revision)?;
             Ok(RefTarget {
                 frame,
                 local: local.to_string(),
                 number: Some(number),
                 offset,
+                check,
             })
         }
     }
@@ -1440,9 +1559,10 @@ fn resolve_ref_point(
     revision: Option<u64>,
 ) -> Result<(i32, i32, Value, Option<Value>, u64), CommandError> {
     check_ref(page, reference, revision)?;
-    let target_frame = ref_target(page, reference)?;
+    let target_frame = ref_target(page, reference, revision)?;
     let body = RESOLVE_REF_BODY
         .replace("__REF__", &target_frame.literal())
+        .replace("__EXPECT__", &target_frame.expect())
         .replace("__REVISION__", "ensureRegistry().revision");
     let value = run_probe(
         &page.shared,
@@ -1502,9 +1622,10 @@ fn focus_ref(
     revision: Option<u64>,
 ) -> Result<(Value, u64, RefTarget), CommandError> {
     check_ref(page, reference, revision)?;
-    let target_frame = ref_target(page, reference)?;
+    let target_frame = ref_target(page, reference, revision)?;
     let body = FOCUS_REF_BODY
         .replace("__REF__", &target_frame.literal())
+        .replace("__EXPECT__", &target_frame.expect())
         .replace("__REVISION__", "ensureRegistry().revision");
     let value = run_probe(
         &page.shared,
@@ -1599,6 +1720,8 @@ pub struct FrameBinding {
     pub cef_id: String,
     pub root: u32,
     pub host_ref: String,
+    /// Spec 007: the frame registry's mutation counter in the latest snapshot (strict mode).
+    pub revision: Option<u64>,
 }
 
 /// F35 authorized directories, resolved once at startup and made absolute.
@@ -2354,7 +2477,7 @@ fn perform_click(
     } = options;
     let click_frame = match reference {
         Some(reference) if parse_reference(reference)?.0.is_some() => {
-            Some(ref_target(page, reference)?)
+            Some(ref_target(page, reference, revision)?)
         }
         _ => None,
     };
@@ -2498,9 +2621,10 @@ fn perform_select(
     label: Option<&str>,
 ) -> Result<Value, CommandError> {
     check_ref(page, reference, revision)?;
-    let target_frame = ref_target(page, reference)?;
+    let target_frame = ref_target(page, reference, revision)?;
     let body = SELECT_REF_BODY
         .replace("__REF__", &target_frame.literal())
+        .replace("__EXPECT__", &target_frame.expect())
         .replace("__VALUE__", &json_literal(&value.map(str::to_string)))
         .replace("__LABEL__", &json_literal(&label.map(str::to_string)))
         .replace("__REVISION__", "ensureRegistry().revision");
@@ -2775,10 +2899,12 @@ fn perform_touch(
     cancel: Option<&CancelContext>,
 ) -> Result<Value, CommandError> {
     require_live_renderer(page)?;
-    let ref_frame = |reference: Option<&String>| -> Result<Option<RefTarget>, CommandError> {
+    let ref_frame = |reference: Option<&String>,
+                     revision: Option<u64>|
+     -> Result<Option<RefTarget>, CommandError> {
         match reference {
             Some(reference) if parse_reference(reference)?.0.is_some() => {
-                Ok(Some(ref_target(page, reference)?))
+                Ok(Some(ref_target(page, reference, revision)?))
             }
             _ => Ok(None),
         }
@@ -2797,7 +2923,7 @@ fn perform_touch(
             revision,
             ..
         } => {
-            let frame = ref_frame(reference.as_ref())?;
+            let frame = ref_frame(reference.as_ref(), *revision)?;
             let (at, target, focus) =
                 touch_point_target(page, *x, *y, reference.as_deref(), *revision)?;
             let resolved = match gesture {
@@ -2817,7 +2943,7 @@ fn perform_touch(
             steps,
             revision,
         } => {
-            let frame = ref_frame(from.reference.as_ref())?;
+            let frame = ref_frame(from.reference.as_ref(), *revision)?;
             let (start, target, focus) =
                 touch_point_target(page, from.x, from.y, from.reference.as_deref(), *revision)?;
             let (end, _, _) =
@@ -2939,7 +3065,7 @@ fn perform_scroll_to(
     let target_frame = match reference {
         Some(reference) => {
             check_ref(page, reference, revision)?;
-            Some(ref_target(page, reference)?)
+            Some(ref_target(page, reference, revision)?)
         }
         None => None,
     };
@@ -2965,6 +3091,13 @@ fn perform_scroll_to(
             &target_frame
                 .as_ref()
                 .map(RefTarget::literal)
+                .unwrap_or_else(|| "null".into()),
+        )
+        .replace(
+            "__EXPECT__",
+            &target_frame
+                .as_ref()
+                .map(RefTarget::expect)
                 .unwrap_or_else(|| "null".into()),
         );
     let frame = match &target_frame {
@@ -3219,7 +3352,12 @@ fn capture_element(
     let before = capture_metrics(page)?;
     let baseline = page.shared.lock().unwrap().frame.generation;
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let body = CAPTURE_ELEMENT_BODY.replace("__REF__", &serde_json::to_string(reference).unwrap());
+    let body = CAPTURE_ELEMENT_BODY
+        .replace("__REF__", &serde_json::to_string(reference).unwrap())
+        .replace(
+            "__EXPECT__",
+            &ref_check(reference, revision, None)?.js_literal(),
+        );
     let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(3))?;
     if let Some(error) = probe_error(&value) {
         return Err(error);
@@ -3598,7 +3736,12 @@ fn perform_consent(
     }
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
     let body = if let Some(reference) = reference {
-        CONSENT_REF_BODY.replace("__REF__", &serde_json::to_string(reference).unwrap())
+        CONSENT_REF_BODY
+            .replace("__REF__", &serde_json::to_string(reference).unwrap())
+            .replace(
+                "__EXPECT__",
+                &ref_check(reference, revision, None)?.js_literal(),
+            )
     } else if let Some(selector) = selector {
         CONSENT_SELECTOR_BODY.replace("__SELECTOR__", &serde_json::to_string(selector).unwrap())
     } else if let Some(text) = text {
@@ -4152,6 +4295,7 @@ fn snapshot_cross_origin_frames(
                 cef_id: entry.cef_id.clone(),
                 root: host_root,
                 host_ref: host_ref.to_string(),
+                revision: None,
             },
         );
         offsets.insert(entry.number, offset);
@@ -4172,6 +4316,9 @@ fn snapshot_cross_origin_frames(
         if let Some(error) = probe_error(&value) {
             probe_errors.push(json!({"frameId": frame_id(entry.number), "error": error.message}));
             continue;
+        }
+        if let Some(binding) = bindings.get_mut(&entry.number) {
+            binding.revision = value.get("revision").and_then(Value::as_u64);
         }
         let frame_nodes: Vec<SnapshotNode> = value
             .get("nodes")
@@ -5201,7 +5348,7 @@ impl Engine {
         c.validate()?;
         match c {
             Command::Capabilities => Ok(crate::recording::with_capabilities(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
+                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
             )),
             Command::List => Ok(json!(
                 self.pages
