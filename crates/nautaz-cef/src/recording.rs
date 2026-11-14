@@ -111,6 +111,9 @@ pub fn execute(
     }
     match request {
         RecordAction::Start(config) => {
+            if let Some(error) = shared.lock().unwrap().state.renderer_crashed() {
+                return Err(error);
+            }
             let active = surfaces
                 .values()
                 .filter(|surface| surface.lock().unwrap().recording.is_active())

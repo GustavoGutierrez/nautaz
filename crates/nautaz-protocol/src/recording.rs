@@ -364,6 +364,8 @@ pub enum StopReason {
     MaxBytes,
     SpaceClosed,
     Shutdown,
+    /// The space's renderer process terminated; the file is finalized with what arrived.
+    RendererCrashed,
     Error,
 }
 
@@ -624,5 +626,11 @@ mod tests {
         assert_eq!(value["encoded"], 4);
         assert_eq!(value["droppedQueue"], 1);
         assert_eq!(value["stopReason"], "maxBytes");
+    }
+
+    #[test]
+    fn renderer_crash_is_a_distinct_stop_reason() {
+        let value = serde_json::to_value(StopReason::RendererCrashed).unwrap();
+        assert_eq!(value, "rendererCrashed");
     }
 }

@@ -4209,6 +4209,14 @@ impl Engine {
         do_message_loop_work();
         self.process_page_events();
         for page in self.pages.values() {
+            // A dead renderer paints nothing more: finalize instead of recording a frozen tail.
+            let crashed = page.shared.lock().unwrap().state.phase == Phase::Crashed;
+            if crashed {
+                crate::recording::stop_for_close(
+                    &page.shared,
+                    nautaz_protocol::StopReason::RendererCrashed,
+                );
+            }
             crate::recording::refresh(&page.shared);
         }
         self.closing.retain(|p| !p.shared.lock().unwrap().closed);
