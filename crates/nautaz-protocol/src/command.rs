@@ -506,6 +506,18 @@ pub enum Command {
         #[serde(default)]
         lease: Option<String>,
     },
+    /// Desktop mosaic: maximize one space, restore the grid or report the mode.
+    /// Presentation only unless `fitViewport:true` (lease-gated); no-op without desktop.
+    #[serde(rename = "layout")]
+    Layout {
+        action: String,
+        #[serde(default)]
+        space: Option<String>,
+        #[serde(rename = "fitViewport", default)]
+        fit_viewport: Option<bool>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
     #[serde(rename = "shutdown")]
     Shutdown,
 }
@@ -994,6 +1006,14 @@ impl Command {
                     step.validate()?;
                 }
             }
+            Self::Layout {
+                action,
+                space,
+                fit_viewport,
+                ..
+            } => {
+                parse_layout_request(action, space.as_deref(), *fit_viewport)?;
+            }
             Self::Scroll { delta_y, .. } if delta_y.unsigned_abs() > 10000 => {
                 return Err("Scroll exceeds limit".into());
             }
@@ -1024,6 +1044,8 @@ impl Command {
                 | Self::Release { .. }
                 | Self::Shutdown
         ) && !matches!(self, Self::Evidence { action, .. } if action == "status")
+            && !matches!(self, Self::Layout { action, fit_viewport, .. }
+                if !layout_requires_lease(action, *fit_viewport))
     }
     pub fn lease_token(&self) -> Option<&str> {
         match self {
@@ -1055,7 +1077,8 @@ impl Command {
             | Self::Emulation { lease, .. }
             | Self::Scroll { lease, .. }
             | Self::Plan { lease, .. }
-            | Self::Act { lease, .. } => lease.as_deref(),
+            | Self::Act { lease, .. }
+            | Self::Layout { lease, .. } => lease.as_deref(),
             _ => None,
         }
     }
