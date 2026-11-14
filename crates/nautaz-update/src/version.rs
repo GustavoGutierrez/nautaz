@@ -87,7 +87,8 @@ impl fmt::Display for Version {
 }
 
 fn numeric(part: &str) -> Option<u64> {
-    let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    // `u64::from_str` accepts a leading `+` and rejects ""; only plain digits pass here.
+    let digits = part.bytes().all(|b| b.is_ascii_digit());
     if !digits || (part.len() > 1 && part.starts_with('0')) {
         return None;
     }
@@ -139,6 +140,9 @@ mod tests {
         assert_eq!(v("0.1.0-rc.1").pre, vec!["rc".to_string(), "1".to_string()]);
         assert_eq!(v(" 0.2.0\n").to_string(), "0.2.0");
         assert_eq!(v("1.0.0-alpha.1").to_string(), "1.0.0-alpha.1");
+        // A single `0` is a valid numeric identifier; only multi-digit leading zeros are not.
+        assert_eq!(v("1.0.0-0.3.7").pre, vec!["0", "3", "7"]);
+        assert_eq!(v("0.0.0").to_string(), "0.0.0");
     }
 
     #[test]
