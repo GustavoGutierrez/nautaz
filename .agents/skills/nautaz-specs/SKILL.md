@@ -1,6 +1,6 @@
 ---
 name: nautaz-specs
-description: "Trigger: specs, spec workflow, backlog, done, numbering, spec status, plan de ejecución, TDD, test-first, mover specs. Organize Nautaz specs with three-digit IDs, status folders and mandatory TDD."
+description: "Trigger: specs, spec workflow, backlog, done, numbering, spec status, plan de ejecución, TDD, test-first, mover specs. Organize Nautaz specs with three-digit IDs, status folders and TDD for critical logic."
 license: Proprietary
 metadata:
   author: Nautaz
@@ -64,9 +64,9 @@ A spec can leave `backlog/` only when it has:
 
 If one of these is missing, it stays in `backlog/`.
 
-## TDD is mandatory
+## TDD for critical logic
 
-Every spec that changes executable code follows strict TDD:
+TDD solo para lógica crítica (contrato/validación del protocolo, seguridad, políticas, refs); el resto se valida con E2E real por feature; suite completa solo al cerrar una spec. Critical logic follows strict TDD:
 
 1. **Red:** write or update the failing test first. Use the spec's requirement/acceptance ID in the test name when possible.
 2. **Verify red:** run the test and confirm it fails for the expected reason, not because of a typo or missing setup.
@@ -84,7 +84,7 @@ Commands for this project:
 Hard rules:
 
 - Do not move a spec to `done/` if the new tests are missing or failing.
-- Do not write implementation first and add tests afterwards.
+- For critical logic, do not write implementation first and add tests afterwards.
 - A bug fix starts with a regression test.
 - A docs-only or brand-only spec cannot claim code TDD; it needs structural readback, link checks and the relevant visual/contrast evidence.
 - Record the exact commands and results in the spec or its evidence section.
