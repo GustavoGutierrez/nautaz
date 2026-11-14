@@ -14,6 +14,7 @@
 
 | ID | Spec | Estado |
 | --- | --- | --- |
+| 007 | [Refs estables ante mutaciones](007-refs-estables-ante-mutaciones.md) | in-progress: diseño decidido (identidad de elemento + `revision` estricta opt-in) |
 | 004 | [S3 — plataformas, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); parte B Windows/macOS/release pendiente de máquinas/CI |
 
 ## Done
@@ -34,6 +35,5 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 
 | ID | Spec | Motivo |
 | --- | --- | --- |
-| 007 | [Refs estables ante mutaciones](backlog/007-refs-estables-ante-mutaciones.md) | Seguimiento de G1/E2; pendiente de diseño |
 
 Siguiente ID libre: **008**.
