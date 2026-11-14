@@ -249,29 +249,16 @@ pub fn parse_invocation(
     }
 }
 
-#[cfg(unix)]
 pub fn run_client(options: &CliOptions) -> Result<i32, String> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
     let id = format!("cli-{}", std::process::id());
     let request = build_request(&options.method, options.params.as_deref(), &id)
         .map_err(|error| error.to_string())?;
-    let mut stream = UnixStream::connect(&options.socket)
-        .map_err(|error| format!("SOCKET_CONNECT: {}: {error}", options.socket.display()))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(20))))
-        .map_err(|error| format!("SOCKET_IO: {error}"))?;
-    stream
-        .write_all(format!("{request}\n").as_bytes())
-        .and_then(|_| stream.flush())
-        .map_err(|error| format!("SOCKET_IO: {error}"))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| format!("SOCKET_IO: {error}"))?;
+    let line = crate::client::exchange_line(
+        &options.socket,
+        &request,
+        std::time::Duration::from_secs(20),
+    )
+    .map_err(|error| format!("{}: {}", error.code, error.message))?;
     if line.trim().is_empty() {
         return Err("CLI_INVALID_RESPONSE: empty response".into());
     }
@@ -290,14 +277,10 @@ pub fn run_client(options: &CliOptions) -> Result<i32, String> {
     )
 }
 
-#[cfg(not(unix))]
-pub fn run_client(_options: &CliOptions) -> Result<i32, String> {
-    Err("serve/cli Unix sockets are not available on this target".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::Path;
 
     fn args(values: &[&str]) -> Vec<String> {

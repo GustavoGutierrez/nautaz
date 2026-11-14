@@ -1841,6 +1841,7 @@ dependencies = [
 name = "nautaz-runtime"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "nautaz-protocol",
  "serde",
  "serde_json",
@@ -1849,6 +1850,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

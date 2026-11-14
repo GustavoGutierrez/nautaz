@@ -1,7 +1,7 @@
 //! MCP stdio server for Nautaz (F17).
 //!
 //! JSON-RPC 2.0 over newline-delimited stdin/stdout. The server only talks to a
-//! running `nautaz serve` Unix socket; it never initializes CEF and never needs a display.
+//! running `nautaz serve` daemon (Unix socket or Windows named pipe); it never initializes CEF and never needs a display.
 
 use nautaz_protocol::CommandError;
 use serde_json::{Map, Value, json};
@@ -149,17 +149,12 @@ fn tool_result(result: Result<Value, (String, String)>) -> Value {
     })
 }
 
-#[cfg(unix)]
 fn daemon_call(
     socket: &std::path::Path,
     method: &str,
     params: Option<&Value>,
     id: &str,
 ) -> Result<Value, (String, String)> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
     let params = match params {
         Some(params) => Some(
             serde_json::to_string(params)
@@ -169,24 +164,8 @@ fn daemon_call(
     };
     let request = crate::client::build_request(method, params.as_deref(), id)
         .map_err(|error| ("MCP_INVALID_REQUEST".into(), error.to_string()))?;
-    let mut stream = UnixStream::connect(socket).map_err(|error| {
-        (
-            "SOCKET_CONNECT".into(),
-            format!("{}: {error}", socket.display()),
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(20))))
-        .map_err(|error| ("SOCKET_IO".into(), error.to_string()))?;
-    stream
-        .write_all(format!("{request}\n").as_bytes())
-        .and_then(|_| stream.flush())
-        .map_err(|error| ("SOCKET_IO".into(), error.to_string()))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| ("SOCKET_IO".into(), error.to_string()))?;
+    let line = crate::client::exchange_line(socket, &request, std::time::Duration::from_secs(20))
+        .map_err(|error| (error.code, error.message))?;
     if line.trim().is_empty() {
         return Err((
             "MCP_INVALID_DAEMON_RESPONSE".into(),
@@ -217,27 +196,8 @@ fn daemon_call(
     }
 }
 
-#[cfg(not(unix))]
-fn daemon_call(
-    _socket: &std::path::Path,
-    _method: &str,
-    _params: Option<&Value>,
-    _id: &str,
-) -> Result<Value, (String, String)> {
-    Err((
-        "UNSUPPORTED_ACTION".into(),
-        "MCP Unix socket transport is not available on this target".into(),
-    ))
-}
-
 /// Run the stdio server until EOF. Only JSON-RPC responses are written to stdout.
 pub fn run(socket: PathBuf) -> Result<(), String> {
-    #[cfg(not(unix))]
-    {
-        let _ = socket;
-        return Err("MCP stdio over Unix sockets is not available on this target".into());
-    }
-    #[cfg(unix)]
     {
         use std::io::{BufRead, Write};
         let stdin = std::io::stdin();

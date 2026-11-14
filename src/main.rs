@@ -12,7 +12,7 @@ fn main() {
     nautaz::init_logging();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-    let user = std::env::var("USER").ok();
+    let user = nautaz::transport::current_user_hint();
     let invocation = match parse_invocation(&args, xdg.as_deref(), user.as_deref()) {
         Ok(invocation) => invocation,
         Err(error) => {
