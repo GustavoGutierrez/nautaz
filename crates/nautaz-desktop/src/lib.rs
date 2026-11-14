@@ -60,25 +60,22 @@ impl Viewer {
 
     /// Theme and language controls of the signature bar, laid out right to left.
     fn bar_controls(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, locale: Locale) {
+        // The highlighted choice is the saved preference, so "System" stays
+        // selected even though the UI shows the detected language.
+        let saved = self.prefs.settings().locale;
+        let system = self.prefs.system_locale();
         let mut chosen_locale = None;
-        for option in Locale::ALL.iter().rev() {
-            let name = tr(
-                locale,
-                match option {
-                    Locale::Es => Key::LanguageSpanish,
-                    Locale::En => Key::LanguageEnglish,
-                },
-            );
-            let tooltip = format!("{}: {name}", tr(locale, Key::LanguageTooltip));
-            let selected = *option == locale;
-            let response = bar_segment(ui, &option.code().to_uppercase(), selected, &tooltip);
+        for option in LocalePref::OPTIONS.iter().rev() {
+            let tooltip = option.tooltip(locale, system);
+            let selected = *option == saved;
+            let response = bar_segment(ui, &option.short_label(locale), selected, &tooltip);
             if response.clicked() && !selected {
                 chosen_locale = Some(*option);
             }
             ui.add_space(-4.0);
         }
         if let Some(option) = chosen_locale {
-            self.set_locale(option.into());
+            self.set_locale(option);
         }
         ui.add_space(12.0);
 

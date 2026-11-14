@@ -96,10 +96,13 @@ pub enum Key {
     LanguageTooltip,
     LanguageSpanish,
     LanguageEnglish,
+    LanguageSystemShort,
+    LanguageSystemSpanish,
+    LanguageSystemEnglish,
 }
 
 impl Key {
-    pub const ALL: [Key; 28] = [
+    pub const ALL: [Key; 31] = [
         Key::Tagline,
         Key::Descriptor,
         Key::Workspaces,
@@ -128,6 +131,9 @@ impl Key {
         Key::LanguageTooltip,
         Key::LanguageSpanish,
         Key::LanguageEnglish,
+        Key::LanguageSystemShort,
+        Key::LanguageSystemSpanish,
+        Key::LanguageSystemEnglish,
     ];
 }
 
@@ -185,6 +191,9 @@ fn es(key: Key) -> &'static str {
         Key::LanguageTooltip => "Idioma de la interfaz",
         Key::LanguageSpanish => "Español",
         Key::LanguageEnglish => "Inglés",
+        Key::LanguageSystemShort => "Auto",
+        Key::LanguageSystemSpanish => "Sistema (español)",
+        Key::LanguageSystemEnglish => "Sistema (inglés)",
     }
 }
 
@@ -218,6 +227,9 @@ fn en(key: Key) -> &'static str {
         Key::LanguageTooltip => "Interface language",
         Key::LanguageSpanish => "Spanish",
         Key::LanguageEnglish => "English",
+        Key::LanguageSystemShort => "Auto",
+        Key::LanguageSystemSpanish => "System (Spanish)",
+        Key::LanguageSystemEnglish => "System (English)",
     }
 }
 
