@@ -12,6 +12,7 @@ Usage:
   python3 examples/e2e_s2.py $PWD/target/debug/nautaz                 # uses $DISPLAY
   python3 examples/e2e_s2.py $PWD/target/debug/nautaz --xephyr :9     # private X server
   python3 examples/e2e_s2.py $PWD/target/debug/nautaz --display :9    # existing display
+  env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s2.py $PWD/target/debug/nautaz --headless  # F43
 
 No third-party Python dependencies. The script writes app/Xephyr PIDs and logs to a private
 session directory under /tmp and cleans up every process it started.
@@ -345,6 +346,7 @@ def main():
     parser.add_argument("binary", help="absolute path to the built nautaz executable")
     parser.add_argument("--xephyr", metavar="DISPLAY", help="start a visible private Xephyr (prefer --display for non-interruptive runs)")
     parser.add_argument("--display", help="existing X display to use")
+    parser.add_argument("--headless", action="store_true", help="F43: no DISPLAY/WAYLAND_DISPLAY, native headless Ozone")
     args = parser.parse_args()
 
     binary = pathlib.Path(args.binary).resolve()
@@ -377,11 +379,15 @@ def main():
         if args.xephyr:
             xephyr = start_xephyr(args.xephyr, session)
             display = args.xephyr
-        if not display:
-            raise SystemExit("no display: set DISPLAY, --display, or --xephyr")
+        if not display and not args.headless:
+            raise SystemExit("no display: set DISPLAY, --display, --xephyr or --headless")
 
         env = os.environ.copy()
-        env["DISPLAY"] = display
+        if args.headless:
+            env.pop("DISPLAY", None)
+            env.pop("WAYLAND_DISPLAY", None)
+        else:
+            env["DISPLAY"] = display
         library = str(binary.parent)
         env["LD_LIBRARY_PATH"] = library + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
         env["HOME"] = str(session / "home")
@@ -391,7 +397,7 @@ def main():
 
         app_log = open(session / "app.log", "wb")
         app = subprocess.Popen(
-            [str(binary), "--service"],
+            [str(binary), "--service"] + (["--headless"] if args.headless else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=app_log,

@@ -28,6 +28,7 @@ fn main() {
                 std::process::exit(2)
             }
         },
+        Invocation::Artifacts(options) => std::process::exit(nautaz::artifacts::run(&options)),
         Invocation::Gherkin(options) => std::process::exit(nautaz::gherkin_runner::run(&options)),
         Invocation::Mcp(options) => match nautaz::mcp::run(options.socket) {
             Ok(()) => std::process::exit(0),

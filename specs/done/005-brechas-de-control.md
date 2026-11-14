@@ -4,7 +4,7 @@
 
 Registro de capacidades que faltaron al controlar Nautaz Browser desde un agente en sesiones reales (2026-10-20): DeepL (cambiar idioma y traducir) y Google (buscar y leer resultados). Cada brecha indica la evidencia observada, su impacto y si la especificación ya la cubre. Las columnas "Evidencia" describen lo ocurrido; la causa se marca como no verificada cuando no se investigó.
 
-Los IDs `B01…` son de este documento. `F##` remite a [S2](003-control-e2e-observabilidad.md) y [S3](../backlog/004-plataformas-rendimiento-release.md). "No cubierto" significa que ningún requerimiento F lo exige explícitamente: candidato a añadirse a S2.
+Los IDs `B01…` son de este documento. `F##` remite a [S2](003-control-e2e-observabilidad.md) y [S3](../004-plataformas-rendimiento-release.md). "No cubierto" significa que ningún requerimiento F lo exige explícitamente: candidato a añadirse a S2.
 
 ## Prioridad alta (bloquearon o forzaron rodeos)
 

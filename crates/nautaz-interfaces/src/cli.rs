@@ -14,6 +14,8 @@ pub enum Invocation {
     Cli(CliOptions),
     Mcp(McpOptions),
     Gherkin(GherkinOptions),
+    /// F47: `artifacts usage|prune` (offline, opt-in retention).
+    Artifacts(crate::artifacts::ArtifactsOptions),
     /// Legacy `--service` stdin mode or desktop mode.
     Native,
 }
@@ -55,9 +57,15 @@ pub fn parse_invocation(
             let mut profile = None;
             let mut downloads_dir = None;
             let mut uploads_dir = None;
+            let mut headless = false;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
+                if arg == "--headless" {
+                    headless = true;
+                    index += 1;
+                    continue;
+                }
                 let (name, inline) = match arg.split_once('=') {
                     Some((name, value)) => (name, Some(value.to_string())),
                     None => (arg.as_str(), None),
@@ -90,6 +98,7 @@ pub fn parse_invocation(
                 profile,
                 downloads_dir,
                 uploads_dir,
+                headless,
             }))
         }
         Some("mcp") => {
@@ -205,6 +214,7 @@ pub fn parse_invocation(
                 junit_report,
             }))
         }
+        Some("artifacts") => crate::artifacts::parse(&args[1..]).map(Invocation::Artifacts),
         Some("cli") => {
             let mut socket = None;
             let mut positionals = Vec::new();
@@ -336,6 +346,24 @@ mod tests {
                 assert_eq!(options.socket, Path::new("/tmp/nautaz.sock"));
                 assert_eq!(options.profile.as_deref(), Some(Path::new("/tmp/profile")));
             }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // F43: `--headless` is a boolean serve flag, default off (auto-detection).
+        match parse_invocation(
+            &args(&["serve", "--headless", "--socket=/tmp/h.sock"]),
+            None,
+            None,
+        )
+        .unwrap()
+        {
+            Invocation::Serve(options) => {
+                assert!(options.headless);
+                assert_eq!(options.socket, Path::new("/tmp/h.sock"));
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        match parse_invocation(&args(&["serve", "--socket=/tmp/h.sock"]), None, None).unwrap() {
+            Invocation::Serve(options) => assert!(!options.headless),
             other => panic!("unexpected invocation: {other:?}"),
         }
 
