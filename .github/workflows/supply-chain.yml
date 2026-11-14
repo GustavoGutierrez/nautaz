@@ -1,0 +1,43 @@
+# Spec 004 distribution hygiene: RustSec advisories, licenses, bans and sources (deny.toml),
+# plus the CycloneDX SBOM and license report of the shipped crate closure. Weekly schedule so
+# new advisories show up without a code change. Chromium/CEF CVEs are tracked separately
+# (docs/release-linux.md): Cargo cannot see inside libcef.so.
+name: Supply chain
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
+      - name: cargo deny + license metadata
+        env:
+          NAUTAZ_SBOM_OFFLINE: "0"
+        run: scripts/audit.sh
+      - name: SBOM and license report (crates only; the package adds CEF/Chromium)
+        env:
+          NAUTAZ_SBOM_OFFLINE: "0"
+        run: |
+          mkdir -p sbom
+          python3 scripts/third_party.py sbom --features cef-engine,recording --out sbom/nautaz.cdx.json
+          python3 scripts/third_party.py licenses --features cef-engine,recording --out sbom/THIRD_PARTY_LICENSES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom/
+          retention-days: 30

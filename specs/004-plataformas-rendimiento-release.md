@@ -1,6 +1,6 @@
 # 004 — S3: plataformas, headless, rendimiento y release comercial
 
-> **Estado:** in-progress — 2026-11-14 — slice Linux en ejecución: F43 headless nativo, F42 servicio, F44 recuperación y F47 limpieza verificados con CEF real (`e2e_s3_linux.py` 46 PASS / 0 FAIL / 1 GAP, `e2e_s2.py --headless` 171/171); F48 parcial. Windows/macOS/release siguen pendientes y bloqueados por máquinas reales, CI, certificados y notarización.
+> **Estado:** in-progress — 2026-11-14 — slice Linux en ejecución: F43 headless nativo, F42 servicio, F44 recuperación y F47 limpieza verificados con CEF real (`e2e_s3_linux.py` 46 PASS / 0 FAIL / 1 GAP, `e2e_s2.py --headless` 171/171); F48 parcial. Parte B en Linux (rama `spec004-release`): F39 y F46 parciales (bundle/.deb, SBOM, licencias, `cargo deny` y actualización firmada con rollback verificados en local y en contenedores; ver [release Linux](../docs/release-linux.md)). Windows/macOS/release siguen pendientes y bloqueados por máquinas reales, CI, certificados y notarización.
 
 ## Resultado esperado
 
@@ -46,14 +46,14 @@ La spec solo pasa a `done/` cuando las dos partes estén cerradas. Si la Parte B
 
 | ID | Requerimiento | Gate verificable | Parte | Estado |
 | --- | --- | --- | --- | --- |
-| F39 | Ubuntu desktop | Bundle y smoke en máquina limpia, X11 y Wayland según soporte declarado | B | pendiente |
+| F39 | Ubuntu desktop | Bundle y smoke en máquina limpia, X11 y Wayland según soporte declarado | B | parcial: `tar.gz`/`.deb` reproducibles y smoke headless en local y en contenedores Ubuntu 22.04/24.04; falta máquina limpia real, X11/Wayland y AppArmor real |
 | F40 | Windows desktop | Bootstrap sandbox CEF, input sin foco global, empaquetado y actualización | B | pendiente |
 | F41 | macOS desktop | App/helper bundles, NSApplication, sandbox configurado, firma/notarización | B | pendiente |
 | F42 | Linux servicio | Sin observador; misma API y evidencia que desktop | A | verificado (serve y `--service`) |
 | F43 | Linux headless nativo | Ejecutar sin DISPLAY ni WAYLAND_DISPLAY ni Xvfb; renderer/sandbox/PNG/E2E correctos | A | verificado |
 | F44 | Recuperación | Renderer crash afecta espacio correspondiente; reporta error y permite recrear | A | verificado |
 | F45 | Perfiles persistentes opt-in | Cifrado de secretos del SO, locking, exportación autorizada y versión de perfil | B | pendiente (locking ya existe por F53) |
-| F46 | Actualización | Paquetes/manifiestos firmados, verificación, rollback compatible | B | pendiente |
+| F46 | Actualización | Paquetes/manifiestos firmados, verificación, rollback compatible | B | parcial: núcleo Linux verificado (ed25519, reglas, apply/rollback); falta canal de publicación y Windows/macOS |
 | F47 | Limpieza y retención | Cuotas de memoria/disco/frames, cierre sin procesos huérfanos | A | verificado en disco y procesos; ver límites |
 | F48 | Benchmark reproducible | Reporte de latencia, CPU/RSS, tokens, éxito y fidelidad, con dataset y scripts | A/B | parcial: latencia, CPU y RSS |
 
@@ -91,7 +91,13 @@ El resto (bootstrap CEF, señales, aislamiento) se valida con E2E real.
 | 2026-11-14 | F44 aislamiento de crash | verificado | `e2e_s3_linux.py` sección F44 8/8 con dos espacios (y un tercero abierto) |
 | 2026-11-14 | F47 cuotas, retención y huérfanos | verificado con 1 GAP | `e2e_s3_linux.py` secciones F47 20/20 + 1 GAP (SIGKILL deja el perfil temporal) |
 | 2026-11-14 | F48 latencia/CPU/RSS | parcial | `bench/perf.py`, `bench/results/2026-11-14-s3-perf.json`, [resultados](../docs/benchmarks-s3-perf.md) |
-| — | F39/F40/F41/F45/F46, distribución, resto de F48 | pendiente | Requiere máquinas Windows/macOS, CI, certificados y notarización |
+| 2026-11-14 | F46 núcleo: crate `nautaz-update` y `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status` | verificado en Linux | TDD: 18 tests en rojo con `todo!()` antes de implementar y 11 más para el install; 35 tests en verde. `cargo mutants` sobre policy/manifest/version/artifact: 92 mutantes, 76 detectados, 13 inviables, 3 sin detectar (2 equivalentes; el tercero añadió el test `1.0.0-0`, y version.rs queda 26/26). `e2e_s3_update.py` 29/29 con bundles reales y claves generadas en la prueba |
+| 2026-11-14 | Defecto F46 hallado por el E2E | corregido | `apply` lanzado desde el bundle viejo heredaba `LD_LIBRARY_PATH=<viejo>/lib/nautaz` y un 0.3.0 sin `libcef.so` pasaba el health check. Test de regresión `f46_health_check_does_not_inherit_the_old_bundle_library_path` (rojo antes del arreglo) |
+| 2026-11-14 | F39 bundle y `.deb` (`scripts/package-linux.sh`) | parcial | `tar.gz` 187,6 MB y `.deb` 187,4 MB; reempaquetar el mismo commit da bytes idénticos. `smoke-linux-package.sh` 10/10; `e2e_s3_linux.py` con el lanzador empaquetado y sin `LD_LIBRARY_PATH`: 46 PASS / 0 FAIL / 1 GAP; contenedores `ubuntu:24.04` y `ubuntu:22.04` (`seccomp=unconfined`, usuario sin privilegios): 6/6 cada uno; con el seccomp por defecto de Docker Chromium aborta en vez de correr sin sandbox (2/6, esperado) |
+| 2026-11-14 | Defecto F39 hallado en 24.04 | corregido | `libasound2` virtual resuelto con `liboss4-salsa-asound2` (`undefined symbol: snd_device_name_get_hint`); `Depends` con los nombres `t64` primero |
+| 2026-11-14 | Distribución: SBOM, licencias y CVE | verificado en local | `scripts/third_party.py`: CycloneDX 1.5 determinista (159 componentes, 149 crates + CEF, Chromium, libvpx, libwebm) e informe con 114 textos de licencia; `scripts/audit.sh` (`cargo deny` 0.20.2): advisories, bans, licenses y sources ok tras actualizar `clipboard-win` 5.4.1 (yanked) y documentar `RUSTSEC-2026-0192` (solo `desktop`) |
+| 2026-11-14 | CI: `release-linux`, `platforms` (Windows/macOS/Ubuntu), `supply-chain`, `libvpx-source-build` | sin ejecutar | `actionlint` y `shellcheck` sin errores en local; ningún workflow se ha ejecutado en GitHub |
+| — | F40/F41/F45, resto de F39/F46 y de F48, firma/notarización | pendiente | Requiere máquinas Windows/macOS, ejecución de CI, certificados, notarización y una máquina Ubuntu limpia real |
 
 ## Evidencia (Parte A)
 
@@ -112,6 +118,25 @@ Commits en la rama `spec004-linux`; binario `cargo build --locked --features cef
 - Cuotas de memoria/frames: siguen siendo los límites acotados existentes (frame más nuevo, `maxFrames`/`maxFrameBytes` de evidencia, cola de grabación de 4 frames); no se añadió una cuota global de RAM.
 - En headless solo se ejecutaron `e2e_s2.py`, `smoke.py` y `e2e_s3_linux.py`; el resto de E2E S2 (MCP, Gherkin, grabación, etc.) no se ha corrido en headless.
 - Sesiones solo Wayland usan headless; la ventana desktop requiere X11.
+
+## Evidencia (Parte B, Linux)
+
+Rama `spec004-release`; binario `cargo build --release --locked --features cef-engine,recording`. Guía: [docs/release-linux.md](../docs/release-linux.md).
+
+- `cargo test --locked`: 223 = 98 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 20 protocolo + 49 runtime + 3 theme + 35 update.
+- `scripts/package-linux.sh --features cef-engine,recording`: `nautaz-0.1.0-linux-x86_64.tar.gz` y `nautaz_0.1.0_amd64.deb`; `libcef.so` con `strip --strip-debug` (1,45 GB → 465 MB).
+- `env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh <tar.gz>`: 10 PASS / 0 FAIL (checksums, sin setuid, SBOM, licencias, `nautaz-healthcheck`, `smoke.py` con el lanzador y entorno vacío).
+- `e2e_s3_linux.py` contra `bin/nautaz` del bundle extraído, sin `LD_LIBRARY_PATH`: 46 PASS / 0 FAIL / 1 GAP (el mismo GAP de SIGKILL).
+- `scripts/smoke-linux-docker.sh`: `ubuntu:24.04` 6/6 y `ubuntu:22.04` 6/6 (`.deb` por apt con `Depends` y `tar.gz`); con `--seccomp default`, 2/6 y Chromium aborta (helper SUID mal configurado en el `tar.gz`; zygote sin `CAP_SYS_ADMIN` en el `.deb`).
+- `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_update.py <tar.gz>`: 29 PASS / 0 FAIL.
+- `scripts/audit.sh`: `advisories ok, bans ok, licenses ok, sources ok`; 149 crates con metadato de licencia.
+
+### Límites conocidos (Parte B, Linux)
+
+- Los contenedores comparten el kernel del host (22.04, `apparmor_restrict_unprivileged_userns=0`) y no tienen AppArmor: no prueban la restricción de 24.04 ni el perfil del `postinst`. Tampoco hay escritorio X11/Wayland.
+- Reproducibilidad comprobada al reempaquetar el mismo binario en el mismo commit; el binario Rust entre máquinas no.
+- El manifiesto F46 no caduca; el canal de publicación y la custodia de la clave real no existen todavía.
+- El layout de actualización con symlinks es solo Unix.
 
 ## Riesgos y decisiones abiertas
 

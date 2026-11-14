@@ -1,0 +1,62 @@
+# cargo-deny policy (spec 004, distribution hygiene). Run with `scripts/audit.sh`.
+# Advisories come from the RustSec database; CEF/Chromium CVEs are tracked separately
+# (docs/release-linux.md, "Política CVE"), because Cargo cannot see inside libcef.so.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+]
+all-features = true
+
+[advisories]
+yanked = "deny"
+# Every ignore needs an id, a reason and a review date.
+ignore = [
+    # Desktop UI only (egui -> epaint -> ab_glyph -> ttf-parser); not linked into the Linux
+    # service/headless bundle. No safe upgrade exists yet. Review: 2027-02-14.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained ttf-parser via egui (desktop only), no upgrade available" },
+]
+
+[licenses]
+confidence-threshold = 0.93
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    # libbz2-rs-sys, build-time only (download-cef extracts the CEF archive).
+    "bzip2-1.0.6",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    # webm/webm-sys (F31): file-level copyleft, used unmodified; see THIRD_PARTY_NOTICES.md.
+    "MPL-2.0",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+# egui's embedded fonts (desktop feature only): MIT/Apache code + OFL-1.1 + Ubuntu Font Licence.
+exceptions = [
+    { crate = "epaint_default_fonts", allow = ["Ubuntu-font-1.0"] },
+]
+
+[licenses.private]
+# Workspace crates are `publish = false`; their license is the project's own.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

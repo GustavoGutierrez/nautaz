@@ -1,0 +1,159 @@
+# Release Linux: build, paquete, SBOM, licencias, firma, actualización y rollback
+
+Guía operativa de la Parte B de la [spec 004](../specs/004-plataformas-rendimiento-release.md) que se puede ejecutar en Linux x86_64: F39 (bundle Ubuntu), higiene de distribución y el núcleo de F46 (actualizaciones firmadas). Es documentación, no spec. Lo que todavía necesita máquinas reales, certificados o CI está en [Pendiente](#pendiente).
+
+## Resumen
+
+| Pieza | Comando | Resultado |
+| --- | --- | --- |
+| Build + paquete | `scripts/package-linux.sh --features cef-engine,recording` | `dist/nautaz-<V>-linux-x86_64.tar.gz`, `dist/nautaz_<V>_amd64.deb` y sus `.sha256` |
+| Smoke del paquete | `env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh dist/nautaz-<V>-linux-x86_64.tar.gz` | Extrae en un directorio temporal y prueba headless con entorno vacío |
+| Contenedores limpios | `scripts/smoke-linux-docker.sh <tar.gz> <deb> [--image ubuntu:24.04] [--seccomp default\|unconfined]` | `.deb` y `tar.gz` en Ubuntu 24.04/22.04, usuario sin privilegios |
+| SBOM | `python3 scripts/third_party.py sbom --features cef-engine,recording --cef-dir <CEF> --out sbom.cdx.json` | CycloneDX 1.5 determinista |
+| Licencias | `python3 scripts/third_party.py licenses ... --out THIRD_PARTY_LICENSES.md` | Informe con todos los textos de licencia |
+| CVE / licencias / fuentes | `scripts/audit.sh` (`--offline` con la base en caché) | `cargo deny` con `deny.toml` |
+| Actualización | `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status` | Sin red; ver [Actualización firmada](#actualización-firmada-f46) |
+| E2E de actualización | `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_update.py <tar.gz>` | verify/apply/rollback con bundles reales y claves desechables |
+
+## Build
+
+```bash
+cargo build --release --locked --features cef-engine             # motor real
+cargo build --release --locked --features cef-engine,recording   # + grabación F31 (libvpx prebuilt)
+cargo build --release --locked --features cef-engine,recording-source-build   # libvpx desde fuente (nasm, libclang)
+```
+
+- CEF está fijado (`cef = "=154.5.0"`, distribución `cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_linux64_minimal`); `cef-dll-sys` la descarga en el build. Con `CEF_PATH=<dir>` se reutiliza una copia ya descargada (CI la cachea así).
+- El perfil `release` ya usa `lto = "thin"`, `codegen-units = 1` y `strip = "debuginfo"`.
+- `desktop` no se empaqueta: la ventana egui necesita X11.
+
+## Paquete (F39)
+
+`scripts/package-linux.sh` compila (salvo `--no-build`) y monta `nautaz-<V>-linux-x86_64/`:
+
+```text
+VERSION                  versión del bundle (la comprueba `nautaz update apply`)
+BUNDLE-MANIFEST.json     build (comando, features, commit, rustc), CEF (versión, sha1 del archivo,
+                         sha256 de libcef.so original), sandbox y lista de ficheros con sha256/modo
+SHA256SUMS               formato `sha256sum -c`
+install-sandbox.sh       opcional, solo administrador: chrome-sandbox setuid root
+bin/nautaz               lanzador: resuelve symlinks, antepone lib/nautaz a LD_LIBRARY_PATH y hace exec
+bin/nautaz-healthcheck   daemon headless + capabilities (engine cef, sandbox on) + espacio + PNG
+lib/nautaz/              binario `nautaz` y runtime CEF (libcef.so, chrome-sandbox, *.pak, icudtl.dat,
+                         v8_context_snapshot.bin, SwiftShader/Vulkan, locales/)
+share/doc/nautaz/        LEEME.md, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.md, CREDITS.html (Chromium)
+share/nautaz/            sbom.cdx.json, cef-archive.json, perfil AppArmor
+```
+
+- `libcef.so` se reduce con `strip --strip-debug` (1,45 GB → 465 MB; `--no-strip` lo evita). El hash del original queda en `BUNDLE-MANIFEST.json`.
+- Reproducible: entradas ordenadas, uid/gid 0, `mtime = SOURCE_DATE_EPOCH` (por defecto, la fecha del último commit), `gzip -n`. Reempaquetar el mismo binario da los mismos bytes en el `tar.gz` y el `.deb`. El binario Rust en sí no se ha comprobado bit a bit entre máquinas: incluye rutas absolutas del registro de Cargo (`--remap-path-prefix` pendiente).
+- `.deb` (si existe `dpkg-deb`): instala en `/opt/nautaz`, enlace `/usr/bin/nautaz`, `chrome-sandbox` root:root 4755 (vía `--root-owner-group`, sin ejecutar nada como root) y `Depends` sacados de los `NEEDED` de `libcef.so`. Los nombres `t64` van primero (`libasound2t64 | libasound2`): en 24.04 `libasound2` es virtual y apt lo resolvía con `liboss4-salsa-asound2`, sin `snd_device_name_get_hint`. El mantenedor por defecto es un marcador (`release@nautaz.invalid`); para publicar, `NAUTAZ_DEB_MAINTAINER="Nombre <correo>"`.
+- `--sign-key KEY.json --min-compatible V [--url-base URL]` genera además el manifiesto F46 firmado del `tar.gz`.
+
+### Sandbox: user namespaces frente a `chrome-sandbox` setuid
+
+Nautaz nunca pasa `--no-sandbox` ni corre como root (`nautaz-healthcheck` se niega a correr como root). Chromium elige el sandbox así:
+
+1. **User namespaces sin privilegios** (preferido). Funcionan por defecto en Ubuntu 22.04 (`kernel.unprivileged_userns_clone=1`). El `tar.gz` no necesita nada más.
+2. **Helper setuid** (`lib/nautaz/chrome-sandbox` root:root 4755) cuando no hay user namespaces. El `.deb` lo instala así; para el `tar.gz`, `sudo ./install-sandbox.sh`. Si el helper existe pero no es setuid y faltan los user namespaces, Chromium aborta (`The SUID sandbox helper binary was found, but is not configured correctly`): nunca arranca sin sandbox.
+3. **Ubuntu 24.04+** restringe con AppArmor los user namespaces de binarios no confinados (`kernel.apparmor_restrict_unprivileged_userns=1`). El `postinst` del `.deb` instala, solo si existe `/etc/apparmor.d/abi/4.0`, un perfil `unconfined` con `userns` para `/opt/nautaz/lib/nautaz/nautaz`; si no se puede cargar, queda el helper setuid. Para el `tar.gz` en 24.04 hay que usar `install-sandbox.sh` o un perfil equivalente para su ruta.
+
+En contenedores Docker, el seccomp por defecto bloquea el `clone` con user namespace y el contenedor no tiene `CAP_SYS_ADMIN` para el helper setuid. Con `--seccomp default` el smoke falla (medido: el `tar.gz` aborta con el mensaje del helper SUID; el `.deb` sale con `Zygote process exited prematurely`). Con `--security-opt seccomp=unconfined` solo se relaja el filtro del contenedor y Chromium usa su sandbox de namespaces.
+
+## SBOM y licencias
+
+`scripts/third_party.py` usa solo `cargo metadata --locked --offline` (o con red si `NAUTAZ_SBOM_OFFLINE=0`) y la biblioteca estándar de Python 3.10:
+
+- Inventario: cierre de dependencias **normales** del paquete `nautaz` para el target y las features; sin dependencias de build ni de desarrollo. Con `cef-engine,recording`: 149 crates.
+- Componentes nativos añadidos a mano: CEF (versión de `cef_version.h`, sha1 de `archive.json`, sha256 de `libcef.so`), Chromium (licencias por componente en `CREDITS.html`) y, con `recording`, libvpx 1.16.0 y libwebm.
+- `sbom`: CycloneDX 1.5 JSON con purl `pkg:cargo/...`, licencia SPDX, sha256 de `Cargo.lock` y grafo de dependencias; `serialNumber` UUIDv5 del contenido y `timestamp` de `SOURCE_DATE_EPOCH` (determinista: 159 componentes).
+- `licenses`: tabla de crates (licencia, repositorio) y todos los ficheros `LICENSE*`/`COPYING*`/`NOTICE*` de cada crate, deduplicados (114 textos distintos; 5 crates no traen fichero y solo tienen el metadato SPDX), más la licencia BSD de CEF extraída de `include/cef_app.h`. Los textos de libvpx/libwebm y la nota MPL-2.0 de `webm`/`webm-sys` siguen en `THIRD_PARTY_NOTICES.md`.
+- `check`: falla si un crate enviado no declara licencia (hoy 0).
+
+La licencia del código propio no está definida en el repositorio (proyecto privado, `publish = false`); ver la sección de licencia del `README.md`.
+
+## Política CVE
+
+- Crates: `scripts/audit.sh` ejecuta `cargo deny check` (advisories RustSec, licencias permitidas, `bans`, `sources`) con `deny.toml`; el workflow `supply-chain` lo repite cada semana. Excepciones documentadas en `deny.toml` con motivo: `RUSTSEC-2026-0192` (`ttf-parser` sin mantenimiento, solo en la UI `desktop`, sin versión segura; revisar 2027-02-14) y la licencia `Ubuntu-font-1.0` de las fuentes de egui. `clipboard-win` 5.4.1 (yanked, solo Windows `desktop`) se actualizó a 5.4.3.
+- Chromium/CEF: Cargo no ve dentro de `libcef.so`. El seguimiento es manual: avisos de seguridad de Chrome estable y releases de CEF para la rama 154. Propuesta de plazos (a fijar por el equipo): crítica ≤ 7 días, alta ≤ 30 días desde el release de CEF con el parche; cada subida de CEF pasa `cargo test`, `smoke-linux-package.sh`, `e2e_s3_linux.py` y `e2e_s3_update.py`, y se publica como actualización firmada con `minCompatibleVersion` para permitir rollback.
+
+## Actualización firmada (F46)
+
+Todo es local: Nautaz nunca descarga el artefacto ni el manifiesto; quien distribuya los ficheros los deja en disco y `nautaz update` los verifica. No hay clave privada en el repositorio: los tests y el E2E generan claves desechables.
+
+### Manifiesto y sobre firmado
+
+```json
+{
+  "schema": "nautaz.update/v1",
+  "product": "nautaz",
+  "version": "0.2.0",
+  "platform": "linux-x86_64",
+  "artifact": { "url": "nautaz-0.2.0-linux-x86_64.tar.gz", "sha256": "<64 hex>", "size": 187605196 },
+  "minCompatibleVersion": "0.1.0",
+  "releasedAt": "opcional", "notes": "opcional"
+}
+```
+
+El sobre `nautaz.update.signed/v1` lleva `keyId` (16 hex del sha256 de la clave pública), `payload` (base64 de los bytes exactos del manifiesto, sin canonicalizar JSON) y `signature`: ed25519 (`ed25519-dalek` 3.0.0, BSD-3-Clause, `verify_strict`) sobre `"nautaz.update.signed/v1\0" || payload`. Solo se parsea como manifiesto lo que cubre una firma válida, y con campos estrictos (`deny_unknown_fields`).
+
+### Reglas
+
+| Caso | Resultado |
+| --- | --- |
+| Firma de una clave no confiable / sobre alterado | `UNKNOWN_KEY` / `BAD_SIGNATURE` / `ENVELOPE_INVALID` |
+| Tamaño o sha256 del artefacto distinto | `ARTIFACT_SIZE_MISMATCH` / `ARTIFACT_HASH_MISMATCH` |
+| Plataforma distinta | `UPDATE_WRONG_PLATFORM` |
+| Misma versión instalada | `upToDate` (no toca nada) |
+| Versión más antigua, aunque esté firmada | `UPDATE_DOWNGRADE`: volver atrás solo con `rollback` a la instalación local anterior; un manifiesto viejo repetido no sirve para “actualizar” a una versión vulnerable |
+| Instalada < `minCompatibleVersion` | `UPDATE_INCOMPATIBLE` (instalar antes una intermedia) |
+| `VERSION` del bundle ≠ versión firmada | `ARTIFACT_VERSION_MISMATCH` |
+| Enlaces simbólicos/duros o rutas fuera del bundle en el `tar.gz` | `ARTIFACT_LAYOUT_INVALID`; setuid/setgid nunca se restauran |
+| Health check falla, expira o no existe | rollback automático, `UPDATE_ROLLED_BACK` (exit 1) |
+| `rollback` manual | `previous` debe ser más antiguo que `current` y ≥ su `minCompatibleVersion` (`ROLLBACK_NOT_OLDER`, `ROLLBACK_INCOMPATIBLE`, `ROLLBACK_UNAVAILABLE`) |
+
+`minCompatibleVersion` es la versión más antigua con la que la release comparte formato de perfil/estado: desde ella se puede actualizar y a ella se puede volver.
+
+### Instalación lado a lado y rollback
+
+```text
+<root>/versions/<v>/          bundle extraído + .nautaz-update.json (manifiesto verificado)
+<root>/current  -> versions/<v>
+<root>/previous -> versions/<anterior>
+<root>/.update.lock           un apply/rollback a la vez (UPDATE_BUSY; se recupera si el pid murió)
+<root>/.update-journal.json   solo entre el swap y la decisión
+```
+
+`apply` verifica firma, artefacto y reglas **antes** de tocar nada; extrae en `versions/.staging-*`, renombra, escribe el diario, mueve `previous` y `current` de forma atómica (symlink + `rename`) y ejecuta el health check: por defecto `current/bin/nautaz-healthcheck` del bundle nuevo (`--health-cmd CMD` lo sustituye; `--no-health-check` lo omite de forma explícita; `--health-timeout-secs`, 120 por defecto, mata el grupo de procesos). Si pasa, borra las versiones que no son `current` ni `previous`; si no, restaura los dos enlaces y borra la versión nueva. Un diario huérfano (proceso muerto a mitad) bloquea `apply` con `UPDATE_INTERRUPTED` hasta `nautaz update rollback`, que lo deshace. El health check se ejecuta sin la entrada de `LD_LIBRARY_PATH` del bundle que lanza el `apply` (`NAUTAZ_LAUNCHER_LIB`), para que la versión nueva nunca cargue el `libcef.so` viejo.
+
+```bash
+nautaz update keygen --out ~/keys/nautaz-release                 # .key.json 0600 + .pub.json
+nautaz update manifest --artifact dist/nautaz-0.2.0-linux-x86_64.tar.gz --version 0.2.0 \
+    --min-compatible 0.1.0 --url https://example.invalid/nautaz-0.2.0-linux-x86_64.tar.gz --out m.json
+nautaz update sign m.json --key ~/keys/nautaz-release.key.json --out nautaz-0.2.0.update.json
+nautaz update verify nautaz-0.2.0.update.json dist/nautaz-0.2.0-linux-x86_64.tar.gz --pubkey ~/keys/nautaz-release.pub.json
+nautaz update apply nautaz-0.2.0.update.json dist/nautaz-0.2.0-linux-x86_64.tar.gz \
+    --pubkey ~/keys/nautaz-release.pub.json --root ~/.local/opt/nautaz
+~/.local/opt/nautaz/current/bin/nautaz cli capabilities --socket ...
+nautaz update rollback --root ~/.local/opt/nautaz
+nautaz update status --root ~/.local/opt/nautaz
+```
+
+`--pubkey` acepta un fichero o base64 inline y se puede repetir (rotación de claves). Salida: una línea JSON en stdout; exit 0 éxito, 1 rechazo/fallo/rollback, 2 uso. El layout con symlinks es solo Unix (`UNSUPPORTED_PLATFORM` en Windows). Es para el bundle de usuario; el `.deb` se actualiza con apt.
+
+## CI (no ejecutada todavía)
+
+Workflows nuevos en `.github/workflows/`, validados en local con `actionlint` (contenedor `rhysd/actionlint`) y `shellcheck`, **sin ninguna ejecución en GitHub**:
+
+- `release-linux.yml` (ubuntu-22.04): `cargo test`, paquete, smoke del paquete, `e2e_s3_linux.py` con el lanzador empaquetado, `e2e_s3_update.py`, contenedores 24.04/22.04, diff de reproducibilidad y artefactos.
+- `platforms.yml`: `cargo check`/`cargo test` de los crates sin CEF y tests de transporte en `windows-latest`, `macos-latest` y `ubuntu-22.04`. Será la primera ejecución real en Windows/macOS (el `ci.yml` existente dejó macOS fuera porque no se asignaban runners).
+- `supply-chain.yml`: `cargo deny` + SBOM, también semanal.
+- `libvpx-source-build.yml`: `--features cef-engine,recording-source-build` con nasm y libclang; comprueba que libvpx salió de fuente y no del prebuilt.
+
+## Pendiente
+
+- **F39**: smoke en una máquina Ubuntu limpia real (aquí: contenedores Docker sobre el kernel 6.8 de un host 22.04, que no reproducen la restricción AppArmor de 24.04), sesión de escritorio X11 y Wayland, y el perfil AppArmor cargado de verdad (en los contenedores no hay AppArmor, así que el `postinst` no lo instaló).
+- **F46**: canal de publicación (servidor/URL, firma con una clave real guardada fuera del repo, rotación), caducidad o “freeze” de manifiestos (hoy un manifiesto válido no caduca; la regla anti-downgrade cubre la repetición de versiones viejas), migración de perfil entre versiones y equivalentes en Windows/macOS (instalador firmado, sin symlinks).
+- **Reproducibilidad** del binario entre máquinas (`--remap-path-prefix`) y del `.deb` con otra versión de `dpkg-deb`.
+- **CI**: ninguna ejecución todavía; Windows/macOS, `source-build` de libvpx y el job de release solo tendrán evidencia tras el primer push.
+- Windows/macOS: firma de código, notarización y bundles (F40/F41) siguen bloqueados por máquinas y certificados.

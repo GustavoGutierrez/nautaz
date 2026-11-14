@@ -6,6 +6,7 @@ members = [
     "crates/nautaz-interfaces",
     "crates/nautaz-cef",
     "crates/nautaz-desktop",
+    "crates/nautaz-update",
 ]
 # Fast, platform-neutral suite. CEF and desktop are compiled by the
 # `cef-check`/`desktop` features and validated separately on Linux.
@@ -15,6 +16,7 @@ default-members = [
     "crates/nautaz-runtime",
     "crates/nautaz-theme",
     "crates/nautaz-interfaces",
+    "crates/nautaz-update",
 ]
 resolver = "2"
 
@@ -32,12 +34,15 @@ cef-check = ["cef-engine", "nautaz-cef/cef-check"]
 desktop = ["cef-engine", "dep:nautaz-desktop", "nautaz-cef/desktop"]
 # F31: WebM VP8/VP9 recording (static libvpx + libwebm). Implies the real engine.
 recording = ["cef-engine", "nautaz-cef/recording"]
+# Same, with libvpx compiled from source (CI job `libvpx-source-build`; needs nasm and libclang).
+recording-source-build = ["recording", "nautaz-cef/recording-source-build"]
 
 [dependencies]
 nautaz-protocol = { path = "crates/nautaz-protocol" }
 nautaz-runtime = { path = "crates/nautaz-runtime", features = ["crux"] }
 nautaz-theme = { path = "crates/nautaz-theme" }
 nautaz-interfaces = { path = "crates/nautaz-interfaces" }
+nautaz-update = { path = "crates/nautaz-update" }
 nautaz-cef = { path = "crates/nautaz-cef", optional = true }
 nautaz-desktop = { path = "crates/nautaz-desktop", optional = true }
 serde_json = "1"

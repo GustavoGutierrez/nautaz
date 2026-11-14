@@ -23,6 +23,7 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
             "nautaz-protocol",
             "nautaz-runtime",
             "nautaz-theme",
+            "nautaz-update",
         ],
     ),
     ("nautaz-protocol", &[]),
@@ -37,6 +38,8 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
         "nautaz-desktop",
         &["nautaz-cef", "nautaz-protocol", "nautaz-theme"],
     ),
+    // F46: leaf crate; verifies and installs local files only.
+    ("nautaz-update", &[]),
 ];
 
 /// Crates that must never appear as a normal dependency of the given workspace crate.
@@ -53,6 +56,18 @@ const FORBIDDEN: &[(&str, &[&str])] = &[
     ),
     ("nautaz-interfaces", &["nautaz-cef", "nautaz-desktop"]),
     ("nautaz-desktop", &["nautaz-interfaces"]),
+    // F46 never fetches: no HTTP client, no CEF, no UI.
+    (
+        "nautaz-update",
+        &[
+            "cef",
+            "eframe",
+            "ureq",
+            "wgpu",
+            "nautaz-cef",
+            "nautaz-runtime",
+        ],
+    ),
 ];
 
 struct WorkspaceEdges {
