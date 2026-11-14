@@ -133,8 +133,11 @@ def packet_pts(path):
 
 
 def decode_errors(path):
+    # The file is VFR with millisecond blocks. Without `-enc_time_base -1` ffmpeg re-times
+    # frames onto a 1/fps output timebase, two frames can round to the same tick, and the
+    # null muxer reports a spurious "non monotonically increasing dts".
     out = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"],
+        ["ffmpeg", "-v", "error", "-i", str(path), "-enc_time_base", "-1", "-f", "null", "-"],
         capture_output=True, text=True, check=False,
     )
     return out.returncode, out.stderr.strip()

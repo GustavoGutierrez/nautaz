@@ -158,6 +158,8 @@ try:
     check("F04 B (same origin) sees neither", rb.get("ls") is None and rb.get("cookie") == "", rb)
 
     # ---- F13 policies + physical mouse + cursor, on the UI fixture in space B
+    # F36 made `child` the default popup policy; the S1 F13 contract is "popup blocked".
+    call("policy", {"space": b, "popups": "block"})
     call("navigate", {"space": b, "url": BASE + "/ui"})
     loaded(b)
     mouse0 = pointer()
