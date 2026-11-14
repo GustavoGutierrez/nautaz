@@ -1,9 +1,17 @@
 //! CEF bootstrap, profile selection and transport/desktop mode wiring.
 
 use crate::engine::{Engine, FileRoots};
-use cef::{CefString, Settings, api_hash, execute_process, initialize, shutdown, sys};
+use cef::{
+    App, CefString, CommandLine, ImplApp, ImplCommandLine, Settings, WrapApp, api_hash,
+    execute_process, initialize, rc::Rc as _, shutdown, sys, wrap_app,
+};
 use nautaz_runtime::cancel::CancelRegistry;
+use nautaz_runtime::display::{
+    DisplayResolution, ENV_HEADLESS, parse_display_request, resolve_display_mode,
+};
+use nautaz_runtime::host::HostEngine;
 use nautaz_runtime::profile::{ENV_PROFILE, ProfileGuard, select_profile};
+use nautaz_runtime::retention::{QuotaPolicy, artifacts_dir};
 use nautaz_runtime::{ServeOptions, bind_socket, read_request, serve, service};
 use serde::Serialize;
 use std::{
@@ -17,14 +25,66 @@ enum RunMode {
     Serve(std::path::PathBuf),
 }
 
+wrap_app! {
+    // F43: appends the display-mode switches to the browser process command line;
+    // Chromium propagates them to the GPU/renderer/zygote helpers.
+    struct HostApp {
+        switches: Vec<(String, String)>,
+    }
+    impl App {
+        fn on_before_command_line_processing(
+            &self,
+            process_type: Option<&CefString>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            let browser = process_type
+                .map(|value| value.to_string().is_empty())
+                .unwrap_or(true);
+            let Some(command_line) = command_line else { return };
+            if !browser {
+                return;
+            }
+            for (name, value) in &self.switches {
+                command_line.append_switch_with_value(
+                    Some(&CefString::from(name.as_str())),
+                    Some(&CefString::from(value.as_str())),
+                );
+            }
+        }
+    }
+}
+
 pub type DesktopRunner = fn(Engine, mpsc::Receiver<Vec<u8>>) -> Result<(), String>;
 
 pub fn run() -> Result<(), String> {
-    run_with(RunMode::Stdin, None, None, None)
+    run_with(RunMode::Stdin, None, None, None, flag("--headless"))
 }
 
 pub fn run_with_desktop(desktop: DesktopRunner) -> Result<(), String> {
-    run_with(RunMode::Stdin, None, None, Some(desktop))
+    run_with(
+        RunMode::Stdin,
+        None,
+        None,
+        Some(desktop),
+        flag("--headless"),
+    )
+}
+
+fn flag(name: &str) -> bool {
+    std::env::args().skip(1).any(|arg| arg == name)
+}
+
+/// F43: `--headless`, `NAUTAZ_HEADLESS`, then auto-detection from DISPLAY.
+fn resolve_display(headless_flag: bool, desktop_ui: bool) -> Result<DisplayResolution, String> {
+    let env = std::env::var(ENV_HEADLESS).ok();
+    let (request, source) = parse_display_request(headless_flag, env.as_deref())?;
+    resolve_display_mode(
+        request,
+        source,
+        std::env::var_os("DISPLAY").as_deref(),
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        desktop_ui,
+    )
 }
 
 pub fn run_serve(options: ServeOptions) -> Result<(), String> {
@@ -43,6 +103,7 @@ pub fn run_serve(options: ServeOptions) -> Result<(), String> {
             options.profile,
             Some(files),
             None,
+            options.headless,
         )
     }
 }
@@ -52,6 +113,7 @@ fn run_with(
     cli_profile_override: Option<std::path::PathBuf>,
     cli_files: Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>,
     desktop: Option<DesktopRunner>,
+    headless_flag: bool,
 ) -> Result<(), String> {
     #[cfg(target_os="windows")]
  return Err("Windows sandbox bootstrap integration is pending. Do not disable sandbox to bypass this gate.".into());
@@ -70,6 +132,15 @@ fn run_with(
         if exit >= 0 {
             std::process::exit(exit)
         }
+        let desktop_ui = desktop.is_some() && !flag("--service");
+        let resolution = resolve_display(headless_flag, desktop_ui)?;
+        let quotas = QuotaPolicy::from_env()?;
+        tracing::info!(
+            mode = resolution.mode.as_str(),
+            source = resolution.source,
+            reason = %resolution.reason,
+            "display mode"
+        );
         let cli_profile = match cli_profile_override {
             Some(path) => Some(path),
             None => profile_arg()?,
@@ -110,15 +181,29 @@ fn run_with(
             root_cache_path,
             ..Default::default()
         };
+        let switches = resolution
+            .mode
+            .chromium_switches()
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let mut app = HostApp::new(switches);
         if initialize(
             Some(args.as_main_args()),
             Some(&settings),
-            None,
+            Some(&mut app),
             std::ptr::null_mut(),
         ) != 1
         {
-            return Err("CEF initialize failed".into());
+            return Err(format!(
+                "CEF initialize failed (display mode {}: {})",
+                resolution.mode.as_str(),
+                resolution.reason
+            ));
         }
+        // After CEF: replace Chromium's handlers so SIGTERM/SIGINT/SIGHUP close
+        // spaces, helpers and the temporary profile in order (F47).
+        nautaz_runtime::signals::install_termination_handlers();
         let cancel = Arc::new(CancelRegistry::new());
         let (downloads, uploads) = match cli_files {
             Some(files) => files,
@@ -129,8 +214,16 @@ fn run_with(
             cancel.clone(),
             FileRoots::resolve(downloads, uploads),
         );
+        let host = |engine| {
+            HostEngine::new(engine, quotas, artifacts_dir())
+                .with_fact("display", resolution.to_json())
+                .with_fact(
+                    "headlessNativeValidated",
+                    serde_json::json!(cfg!(target_os = "linux")),
+                )
+        };
         if let Some(listener) = listener {
-            serve(engine, listener, cancel, shutdown);
+            serve(host(engine), listener, cancel, shutdown);
             drop(socket_file);
             if let Err(error) = profile.finish() {
                 tracing::warn!(error = %error, "profile shutdown failed");
@@ -168,7 +261,7 @@ fn run_with(
             return result;
         }
         tracing::info!("stdin service mode");
-        service(engine, rx, output, shutdown);
+        service(host(engine), rx, output, shutdown);
         if let Err(error) = profile.finish() {
             tracing::warn!(error = %error, "profile shutdown failed");
         }
