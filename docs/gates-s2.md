@@ -1,5 +1,7 @@
 # Gates S2: resultados
 
+> Las secciones "Resumen" a "Gaps" son el registro histórico de la primera ejecución (bugs abiertos). El estado tras las correcciones está en [Resultados tras las correcciones](#resultados-tras-las-correcciones-2026-11-14).
+
 Este documento recoge los gates de `specs/003-control-e2e-observabilidad.md` (sección "Gates", UC12–UC15) ejecutados con Chromium real vía CEF. Incluye todos los resultados, también los fallos y los gaps. No hay selección de corridas.
 
 ## Versiones y entorno
@@ -161,7 +163,7 @@ Interpretación: la cancelación **libera el espacio**, que deja de estar ocupad
 
 El mismo flujo (create, navigate, wait load/selector, snapshot `textbox`, fill por ref, Enter, wait url/text, status, `NO_TARGET`, `NO_FOCUS`, plan, `UNSUPPORTED_CONDITION`, close) da resultados normalizados idénticos paso a paso. La CLI sale con código 0 exactamente cuando `ok:true`, y MCP marca `isError` en los mismos pasos.
 
-## Bugs del motor encontrados (no corregidos)
+## Bugs del motor encontrados (histórico; corregidos, ver abajo)
 
 Todos se reproducen con el script indicado y fallaron en las 3 corridas.
 
@@ -212,3 +214,53 @@ Reproducción (`gate_s2_crash.py`):
 - **G2.** `wait selector` no atraviesa shadow roots.
 - **G3.** `chrome://crash` no se puede usar (política de URL solo HTTP(S)). Para provocar un crash se necesita una señal externa.
 - **Pendiente fuera de este documento:** iframes cross-origin (F24) y benchmarks de tokens/control con corpus público.
+
+## Resultados tras las correcciones (2026-11-14)
+
+Mismo entorno, build `cargo build --locked --features cef-engine` tras `cargo test --locked` (87 raíz + 2 arquitectura + 3 contrato + 12 interfaces + 22 runtime + 3 theme, todas en verde). `gate_s2_all.py --runs 3`: las tres corridas dieron los mismos números.
+
+### Correcciones
+
+| Bug | Corrección |
+|---|---|
+| B1 | El probe de ref hace hit-test tras resolver el punto: `elementFromPoint` en el documento del elemento (descendiendo shadow roots abiertos) y en cada `<iframe>` same-origin anfitrión. Si el elemento golpeado no es el target ni un descendiente (árbol compuesto), `click`/`hover`/`drag` por ref fallan con **`TARGET_OBSCURED`** (`obscuredBy` con ref/tag/role/name/path y `target`) y no se envía input. Decisión pura `check_ref_hit` con TDD. Las refs de frames cross-origin solo se comprueban dentro de su frame. |
+| B2 | `wait text`/`role`/`selector` hacen primero la comprobación barata del documento y, si falla, recorren shadow roots abiertos e iframes same-origin (máx. 64 raíces, 8 niveles), como el snapshot. G2 queda resuelto. |
+| B3 | `act` sin `wait` acepta un frame fresco estable 200 ms **o** el primer frame fresco tras un asentamiento máximo de 1 s (`wait.stable:false`, `maxSettleMs`). `ACT_TIMEOUT` solo si no llega ningún frame fresco. Todo error posterior a enviar la acción lleva `actionApplied:true` y `effectsMayHaveApplied:true`. Máquina de estados pura `FrameSettle` con TDD. |
+| B4 | Redacción por valor: lo escrito con `type`/`fill` en un campo sensible (el target marca `sensitive:true`) y las variables de `plan` con nombre sensible se guardan en memoria por espacio (máx. 32 valores, ≥4 bytes, borrados al cerrar el espacio). Se eliminan en forma cruda, URL-encoded (`+` y `%20`) y JSON-escapada al ingresar en consola/recursos, en `status`, y en una pasada final sobre **toda** respuesta y error del motor (unión de los espacios vivos) y sobre `timeline.json` al exportar evidencia. Lista de parámetros sensibles ampliada (`pin`, `otp`, `pwd`, `pass*`, `sid`, `jwt`, `cvv`, `credential`, `signature`…; los cortos solo como inicio de segmento: `shipping` se conserva) y fragmentos `#k=v` redactados. |
+| B5 | `status.url`, `requestedUrl`, `redirects`, `navigationEvents[].url`, URLs de diálogos/popups, `space.list`, la URL de `wait` y la de `consentEvents` pasan por la misma redacción que `resources`. Las URLs sin query/fragmento/userinfo quedan byte a byte iguales: los fixtures de contrato de `status` no cambian. El estado interno conserva la URL real para `wait url`. |
+| B6 | `plan.variables` devuelve `[redacted]` para variables de entrada con nombre sensible; las no sensibles y las producidas con `as` se devuelven igual, así que `e2e_s2_plan.py`/`e2e_s2_mcp.py` no cambian. |
+| B7 | `on_render_process_terminated` pone `phase:"crashed"`, `error:"RENDERER_CRASHED: <estado> (<código>)"` y un evento `fail`. Probes, `wait` (de cualquier tipo), el asentamiento de `act` y `press` fallan al instante con **`RENDERER_CRASHED`**; `navigate`/`reload` recuperan. La UI desktop muestra "Renderer caído". |
+| Lease | **Decisión: `cancel` no libera el lease.** UC11 pide "liberar lease", pero `cancel` es un canal prioritario sin autenticar: si liberase el lease, cualquier cliente podría quitarle el espacio a su dueño, lo que rompe F20. La cancelación libera el espacio (la operación termina en ~0,02 s) y el dueño libera con `space.release` justo después, sin esperar. |
+
+### Cambios en los scripts de gate
+
+- `gate_s2_dom.py`: nueva comprobación de que el clic por ref tapado devuelve `TARGET_OBSCURED` con `obscuredBy.path == "div#veil"` y que no llega ningún evento a la página. En la corrida `--runs 3` la comprobación buscaba `obscuredBy` dentro de `details`, pero el daemon aplana `details` en el objeto de error: falló 3/3 aunque la respuesta era correcta. Se corrigió la lectura y el gate se volvió a ejecutar 3 veces aparte (27/0/1 en las tres).
+- `gate_s2_crash.py`: nueva comprobación de que el probe falla en menos de 1 s con `RENDERER_CRASHED` (antes solo se exigía que no colgara más de 6,5 s).
+- Ninguna expectativa existente se relajó.
+
+### Resumen (por corrida; 3 corridas idénticas)
+
+| # | Gate | PASS | FAIL | GAP | Veredicto |
+|---|---|---|---|---|---|
+| 1–2 | UC12/UC13 teclado | 22 | 0 | 0 | PASS |
+| 3 | UC14 paralelas | 24 | 0 | 0 | PASS |
+| 4 | UC15 buscar y leer | 12 | 0 | 0 | PASS |
+| 5 | Refs, DOM cambiante, overlays, shadow | 27 | 0 | 1 | PASS (G1 sigue como GAP) |
+| 6–7 | SPA + WebSocket | 24 | 0 | 0 | PASS |
+| 8 | Secretos | 24 | 0 | 0 | PASS |
+| 9 | Cancelación y lease | 25 | 0 | 0 | PASS |
+| 10 | Crash del renderer | 13 | 0 | 0 | PASS |
+| 11 | Paridad CLI vs MCP | 18 | 0 | 0 | PASS |
+| | **Total por corrida** | **189** | **0** | **1** | |
+
+Gate 5 en la corrida `--runs 3`: 26/1/1, con el fallo de lectura del script explicado arriba. Tras corregirlo: 27/0/1 en 3 corridas sueltas.
+
+Regresiones con el mismo binario: `e2e_s2.py` 171/171, `e2e_s2_evidence.py` 21/21, `e2e_s2_plan.py` 12/12, `e2e_s2_mcp.py` 33/33, `e2e_s2_observability.py` 15/15 (en esta corrida el error JS no capturado no llegó: GAP conocido, ver Slice J), `e2e_s2_cancel.py` 13/13 y `smoke.py` PASS.
+
+### Lo que queda
+
+- **G1**: cualquier mutación del DOM invalida todas las refs. Es coherente con F22; no se cambió.
+- Valores secretos de menos de 4 bytes no se rastrean por valor (solo se redactan por nombre de clave). Un secreto escrito en un campo no reconocido como sensible tampoco se rastrea. Las variables de `plan` sensibles se reconocen solo por su nombre.
+- El hit-test de B1 no se aplica a un `<iframe>` cross-origin tapado en el documento padre, y no hace scroll-into-view: un ref fuera del viewport sigue fallando con "Point outside viewport".
+- G3 (`chrome://crash` vetado por la política de URL) sigue igual. El crash se provoca con `SIGKILL`.
+- Benchmarks de tokens/control con corpus público: pendientes.
