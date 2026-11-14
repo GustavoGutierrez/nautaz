@@ -257,6 +257,10 @@ Gate 5 en la corrida `--runs 3`: 26/1/1, con el fallo de lectura del script expl
 
 Regresiones con el mismo binario: `e2e_s2.py` 171/171, `e2e_s2_evidence.py` 21/21, `e2e_s2_plan.py` 12/12, `e2e_s2_mcp.py` 33/33, `e2e_s2_observability.py` 15/15 (en esta corrida el error JS no capturado no llegó: GAP conocido, ver Slice J), `e2e_s2_cancel.py` 13/13 y `smoke.py` PASS.
 
+### B8: snapshot incompleto en sitios reales (2026-11-14)
+
+En DuckDuckGo (1280x800) `snapshot {role:"combobox"}` devolvía 0 nodos y los títulos y enlaces de resultados no aparecían, aunque `wait text` los encontraba y un clic por coordenadas daba foco al buscador. **Causa:** el `maxDepth` por defecto era 8 y el recorrido podaba los subárboles más profundos sin avisarlo (`truncated:false`). El buscador está a profundidad 13 y los `h2`/enlaces de resultados a 12–14. Había un segundo corte: el probe solo recogía los primeros 500 nodos (y 120 KB), así que `total` era la cifra ya recortada (307 con `limit:300`) y `cursor` no llegaba más allá. **Corrección:** `maxDepth` vale 32 por defecto. Un corte por profundidad devuelve `depthTruncated:true` y `truncated:true`. El probe devuelve la ventana `[cursor, cursor+limit)` y cuenta todas las coincidencias, así que `total` es real. El filtro del probe es el mismo que el del host (rol y texto recortados, texto contra `name`). Con `crossOriginFrames` se sigue paginando en el host. Lógica pura (`SnapshotScan`, `build_snapshot_window`, `probe_window`) con TDD. Fixture offline `examples/e2e_s2_snapshot_realsite.py` (11/11; falla con el código anterior). En vivo tras el fix: combobox `textarea` "Buscar con DuckDuckGo" a profundidad 13, 13 headings con los títulos de resultados, 71 enlaces y `total` 488 en la portada. Regresiones: `e2e_s2.py` 171/171, `e2e_s2_frames.py` 25/25 y gates 189/0/1.
+
 ### Lo que queda
 
 - **G1**: cualquier mutación del DOM invalida todas las refs. Es coherente con F22; no se cambió.
