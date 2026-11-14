@@ -96,10 +96,19 @@ pub enum Key {
     LanguageTooltip,
     LanguageSpanish,
     LanguageEnglish,
+    MaximizeTooltip,
+    RestoreGrid,
+    RestoreTooltip,
+    OtherSpaces,
+    NoOtherSpaces,
+    SwitchTooltip,
+    Maximized,
+    BackgroundRunning,
+    Recording,
 }
 
 impl Key {
-    pub const ALL: [Key; 28] = [
+    pub const ALL: [Key; 37] = [
         Key::Tagline,
         Key::Descriptor,
         Key::Workspaces,
@@ -128,6 +137,15 @@ impl Key {
         Key::LanguageTooltip,
         Key::LanguageSpanish,
         Key::LanguageEnglish,
+        Key::MaximizeTooltip,
+        Key::RestoreGrid,
+        Key::RestoreTooltip,
+        Key::OtherSpaces,
+        Key::NoOtherSpaces,
+        Key::SwitchTooltip,
+        Key::Maximized,
+        Key::BackgroundRunning,
+        Key::Recording,
     ];
 }
 
@@ -185,6 +203,17 @@ fn es(key: Key) -> &'static str {
         Key::LanguageTooltip => "Idioma de la interfaz",
         Key::LanguageSpanish => "Español",
         Key::LanguageEnglish => "Inglés",
+        Key::MaximizeTooltip => {
+            "Maximizar el espacio {n} (o doble clic en su cabecera). Los demás siguen funcionando."
+        }
+        Key::RestoreGrid => "Restaurar mosaico",
+        Key::RestoreTooltip => "Volver al mosaico (Esc o doble clic en la cabecera)",
+        Key::OtherSpaces => "Otros espacios",
+        Key::NoOtherSpaces => "No hay otros espacios",
+        Key::SwitchTooltip => "Maximizar el espacio {n} en su lugar",
+        Key::Maximized => "Maximizado",
+        Key::BackgroundRunning => "{n} en segundo plano, sin pausa",
+        Key::Recording => "Grabando",
     }
 }
 
@@ -218,6 +247,17 @@ fn en(key: Key) -> &'static str {
         Key::LanguageTooltip => "Interface language",
         Key::LanguageSpanish => "Spanish",
         Key::LanguageEnglish => "English",
+        Key::MaximizeTooltip => {
+            "Maximize space {n} (or double-click its header). The others keep running."
+        }
+        Key::RestoreGrid => "Restore grid",
+        Key::RestoreTooltip => "Back to the grid (Esc or double-click the header)",
+        Key::OtherSpaces => "Other spaces",
+        Key::NoOtherSpaces => "No other spaces",
+        Key::SwitchTooltip => "Maximize space {n} instead",
+        Key::Maximized => "Maximized",
+        Key::BackgroundRunning => "{n} in the background, not paused",
+        Key::Recording => "Recording",
     }
 }
 
