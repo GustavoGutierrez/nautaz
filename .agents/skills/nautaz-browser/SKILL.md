@@ -377,7 +377,7 @@ wait conditions remain unsupported.
 ## Limits and current gaps
 
 Snapshot: max 500 nodes per page, 5000 visited, depth 1–32, output ~128 KiB. Text commands:
-10,000 bytes. No native AX, cross-origin/OOPIF frames, closed shadow roots, OSR popups, touch or recording yet. Same-origin iframes and open shadow roots are walked; nodes carry `frame` and `shadow` when they live inside one.
+10,000 bytes. No native AX or closed shadow roots. Cross-origin/OOPIF frames are opt-in (`crossOriginFrames:true`, see `frames`); popups follow `policy`; touch uses the `touch` command; recording uses `record` (feature `recording`). Same-origin iframes and open shadow roots are walked; nodes carry `frame` and `shadow` when they live inside one.
 Resources/console/assets are read-only observability, not recording. `fullPage` is tile-stitched and does not promise fixed/sticky/lazy-load identity;
 element capture does not tile and returns a precise error if it does not fit. `act` `click` accepts
 `ref`+`revision` or coordinates; `type`/`fill`/`clear`/`press` still target focus, and direct
