@@ -8,8 +8,9 @@ answer; never counted as context) and up to four policies:
   The coordinates are oracle constants taken from the fixed fixture layout: the policy models a
   vision agent that reads every coordinate correctly from the screenshot. Text answers would
   require reading pixels, so extraction answers for A are "vision required" (not scored).
-- B `snapshot+refs`: a compact, filtered snapshot, actions by ref+revision, re-snapshot only
-  when the DOM changed (a `STALE_REFERENCE` triggers one re-snapshot and one retry).
+- B `snapshot+refs`: a compact, filtered snapshot, actions by ref (spec 007 identity refs;
+  `--strict-refs` adds `revision`), re-snapshot only when a ref went stale (a
+  `STALE_REFERENCE` triggers one re-snapshot and one retry).
 - C `plan`: typed `plan` calls; one call when the refs are not needed in advance, otherwise
   one plan to observe (navigate+wait+snapshot) and one plan per DOM change.
 - D `act`: F54 `act` (action + wait + observation in one call). Commands `act` does not cover
@@ -73,8 +74,20 @@ def find(snapshot, name=None, role=None, contains=None):
     raise StrategyError(f"node not found: name={name!r} role={role!r} contains={contains!r}")
 
 
+# Spec 007: refs are bound to their element; `revision` (strict mode) is opt-in. The
+# published S2 numbers used strict refs; `run.py --strict-refs` reproduces them.
+STRICT_REFS = False
+
+
+def ref_params(node, snapshot):
+    params = {"ref": node["ref"]}
+    if STRICT_REFS:
+        params["revision"] = snapshot["revision"]
+    return params
+
+
 def ref_of(snapshot, **query):
-    return {"ref": find(snapshot, **query)["ref"], "revision": snapshot["revision"]}
+    return ref_params(find(snapshot, **query), snapshot)
 
 
 def wait(ctx, condition, **kw):
@@ -104,7 +117,7 @@ class RefSession:
     def ref(self, target):
         """`target` is a `find()` query dict or a callable(snapshot) -> node."""
         node = target(self.snapshot) if callable(target) else find(self.snapshot, **target)
-        return {"ref": node["ref"], "revision": self.snapshot["revision"]}
+        return ref_params(node, self.snapshot)
 
     def do(self, method, target, **params):
         step = self.ctx.call(method, allow=("STALE_REFERENCE",), **self.ref(target), **params)

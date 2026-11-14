@@ -25,7 +25,8 @@ screenshot shows (the selected option of a closed <select>; text beyond the snap
 import json
 import re
 
-from tasks import VISION, RefSession, StrategyError, a_do, act, find, plan, shot
+import tasks
+from tasks import VISION, RefSession, StrategyError, a_do, act, find, plan, ref_params, shot
 
 READY = {"kind": "selector", "selector": "body[data-bench-ready]"}
 VALUE_CAP = 500  # snapshot value truncation in the engine probe (see docs/benchmarks-s2.md)
@@ -94,10 +95,10 @@ class Steps:
             ops = []
             for kind, target, params in steps:
                 node = node_of(snap, target)
-                if kind == "click" and clicks > 1:
-                    ops.append({"op": "click", **center(node)})  # refs die after the first click
+                if kind == "click" and clicks > 1 and tasks.STRICT_REFS:
+                    ops.append({"op": "click", **center(node)})  # strict refs die after the first click
                 else:
-                    ops.append({"op": kind, "ref": node["ref"], "revision": snap["revision"], **resolve(params, snap)})
+                    ops.append({"op": kind, **ref_params(node, snap), **resolve(params, snap)})
             plan(ctx, ops)
         else:
             for kind, target, params in steps:

@@ -356,7 +356,13 @@ def main():
     parser.add_argument("--suite", default="corpus,miniwob", help="corpus (own fixtures), miniwob, or both")
     parser.add_argument("--miniwob-countdown", action="store_true",
                         help="keep MiniWoB's 1 s countdown display (rewrites the DOM every second)")
+    parser.add_argument("--strict-refs", action="store_true",
+                        help="send `revision` with every ref (strict mode, the pre-spec-007 policies)")
     args = parser.parse_args()
+    if args.strict_refs:
+        import tasks as task_module
+
+        task_module.STRICT_REFS = True
 
     tokenizers = []
     for spec in args.tokenizer or ["tiktoken"]:
@@ -426,7 +432,7 @@ def main():
     }
     meta = {**versions(args.binary, tokenizers), "runs": args.runs, "strategies": STRATEGIES,
             "transports": [t.name for t in transports], "corpusPort": server.port,
-            "suites": suites, "miniwobCountdown": args.miniwob_countdown,
+            "suites": suites, "miniwobCountdown": args.miniwob_countdown, "strictRefs": args.strict_refs,
             "miniwobCommit": MINIWOB_COMMIT}
     rows = aggregate(records, names)
     own = [r for r in records if not r["task"].startswith("MW-")]
