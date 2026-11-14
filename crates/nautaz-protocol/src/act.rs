@@ -105,22 +105,9 @@ pub(crate) fn default_drag_steps() -> u32 {
     8
 }
 
-/// Refs are page-issued identifiers like `r12`; the host rejects malformed refs before
-/// touching the page. Refs are page-derived and never authorization.
+/// Refs are page-issued identifiers like `r12` (top-level document) or `f3:r12` (F24
+/// cross-origin frame `f3`); the host rejects malformed refs before touching the page.
+/// Refs are page-derived and never authorization.
 pub fn validate_reference(reference: &str) -> Result<(), CommandError> {
-    let Some(number) = reference.strip_prefix('r') else {
-        return Err(CommandError::invalid_argument(format!(
-            "invalid ref {reference:?}; expected r<number>"
-        )));
-    };
-    if number.is_empty()
-        || number.len() > 12
-        || number.starts_with('0')
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(CommandError::invalid_argument(format!(
-            "invalid ref {reference:?}; expected r<number>"
-        )));
-    }
-    Ok(())
+    parse_reference(reference).map(|_| ())
 }

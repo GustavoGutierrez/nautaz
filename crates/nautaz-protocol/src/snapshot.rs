@@ -37,6 +37,12 @@ pub struct SnapshotNode {
     /// True when the node lives inside an open shadow root.
     #[serde(default, skip_serializing_if = "is_false")]
     pub shadow: bool,
+    /// F24: id (`f<n>`) of the cross-origin frame whose probe produced the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_id: Option<String>,
+    /// F24: true when the node lives in a frame of another origin than the top level.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cross_origin: bool,
     #[serde(default, skip_serializing)]
     pub sensitive: bool,
 }
@@ -62,6 +68,9 @@ pub struct SnapshotQuery {
     pub include_values: bool,
     #[serde(default)]
     pub cursor: u32,
+    /// F24 opt-in: also run the probe inside cross-origin frames and merge their nodes.
+    #[serde(default)]
+    pub cross_origin_frames: bool,
 }
 impl Default for SnapshotQuery {
     fn default() -> Self {
@@ -73,6 +82,7 @@ impl Default for SnapshotQuery {
             max_depth: DEFAULT_SNAPSHOT_DEPTH,
             include_values: false,
             cursor: 0,
+            cross_origin_frames: false,
         }
     }
 }

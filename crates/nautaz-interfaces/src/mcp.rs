@@ -349,6 +349,7 @@ pub fn tool_definitions() -> Value {
             "maxDepth": {"type": "integer", "minimum": 1, "maximum": 32},
             "includeValues": {"type": "boolean"},
             "cursor": {"type": "integer", "minimum": 0},
+            "crossOriginFrames": {"type": "boolean"},
             "condition": condition_schema(),
             "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 30000},
             "pollMs": {"type": "integer", "minimum": 1, "maximum": 30000},
@@ -429,7 +430,7 @@ pub fn tool_definitions() -> Value {
         "inspect",
         "Inspect capabilities, status, navigation events, observability or local lab metrics.",
         json!({
-            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics"]},
+            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames"]},
             "space": {"type": "string"},
             "since": {"type": "integer", "minimum": 0},
             "limit": {"type": "integer", "minimum": 1, "maximum": 500},
@@ -645,6 +646,7 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "maxDepth",
                     "includeValues",
                     "cursor",
+                    "crossOriginFrames",
                 ],
             )?;
             params.insert("space".into(), json!(require_str(args, "space")?));
@@ -659,6 +661,7 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "maxDepth",
                     "includeValues",
                     "cursor",
+                    "crossOriginFrames",
                 ],
             );
             "snapshot"
@@ -1034,10 +1037,14 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             copy(args, &mut params, &["since", "limit", "level", "clear"]);
             "console"
         }
-        "assets" => {
+        "assets" | "frames" => {
             ensure_allowed(args, &["action", "space"])?;
             params.insert("space".into(), json!(require_str(args, "space")?));
-            "assets"
+            if action == "frames" {
+                "frames"
+            } else {
+                "assets"
+            }
         }
         "metrics" => {
             ensure_allowed(args, &["action", "space", "scope", "since", "limit"])?;

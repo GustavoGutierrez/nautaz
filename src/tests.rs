@@ -692,6 +692,7 @@ fn f21_snapshot_command_serde_and_validation() {
             max_depth: depth,
             include_values: false,
             cursor: 0,
+            cross_origin_frames: false,
         }
         .validate()
         .unwrap_err();
@@ -735,6 +736,8 @@ fn snapshot_node(
         child_count: 0,
         frame: None,
         shadow: false,
+        frame_id: None,
+        cross_origin: false,
         sensitive,
     }
 }
@@ -3085,4 +3088,156 @@ fn f35_file_chooser_decisions_and_command_validation() {
         serde_json::from_str::<Request>(r#"{"id":"1","method":"upload","params":{"space":"s"}}"#)
             .is_err()
     );
+}
+
+// ---- F24 cross-origin/OOPIF frames: refs, origins, host matching and merge
+
+#[test]
+fn f24_frame_refs_encode_and_parse() {
+    assert_eq!(frame_reference(3, "r12"), "f3:r12");
+    assert_eq!(parse_reference("r12").unwrap(), (None, "r12"));
+    assert_eq!(parse_reference("f3:r12").unwrap(), (Some(3), "r12"));
+    for valid in ["r1", "f1:r1", "f999999:r42"] {
+        validate_reference(valid).unwrap();
+    }
+    for invalid in [
+        "f0:r1",
+        "f:r1",
+        "f1",
+        "f1:",
+        "f1:r0",
+        "f01:r1",
+        "f1r1",
+        "f1:f2:r1",
+        "F1:r1",
+        "f1:x",
+        "f1234567:r1",
+    ] {
+        assert_eq!(
+            validate_reference(invalid).unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{invalid:?}"
+        );
+    }
+    // Host-side revision validation accepts frame refs too.
+    let mut state = SpaceState::new(Viewport::default());
+    state.observe_navigation_start("http://example.test/one");
+    state.record_snapshot(2);
+    state.validate_ref_revision("f1:r3", Some(2)).unwrap();
+    assert_eq!(
+        state
+            .validate_ref_revision("f1:r3", Some(1))
+            .unwrap_err()
+            .code,
+        "STALE_REFERENCE"
+    );
+}
+
+#[test]
+fn f24_frame_origin_and_cross_origin_rule() {
+    assert_eq!(
+        frame_origin("http://127.0.0.1:8080/a?b", None),
+        "http://127.0.0.1:8080"
+    );
+    assert_eq!(
+        frame_origin("https://example.com/", None),
+        "https://example.com"
+    );
+    // about:blank/srcdoc inherit the parent origin; data: is opaque.
+    assert_eq!(
+        frame_origin("about:blank", Some("http://a.test")),
+        "http://a.test"
+    );
+    assert_eq!(
+        frame_origin("about:srcdoc", Some("http://a.test")),
+        "http://a.test"
+    );
+    assert_eq!(
+        frame_origin("data:text/html,x", Some("http://a.test")),
+        "null"
+    );
+    assert_eq!(frame_origin("", None), "null");
+    assert!(!is_cross_origin("http://a.test", "http://a.test"));
+    assert!(is_cross_origin("http://a.test:81", "http://a.test"));
+    assert!(is_cross_origin(
+        "http://localhost:81",
+        "http://127.0.0.1:81"
+    ));
+    // Opaque origins are never same-origin, even with each other.
+    assert!(is_cross_origin("null", "null"));
+}
+
+#[test]
+fn f24_match_frame_hosts_by_name_then_url_then_order() {
+    let host = |name: &str, src: &str| FrameHost {
+        name: name.into(),
+        src: src.into(),
+    };
+    let hosts = vec![
+        host("", "http://b.test/one"),
+        host("pay", "http://c.test/pay"),
+        host("", "http://d.test/three"),
+    ];
+    let children = vec![
+        ("pay".to_string(), "http://c.test/navigated".to_string()),
+        (String::new(), "http://d.test/three".to_string()),
+        (String::new(), "http://b.test/redirected".to_string()),
+        (String::new(), "http://e.test/extra".to_string()),
+    ];
+    assert_eq!(
+        match_frame_hosts(&children, &hosts),
+        vec![Some(1), Some(2), Some(0), None]
+    );
+}
+
+#[test]
+fn f24_frame_nodes_are_qualified_and_offset() {
+    let mut node = json!({
+        "tag":"button","role":"button","name":"Pay","ref":"r4","path":"button#pay",
+        "rect":{"x":10,"y":20,"width":30,"height":40}
+    });
+    qualify_probe_node(&mut node, 2, (100, 200));
+    assert_eq!(node["ref"], "f2:r4");
+    assert_eq!(node["frameId"], "f2");
+    assert_eq!(
+        node["rect"],
+        json!({"x":110,"y":220,"width":30,"height":40})
+    );
+    let mut null = Value::Null;
+    qualify_probe_node(&mut null, 2, (1, 1));
+    assert!(null.is_null());
+
+    let inner: SnapshotNode = serde_json::from_value(json!({
+        "ref":"r7","path":"frame(iframe#nested)>input#q","tag":"input","role":"textbox",
+        "name":"Query","rect":{"x":1,"y":2,"width":3,"height":4},"editable":true,
+        "visible":true,"depth":2,"childCount":0,"frame":"iframe#nested"
+    }))
+    .unwrap();
+    let merged = qualify_frame_nodes(vec![inner], 5, "iframe#cross", (50, 60));
+    assert_eq!(merged[0].reference, "f5:r7");
+    assert_eq!(
+        merged[0].frame.as_deref(),
+        Some("iframe#cross>iframe#nested")
+    );
+    assert_eq!(merged[0].frame_id.as_deref(), Some("f5"));
+    assert!(merged[0].cross_origin);
+    assert_eq!(
+        merged[0].path,
+        "frame(iframe#cross)>frame(iframe#nested)>input#q"
+    );
+    assert_eq!((merged[0].rect.x, merged[0].rect.y), (51, 62));
+    let json = serde_json::to_value(&merged[0]).unwrap();
+    assert_eq!(json["frameId"], "f5");
+    assert_eq!(json["crossOrigin"], true);
+
+    // Snapshot validation accepts the opt-in flag; unknown fields still fail.
+    let ok: Request = serde_json::from_str(
+        r#"{"id":"1","method":"snapshot","params":{"space":"s","crossOriginFrames":true}}"#,
+    )
+    .unwrap();
+    ok.command.validate().unwrap();
+    let frames: Request =
+        serde_json::from_str(r#"{"id":"1","method":"frames","params":{"space":"s"}}"#).unwrap();
+    frames.command.validate().unwrap();
+    assert!(!frames.command.requires_lease());
 }

@@ -420,7 +420,12 @@ pub enum Command {
         include_values: bool,
         #[serde(default)]
         cursor: u32,
+        #[serde(rename = "crossOriginFrames", default)]
+        cross_origin_frames: bool,
     },
+    /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
+    #[serde(rename = "frames")]
+    Frames { space: String },
     #[serde(rename = "wait")]
     Wait {
         space: String,
@@ -613,6 +618,7 @@ impl Command {
                     max_depth: *max_depth,
                     include_values: false,
                     cursor: 0,
+                    cross_origin_frames: false,
                 }
                 .validate()?;
             }
@@ -803,7 +809,7 @@ impl Command {
                     )));
                 }
             }
-            Self::Assets { .. } => {}
+            Self::Assets { .. } | Self::Frames { .. } => {}
             Self::Screenshot {
                 mode,
                 reference,
@@ -931,6 +937,7 @@ impl Command {
                 | Self::Resources { .. }
                 | Self::Console { .. }
                 | Self::Assets { .. }
+                | Self::Frames { .. }
                 | Self::Snapshot { .. }
                 | Self::Wait { .. }
                 | Self::Claim { .. }

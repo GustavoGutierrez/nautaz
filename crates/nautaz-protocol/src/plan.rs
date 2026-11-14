@@ -581,6 +581,7 @@ impl PlanStep {
                 max_depth: *max_depth,
                 include_values: *include_values,
                 cursor: *cursor,
+                cross_origin_frames: false,
             },
             Self::Screenshot {
                 mode,

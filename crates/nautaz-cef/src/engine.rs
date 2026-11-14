@@ -17,6 +17,10 @@ use nautaz_protocol::{
     ChooserMode, DownloadPolicy, DownloadRecord, DownloadState, FileChooserEvent, check_download,
     decide_file_chooser, resolve_upload_files, sanitize_download_name, unique_download_path,
 };
+use nautaz_protocol::{
+    FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, frame_id, frame_origin, is_cross_origin,
+    match_frame_hosts, parse_reference, qualify_frame_nodes, qualify_probe_node,
+};
 use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
 use nautaz_runtime::profile::ProfileInfo;
 use nautaz_runtime::spaces::SpaceState;
@@ -297,6 +301,17 @@ const PROBE_TEMPLATE: &str = r#"
       view = frame.ownerDocument.defaultView;
     }
     return { x, y };
+  };
+  const hostBox = (el) => {
+    const rect = el.getBoundingClientRect();
+    const offset = frameOffset(el);
+    const style = styleOf(el);
+    return {
+      x: Math.round(rect.left + offset.x + (el.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0)),
+      y: Math.round(rect.top + offset.y + (el.clientTop || 0) + (parseFloat(style.paddingTop) || 0)),
+      width: Math.round(el.clientWidth || 0),
+      height: Math.round(el.clientHeight || 0)
+    };
   };
   const info = (el) => {
     if (!el || el.nodeType !== 1) return null;
@@ -788,6 +803,43 @@ setTimeout(() => {
 
 const FOCUS_PROBE_BODY: &str = "send({ focus: info(deepActive(document)) });";
 
+/// F24: list the `<iframe>` elements whose document this frame cannot reach (cross-origin),
+/// walking open shadow roots and same-origin iframe documents in document order. Each host
+/// gets a ref in this frame's registry so its content box can be re-read at action time.
+const FRAME_HOSTS_BODY: &str = r#"
+const hosts = [];
+const walk = (root, level) => {
+  if (level > 8 || hosts.length >= 32) return;
+  for (const el of root.querySelectorAll('*')) {
+    if (el.shadowRoot) walk(el.shadowRoot, level + 1);
+    if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') continue;
+    let inner = null;
+    try { inner = el.contentDocument; } catch (_) { inner = null; }
+    if (inner) {
+      observeRoot(inner.documentElement);
+      walk(inner, level + 1);
+      continue;
+    }
+    if (hosts.length >= 32) return;
+    hosts.push({
+      ref: refFor(el),
+      path: pathOf(el, el.tagName.toLowerCase()),
+      name: el.getAttribute('name') || '',
+      src: el.src || '',
+      box: hostBox(el)
+    });
+  }
+};
+walk(document, 0);
+send({ hosts, revision: ensureRegistry().revision });
+"#;
+
+/// F24: current content box of one hosting `<iframe>` (by ref) in this frame's viewport.
+const FRAME_HOST_BOX_BODY: &str = r#"
+const el = resolveRef(__REF__);
+send({ box: hostBox(el) });
+"#;
+
 const CLICK_PROBE_BODY: &str = r#"
 const x = __X__, y = __Y__;
 const hit = document.elementFromPoint(x, y);
@@ -971,6 +1023,272 @@ fn probe_matched(value: &Value) -> Result<bool, CommandError> {
         .ok_or_else(|| CommandError::probe_failed("wait probe missing matched"))
 }
 
+/// F24: one entry of the browser-side frame tree.
+#[derive(Debug, Clone)]
+struct FrameEntry {
+    number: u32,
+    cef_id: String,
+    parent: Option<u32>,
+    name: String,
+    url: String,
+    origin: String,
+    is_main: bool,
+    cross_origin: bool,
+    /// Nearest frame whose probe can reach this frame's document (itself when it is the
+    /// top level or cross-origin with its parent).
+    probe_root: u32,
+}
+
+fn cef_text(value: &CefStringUserfree) -> String {
+    CefString::from(value).to_string()
+}
+
+/// Enumerate the browser-side frame tree (includes OOPIFs) without touching any page.
+fn enumerate_frames(page: &Page) -> Vec<FrameEntry> {
+    let mut identifiers = CefStringList::new();
+    page.browser.frame_identifiers(Some(&mut identifiers));
+    let mut raw: Vec<(String, Option<String>, String, String, bool)> = Vec::new();
+    for identifier in identifiers.into_iter().take(MAX_LISTED_FRAMES) {
+        let Some(frame) = page
+            .browser
+            .frame_by_identifier(Some(&identifier.as_str().into()))
+        else {
+            continue;
+        };
+        if frame.is_valid() == 0 {
+            continue;
+        }
+        let parent = frame.parent().map(|parent| cef_text(&parent.identifier()));
+        raw.push((
+            identifier,
+            parent,
+            cef_text(&frame.name()).chars().take(200).collect(),
+            cef_text(&frame.url()),
+            frame.is_main() != 0,
+        ));
+    }
+    // Parents before children; the main frame first.
+    raw.sort_by_key(|entry| !entry.4);
+    let mut ordered: Vec<(String, Option<String>, String, String, bool)> = Vec::new();
+    let mut pending = raw;
+    while !pending.is_empty() {
+        let before = pending.len();
+        let mut rest = Vec::new();
+        for entry in pending {
+            let ready = entry.4
+                || entry
+                    .1
+                    .as_ref()
+                    .is_none_or(|parent| ordered.iter().any(|known| &known.0 == parent));
+            if ready {
+                ordered.push(entry);
+            } else {
+                rest.push(entry);
+            }
+        }
+        if rest.len() == before {
+            ordered.extend(rest);
+            break;
+        }
+        pending = rest;
+    }
+    let mut surface = page.shared.lock().unwrap();
+    if surface.frame_numbers.len() >= 1024 {
+        // Bounded: renumbering only invalidates refs, which are re-issued by a new snapshot.
+        surface.frame_numbers.clear();
+        surface.frame_bindings.clear();
+    }
+    let mut entries: Vec<FrameEntry> = Vec::new();
+    for (cef_id, parent_id, name, url, is_main) in ordered {
+        let number = if is_main {
+            0
+        } else {
+            let next = surface.frame_numbers.len() as u32 + 1;
+            *surface.frame_numbers.entry(cef_id.clone()).or_insert(next)
+        };
+        let parent = parent_id
+            .as_ref()
+            .and_then(|parent| entries.iter().find(|known| &known.cef_id == parent))
+            .cloned();
+        let origin = frame_origin(&url, parent.as_ref().map(|parent| parent.origin.as_str()));
+        let cross_origin = !is_main
+            && parent
+                .as_ref()
+                .is_some_and(|parent| is_cross_origin(&origin, &parent.origin));
+        let probe_root = match (&parent, cross_origin || is_main) {
+            (_, true) => number,
+            (Some(parent), false) => parent.probe_root,
+            (None, false) => 0,
+        };
+        entries.push(FrameEntry {
+            number,
+            cef_id,
+            parent: parent.map(|parent| parent.number),
+            name,
+            url,
+            origin,
+            is_main,
+            cross_origin,
+            probe_root,
+        });
+    }
+    entries
+}
+
+fn frame_listing(entries: &[FrameEntry], bindings: &HashMap<u32, FrameBinding>) -> Value {
+    json!(
+        entries
+            .iter()
+            .map(|entry| json!({
+                "id": frame_id(entry.number),
+                "parentId": entry.parent.map(frame_id),
+                "url": redact_url(&entry.url),
+                "origin": entry.origin,
+                "name": entry.name,
+                "isMain": entry.is_main,
+                "crossOrigin": entry.cross_origin,
+                "probeRoot": frame_id(entry.probe_root),
+                "hosted": entry.is_main || bindings.contains_key(&entry.number)
+                    || !entry.cross_origin,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn take_frames(page: &Page) -> Result<Value, CommandError> {
+    let entries = enumerate_frames(page);
+    let bindings = page.shared.lock().unwrap().frame_bindings.clone();
+    Ok(json!({
+        "frames": frame_listing(&entries, &bindings),
+        "count": entries.len(),
+        "isolation": "site-per-process",
+    }))
+}
+
+/// F24: content-box offset of frame `number` in top-level viewport coordinates, re-read
+/// from the live hosting `<iframe>` (one probe per nesting level, bounded to 4).
+fn frame_offset(page: &Page, number: u32, level: u32) -> Result<(i32, i32), CommandError> {
+    if number == 0 {
+        return Ok((0, 0));
+    }
+    if level >= 4 {
+        return Err(CommandError::new(
+            "UNSUPPORTED_FRAME",
+            format!("frame f{number} is nested deeper than 4 cross-origin levels"),
+        ));
+    }
+    let binding = page
+        .shared
+        .lock()
+        .unwrap()
+        .frame_bindings
+        .get(&number)
+        .cloned()
+        .ok_or_else(|| stale_frame(number))?;
+    let root_frame = frame_by_number(page, binding.root)?;
+    let body = FRAME_HOST_BOX_BODY.replace(
+        "__REF__",
+        &serde_json::to_string(&binding.host_ref).unwrap(),
+    );
+    let value = run_probe(&page.shared, &root_frame, &body, Duration::from_secs(2))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(if error.code == "STALE_REFERENCE" {
+            stale_frame(number)
+        } else {
+            error
+        });
+    }
+    let x = value["box"]["x"]
+        .as_i64()
+        .ok_or_else(|| CommandError::probe_failed("frame box missing x"))?;
+    let y = value["box"]["y"]
+        .as_i64()
+        .ok_or_else(|| CommandError::probe_failed("frame box missing y"))?;
+    let (root_x, root_y) = frame_offset(page, binding.root, level + 1)?;
+    Ok((root_x + x as i32, root_y + y as i32))
+}
+
+fn stale_frame(number: u32) -> CommandError {
+    CommandError::new(
+        "STALE_REFERENCE",
+        format!("frame f{number} is gone or not in the latest crossOriginFrames snapshot"),
+    )
+}
+
+fn frame_by_number(page: &Page, number: u32) -> Result<cef::Frame, CommandError> {
+    if number == 0 {
+        return page
+            .browser
+            .main_frame()
+            .ok_or_else(|| "Missing frame".into());
+    }
+    let cef_id = page
+        .shared
+        .lock()
+        .unwrap()
+        .frame_bindings
+        .get(&number)
+        .map(|binding| binding.cef_id.clone())
+        .ok_or_else(|| stale_frame(number))?;
+    page.browser
+        .frame_by_identifier(Some(&cef_id.as_str().into()))
+        .filter(|frame| frame.is_valid() != 0)
+        .ok_or_else(|| stale_frame(number))
+}
+
+/// The frame whose probe owns a ref, the page-local ref and the frame's top-level offset.
+struct RefTarget {
+    frame: cef::Frame,
+    local: String,
+    number: Option<u32>,
+    offset: (i32, i32),
+}
+
+impl RefTarget {
+    fn qualify(&self, node: &mut Value) {
+        if let Some(number) = self.number {
+            qualify_probe_node(node, number, self.offset);
+        }
+    }
+    fn literal(&self) -> String {
+        serde_json::to_string(&self.local).unwrap()
+    }
+}
+
+fn ref_target(page: &Page, reference: &str) -> Result<RefTarget, CommandError> {
+    let (number, local) = parse_reference(reference)?;
+    match number {
+        None => Ok(RefTarget {
+            frame: page.browser.main_frame().ok_or("Missing frame")?,
+            local: local.to_string(),
+            number: None,
+            offset: (0, 0),
+        }),
+        Some(number) => {
+            let frame = frame_by_number(page, number)?;
+            let offset = frame_offset(page, number, 0)?;
+            Ok(RefTarget {
+                frame,
+                local: local.to_string(),
+                number: Some(number),
+                offset,
+            })
+        }
+    }
+}
+
+/// Commands whose geometry/semantics are only defined for the top-level document reject
+/// F24 frame refs explicitly instead of acting in the wrong context.
+fn require_top_level_ref(reference: &str, command: &str) -> Result<(), CommandError> {
+    if parse_reference(reference)?.0.is_some() {
+        return Err(CommandError::new(
+            "UNSUPPORTED_FRAME",
+            format!("{command} does not accept cross-origin frame refs ({reference})"),
+        ));
+    }
+    Ok(())
+}
+
 fn check_ref(page: &Page, reference: &str, revision: Option<u64>) -> Result<(), CommandError> {
     validate_reference(reference)?;
     page.shared
@@ -986,15 +1304,26 @@ fn resolve_ref_point(
     revision: Option<u64>,
 ) -> Result<(i32, i32, Value, Option<Value>, u64), CommandError> {
     check_ref(page, reference, revision)?;
+    let target_frame = ref_target(page, reference)?;
     let body = RESOLVE_REF_BODY
-        .replace("__REF__", &serde_json::to_string(reference).unwrap())
+        .replace("__REF__", &target_frame.literal())
         .replace("__REVISION__", "ensureRegistry().revision");
-    let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    let value = run_probe(
+        &page.shared,
+        &target_frame.frame,
+        &body,
+        Duration::from_secs(2),
+    )?;
     if let Some(error) = probe_error(&value) {
         return Err(error);
     }
-    let (target, focus) = parse_click_probe(&value)?;
+    let (mut target, mut focus) = parse_click_probe(&value)?;
+    if let Some(node) = target.as_mut() {
+        target_frame.qualify(node);
+    }
+    if let Some(node) = focus.as_mut() {
+        target_frame.qualify(node);
+    }
     let Some(target) = target else {
         return Err(CommandError::new(
             "NO_TARGET",
@@ -1013,30 +1342,59 @@ fn resolve_ref_point(
         .and_then(Value::as_i64)
         .ok_or_else(|| CommandError::probe_failed("ref probe missing y"))? as i32;
     let revision = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
-    Ok((x, y, target, focus, revision))
+    Ok((
+        x + target_frame.offset.0,
+        y + target_frame.offset.1,
+        target,
+        focus,
+        revision,
+    ))
 }
 
 fn focus_ref(
     page: &Page,
     reference: &str,
     revision: Option<u64>,
-) -> Result<(Value, u64), CommandError> {
+) -> Result<(Value, u64, RefTarget), CommandError> {
     check_ref(page, reference, revision)?;
+    let target_frame = ref_target(page, reference)?;
     let body = FOCUS_REF_BODY
-        .replace("__REF__", &serde_json::to_string(reference).unwrap())
+        .replace("__REF__", &target_frame.literal())
         .replace("__REVISION__", "ensureRegistry().revision");
-    let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    let value = run_probe(
+        &page.shared,
+        &target_frame.frame,
+        &body,
+        Duration::from_secs(2),
+    )?;
     if let Some(error) = probe_error(&value) {
         return Err(error);
     }
     let (target, focus) = parse_click_probe(&value)?;
     match focus {
-        Some(node) if node.get("editable") == Some(&Value::Bool(true)) => Ok((
-            target.unwrap_or(node),
-            value.get("revision").and_then(Value::as_u64).unwrap_or(0),
-        )),
+        Some(node) if node.get("editable") == Some(&Value::Bool(true)) => {
+            let mut target = target.unwrap_or(node);
+            target_frame.qualify(&mut target);
+            Ok((
+                target,
+                value.get("revision").and_then(Value::as_u64).unwrap_or(0),
+                target_frame,
+            ))
+        }
         _ => Err(CommandError::no_focus()),
+    }
+}
+
+/// Focus after an input action, read from the frame that received it (F24: a cross-origin
+/// frame's focus is invisible to the top-level probe).
+fn focus_after_in(shared: &Shared, frame: Option<&RefTarget>, main: &cef::Frame) -> Option<Value> {
+    match frame {
+        Some(target) if target.number.is_some() => {
+            let mut node = focus_after(shared, &target.frame)?;
+            target.qualify(&mut node);
+            Some(node)
+        }
+        _ => focus_after(shared, main),
     }
 }
 
@@ -1081,6 +1439,19 @@ pub struct Surface {
     pub downloads_dir: PathBuf,
     /// F35: the only directory uploads may be taken from.
     pub uploads_root: PathBuf,
+    /// F24: stable public numbers for CEF frame identifiers (`f<n>`; the main frame is `f0`).
+    pub frame_numbers: HashMap<String, u32>,
+    /// F24: hosting `<iframe>` of each cross-origin frame probed by the latest snapshot.
+    pub frame_bindings: HashMap<u32, FrameBinding>,
+}
+
+/// F24: where a cross-origin frame is hosted: the probe root that owns its `<iframe>`
+/// element (`0` = top level) and that element's ref in the root's registry.
+#[derive(Debug, Clone)]
+pub struct FrameBinding {
+    pub cef_id: String,
+    pub root: u32,
+    pub host_ref: String,
 }
 
 /// F35 authorized directories, resolved once at startup and made absolute.
@@ -1795,6 +2166,12 @@ fn perform_click(
         click_count,
         modifiers,
     } = options;
+    let click_frame = match reference {
+        Some(reference) if parse_reference(reference)?.0.is_some() => {
+            Some(ref_target(page, reference)?)
+        }
+        _ => None,
+    };
     let (point_x, point_y, target, focus_before) = if let Some(reference) = reference {
         let (x, y, target, focus, _) = resolve_ref_point(page, reference, revision)?;
         (x, y, target, focus)
@@ -1828,7 +2205,7 @@ fn perform_click(
     send_click_sequence(&host, &event, button, click_count);
     page.shared.lock().unwrap().state.cursor = Some((point_x, point_y));
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let focus_after = focus_after(&page.shared, &frame);
+    let focus_after = focus_after_in(&page.shared, click_frame.as_ref(), &frame);
     Ok(json!({
         "accepted":true,
         "point":{"x":point_x,"y":point_y},
@@ -1847,13 +2224,14 @@ fn perform_type(
 ) -> Result<Value, CommandError> {
     let host = page.browser.host().ok_or("Missing host")?;
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let target = if let Some(reference) = reference {
-        focus_ref(page, reference, revision)?.0
+    let (target, input_frame) = if let Some(reference) = reference {
+        let (target, _, input_frame) = focus_ref(page, reference, revision)?;
+        (target, Some(input_frame))
     } else {
-        require_editable_focus(&page.shared, &frame)?
+        (require_editable_focus(&page.shared, &frame)?, None)
     };
     send_text(&host, text);
-    let focus_after = focus_after(&page.shared, &frame);
+    let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
     Ok(json!({
         "accepted":true,
         "target":target.clone(),
@@ -1884,14 +2262,15 @@ fn perform_fill(
 ) -> Result<Value, CommandError> {
     let host = page.browser.host().ok_or("Missing host")?;
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let target = if let Some(reference) = reference {
-        focus_ref(page, reference, revision)?.0
+    let (target, input_frame) = if let Some(reference) = reference {
+        let (target, _, input_frame) = focus_ref(page, reference, revision)?;
+        (target, Some(input_frame))
     } else {
-        require_editable_focus(&page.shared, &frame)?
+        (require_editable_focus(&page.shared, &frame)?, None)
     };
     select_all(&host);
     send_text(&host, text);
-    let focus_after = focus_after(&page.shared, &frame);
+    let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
     Ok(json!({
         "accepted":true,
         "target":target.clone(),
@@ -1906,14 +2285,15 @@ fn perform_clear(
 ) -> Result<Value, CommandError> {
     let host = page.browser.host().ok_or("Missing host")?;
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let target = if let Some(reference) = reference {
-        focus_ref(page, reference, revision)?.0
+    let (target, input_frame) = if let Some(reference) = reference {
+        let (target, _, input_frame) = focus_ref(page, reference, revision)?;
+        (target, Some(input_frame))
     } else {
-        require_editable_focus(&page.shared, &frame)?
+        (require_editable_focus(&page.shared, &frame)?, None)
     };
     select_all(&host);
     backspace(&host);
-    let focus_after = focus_after(&page.shared, &frame);
+    let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
     Ok(json!({
         "accepted":true,
         "target":target.clone(),
@@ -1929,17 +2309,25 @@ fn perform_select(
     label: Option<&str>,
 ) -> Result<Value, CommandError> {
     check_ref(page, reference, revision)?;
+    let target_frame = ref_target(page, reference)?;
     let body = SELECT_REF_BODY
-        .replace("__REF__", &serde_json::to_string(reference).unwrap())
+        .replace("__REF__", &target_frame.literal())
         .replace("__VALUE__", &json_literal(&value.map(str::to_string)))
         .replace("__LABEL__", &json_literal(&label.map(str::to_string)))
         .replace("__REVISION__", "ensureRegistry().revision");
-    let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let result = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    let result = run_probe(
+        &page.shared,
+        &target_frame.frame,
+        &body,
+        Duration::from_secs(2),
+    )?;
     if let Some(error) = probe_error(&result) {
         return Err(error);
     }
-    let (target, focus) = parse_click_probe(&result)?;
+    let (mut target, mut focus) = parse_click_probe(&result)?;
+    for node in [target.as_mut(), focus.as_mut()].into_iter().flatten() {
+        target_frame.qualify(node);
+    }
     Ok(json!({
         "accepted":true,
         "target":target,
@@ -2101,9 +2489,13 @@ fn perform_scroll_to(
     edge: Option<ScrollEdge>,
     revision: Option<u64>,
 ) -> Result<Value, CommandError> {
-    if let Some(reference) = reference {
-        check_ref(page, reference, revision)?;
-    }
+    let target_frame = match reference {
+        Some(reference) => {
+            check_ref(page, reference, revision)?;
+            Some(ref_target(page, reference)?)
+        }
+        None => None,
+    };
     let body = SCROLL_TO_BODY
         .replace(
             "__X__",
@@ -2123,14 +2515,21 @@ fn perform_scroll_to(
         )
         .replace(
             "__REF__",
-            &reference
-                .map(|reference| serde_json::to_string(reference).unwrap())
+            &target_frame
+                .as_ref()
+                .map(RefTarget::literal)
                 .unwrap_or_else(|| "null".into()),
         );
-    let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let result = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    let frame = match &target_frame {
+        Some(target) => target.frame.clone(),
+        None => page.browser.main_frame().ok_or("Missing frame")?,
+    };
+    let mut result = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
     if let Some(error) = probe_error(&result) {
         return Err(error);
+    }
+    if let (Some(target), Some(node)) = (&target_frame, result.get_mut("target")) {
+        target.qualify(node);
     }
     scroll_metrics(&result)
 }
@@ -2341,6 +2740,7 @@ fn capture_element(
     revision: Option<u64>,
     cursor: bool,
 ) -> Result<Value, CommandError> {
+    require_top_level_ref(reference, "screenshot element")?;
     check_ref(page, reference, revision)?;
     let before = capture_metrics(page)?;
     let baseline = page.shared.lock().unwrap().frame.generation;
@@ -2719,6 +3119,7 @@ fn perform_consent(
     text: Option<&str>,
 ) -> Result<ConsentProbe, CommandError> {
     if let Some(reference) = reference {
+        require_top_level_ref(reference, "consent")?;
         check_ref(page, reference, revision)?;
     }
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
@@ -3121,6 +3522,16 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let revision = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
+    let mut nodes = nodes;
+    let mut scan_truncated = scan_truncated;
+    let frames = if query.cross_origin_frames && query.scope.is_none() {
+        let merged = snapshot_cross_origin_frames(page, query)?;
+        scan_truncated |= merged.truncated;
+        nodes.extend(merged.nodes);
+        Some(merged.listing)
+    } else {
+        None
+    };
     let mut snapshot = build_snapshot_page(nodes, query, scan_truncated);
     let navigation_id = {
         let mut shared = page.shared.lock().unwrap();
@@ -3129,7 +3540,184 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
     };
     snapshot["revision"] = json!(revision);
     snapshot["navigationId"] = json!(navigation_id);
+    if let Some(frames) = frames {
+        snapshot["frames"] = frames["list"].clone();
+        if frames["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            snapshot["frameErrors"] = frames["errors"].clone();
+        }
+    }
     Ok(snapshot)
+}
+
+struct CrossOriginMerge {
+    nodes: Vec<SnapshotNode>,
+    listing: Value,
+    truncated: bool,
+}
+
+/// F24: run the snapshot probe inside each cross-origin frame (CEF routes
+/// `execute_java_script` to the frame's own renderer, OOPIF included), locate its hosting
+/// `<iframe>` through the parent root's probe, and qualify its nodes. No script ever reads
+/// across an origin boundary; each frame only reports its own document.
+fn snapshot_cross_origin_frames(
+    page: &Page,
+    query: &SnapshotQuery,
+) -> Result<CrossOriginMerge, CommandError> {
+    let entries = enumerate_frames(page);
+    let roots: Vec<&FrameEntry> = entries.iter().filter(|entry| entry.cross_origin).collect();
+    let mut truncated = roots.len() > MAX_PROBED_FRAMES;
+    let mut bindings: HashMap<u32, FrameBinding> = HashMap::new();
+    let mut offsets: HashMap<u32, (i32, i32)> = HashMap::from([(0, (0, 0))]);
+    let mut chains: HashMap<u32, String> = HashMap::new();
+    let mut hosts_by_root: HashMap<u32, Vec<Value>> = HashMap::new();
+    let mut nodes = Vec::new();
+    let mut probe_errors = Vec::new();
+    let frame_query = SnapshotQuery {
+        scope: None,
+        cross_origin_frames: false,
+        ..query.clone()
+    };
+    for entry in roots.iter().take(MAX_PROBED_FRAMES) {
+        // The hosting root is the probe root of this frame's parent.
+        let Some(host_root) = entry
+            .parent
+            .and_then(|parent| entries.iter().find(|known| known.number == parent))
+            .map(|parent| parent.probe_root)
+        else {
+            continue;
+        };
+        let Some(&root_offset) = offsets.get(&host_root) else {
+            continue;
+        };
+        if !hosts_by_root.contains_key(&host_root) {
+            let root_frame = if host_root == 0 {
+                page.browser.main_frame().ok_or("Missing frame")?
+            } else {
+                match bindings.get(&host_root).and_then(|binding| {
+                    page.browser
+                        .frame_by_identifier(Some(&binding.cef_id.as_str().into()))
+                }) {
+                    Some(frame) => frame,
+                    None => continue,
+                }
+            };
+            let value = run_probe(
+                &page.shared,
+                &root_frame,
+                FRAME_HOSTS_BODY,
+                Duration::from_secs(3),
+            )
+            .unwrap_or_else(|error| json!({"error": error.message}));
+            if let Some(error) = probe_error(&value) {
+                probe_errors.push(json!({"frameId": frame_id(host_root), "error": error.message}));
+                hosts_by_root.insert(host_root, Vec::new());
+            } else {
+                let hosts = value["hosts"].as_array().cloned().unwrap_or_default();
+                hosts_by_root.insert(host_root, hosts);
+            }
+        }
+        let hosts = &hosts_by_root[&host_root];
+        // Siblings hosted by the same root, in enumeration order, share one matching pass.
+        let siblings: Vec<&FrameEntry> = roots
+            .iter()
+            .copied()
+            .filter(|other| {
+                other
+                    .parent
+                    .and_then(|parent| entries.iter().find(|known| known.number == parent))
+                    .map(|parent| parent.probe_root)
+                    == Some(host_root)
+            })
+            .collect();
+        let children: Vec<(String, String)> = siblings
+            .iter()
+            .map(|other| (other.name.clone(), other.url.clone()))
+            .collect();
+        let host_list: Vec<FrameHost> = hosts
+            .iter()
+            .map(|host| FrameHost {
+                name: host["name"].as_str().unwrap_or("").to_string(),
+                src: host["src"].as_str().unwrap_or("").to_string(),
+            })
+            .collect();
+        let matches = match_frame_hosts(&children, &host_list);
+        let Some(index) = siblings
+            .iter()
+            .position(|other| other.number == entry.number)
+            .and_then(|position| matches[position])
+        else {
+            continue;
+        };
+        let host = &hosts[index];
+        let (Some(host_ref), Some(x), Some(y)) = (
+            host["ref"].as_str(),
+            host["box"]["x"].as_i64(),
+            host["box"]["y"].as_i64(),
+        ) else {
+            continue;
+        };
+        let offset = (root_offset.0 + x as i32, root_offset.1 + y as i32);
+        let host_path = host["path"].as_str().unwrap_or("iframe").to_string();
+        let chain = match chains.get(&host_root) {
+            Some(parent_chain) => format!("{parent_chain}>{host_path}"),
+            None => host_path,
+        };
+        bindings.insert(
+            entry.number,
+            FrameBinding {
+                cef_id: entry.cef_id.clone(),
+                root: host_root,
+                host_ref: host_ref.to_string(),
+            },
+        );
+        offsets.insert(entry.number, offset);
+        chains.insert(entry.number, chain.clone());
+        let Some(frame) = page
+            .browser
+            .frame_by_identifier(Some(&entry.cef_id.as_str().into()))
+        else {
+            continue;
+        };
+        let value = run_probe(
+            &page.shared,
+            &frame,
+            &snapshot_probe_body(&frame_query),
+            Duration::from_secs(5),
+        )
+        .unwrap_or_else(|error| json!({"error": error.message}));
+        if let Some(error) = probe_error(&value) {
+            probe_errors.push(json!({"frameId": frame_id(entry.number), "error": error.message}));
+            continue;
+        }
+        let frame_nodes: Vec<SnapshotNode> = value
+            .get("nodes")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| CommandError::probe_failed(format!("invalid frame nodes: {error}")))?
+            .unwrap_or_default();
+        truncated |= value
+            .get("scanTruncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        nodes.extend(qualify_frame_nodes(
+            frame_nodes,
+            entry.number,
+            &chain,
+            offset,
+        ));
+    }
+    let listing = frame_listing(&entries, &bindings);
+    page.shared.lock().unwrap().frame_bindings = bindings;
+    let listing = json!({"list": listing, "errors": probe_errors});
+    Ok(CrossOriginMerge {
+        nodes,
+        listing,
+        truncated,
+    })
 }
 
 fn condition_matches(
@@ -3699,6 +4287,8 @@ impl Engine {
             popups: Vec::new(),
             downloads_dir: self.files.downloads.join(&id),
             uploads_root: self.files.uploads.clone(),
+            frame_numbers: HashMap::new(),
+            frame_bindings: HashMap::new(),
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
@@ -3818,7 +4408,7 @@ impl Engine {
         c.validate()?;
         match c {
             Command::Capabilities => Ok(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
+                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
             ),
             Command::List => Ok(json!(
                 self.pages
@@ -4061,6 +4651,10 @@ impl Engine {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
                 take_assets(page)
             }
+            Command::Frames { space } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                take_frames(page)
+            }
             Command::Shutdown => {
                 self.close_all();
                 Ok(json!({"shuttingDown":true}))
@@ -4270,6 +4864,7 @@ impl Engine {
                         max_depth,
                         include_values,
                         cursor,
+                        cross_origin_frames,
                         ..
                     } => {
                         let query = SnapshotQuery {
@@ -4280,6 +4875,7 @@ impl Engine {
                             max_depth,
                             include_values,
                             cursor,
+                            cross_origin_frames,
                         };
                         take_snapshot(p, &query)
                     }
