@@ -5,14 +5,14 @@ use nautaz_protocol::{
     ActAction, ActInclude, CaptureClip, CaptureImage, CaptureMode, CaptureTile, Command,
     CommandError, ConsentEvent, DEFAULT_POLL_MS, DialogEvent, DialogPolicy, DragPoint,
     EmulationState, Frame as SurfaceFrame, KeyChord, KeyModifiers, MAX_METRICS_LIMIT,
-    MAX_PLAN_VARIABLE_BYTES, MAX_SPACES, Metric, MetricScope, MouseButton, NamedKey, PendingDialog,
-    Phase, PlanStep, PopupDecision, PopupEvent, PopupPolicy, ResourceBuffer, ResourceQuery,
-    ResourceRecord, ResourceResponse, ScrollEdge, SnapshotNode, SnapshotQuery, Viewport,
-    WaitCondition, bound_resource_entries, bounded_dialog_text, build_snapshot_page, decide_dialog,
-    decide_popup, merge_emulation, monotonic_ms, parse_click_probe, parse_focus_probe,
-    redact_display_url, redact_url, should_stop_plan, stitch_capture, unavailable_inp,
-    unix_time_ms, validate_capture_size, validate_dialog_answer, validate_metric_scope,
-    validate_reference,
+    MAX_PLAN_VARIABLE_BYTES, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_LIMIT, MAX_SPACES, Metric,
+    MetricScope, MouseButton, NamedKey, PendingDialog, Phase, PlanStep, PopupDecision, PopupEvent,
+    PopupPolicy, ResourceBuffer, ResourceQuery, ResourceRecord, ResourceResponse, ScrollEdge,
+    SnapshotNode, SnapshotQuery, SnapshotScan, Viewport, WaitCondition, bound_resource_entries,
+    bounded_dialog_text, build_snapshot_window, decide_dialog, decide_popup, merge_emulation,
+    monotonic_ms, parse_click_probe, parse_focus_probe, redact_display_url, redact_url,
+    should_stop_plan, stitch_capture, unavailable_inp, unix_time_ms, validate_capture_size,
+    validate_dialog_answer, validate_metric_scope, validate_reference,
 };
 use nautaz_protocol::{
     ChooserMode, DownloadPolicy, DownloadRecord, DownloadState, FileChooserEvent, check_download,
@@ -447,31 +447,38 @@ const options = {
   role: __ROLE__,
   text: __TEXT__,
   maxDepth: __MAX_DEPTH__,
-  includeValues: __INCLUDE_VALUES__
+  includeValues: __INCLUDE_VALUES__,
+  skip: __SKIP__,
+  take: __TAKE__
 };
 const root = options.scope ? document.querySelector(options.scope) : document.body;
 if (!root) {
   send({ error: 'SCOPE_NOT_FOUND: ' + options.scope });
 } else {
+  // Same matching as the host (`snapshot_matches`): trimmed role, text against the name.
+  const wantRole = (options.role || '').trim().toLowerCase();
+  const wantText = (options.text || '').trim().toLowerCase();
   const nodes = [];
-  let total = 0;
+  let matched = 0;
   let visited = 0;
   let scanTruncated = false;
+  let depthTruncated = false;
   const visit = (el, depth, frame, shadow) => {
-    if (depth > options.maxDepth) return;
+    // A cut is reported (depthTruncated), never silent: real sites nest content deeply.
+    if (depth > options.maxDepth) { if (isRendered(el)) depthTruncated = true; return; }
     if (visited >= 5000) { scanTruncated = true; return; }
     visited += 1;
     if (!isRendered(el)) return;
     const node = isVisible(el) ? info(el) : null;
     if (node) {
-      const hay = (node.name + ' ' + (el.innerText || '')).toLowerCase();
-      const roleOk = !options.role || node.role.toLowerCase() === options.role.toLowerCase();
-      const textOk = !options.text || hay.includes(options.text.toLowerCase());
+      const roleOk = !wantRole || node.role.toLowerCase() === wantRole;
+      const textOk = !wantText || node.name.toLowerCase().includes(wantText);
       const semantic = node.role !== '' || el.hasAttribute('role') || el.hasAttribute('aria-label')
         || ['input','textarea','select','button','a'].includes(node.tag);
-      if (roleOk && textOk && (semantic || options.text || options.role)) {
-        total += 1;
-        if (nodes.length < 500) {
+      if (roleOk && textOk && (semantic || wantText || wantRole)) {
+        matched += 1;
+        // Window [skip, skip + take): pages past the first ones stay reachable.
+        if (matched > options.skip && nodes.length < options.take) {
           nodes.push({
             ...node,
             depth,
@@ -482,8 +489,6 @@ if (!root) {
             sensitive: isSensitiveField(el),
             value: safeValue(el, options.includeValues)
           });
-        } else {
-          scanTruncated = true;
         }
       }
     }
@@ -507,7 +512,10 @@ if (!root) {
   } else {
     visit(root, 0, null, false);
   }
-  const payload = { nodes, total, scanTruncated, revision: ensureRegistry().revision };
+  const payload = {
+    nodes, offset: options.skip, matched, scanTruncated, depthTruncated,
+    revision: ensureRegistry().revision
+  };
   while (payload.nodes.length > 0 && JSON.stringify(payload).length > 120000) {
     payload.nodes.pop();
     payload.scanTruncated = true;
@@ -1047,7 +1055,10 @@ fn json_literal(value: &Option<String>) -> String {
 }
 
 fn snapshot_probe_body(query: &SnapshotQuery) -> String {
+    let (skip, take) = query.probe_window();
     SNAPSHOT_PROBE_BODY
+        .replace("__SKIP__", &skip.to_string())
+        .replace("__TAKE__", &take.to_string())
         .replace("__SCOPE__", &json_literal(&query.scope))
         .replace("__ROLE__", &json_literal(&query.role))
         .replace("__TEXT__", &json_literal(&query.text))
@@ -3681,22 +3692,21 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
         .ok_or_else(|| CommandError::probe_failed("snapshot probe missing nodes"))?;
     let nodes: Vec<SnapshotNode> = serde_json::from_value(nodes)
         .map_err(|error| CommandError::probe_failed(format!("invalid snapshot nodes: {error}")))?;
-    let scan_truncated = value
-        .get("scanTruncated")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let mut scan = SnapshotScan::from_probe(&value);
     let revision = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
     let mut nodes = nodes;
-    let mut scan_truncated = scan_truncated;
     let frames = if query.cross_origin_frames && query.scope.is_none() {
         let merged = snapshot_cross_origin_frames(page, query)?;
-        scan_truncated |= merged.truncated;
+        // Frames are merged host-side: paginate the merged list here, not in the probe.
+        scan = scan.unpaged(nodes.len());
+        scan.scan_truncated |= merged.truncated;
+        scan.depth_truncated |= merged.depth_truncated;
         nodes.extend(merged.nodes);
         Some(merged.listing)
     } else {
         None
     };
-    let mut snapshot = build_snapshot_page(nodes, query, scan_truncated);
+    let mut snapshot = build_snapshot_window(nodes, query, scan, MAX_SNAPSHOT_BYTES);
     let navigation_id = {
         let mut shared = page.shared.lock().unwrap();
         shared.state.record_snapshot(revision);
@@ -3720,6 +3730,7 @@ struct CrossOriginMerge {
     nodes: Vec<SnapshotNode>,
     listing: Value,
     truncated: bool,
+    depth_truncated: bool,
 }
 
 /// F24: run the snapshot probe inside each cross-origin frame (CEF routes
@@ -3733,15 +3744,19 @@ fn snapshot_cross_origin_frames(
     let entries = enumerate_frames(page);
     let roots: Vec<&FrameEntry> = entries.iter().filter(|entry| entry.cross_origin).collect();
     let mut truncated = roots.len() > MAX_PROBED_FRAMES;
+    let mut depth_truncated = false;
     let mut bindings: HashMap<u32, FrameBinding> = HashMap::new();
     let mut offsets: HashMap<u32, (i32, i32)> = HashMap::from([(0, (0, 0))]);
     let mut chains: HashMap<u32, String> = HashMap::new();
     let mut hosts_by_root: HashMap<u32, Vec<Value>> = HashMap::new();
     let mut nodes = Vec::new();
     let mut probe_errors = Vec::new();
+    // Each frame probe returns its first matches unpaged; the host paginates the merge.
     let frame_query = SnapshotQuery {
         scope: None,
         cross_origin_frames: false,
+        cursor: 0,
+        limit: MAX_SNAPSHOT_LIMIT,
         ..query.clone()
     };
     for entry in roots.iter().take(MAX_PROBED_FRAMES) {
@@ -3863,10 +3878,9 @@ fn snapshot_cross_origin_frames(
             .transpose()
             .map_err(|error| CommandError::probe_failed(format!("invalid frame nodes: {error}")))?
             .unwrap_or_default();
-        truncated |= value
-            .get("scanTruncated")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let frame_scan = SnapshotScan::from_probe(&value).unpaged(frame_nodes.len());
+        truncated |= frame_scan.scan_truncated;
+        depth_truncated |= frame_scan.depth_truncated;
         nodes.extend(qualify_frame_nodes(
             frame_nodes,
             entry.number,
@@ -3881,6 +3895,7 @@ fn snapshot_cross_origin_frames(
         nodes,
         listing,
         truncated,
+        depth_truncated,
     })
 }
 

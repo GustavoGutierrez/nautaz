@@ -111,6 +111,62 @@ impl SnapshotQuery {
         }
         Ok(())
     }
+
+    /// `(skip, take)` window the in-page probe collects. The probe skips `cursor` matches
+    /// and returns at most `limit`, so pages past its collection cap stay reachable. With
+    /// F24 `crossOriginFrames` the frames are merged host-side, so the main probe returns
+    /// its first `MAX_SNAPSHOT_LIMIT` matches and the host paginates the merged list.
+    pub fn probe_window(&self) -> (u32, u32) {
+        if self.cross_origin_frames {
+            (0, MAX_SNAPSHOT_LIMIT)
+        } else {
+            (self.cursor, self.limit.clamp(1, MAX_SNAPSHOT_LIMIT))
+        }
+    }
+}
+
+/// What the snapshot probe reports about its walk besides the nodes. `matched` is the
+/// probe's count of every match (`None`: nodes are unpaged and the host paginates);
+/// `offset` is how many matches the probe skipped before the first returned node.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotScan {
+    pub offset: u32,
+    pub matched: Option<u32>,
+    /// The probe stopped early (visit budget or payload trim).
+    pub scan_truncated: bool,
+    /// Rendered elements were skipped because they are deeper than `maxDepth`.
+    pub depth_truncated: bool,
+}
+impl SnapshotScan {
+    pub fn from_probe(value: &Value) -> Self {
+        let number = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_u64)
+                .map(|n| n.min(u32::MAX as u64) as u32)
+        };
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+        Self {
+            offset: number("offset").unwrap_or(0),
+            matched: number("matched"),
+            scan_truncated: flag("scanTruncated"),
+            depth_truncated: flag("depthTruncated"),
+        }
+    }
+
+    /// Treat `returned` probe nodes as an unpaged list the host paginates (F24 merge).
+    /// Matches the probe counted but did not return mark the scan truncated.
+    pub fn unpaged(self, returned: usize) -> Self {
+        let beyond = self
+            .matched
+            .is_some_and(|matched| matched as usize > self.offset as usize + returned);
+        Self {
+            offset: 0,
+            matched: None,
+            scan_truncated: self.scan_truncated || beyond,
+            depth_truncated: self.depth_truncated,
+        }
+    }
 }
 
 pub(crate) fn default_snapshot_limit() -> u32 {
@@ -179,14 +235,41 @@ pub fn build_snapshot_page_with_budget(
     scan_truncated: bool,
     budget: usize,
 ) -> Value {
+    let scan = SnapshotScan {
+        scan_truncated,
+        ..Default::default()
+    };
+    build_snapshot_window(nodes, query, scan, budget)
+}
+
+/// Build one bounded page. When the probe already windowed its nodes (`scan.matched`), the
+/// nodes start at `scan.offset` and `total` is the probe's match count; otherwise the host
+/// applies `cursor` itself. `truncated` covers pagination, probe cut-offs and depth cuts.
+pub fn build_snapshot_window(
+    nodes: Vec<SnapshotNode>,
+    query: &SnapshotQuery,
+    scan: SnapshotScan,
+    budget: usize,
+) -> Value {
     let filtered: Vec<SnapshotNode> = nodes
         .into_iter()
         .filter(|node| node.visible && snapshot_matches(node, query))
         .collect();
-    let total = filtered.len();
-    let start = (query.cursor as usize).min(total);
     let limit = query.limit.max(1) as usize;
-    let mut page: Vec<SnapshotNode> = filtered.into_iter().skip(start).take(limit).collect();
+    let (start, total, mut page) = match scan.matched {
+        Some(matched) => {
+            let start = scan.offset as usize;
+            let page: Vec<SnapshotNode> = filtered.into_iter().take(limit).collect();
+            let total = (matched as usize).max(start + page.len());
+            (start, total, page)
+        }
+        None => {
+            let total = filtered.len();
+            let start = (query.cursor as usize).min(total);
+            let page = filtered.into_iter().skip(start).take(limit).collect();
+            (start, total, page)
+        }
+    };
     for node in &mut page {
         redact_snapshot_node(node, query.include_values);
     }
@@ -197,7 +280,8 @@ pub fn build_snapshot_page_with_budget(
             "scope": query.scope,
             "count": page.len(),
             "total": total,
-            "truncated": next.is_some() || scan_truncated,
+            "truncated": next.is_some() || scan.scan_truncated || scan.depth_truncated,
+            "depthTruncated": scan.depth_truncated,
             "nextCursor": next,
             "nodes": page,
         });

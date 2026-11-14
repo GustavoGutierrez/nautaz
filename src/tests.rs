@@ -856,6 +856,144 @@ fn f21_snapshot_filters_redaction_and_pagination() {
     assert_eq!(page["truncated"], true);
 }
 
+/// Real-site regression (DuckDuckGo, 2026-11-14): the search box sat at depth 13 and the
+/// result headings/links at 12-14, but the default `maxDepth` was 8 and the cut was silent.
+#[test]
+fn f21_snapshot_default_depth_reaches_real_site_nesting() {
+    assert_eq!(DEFAULT_SNAPSHOT_DEPTH, MAX_SNAPSHOT_DEPTH);
+    assert_eq!(SnapshotQuery::default().max_depth, MAX_SNAPSHOT_DEPTH);
+    assert!(DEFAULT_SNAPSHOT_DEPTH >= 24);
+}
+
+#[test]
+fn f21_snapshot_probe_window_follows_cursor_unless_cross_origin() {
+    let query = SnapshotQuery {
+        limit: 50,
+        cursor: 300,
+        ..Default::default()
+    };
+    assert_eq!(query.probe_window(), (300, 50));
+    // F24 merges frames host-side, so the main probe returns its first nodes unpaged.
+    let query = SnapshotQuery {
+        cross_origin_frames: true,
+        ..query
+    };
+    assert_eq!(query.probe_window(), (0, MAX_SNAPSHOT_LIMIT));
+}
+
+#[test]
+fn f21_snapshot_scan_parses_probe_window_fields() {
+    let scan = SnapshotScan::from_probe(&json!({
+        "nodes": [], "offset": 300, "matched": 612, "scanTruncated": false, "depthTruncated": true
+    }));
+    assert_eq!(
+        scan,
+        SnapshotScan {
+            offset: 300,
+            matched: Some(612),
+            scan_truncated: false,
+            depth_truncated: true,
+        }
+    );
+    // Older probes without window fields fall back to host-side pagination.
+    let scan = SnapshotScan::from_probe(&json!({"nodes": [], "scanTruncated": true}));
+    assert_eq!(
+        scan,
+        SnapshotScan {
+            offset: 0,
+            matched: None,
+            scan_truncated: true,
+            depth_truncated: false,
+        }
+    );
+}
+
+#[test]
+fn f21_snapshot_window_pages_past_the_probe_collection_cap() {
+    // The probe already skipped `cursor` matches; the host must not skip them again and
+    // must report the probe's full match count, so every node stays reachable.
+    let query = SnapshotQuery {
+        limit: 2,
+        cursor: 3,
+        ..Default::default()
+    };
+    let nodes: Vec<SnapshotNode> = snapshot_fixture().into_iter().skip(3).collect();
+    let scan = SnapshotScan {
+        offset: 3,
+        matched: Some(612),
+        ..Default::default()
+    };
+    let page = build_snapshot_window(nodes, &query, scan, 1_000_000);
+    assert_eq!(page["count"], 2);
+    assert_eq!(page["total"], 612);
+    assert_eq!(page["nextCursor"], 5);
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["nodes"][0]["name"], "Save");
+    assert_eq!(page["depthTruncated"], false);
+
+    // Last window: no next cursor.
+    let nodes: Vec<SnapshotNode> = snapshot_fixture().into_iter().skip(3).collect();
+    let scan = SnapshotScan {
+        offset: 3,
+        matched: Some(5),
+        ..Default::default()
+    };
+    let page = build_snapshot_window(nodes, &query, scan, 1_000_000);
+    assert_eq!(page["total"], 5);
+    assert_eq!(page["nextCursor"], Value::Null);
+    assert_eq!(page["truncated"], false);
+
+    // A payload-trimmed window still advances from the probe offset.
+    let nodes: Vec<SnapshotNode> = snapshot_fixture().into_iter().skip(3).take(1).collect();
+    let scan = SnapshotScan {
+        offset: 3,
+        matched: Some(5),
+        scan_truncated: true,
+        ..Default::default()
+    };
+    let page = build_snapshot_window(nodes, &query, scan, 1_000_000);
+    assert_eq!(page["count"], 1);
+    assert_eq!(page["nextCursor"], 4);
+}
+
+#[test]
+fn f21_snapshot_scan_unpaged_reports_matches_beyond_returned_nodes() {
+    // Merged (F24) probes are unpaged: matches the probe did not return are a cut.
+    let scan = SnapshotScan {
+        matched: Some(612),
+        ..Default::default()
+    };
+    let unpaged = scan.unpaged(500);
+    assert_eq!(unpaged.matched, None);
+    assert!(unpaged.scan_truncated);
+    let scan = SnapshotScan {
+        matched: Some(40),
+        depth_truncated: true,
+        ..Default::default()
+    };
+    let unpaged = scan.unpaged(40);
+    assert!(!unpaged.scan_truncated);
+    assert!(unpaged.depth_truncated);
+}
+
+#[test]
+fn f21_snapshot_depth_cut_is_reported_not_silent() {
+    let scan = SnapshotScan {
+        depth_truncated: true,
+        ..Default::default()
+    };
+    let page = build_snapshot_window(
+        snapshot_fixture(),
+        &SnapshotQuery::default(),
+        scan,
+        1_000_000,
+    );
+    assert_eq!(page["total"], 5);
+    assert_eq!(page["nextCursor"], Value::Null);
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["depthTruncated"], true);
+}
+
 #[test]
 fn f24_snapshot_nodes_carry_frame_and_shadow_context() {
     let nodes: Vec<SnapshotNode> = serde_json::from_value(json!([

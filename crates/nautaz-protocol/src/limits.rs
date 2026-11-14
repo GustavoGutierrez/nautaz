@@ -5,7 +5,9 @@ pub const MAX_NAVIGATION_EVENTS: usize = 32;
 pub const MAX_REDIRECTS: usize = 16;
 pub const DEFAULT_SNAPSHOT_LIMIT: u32 = 100;
 pub const MAX_SNAPSHOT_LIMIT: u32 = 500;
-pub const DEFAULT_SNAPSHOT_DEPTH: u32 = 8;
+// Real sites nest interactive content deeply (DuckDuckGo: search box at 13, results at
+// 12-14), so the default walks as deep as allowed; a cut is reported as `depthTruncated`.
+pub const DEFAULT_SNAPSHOT_DEPTH: u32 = MAX_SNAPSHOT_DEPTH;
 pub const MAX_SNAPSHOT_DEPTH: u32 = 32;
 pub const MAX_SNAPSHOT_BYTES: usize = 131_072;
 pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
