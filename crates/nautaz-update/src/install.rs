@@ -1,5 +1,9 @@
 //! Side-by-side install with symlink swap and rollback (Unix).
 //!
+//! On other platforms `apply`/`rollback`/`status` return `UNSUPPORTED_PLATFORM`, so the
+//! layout helpers below are only used on Unix.
+#![cfg_attr(not(unix), allow(dead_code))]
+//!
 //! Layout under `--root`:
 //!
 //! ```text
@@ -140,6 +144,19 @@ pub struct Installed {
     pub version: Version,
     pub dir: PathBuf,
     pub manifest: Option<Manifest>,
+}
+
+/// Set by `bin/nautaz` to the library directory it prepended to `LD_LIBRARY_PATH`.
+pub const LAUNCHER_LIB_ENV: &str = "NAUTAZ_LAUNCHER_LIB";
+
+/// `LD_LIBRARY_PATH` for the health check: without the running bundle's own library
+/// directory, so the candidate never loads the old `libcef.so`. `None` means unset it.
+pub fn child_library_path(current: Option<&str>, launcher_lib: Option<&str>) -> Option<String> {
+    let kept: Vec<&str> = current?
+        .split(':')
+        .filter(|entry| !entry.is_empty() && Some(*entry) != launcher_lib)
+        .collect();
+    (!kept.is_empty()).then(|| kept.join(":"))
 }
 
 fn health_label(outcome: &HealthOutcome) -> String {
@@ -393,6 +410,16 @@ mod unix {
                 command.arg("-c").arg(text);
                 command
             }
+        };
+        // The candidate must load its own runtime, never the running bundle's libcef.so.
+        let library_path = child_library_path(
+            std::env::var("LD_LIBRARY_PATH").ok().as_deref(),
+            std::env::var(LAUNCHER_LIB_ENV).ok().as_deref(),
+        );
+        command.env_remove(LAUNCHER_LIB_ENV);
+        match library_path {
+            Some(value) => command.env("LD_LIBRARY_PATH", value),
+            None => command.env_remove("LD_LIBRARY_PATH"),
         };
         command
             .env("NAUTAZ_UPDATE_ROOT", &layout.root)
@@ -662,6 +689,39 @@ mod unix {
             versions,
             interrupted: layout.journal().exists(),
         })
+    }
+}
+
+#[cfg(test)]
+mod library_path_tests {
+    use super::child_library_path;
+
+    #[test]
+    fn f46_health_check_does_not_inherit_the_old_bundle_library_path() {
+        // Regression (E2E): `apply` run through the old bundle's launcher passed the old
+        // lib dir to the candidate's health check, so a release without libcef.so passed.
+        assert_eq!(
+            child_library_path(
+                Some("/old/lib/nautaz:/usr/local/lib"),
+                Some("/old/lib/nautaz")
+            ),
+            Some("/usr/local/lib".into())
+        );
+        assert_eq!(
+            child_library_path(Some("/old/lib/nautaz"), Some("/old/lib/nautaz")),
+            None
+        );
+        assert_eq!(
+            child_library_path(Some("/a:/old/lib/nautaz:/b:"), Some("/old/lib/nautaz")),
+            Some("/a:/b".into()),
+            "empty entries (cwd) are dropped too"
+        );
+        assert_eq!(
+            child_library_path(Some("/usr/x"), None),
+            Some("/usr/x".into())
+        );
+        assert_eq!(child_library_path(None, Some("/old/lib/nautaz")), None);
+        assert_eq!(child_library_path(Some(""), None), None);
     }
 }
 

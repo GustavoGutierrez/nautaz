@@ -59,7 +59,14 @@ const FORBIDDEN: &[(&str, &[&str])] = &[
     // F46 never fetches: no HTTP client, no CEF, no UI.
     (
         "nautaz-update",
-        &["cef", "eframe", "ureq", "wgpu", "nautaz-cef", "nautaz-runtime"],
+        &[
+            "cef",
+            "eframe",
+            "ureq",
+            "wgpu",
+            "nautaz-cef",
+            "nautaz-runtime",
+        ],
     ),
 ];
 
