@@ -2,7 +2,7 @@
 # F39: reproducible Linux bundle (.tar.gz) and .deb for Nautaz.
 #
 #   scripts/package-linux.sh [--features desktop,recording] [--version V] [--out-dir DIR]
-#                            [--cef-dir DIR] [--no-build] [--no-strip] [--no-deb]
+#                            [--cef-dir DIR] [--no-build] [--no-strip] [--no-deb] [--no-appimage]
 #                            [--sign-key KEY.json --min-compatible V [--url-base URL]]
 #
 # Builds `cargo build --release --locked --features <features>` (unless --no-build; default
@@ -11,7 +11,9 @@
 # SBOM, desktop entry, icons, BUNDLE-MANIFEST.json and SHA256SUMS, then writes a deterministic
 # tar.gz (sorted entries, uid/gid 0, mtime = SOURCE_DATE_EPOCH, gzip -n) and, if dpkg-deb
 # exists, a .deb installing to /opt/nautaz with /usr/bin/nautaz, /usr/bin/nautaz-healthcheck,
-# the .desktop file and hicolor icons. With --sign-key it also writes the signed F46 manifest.
+# the .desktop file and hicolor icons, plus nautaz-<V>-x86_64.AppImage when appimagetool is
+# available (APPIMAGETOOL / PATH; APPIMAGE_RUNTIME for an offline runtime, see
+# scripts/package-appimage.sh). With --sign-key it also writes the signed F46 manifest.
 #
 # SOURCE_DATE_EPOCH defaults to the last commit time. Never runs anything as root; the .deb
 # marks chrome-sandbox setuid root through dpkg-deb --root-owner-group only.
@@ -27,6 +29,7 @@ cef_dir=""
 build=1
 strip_cef=1
 make_deb=1
+make_appimage=1
 sign_key=""
 min_compatible=""
 url_base=""
@@ -44,10 +47,11 @@ while [[ $# -gt 0 ]]; do
         --no-build) build=0; shift ;;
         --no-strip) strip_cef=0; shift ;;
         --no-deb) make_deb=0; shift ;;
+        --no-appimage) make_appimage=0; shift ;;
         --sign-key) need_value "$@"; sign_key=$2; shift 2 ;;
         --min-compatible) need_value "$@"; min_compatible=$2; shift 2 ;;
         --url-base) need_value "$@"; url_base=$2; shift 2 ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -248,10 +252,23 @@ if [[ -n "$sign_key" ]]; then
     update="$out_dir/$name.update.json"
 fi
 
+appimage=""
+if [[ $make_appimage == 1 ]]; then
+    if [[ -n "${APPIMAGETOOL:-}" ]] || command -v appimagetool >/dev/null 2>&1; then
+        appimage="$out_dir/nautaz-$version-x86_64.AppImage"
+        echo "== $appimage" >&2
+        rm -f "$appimage"
+        scripts/package-appimage.sh "$stage" --out "$appimage" >/dev/null
+        (cd "$out_dir" && sha256sum "$(basename "$appimage")" > "$(basename "$appimage").sha256")
+    else
+        echo "package-linux: appimagetool not found (APPIMAGETOOL), skipping .AppImage" >&2
+    fi
+fi
+
 rm -rf "$stage_root"
-python3 - "$tarball" "$deb" "$update" "$version" "$features" <<'PY'
+python3 - "$tarball" "$deb" "$update" "$version" "$features" "$appimage" <<'PY'
 import hashlib, json, os, sys
-tarball, deb, update, version, features = sys.argv[1:]
+tarball, deb, update, version, features, appimage = sys.argv[1:]
 def describe(path):
     if not path:
         return None
@@ -259,5 +276,6 @@ def describe(path):
         digest = hashlib.sha256(handle.read()).hexdigest()
     return {"path": path, "size": os.path.getsize(path), "sha256": digest}
 print(json.dumps({"version": version, "features": features.split(","),
-                  "tarball": describe(tarball), "deb": describe(deb), "update": describe(update)}))
+                  "tarball": describe(tarball), "deb": describe(deb), "appimage": describe(appimage),
+                  "update": describe(update)}))
 PY

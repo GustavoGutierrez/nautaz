@@ -7,6 +7,7 @@ Guía operativa de la Parte B de la [spec 004](../specs/004-plataformas-rendimie
 | Pieza | Comando | Resultado |
 | --- | --- | --- |
 | Build + paquete | `scripts/package-linux.sh` (por defecto `--features desktop,recording`) | `dist/nautaz-<V>-linux-x86_64.tar.gz`, `dist/nautaz_<V>_amd64.deb` y sus `.sha256` |
+| AppImage | `APPIMAGETOOL=<appimagetool> APPIMAGE_RUNTIME=<runtime-x86_64> scripts/package-linux.sh` (o `scripts/package-appimage.sh <bundle\|tar.gz> --out F`) | `dist/nautaz-<V>-x86_64.AppImage` y `.sha256` |
 | Smoke del paquete | `env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh dist/nautaz-<V>-linux-x86_64.tar.gz` | Extrae en un directorio temporal y prueba headless con entorno vacío |
 | Contenedores limpios | `scripts/smoke-linux-docker.sh <tar.gz> <deb> [--image ubuntu:24.04] [--seccomp default\|unconfined]` | `.deb` y `tar.gz` en Ubuntu 24.04/22.04, usuario sin privilegios |
 | SBOM | `python3 scripts/third_party.py sbom --features cef-engine,recording --cef-dir <CEF> --out sbom.cdx.json` | CycloneDX 1.5 determinista |
@@ -55,6 +56,16 @@ share/icons/hicolor/     nautaz.svg (scalable) y PNG 16–512 renderizados desde
 - Reproducible: entradas ordenadas, uid/gid 0, `mtime = SOURCE_DATE_EPOCH` (por defecto, la fecha del último commit), `gzip -n`. Reempaquetar el mismo binario da los mismos bytes en el `tar.gz` y el `.deb`. El binario Rust en sí no se ha comprobado bit a bit entre máquinas: incluye rutas absolutas del registro de Cargo (`--remap-path-prefix` pendiente).
 - `.deb` (si existe `dpkg-deb`): instala en `/opt/nautaz`, enlaces `/usr/bin/nautaz` y `/usr/bin/nautaz-healthcheck`, `/usr/share/applications/nautaz.desktop` e iconos hicolor en `/usr/share/icons`, `chrome-sandbox` root:root 4755 (vía `--root-owner-group`, sin ejecutar nada como root) y `Depends` sacados de los `NEEDED` de `libcef.so` más las bibliotecas que wgpu/winit cargan con `dlopen` para la ventana (`libvulkan1`, `libegl1`, `libgl1`, `libxkbcommon-x11-0`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libwayland-{client0,cursor0,egl1}`; sin variantes `t64` en 22.04/24.04). Los nombres `t64` van primero (`libasound2t64 | libasound2`): en 24.04 `libasound2` es virtual y apt lo resolvía con `liboss4-salsa-asound2`, sin `snd_device_name_get_hint`. El mantenedor por defecto es un marcador (`release@nautaz.invalid`); para publicar, `NAUTAZ_DEB_MAINTAINER="Nombre <correo>"`.
 - `--sign-key KEY.json --min-compatible V [--url-base URL]` genera además el manifiesto F46 firmado del `tar.gz`.
+
+### AppImage
+
+`package-linux.sh` genera además `nautaz-<V>-x86_64.AppImage` si encuentra `appimagetool` (`APPIMAGETOOL` o `PATH`; `--no-appimage` lo omite). El script nunca descarga nada: con `APPIMAGE_RUNTIME=<runtime-x86_64>` (type2-runtime) el build es offline. Herramientas usadas en 0.1.1: `appimagetool` continuous build 370 (git 11d54c9, sha256 `e8c1169c…553b03`) y `runtime-x86_64` (sha256 `617aa773…ed98a46`) de los releases de AppImage en GitHub.
+
+- Contenido: el mismo bundle (lanzador, runtime CEF, licencias, SBOM) + `AppRun`, `nautaz.desktop`, `nautaz.svg` y `.DirIcon` (PNG 256 del SVG maestro).
+- Uso: `chmod +x nautaz-<V>-x86_64.AppImage && ./nautaz-<V>-x86_64.AppImage` abre la ventana; `... serve --headless`, `... cli ...`, `... mcp` funcionan igual; `... healthcheck` ejecuta `nautaz-healthcheck`. Necesita FUSE (`libfuse2`/`fusermount3`); sin FUSE, `--appimage-extract-and-run`.
+- Sandbox: el montaje es `nosuid`, así que `chrome-sandbox` no puede ser setuid. Necesita user namespaces sin privilegios (Ubuntu 22.04 por defecto). En Ubuntu 24.04+ con `kernel.apparmor_restrict_unprivileged_userns=1`, Chromium aborta (nunca se arranca sin sandbox): usar el `.deb`, o un perfil AppArmor con `userns` para la ruta del AppImage. No se integra con `nautaz update` (F46 usa el `tar.gz`).
+- Artefactos: igual que el bundle, `~/.local/share/nautaz/artifacts`.
+- No verificado: reproducibilidad bit a bit del AppImage y arranque en una distro distinta de Ubuntu 22.04.
 
 ### Sandbox: user namespaces frente a `chrome-sandbox` setuid
 

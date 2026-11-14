@@ -34,6 +34,7 @@ cargo build --locked --features desktop                  # motor + UI nativa
 cargo build --locked --features cef-engine,recording     # + grabación F31 (libvpx estático; el build descarga el prebuilt)
 # Release Linux (spec 004, docs/release-linux.md): bundle tar.gz + .deb, SBOM, licencias, cargo deny
 scripts/package-linux.sh                                  # default desktop,recording: dist/nautaz-<V>-linux-x86_64.tar.gz y nautaz_<V>_amd64.deb (ventana + .desktop + iconos)
+APPIMAGETOOL=... APPIMAGE_RUNTIME=... scripts/package-linux.sh   # + dist/nautaz-<V>-x86_64.AppImage (scripts/package-appimage.sh)
 scripts/audit.sh                                         # cargo deny (deny.toml) + metadatos de licencia
 ./target/debug/nautaz update verify <firmado.json> <artefacto> --pubkey <clave.pub.json>   # F46, sin red
 
@@ -158,7 +159,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - Identidad Nautaz verificada en `desktop` (Xephyr `:9`): barra Abisal, Manrope, icono Paso, estados vacío/carga/error, temas claro/oscuro y cursor `Agente`. `NAUTAZ_THEME=light|dark` fuerza el tema para revisión.
 - Corregidos en esta sesión: layout del mosaico (`ui.vertical` dentro de la celda del `Grid`) y fase `loading` que pisaba a `failed` tras un error de carga. Si el check del ratón falla en Xephyr, revisar la trayectoria: un barrido continuo es el ratón real del usuario (ver `docs/operacion-y-evidencia.md`).
 - Para manejar el proceso desde herramientas que no mantienen stdin abierto: en `--service` cerrar stdin (EOF) apaga la app; usar un driver persistente. En la ventana `desktop`, EOF solo deja de leer stdin (se cierra con la ventana o `shutdown`), para que el lanzador `.desktop` funcione.
-- 0.1.1 (2026-11-14): `cli`/`mcp`/`gherkin` reintentan conectar hasta 10 s (`--connect-timeout`/`NAUTAZ_CONNECT_TIMEOUT`); artefactos por defecto en `~/.local/share/nautaz/artifacts` salvo builds de `target/` (`./artifacts`); `record start` espera el primer frame; `scrollBy` acepta `deltaX`/`deltaY` y desplaza el contenedor interno si el documento no puede; paquete con `desktop`, `.desktop`, iconos desde el SVG y `/usr/bin/nautaz-healthcheck`.
+- 0.1.1 (2026-11-14): `cli`/`mcp`/`gherkin` reintentan conectar hasta 10 s (`--connect-timeout`/`NAUTAZ_CONNECT_TIMEOUT`); artefactos por defecto en `~/.local/share/nautaz/artifacts` salvo builds de `target/` (`./artifacts`); `record start` espera el primer frame; `scrollBy` acepta `deltaX`/`deltaY` y desplaza el contenedor interno si el documento no puede; paquete con `desktop`, `.desktop`, iconos desde el SVG y `/usr/bin/nautaz-healthcheck`; AppImage opcional (necesita user namespaces); la ventana desktop atiende SIGTERM.
 - Frescura implementada: `status.frameGeneration` + `screenshot.min_generation` (`STALE_FRAME`). Leer baseline antes de la acción y capturar con `baseline+1`; CEF fusiona pinturas, no exigir más de un frame. No prueba que el efecto esté renderizado: `smoke.py` lo confirma por callback de la página. `e2e_s1.py`: 26 comprobaciones.
 
 ## Reglas
