@@ -1,0 +1,160 @@
+# MCP stdio server
+
+`nautaz mcp [--socket PATH]` is a JSON-RPC 2.0 server over newline-delimited stdin/stdout. It
+forwards every tool call to a running `nautaz serve` daemon on the same socket; it never starts
+CEF and never needs a display. stdout carries only JSON-RPC; logs go to stderr. Source:
+`crates/nautaz-interfaces/src/mcp.rs`.
+
+## Client configuration
+
+The daemon must already run (`nautaz serve --headless`, see `cli-and-daemon.md`). With a source
+build every `nautaz` process, including `mcp`, needs `LD_LIBRARY_PATH` pointing at the directory
+with `libcef.so`; the packaged launcher (`bin/nautaz`) sets it itself.
+
+Claude Code (`-s project` writes `.mcp.json`; default scope is `local`):
+
+```bash
+claude mcp add nautaz -- nautaz mcp
+claude mcp add nautaz -s project -e LD_LIBRARY_PATH=/path/to/nautaz/target/debug -- /path/to/nautaz/target/debug/nautaz mcp --socket /tmp/nautaz.sock
+claude mcp list
+```
+
+`.mcp.json` (Claude Code project scope) or any client that takes `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "nautaz": {
+      "command": "/path/to/nautaz/target/debug/nautaz",
+      "args": ["mcp", "--socket", "/tmp/nautaz.sock"],
+      "env": {"LD_LIBRARY_PATH": "/path/to/nautaz/target/debug"}
+    }
+  }
+}
+```
+
+Generic clients: launch `nautaz mcp --socket <path>` as a stdio server, send `initialize`, then
+`notifications/initialized`, then `tools/list` / `tools/call`.
+
+## Protocol
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"my-agent","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"ping"}
+{"jsonrpc":"2.0","id":3,"method":"tools/list"}
+```
+
+- `initialize` → `{protocolVersion:"2025-11-25", capabilities:{tools:{listChanged:false}},
+  serverInfo:{name:"nautaz", version}}`. `ping` → `{}`.
+- Notifications (`notifications/initialized`, `notifications/cancelled`, any message without
+  `id`) get no response.
+- `tools/call` → `{content:[{type:"text", text:"<result JSON>"}], isError}`. Daemon errors set
+  `isError:true` and the text is `{"error":{"code","message"}}` (codes as in `errors.md`).
+- JSON-RPC errors: `-32700` parse error, `-32600` invalid request, `-32601` unknown method,
+  `-32602` unknown tool, unknown argument or invalid params (mapped before the daemon is called).
+- Sequential: one call at a time, client timeout 20 s per call, no streaming. It cannot read
+  `notifications/cancelled` while a call is running; cancel with `nautaz cli cancel '{"space":"SP"}'` from another
+  process. Unix-first.
+- The catalog (`tools/list`) is ~12 KB of JSON (~2.3k tokens), much smaller than loading every
+  reference here.
+
+## Tools and their mapping
+
+Each tool has a finite JSON Schema (`additionalProperties:false`) and an `action` (or `op`)
+discriminator. Arguments not allowed for the chosen action are rejected with `-32602`.
+
+### `workspace`
+
+| `action` | Arguments | Daemon command |
+| --- | --- | --- |
+| `create` | `viewport?` | `space.create` |
+| `list` | — | `space.list` |
+| `close` | `space`, `lease?` | `space.close` |
+| `status` | `space` | `status` |
+
+### `observe`
+
+| `action` | Arguments | Daemon command |
+| --- | --- | --- |
+| `snapshot` | `space`, `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `valueMaxChars`, `cursor`, `crossOriginFrames` | `snapshot` |
+| `wait` | `space`, `condition` (required), `timeoutMs`, `pollMs` | `wait` |
+| `status` | `space` | `status` |
+| `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` | `screenshot` |
+
+### `act` (direct commands, not the F54 `act` command)
+
+| `action` | Arguments (+ `space`, `lease?`) | Daemon command |
+| --- | --- | --- |
+| `click` | `x`, `y`, `ref`, `revision`, `button`, `clickCount`, `modifiers` | `click` |
+| `type`, `fill` | `text` (required), `ref`, `revision` | `type`, `fill` |
+| `clear` | `ref`, `revision` | `clear` |
+| `press` | `key` (required) | `press` |
+| `select` | `ref` (required), `revision`, `value`, `label` | `select` |
+| `hover` | `x`, `y`, `ref`, `revision` | `hover` |
+| `drag` | `from`, `to` (required objects), `steps`, `button`, `modifiers`, `revision` | `drag` |
+| `touch` | `gesture` (required) | `touch` |
+| `mouseMove` | `x`, `y` (required), `modifiers` | `mouseMove` |
+| `wheel` | `x`, `y` (required), `deltaX`, `deltaY`, `modifiers` | `wheel` |
+| `scroll` | `deltaY` (required; sent as `delta_y`, positive = up) | `scroll` |
+| `scrollTo` | `x`, `y`, `ref`, `edge`, `revision` | `scrollTo` |
+| `scrollBy` | `dx`, `dy` | `scrollBy` |
+| `navigate` | `url` (required) | `navigate` |
+| `back`, `forward`, `reload` | — | same |
+| `dialog` | `dialogAction` (`accept`/`dismiss`, sent as `action`), `promptText` | `dialog` |
+| `upload` | `files` (array, ≤ 8) | `upload` |
+
+### `run`
+
+`space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
+only) → `plan`. Same step ops as `commands.md` § plan.
+
+### `inspect`
+
+| `action` | Arguments | Daemon command |
+| --- | --- | --- |
+| `capabilities`, `profile` | — | `capabilities` |
+| `status`, `navigation` | `space` | `status` |
+| `resources` | `space`, `since`, `limit`, `type`, `status`, `urlContains` | `resources` with `summaryOnly:true` forced (no records, no `cursor`) |
+| `console` | `space`, `since`, `limit`, `level`, `clear` | `console` |
+| `assets`, `frames` | `space` | `assets`, `frames` |
+| `metrics` | `space`, `scope` (default `all`), `since`, `limit` | `metrics` |
+| `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
+
+### Not exposed over MCP
+
+`act` (F54 composite), `policy`, `consent`, `emulation`, `crux`, `record`, `cancel`,
+`space.claim`/`space.release`, `shutdown`, and resource record listings. Use `nautaz cli` (or the
+socket) for those; they work on the same spaces because both talk to the same daemon.
+
+## Examples
+
+Ids 10–18 and 21–25 form one session on the demo search page (`SP` = the space id
+returned by id 10); 19 and 20 show the shape of other calls.
+
+```json
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"create","viewport":{"width":1280,"height":800}}}}
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"act","arguments":{"action":"navigate","space":"SP","url":"http://127.0.0.1:8765/search"}}}
+{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"observe","arguments":{"action":"wait","space":"SP","condition":{"kind":"load"},"timeoutMs":5000}}}
+{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","role":"searchbox"}}}
+{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"act","arguments":{"action":"fill","space":"SP","ref":"r2","text":"gherkin"}}}
+{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"act","arguments":{"action":"press","space":"SP","key":"Enter"}}}
+{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"observe","arguments":{"action":"wait","space":"SP","condition":{"kind":"networkQuiet","idleMs":300}}}}
+{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","role":"link","limit":5}}}
+{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","deadlineMs":10000,"steps":[{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/login"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}}
+{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"act","arguments":{"action":"dialog","space":"SP","dialogAction":"accept","promptText":"Ada"}}}
+{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"act","arguments":{"action":"touch","space":"SP","gesture":{"kind":"tap","x":100,"y":150}}}}
+{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"console","space":"SP","level":"error"}}}
+{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
+{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
+{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
+{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"close","space":"SP"}}}
+```
+
+Result of a successful call (the `text` is the daemon `result`, compact JSON):
+
+```jsonc
+{"jsonrpc":"2.0","id":13,"result":{"content":[{"type":"text","text":"{\"count\":1,\"nodes\":[{\"ref\":\"r2\",\"role\":\"searchbox\",\"name\":\"Query\",...}],...}"}],"isError":false}}
+{"jsonrpc":"2.0","id":30,"result":{"content":[{"type":"text","text":"{\"error\":{\"code\":\"STALE_REFERENCE\",\"message\":\"STALE_REFERENCE:r9999\"}}"}],"isError":true}}
+{"jsonrpc":"2.0","id":31,"error":{"code":-32602,"message":"Invalid params: unknown act action \"eval\""}}
+```

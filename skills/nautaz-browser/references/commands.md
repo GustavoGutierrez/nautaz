@@ -1,0 +1,494 @@
+# Command reference (protocol 1, 46 methods)
+
+Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
+modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
+validated by `scripts/check_examples.py`.
+
+## Envelope
+
+Request (one JSON line; `nautaz cli METHOD 'PARAMS'` builds it for you):
+
+```jsonc
+{"id":"any-string","method":"navigate","params":{"space":"SP","url":"http://127.0.0.1:8765/"}}
+```
+
+Response (one JSON line):
+
+```jsonc
+{"id":"any-string","ok":true,"result":{...},"duration_ms":1.2}
+{"id":"any-string","ok":false,"error":{"code":"STALE_REFERENCE","message":"...", "...details":"..."},"duration_ms":0.4}
+```
+
+- Unknown fields are rejected (`COMMAND_ERROR` with a serde message). Every method except
+  `capabilities`, `space.list` and `shutdown` needs a `params` object, even if empty
+  (`space.create` needs `{}`).
+- Error `details` are merged into `error` (for example `actionApplied`, `obscuredBy`, `point`).
+- Request line max 262,144 bytes. At most 8 live spaces per daemon (`Maximum 8 live/closing spaces`).
+- `SP` below = the id returned by `space.create`. Refs look like `r12` (top document) or `f3:r12`
+  (cross-origin frame `f3`).
+- **Lease** column: when a lease is active on the space (see `space.claim`) the command must carry
+  `"lease":"TOKEN"`, otherwise `LEASE_REQUIRED`/`LEASE_MISMATCH`. Without a lease nothing changes.
+- Coordinates are viewport CSS pixels, `x,y >= 0`; points outside the viewport give `OUT_OF_VIEWPORT`.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Spaces per daemon | 8 |
+| Viewport | width 240–3840, height 200–2160 (default 1280×800) |
+| `type`/`fill` text, `promptText`, plan variable value | 10,000 bytes, no ASCII control chars (`USE_PRESS`) |
+| `wait`/`act` `timeoutMs` | 1–30,000 (default 5,000); `pollMs` 10–2,000 (default 100) |
+| `all` wait | 1–8 conditions, nesting ≤ 3 |
+| `networkQuiet` | `idleMs` 100–10,000 (default 500), `maxInflight` 0–8 (default 0) |
+| Snapshot | `limit` 1–500 (default 100), `maxDepth` 1–32 (default 32), `valueMaxChars` 1–20,000 (default 500), names cut at 200 chars, output ~128 KiB, `scope`/`role`/`text` ≤ 2,000 bytes |
+| Plan | 1–64 steps, `deadlineMs` 1–120,000 (default 15,000), ≤ 64 variables, names `[A-Za-z_][A-Za-z0-9_]{0,63}`, `as` result ≤ 64 KiB |
+| Lease `ttlMs` | 1–300,000 (default 30,000); owner 1–200 bytes |
+| Capture | PNG only, ≤ 8,192 px per side and ≤ 16,777,216 pixels |
+| Wheel/scroll deltas | ≤ 10,000 |
+| Console buffer | 500 messages; resources buffer 2,000 records per space |
+| Uploads | ≤ 8 files, 50 MiB each, 100 MiB total |
+| Downloads | default max 50 MiB per file, quota 200 MiB per space; limits 1–2 GiB |
+| Transport read timeout | `nautaz cli` and `nautaz mcp` 20 s, `nautaz gherkin` 30 s |
+
+The 20 s client timeout is shorter than the 30 s `wait` maximum and the 120 s plan maximum: via
+CLI/MCP keep a single call under ~19 s or the client fails with `SOCKET_IO` while the daemon keeps
+working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
+
+## Session and spaces
+
+| Method | Params | Lease | Result |
+| --- | --- | --- | --- |
+| `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `maxSpaces`, `protocol` |
+| `space.create` | `viewport` {width,height} (default 1280×800) | no | `{space}` |
+| `space.list` | none | no | array of status objects |
+| `space.close` | `space`, `lease?` | yes | `{closing:true}` |
+| `status` | `space` | no | see below |
+| `viewport` | `space`, `viewport` {width,height}, `lease?` | yes | `{accepted:true}` |
+| `space.claim` | `space`, `owner` (1–200 bytes), `ttlMs` (1–300000, default 30000) | no | `{lease, owner, expiresAt}`; the only copy of the token |
+| `space.release` | `space`, `lease` | no | `{released:true}` |
+| `cancel` | `space?` (≤128 bytes), `reason?` (≤1024 bytes) | no | `{cancelled:true, generation, globalGeneration, space?, reason?}` |
+| `shutdown` | none | no | `{shuttingDown:true}`; daemon closes spaces, removes the socket and exits |
+
+```json
+{"method":"capabilities"}
+{"method":"space.create","params":{}}
+{"method":"space.create","params":{"viewport":{"width":390,"height":844}}}
+{"method":"space.list"}
+{"method":"status","params":{"space":"SP"}}
+{"method":"viewport","params":{"space":"SP","viewport":{"width":1024,"height":700}}}
+{"method":"space.claim","params":{"space":"SP","owner":"agent-a","ttlMs":60000}}
+{"method":"space.release","params":{"space":"SP","lease":"TOKEN"}}
+{"method":"cancel","params":{"space":"SP","reason":"user stop"}}
+{"method":"cancel","params":{}}
+{"method":"space.close","params":{"space":"SP"}}
+{"method":"shutdown"}
+```
+
+`status` fields: `id`, `phase` (`loading`/`loaded`/`failed`/`crashed`), `url`, `requestedUrl`,
+`title`, `navigationId` (monotonic; clicks/forms/`location` bump it, redirects do not),
+`navigationEvents` (≤ 32: `start`/`commit`/`finish`/`fail`), `redirects` (≤ 16), `canGoBack`,
+`canGoForward`, `frameGeneration`, `viewport`, `cursor`, `error`, `emulation`, `policies`,
+`dialog` (pending dialog or null), `dialogEvents`, `popupEvents`, `openerSpace`, `consentEvents`,
+`downloads` (≤ 32), `downloadBytesUsed`, `uploadArmed`, `fileChooserEvents`, `recording`,
+`leaseOwner`, `leaseExpiresAt` (never the token), each event list with a `*Dropped` counter.
+URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
+
+`cancel` bumps a generation: with `space` only that space, without it every space. Running
+`wait`/`act`/`plan` abort with `CANCELLED`/`PLAN_CANCELLED`; later operations run normally.
+It does not release a lease. In `serve` a listener thread answers it even while the UI thread is
+busy; in `--service` stdin mode it is best-effort.
+
+## Navigation
+
+| Method | Params | Lease | Result |
+| --- | --- | --- | --- |
+| `navigate` | `space`, `url` (http/https only, no `user:pass@`), `lease?` | yes | `{accepted:true, requestedUrl}`; it does not wait |
+| `back` / `forward` / `reload` | `space`, `lease?` | yes | `{accepted:true}` |
+
+```json
+{"method":"navigate","params":{"space":"SP","url":"http://127.0.0.1:8765/login"}}
+{"method":"back","params":{"space":"SP"}}
+{"method":"forward","params":{"space":"SP"}}
+{"method":"reload","params":{"space":"SP"}}
+```
+
+Always follow `navigate` with `wait` (`load`, a selector, text or URL).
+
+## Observe
+
+### `snapshot` (no lease)
+
+| Param | Default | Notes |
+| --- | --- | --- |
+| `space` | required | |
+| `scope` | none | CSS selector of the subtree root; missing → `INVALID_ARGUMENT` `SCOPE_NOT_FOUND: <sel>` |
+| `role` | none | exact role filter (`button`, `textbox`, `searchbox`, `link`, `combobox`, `checkbox`, `heading`, …) |
+| `text` | none | case-insensitive substring of the accessible `name` |
+| `limit` | 100 | 1–500 nodes |
+| `cursor` | 0 | pagination offset (`nextCursor`) |
+| `maxDepth` | 32 | 1–32; a cut sets `depthTruncated` |
+| `includeValues` | false | editable values; sensitive fields are always `[redacted]` |
+| `valueMaxChars` | 500 | 1–20,000 |
+| `crossOriginFrames` | false | also probe cross-origin frames (refs `f<n>:r<m>`); ignored when `scope` is set |
+
+```json
+{"method":"snapshot","params":{"space":"SP","limit":50}}
+{"method":"snapshot","params":{"space":"SP","role":"button","text":"sign"}}
+{"method":"snapshot","params":{"space":"SP","scope":"#results","limit":20,"cursor":20}}
+{"method":"snapshot","params":{"space":"SP","scope":"textarea#notes","includeValues":true,"valueMaxChars":20000}}
+{"method":"snapshot","params":{"space":"SP","crossOriginFrames":true}}
+```
+
+```jsonc
+{"nodes":[{"ref":"r3","path":"body>label:nth-of-type(1)>input","tag":"input","role":"textbox",
+  "name":"Email","rect":{"x":64,"y":80,"width":185,"height":21},"editable":true,"visible":true,
+  "depth":1,"childCount":0}],
+ "count":1,"total":1,"truncated":false,"depthTruncated":false,"fieldsTruncated":0,
+ "nextCursor":null,"revision":0,"navigationId":1,"scope":null,"derivation":"dom-js"}
+```
+
+Optional node keys: `value` (with `includeValues`), `frame` (same-origin iframe chain), `shadow`
+(open shadow root), `frameId` + `crossOrigin` (cross-origin probe), `nameTruncated`,
+`valueTruncated` + `valueLength`. With `crossOriginFrames` the result also has `frames`.
+`path` is informational only; act with `ref`. Closed shadow roots are never visible.
+
+Only rendered, visible elements are returned. Without `role`/`text` filters a node is listed only
+when it is semantic (has a role, `role`/`aria-label` attribute, or is `input`, `textarea`,
+`select`, `button`, `a`); plain `div`/`span` text shows up only when you filter by `text`.
+`name` is computed as `aria-label` → `aria-labelledby` → `<label>` → `alt` → `placeholder` →
+inner text → `name`/`title` attribute. Ref numbers are unique per space and not contiguous.
+
+Refs (spec 007): a ref stays valid while its element stays connected to the same document, and
+the same element keeps the same ref across snapshots. A removed/replaced element, a navigation
+or a gone frame gives `STALE_REFERENCE` and nothing is sent. Passing `revision` (the snapshot's
+`revision`) opts into strict mode: any DOM mutation since that snapshot is `STALE_REFERENCE`.
+
+### `frames` (no lease)
+
+```json
+{"method":"frames","params":{"space":"SP"}}
+```
+
+Result `{count, isolation:"site-per-process", frames:[{id:"f0", parentId, name, url, origin,
+isMain, crossOrigin, probeRoot, hosted}]}`. `screenshot` element mode and `consent` reject
+cross-origin refs with `UNSUPPORTED_FRAME`.
+
+### `wait` (no lease)
+
+`space`, `condition`, `timeoutMs` (1–30000, default 5000), `pollMs` (10–2000).
+
+| `condition.kind` | Fields |
+| --- | --- |
+| `load` | (waits for load and the first painted frame) |
+| `domReady` | |
+| `selector` | `selector` (CSS; crosses open shadow roots and same-origin iframes) |
+| `text` | `text` (visible text) |
+| `role` | `role`, `name?` |
+| `url` | `url`, `mode` `contains` (default) or `equals` |
+| `networkQuiet` | `idleMs?`, `maxInflight?`: no request started/answered/finished for `idleMs`, at most `maxInflight` still waiting for headers |
+| `all` | `conditions` (1–8, nesting ≤ 3) |
+| `response` | parsed but always `UNSUPPORTED_CONDITION` |
+
+```json
+{"method":"wait","params":{"space":"SP","condition":{"kind":"load"},"timeoutMs":10000}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"selector","selector":"#results li"}}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"text","text":"Welcome"}}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"role","role":"button","name":"Submit"}}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"url","url":"/welcome","mode":"contains"}}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"networkQuiet","idleMs":500,"maxInflight":1}}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"all","conditions":[{"kind":"load"},{"kind":"text","text":"Ready"}]},"timeoutMs":8000}}
+```
+
+Result `{matched:true, kind, elapsedMs, navigationId, url, title}` (+ `network` for
+`networkQuiet`). Timeout → `WAIT_TIMEOUT`; cancel → `CANCELLED` with `cancelledAt`.
+`networkQuiet` does not see body bytes after headers; long-poll/streaming pages need
+`maxInflight > 0`.
+
+### `screenshot` (no lease)
+
+| Param | Default | Notes |
+| --- | --- | --- |
+| `mode` | `viewport` | `viewport`, `fullPage`, `element`, `clip` |
+| `ref`, `revision?` | | `element` only (required ref); scrolls it into view; too big → `CAPTURE_ELEMENT_CLIPPED` |
+| `clip` | | `clip` only: `{x,y,width,height}` crop of the latest viewport frame |
+| `cursor` | false | composite the agent cursor; result `cursorIncluded` |
+| `format` | `png` | anything else → `UNSUPPORTED_FORMAT` |
+| `minGeneration` (alias `min_generation`) | | `viewport` only; frame older → `STALE_FRAME` |
+
+```json
+{"method":"screenshot","params":{"space":"SP"}}
+{"method":"screenshot","params":{"space":"SP","mode":"viewport","minGeneration":8}}
+{"method":"screenshot","params":{"space":"SP","mode":"element","ref":"r12"}}
+{"method":"screenshot","params":{"space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200},"cursor":true}}
+{"method":"screenshot","params":{"space":"SP","mode":"fullPage"}}
+```
+
+Result `{path, width, height, format:"png", mode, scope, frameGeneration, cursorIncluded}` (+
+`rect`/`ref`/`revision` for element, `clip`, `scrollRestored`/`tileCount`/`truncated` for
+fullPage). `path` is relative to the daemon's artifacts dir (`NAUTAZ_ARTIFACTS` or `./artifacts`
+of the daemon's cwd). `fullPage` stitches scrolled tiles: sticky headers may repeat and lazy
+content may be missing. `NO_FRAME` = nothing painted yet. `QUOTA_EXCEEDED` when the artifacts
+quota is full.
+
+## Input
+
+All input commands are lease-gated. Ref actions hit-test first: covered → `TARGET_OBSCURED`
+(`details.obscuredBy`), off-screen main-frame refs are scrolled into view
+(`target.scrolledIntoView:true`).
+
+| Method | Params (defaults) | Result |
+| --- | --- | --- |
+| `click` | `ref` (+`revision?`) **or** `x`+`y`; `button` `left`/`right`/`middle` (left); `clickCount` 1–3 (1); `modifiers` {shift,control,alt,meta} | `{accepted, point, button, clickCount, target, focus:{before,after}}` |
+| `type` | `text`; `ref?`+`revision?` (else the focused field) | `{accepted, target, focus}`; inserts at the caret, does not clear |
+| `fill` | `text`; `ref?`+`revision?` | replaces the whole value |
+| `clear` | `ref?`+`revision?` | empties the field |
+| `press` | `key`: `Enter`/`Return`, `Tab`, `Escape`/`Esc`, `Backspace`, `Delete`/`Del`, `ArrowLeft/Up/Right/Down` (or `Left`…), `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Space`, `F1`–`F12`, one ASCII letter/digit; modifiers `Shift`, `Ctrl`/`Control`, `Alt`, `Meta`/`Cmd`/`Command` joined with `+` | `{accepted, focus}`; works without focus |
+| `select` | `ref` (+`revision?`), exactly one of `value` or `label` (≤ 1000 bytes) | `{accepted, selectedValue, selectedLabel, revision, target, focus}`; DOM `input`/`change`, no native popup; unknown → `OPTION_NOT_FOUND` |
+| `hover` | `ref`(+`revision?`) or `x`+`y` | `{accepted, point, target}` |
+| `drag` | `from`, `to` (each `{ref}` or `{x,y}`), `steps` 1–64 (8), `button`, `modifiers`, `revision?` (needs a ref) | `{accepted, from, to, steps}` |
+| `mouseMove` | `x`, `y`, `modifiers` | `{accepted, point}` |
+| `wheel` | `x`, `y`, `deltaX` (0), `deltaY` (0), `modifiers` | `{accepted, point, deltaX, deltaY, positiveDeltaY:"up"}` |
+| `scrollTo` | exactly one of `ref`(+`revision?`), `edge` (`top`/`bottom`/`left`/`right`) or `x`/`y` (≥ 0) | `{accepted, scrollX, scrollY, scrollWidth, scrollHeight, clientWidth, clientHeight, revision, target}` |
+| `scrollBy` | `dx` (0), `dy` (0); positive `dy` = down; ≤ 10000 | same as `scrollTo` |
+| `scroll` | `delta_y` (snake case; positive = **up**, wheel semantics) | `{accepted, positiveDelta:"up"}`; legacy, prefer `scrollBy` |
+| `touch` | `gesture` (below) | `{accepted, gesture, pointerType:"touch", delivery, events, touchIds, target, durationMs, …}` |
+
+```json
+{"method":"click","params":{"space":"SP","ref":"r6"}}
+{"method":"click","params":{"space":"SP","ref":"r6","revision":3,"button":"right"}}
+{"method":"click","params":{"space":"SP","x":157,"y":90,"clickCount":2,"modifiers":{"shift":true}}}
+{"method":"type","params":{"space":"SP","text":"hello"}}
+{"method":"fill","params":{"space":"SP","ref":"r3","text":"agent@example.test"}}
+{"method":"clear","params":{"space":"SP","ref":"r3"}}
+{"method":"press","params":{"space":"SP","key":"Enter"}}
+{"method":"press","params":{"space":"SP","key":"Ctrl+Shift+A"}}
+{"method":"select","params":{"space":"SP","ref":"r18","label":"Mexico"}}
+{"method":"select","params":{"space":"SP","ref":"r18","value":"mx"}}
+{"method":"hover","params":{"space":"SP","ref":"r6"}}
+{"method":"drag","params":{"space":"SP","from":{"ref":"r4"},"to":{"x":400,"y":300},"steps":12}}
+{"method":"mouseMove","params":{"space":"SP","x":10,"y":10}}
+{"method":"wheel","params":{"space":"SP","x":640,"y":400,"deltaY":-240}}
+{"method":"scrollTo","params":{"space":"SP","ref":"r14"}}
+{"method":"scrollTo","params":{"space":"SP","edge":"bottom"}}
+{"method":"scrollBy","params":{"space":"SP","dy":600}}
+{"method":"scroll","params":{"space":"SP","delta_y":120}}
+```
+
+Failures before any input is sent: `NO_TARGET` (point hits nothing actionable), `NO_FOCUS`
+(`type`/`fill`/`clear` without an editable focus), `STALE_REFERENCE`, `TARGET_OBSCURED`,
+`OUT_OF_VIEWPORT`, `USE_PRESS` (control char in text), `INVALID_KEY`. Click a field first and
+check `focus.after.editable:true` before `type` without a ref.
+
+### `touch` gestures
+
+Real touch events (`SendTouchEvent`, `pointerType:"touch"`, no mouse fallback). The page sees
+`touchstart`/`touchend`/`pointer*`; a tap also synthesizes `click`. `emulation.touch` only changes
+feature detection (`ontouchstart`, `maxTouchPoints`).
+
+| `kind` | Fields (defaults) |
+| --- | --- |
+| `tap` | `ref`(+`revision?`) or `x`+`y` |
+| `longPress` | as tap + `ms` 1–10000 (800) |
+| `swipe` | `from`, `to` (`{ref}` or `{x,y}`), `durationMs` 1–10000 (300), `steps` 1–100 (10), `revision?` |
+| `pinch` | `x`, `y` (centre), `startDistance`, `endDistance` (2–4000, must differ), `durationMs` (300), `steps` (10); two touch ids |
+
+```json
+{"method":"touch","params":{"space":"SP","gesture":{"kind":"tap","x":100,"y":150}}}
+{"method":"touch","params":{"space":"SP","gesture":{"kind":"tap","ref":"r16"}}}
+{"method":"touch","params":{"space":"SP","gesture":{"kind":"longPress","x":100,"y":150,"ms":900}}}
+{"method":"touch","params":{"space":"SP","gesture":{"kind":"swipe","from":{"x":200,"y":600},"to":{"x":200,"y":150},"durationMs":300,"steps":10}}}
+{"method":"touch","params":{"space":"SP","gesture":{"kind":"pinch","x":200,"y":300,"startDistance":60,"endDistance":220}}}
+```
+
+## Composite
+
+### `act` (lease) — one action + wait + optional observation
+
+`space`, `action`, `wait?` (any wait condition), `timeoutMs` (1–30000, default 5000),
+`include` {`snapshot`, `screenshot`} (both false), `lease?`.
+
+| `action.kind` | Fields |
+| --- | --- |
+| `click` | `ref`(+`revision?`) or `x`+`y` |
+| `type` / `fill` | `text` (focused field; no ref) |
+| `press` | `key` |
+| `clear` | (focused field) |
+| `navigate` | `url` |
+| `touch` | `gesture` |
+
+```json
+{"method":"act","params":{"space":"SP","action":{"kind":"click","ref":"r6"},"wait":{"kind":"text","text":"Welcome"},"timeoutMs":5000}}
+{"method":"act","params":{"space":"SP","action":{"kind":"press","key":"Enter"},"wait":{"kind":"networkQuiet","idleMs":300},"include":{"snapshot":true}}}
+{"method":"act","params":{"space":"SP","action":{"kind":"navigate","url":"http://127.0.0.1:8765/wizard"},"wait":{"kind":"load"}}}
+```
+
+Result `{action:{kind,result}, wait, status, frameGeneration, navigationId, snapshot?,
+screenshot?}`. Without `wait` it accepts the first fresh frame stable for 200 ms (at most 1 s;
+`wait.stable:false` if it kept repainting). The full `status` makes `act` responses large
+(~1.3 KB+) and `include.snapshot` is unfiltered: prefer direct commands or `plan` to save tokens.
+Errors after the action was sent carry `actionApplied:true`/`effectsMayHaveApplied:true`
+(`ACT_TIMEOUT`, `CANCELLED`). `select`, `hover`, `scrollTo` are not `act` actions.
+
+### `plan` (lease) — typed sequential steps
+
+`space`, `steps` (1–64), `deadlineMs` (1–120000, default 15000), `stopOnError` (true),
+`variables` {name: string}, `lease?` (applied to every step).
+
+Step ops and fields (all accept `as` to store the step result JSON as a variable):
+
+| `op` | Fields |
+| --- | --- |
+| `navigate` | `url` |
+| `wait` | `condition`, `timeoutMs?` (default 5000, capped by the remaining deadline), `pollMs?` |
+| `click` | `ref`/`revision` or `x`/`y`, `button`, `clickCount`, `modifiers` |
+| `type` / `fill` | `text`, `ref?`, `revision?` |
+| `clear` | `ref?`, `revision?` |
+| `press` | `key` |
+| `select` | `ref`, `revision?`, `value`/`label` |
+| `hover` | `ref`/`revision` or `x`/`y` |
+| `drag` | `from`, `to`, `steps`, `button`, `modifiers`, `revision` |
+| `touch` | `gesture` |
+| `scrollTo` | `ref`/`edge`/`x`/`y`, `revision` |
+| `scrollBy` | `dx`, `dy` |
+| `snapshot` | `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `cursor` (no `valueMaxChars`/`crossOriginFrames`) |
+| `screenshot` | `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` |
+
+`${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
+names and select values/labels. No `act` step, no branches, loops or retries.
+
+```json
+{"method":"plan","params":{"space":"SP","deadlineMs":15000,"variables":{"email":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}
+{"method":"plan","params":{"space":"SP","variables":{"email":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"fill","ref":"r3","text":"${email}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"wait","condition":{"kind":"text","text":"Welcome"}}]}}
+```
+
+```jsonc
+{"completed":true,"stoppedAt":null,"failedSteps":0,"deadlineMs":15000,"stopOnError":true,
+ "steps":[{"index":0,"op":"fill","ok":true,"durationMs":18,"result":{...}}],
+ "variables":{"email":"[redacted]","password":"[redacted]"}}
+{"completed":false,"stoppedAt":0,"failedSteps":1,
+ "planError":{"code":"PLAN_TIMEOUT","message":"...","step":0},
+ "steps":[{"index":0,"op":"wait","ok":false,"durationMs":504,"error":{"code":"WAIT_TIMEOUT","message":"..."}}]}
+```
+
+`ok:true` on the response only means the plan ran: always read `completed`, `planError` and
+`steps[].ok`. Plan errors: `PLAN_TIMEOUT`, `PLAN_CANCELLED` (+ `cancelled`, `completedSteps`,
+`effectsMayHaveApplied`), `PLAN_VARIABLE_MISSING`, `PLAN_VARIABLE_TOO_LARGE`, or the failing
+step's code. Input variables whose name looks secret (`password`, `token`, `secret*`, `pin`,
+`email`, …) are tracked for redaction and returned as `[redacted]`.
+
+## Page policies and helpers
+
+| Method | Params | Lease | Result |
+| --- | --- | --- | --- |
+| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB) | yes | `{policies}` |
+| `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
+| `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
+| `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
+| `emulation` | any of `dpr` (0.5–4), `userAgent` (1–1024 bytes), `acceptLanguage` (≤ 200), `timezone` (≤ 100), `colorScheme` (`light`/`dark`), `reducedMotion` (`reduce`/`no-preference`), `touch` (bool); or `reset:true` alone | yes | `{accepted, emulation}` |
+
+```json
+{"method":"policy","params":{"space":"SP","dialogs":"manual","dialogTimeoutMs":30000,"popups":"child"}}
+{"method":"policy","params":{"space":"SP","downloads":"allow","downloadMaxBytes":1048576,"downloadQuotaBytes":10485760}}
+{"method":"dialog","params":{"space":"SP","action":"accept","promptText":"Ada"}}
+{"method":"dialog","params":{"space":"SP","action":"dismiss"}}
+{"method":"upload","params":{"space":"SP","files":["notes.txt"]}}
+{"method":"upload","params":{"space":"SP","files":[]}}
+{"method":"consent","params":{"space":"SP","action":"reject","selector":"#reject-all"}}
+{"method":"consent","params":{"space":"SP","action":"accept","text":"Accept all","acceptMarketing":true}}
+{"method":"emulation","params":{"space":"SP","dpr":2.0,"userAgent":"Mozilla/5.0 (Linux; Android 14) Mobile","touch":true}}
+{"method":"emulation","params":{"space":"SP","timezone":"America/New_York","acceptLanguage":"es-ES,es;q=0.9","colorScheme":"dark","reducedMotion":"reduce"}}
+{"method":"emulation","params":{"space":"SP","reset":true}}
+```
+
+- Dialogs: with `manual` a JS dialog blocks the page (`status.dialog`), DOM probes fail with
+  `DIALOG_OPEN` until `dialog` answers it or the timeout dismisses it.
+- Popups (`window.open`, `target=_blank`): `child` opens a new space (`status.popupEvents[].childSpace`,
+  subject to the 8-space limit), `sameSpace` navigates the opener, `block` only records.
+  `window.opener` is never preserved.
+- Downloads land in `<downloads>/<space>/` with sanitized names and sha256 (`status.downloads`);
+  `deny` records `reason:"POLICY_DENY"`, oversize `FILE_TOO_LARGE`/`QUOTA_EXCEEDED`.
+- Uploads: `upload` arms the next file chooser, then click the `<input type=file>`. Paths are
+  relative to the uploads dir (or absolute inside it); `..`, `\`, symlinks out → `PATH_NOT_ALLOWED`.
+  An unarmed chooser is cancelled (`fileChooserEvents[].reason:"NOT_ARMED"`).
+- Consent is opt-in and never automatic. The target must be a visible, enabled `button`,
+  `a[href]` or `role=button`; it is clicked with DOM `element.click()`.
+- Emulation is per space, survives navigation, shows in `status.emulation`; DPR goes through
+  DevTools device metrics. Settle briefly before navigating.
+
+## Observability (read-only, no lease)
+
+| Method | Params (defaults) | Result |
+| --- | --- | --- |
+| `resources` | `since?` (ms), `cursor` (0), `limit` 1–500 (100), `type?`, `status?`, `urlContains?` (≤ 500), `summaryOnly` (false) | `{records?, summary, count, total, uniqueUrls, dropped, nextCursor, truncated}` |
+| `console` | `level?` (`debug`/`log`/`info`/`warning`/`error`/`verbose`/`fatal`), `since?`, `limit` 1–500 (100), `clear` (false) | `{records:[{level,source,line,message,timestampMs,truncated}], count, total, dropped, truncated, cleared?}` |
+| `assets` | `space` | `{inlineScripts{count,bytes,types}, inlineStyles, stylesheetLinks, inlineCssImports, totalInlineBytes, derivation}` |
+| `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?}` |
+| `crux` | exactly one of `url`/`origin`; `formFactor` `PHONE`/`DESKTOP`/`TABLET` (PHONE); `metrics` (≤ 20 snake_case names); `allowInternal` (false) | `{fieldData:true, source:"crux", cached, collectionPeriod, record:{metrics}}` |
+
+```json
+{"method":"resources","params":{"space":"SP","summaryOnly":true}}
+{"method":"resources","params":{"space":"SP","type":"script","limit":50,"cursor":0}}
+{"method":"resources","params":{"space":"SP","status":404,"urlContains":"/api/"}}
+{"method":"console","params":{"space":"SP","level":"error","limit":100}}
+{"method":"console","params":{"space":"SP","clear":true}}
+{"method":"assets","params":{"space":"SP"}}
+{"method":"metrics","params":{"space":"SP","scope":"page"}}
+{"method":"metrics","params":{"space":"SP","scope":"resources","limit":25,"since":500}}
+{"method":"crux","params":{"url":"https://example.com/page","formFactor":"PHONE","metrics":["largest_contentful_paint"]}}
+{"method":"crux","params":{"origin":"https://example.com","formFactor":"DESKTOP"}}
+```
+
+- `resources` is a CEF request inventory (redacted URLs, method, type, MIME, status, bytes,
+  duration, cache headers, redirects), never bodies or cookies; cumulative per space across
+  navigations. CEF may miss XHR completion and redirects: report gaps, never invent values.
+- `console` redacts obvious secrets; uncaught JS errors may not arrive. `clear` empties the buffer.
+- `metrics` is **local lab data**: TTFB, DCL, load, sizes, protocol, first paint, FCP, LCP, CLS,
+  heap (Chrome-only), environment, bounded resource timings. `inp` is always
+  `available:false, reason:"no interaction"`. Unobserved metrics are `valid:false` with a reason.
+- `crux` is **field data** from Google CrUX, not per space, key only from `NAUTAZ_CRUX_API_KEY`.
+  Local/internal targets → `CRUX_INTERNAL_URL` unless `allowInternal:true` (the URL is sent to
+  Google). Errors `CRUX_NO_API_KEY`, `CRUX_NO_DATA`, `CRUX_QUOTA`, `CRUX_UNAVAILABLE`,
+  `CRUX_INVALID_RESPONSE`. In-memory cache 1 h. Never mix it with `metrics`.
+
+## Evidence and recording
+
+### `evidence` (lease except `status`)
+
+`action` `start`/`stop`/`status`/`export`; with `start` only: `captureFrames` (false),
+`maxEntries` 1–2000 (2000), `maxFrames` 0–200 (200), `maxFrameBytes` 1–512 MiB (64 MiB).
+
+```json
+{"method":"evidence","params":{"space":"SP","action":"start","captureFrames":true}}
+{"method":"evidence","params":{"space":"SP","action":"status"}}
+{"method":"evidence","params":{"space":"SP","action":"export"}}
+{"method":"evidence","params":{"space":"SP","action":"stop"}}
+```
+
+While active it records every command on the space (redacted args: `type`/`fill` text,
+`promptText`, variables, lease and sensitive query values are never stored), page events and
+console errors, plus a PNG after each mutating command with `captureFrames`. `export` writes
+`<artifacts>/evidence/<session>/{timeline.json,index.html,frames/}` and returns `dir`,
+`timeline`, `viewer`, `frames`, `replayKinds`. `timeline.json#/reexecution/plan` is a derived
+F19 plan that never runs automatically: secrets appear as `${secret_N}` with an entry in
+`reexecution.secrets[]` (`valueFromSecret`), refs from the old session are marked
+`portable:false` (re-resolve them with a fresh snapshot). Errors: `NO_EVIDENCE`,
+`EVIDENCE_ACTIVE`, `EVIDENCE_NOT_ACTIVE`.
+
+### `record` (lease; needs a build with `--features cef-engine,recording`)
+
+`action` `start`/`stop`/`status`; with `start` only: `fps` 1–30 (10), `codec` `vp8`/`vp9` (vp8),
+`maxDurationMs` 100–600000 (60000), `maxBytes` 256 KiB–2 GiB (200 MiB), `cursor` (false).
+
+```json
+{"method":"record","params":{"space":"SP","action":"start","fps":15,"maxDurationMs":60000,"maxBytes":209715200}}
+{"method":"record","params":{"space":"SP","action":"status"}}
+{"method":"record","params":{"space":"SP","action":"stop"}}
+```
+
+WebM written to `<artifacts>/recordings/` (0600, with a `.json` sidecar). `stop`/`status` return
+`id`, `state` (`recording`/`stopping`/`stopped`), `codec`, `fps`, `width`, `height`,
+`durationMs`, counters (`captured`, `encoded`, `skippedByFps`, `droppedQueue`, `droppedLimit`,
+`bytes`, …), `stopReason` (`requested`, `maxDuration`, `maxBytes`, `spaceClosed`, `shutdown`,
+`rendererCrashed`, `error`), `path`, `sha256`. Viewport ≤ 1920×1080 (`RECORDING_RESOLUTION`),
+2 concurrent recordings (`RECORDING_LIMIT`). Without the feature: `RECORDING_UNAVAILABLE`.
+Effective fps is capped by the 15 fps windowless frame rate.

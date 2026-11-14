@@ -1,0 +1,150 @@
+# Error codes
+
+Every failure is `{"ok":false,"error":{"code","message",...details}}`. `code` is stable; the
+message is for humans. Collected from `crates/*/src` (string literals and `CommandError`
+constructors) and confirmed live where marked ✓. "Sent?" says whether input reached the page.
+
+General rule: never retry blindly, never invent the missing data, and treat a cancelled or
+timed-out mutation as possibly applied (inspect the page).
+
+## Request and validation
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `INVALID_ARGUMENT` ✓ | Value out of range or inconsistent (limits, `x`/`y` vs `ref`, `select` value+label, snapshot `scope` not found: message `SCOPE_NOT_FOUND: <sel>`) | Fix the params using `commands.md` limits |
+| `COMMAND_ERROR` ✓ | Generic: serde errors (unknown field/method, missing `params`), `Unknown space`, `Maximum 8 live/closing spaces`, `Only HTTP(S) without credentials`, `ENGINE_UNAVAILABLE: …` (protocol-only build) | Read the message. Unknown space → `space.list`. Space limit → close spaces. Engine unavailable → build with `--features cef-engine` |
+| `UNSUPPORTED_ACTION` | Feature not compiled in or not available on this platform (e.g. `crux` without the feature, `serve` without CEF) | Use a build/platform that supports it |
+| `UNSUPPORTED_CONDITION` ✓ | `wait` `response` condition | Use `networkQuiet`, `selector` or `text` |
+| `UNSUPPORTED_FORMAT` | Screenshot format other than png | Use png |
+| `USE_PRESS` ✓ | Control character (`\n`, `\t`…) in `type`/`fill` text | Split text and send `press` `Enter`/`Tab` |
+| `INVALID_KEY` ✓ | Unknown key or chord | Use the key names in `commands.md` § Input |
+
+## Targets, refs and focus (nothing sent)
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `STALE_REFERENCE` ✓ | Element removed/replaced, document navigated, frame gone, unknown ref, or (with `revision`) the DOM mutated since that snapshot | New `snapshot`, use its refs; drop `revision` unless you need strict mode |
+| `NO_TARGET` ✓ | Point hits no actionable element | Snapshot and act by ref |
+| `NO_FOCUS` ✓ | `type`/`fill`/`clear` without an editable focused element | Pass `ref`, or click the field and check `focus.after.editable` |
+| `TARGET_OBSCURED` | Hit-test at the ref's point found another element (`obscuredBy` in details) | Close the overlay/modal (maybe `consent`), scroll, or pick the covering element |
+| `OUT_OF_VIEWPORT` ✓ | Point outside the viewport (`point`/`viewport` or `x`,`y`,`width`,`height` in details) | Use a ref (auto scroll-into-view) or `scrollTo` first |
+| `INVALID_TARGET` | `select` ref is not a `<select>` | Pick the `combobox` node of the select |
+| `OPTION_NOT_FOUND` ✓ | `select` value/label not among the options | Snapshot the `<select>` and use an existing option |
+| `UNSUPPORTED_FRAME` | Cross-origin ref used for `screenshot` element or `consent`, or frames nested > 4 cross-origin levels | Use clip capture / a same-origin target |
+| `PROBE_FAILED` | The in-page probe did not answer | Check `status` (`phase`, `dialog`); retry later; do not guess targets |
+| `DIALOG_OPEN` ✓ | A JS dialog blocks the page | `status.dialog`, then `dialog` accept/dismiss, or set `policy.dialogs` |
+| `RENDERER_CRASHED` | Renderer process died (`phase:"crashed"`) | `navigate` or `reload` to recover; recordings stop with `rendererCrashed` |
+
+## Waits, act, plan, cancellation
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `WAIT_TIMEOUT` ✓ | Condition not met in `timeoutMs` | Snapshot to see the real state; raise the timeout only with a reason |
+| `ACT_TIMEOUT` ✓ | `act` wait/frame not reached; `actionApplied:true` | The action was sent: inspect before repeating |
+| `CANCELLED` | `cancel` hit a running `wait`/`act` (`cancelledAt`, `effectsMayHaveApplied`, `actionCompleted`) | Inspect the page |
+| `PLAN_TIMEOUT` ✓ | Plan deadline exceeded (inside `planError`) | Read `steps`; resume from `stoppedAt` |
+| `PLAN_CANCELLED` | Plan cancelled (`cancelled`, `completedSteps`, `effectsMayHaveApplied`) | Inspect the page |
+| `PLAN_VARIABLE_MISSING` ✓ | `${name}` not defined | Add it to `variables` or produce it with `as` |
+| `PLAN_VARIABLE_TOO_LARGE` | An `as` result exceeds 64 KiB | Narrow the step (snapshot `limit`/`role`/`scope`) |
+| `LEASE_REQUIRED` ✓ | Space is claimed; no `lease` sent | Send your token, or wait for the owner |
+| `LEASE_MISMATCH` | Wrong token | Use the token from your own `space.claim` |
+| `LEASE_BUSY` | Another owner holds the lease | Use another space or wait for expiry |
+
+## Captures
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `NO_FRAME` | Nothing painted yet | `wait` `load`, then capture |
+| `STALE_FRAME` | Latest frame older than `minGeneration` | Retry shortly; CEF merges paints, require only `baseline+1` |
+| `CAPTURE_TOO_LARGE` | > 8192 px per side or > 16,777,216 pixels | Use `clip`/`element` or a smaller viewport |
+| `INVALID_CAPTURE_CLIP` | Negative/zero clip | Fix the rect |
+| `CAPTURE_CLIP_OUT_OF_BOUNDS` | Clip outside the frame | Clip within `status.viewport` |
+| `CAPTURE_ELEMENT_CLIPPED` | Element larger than the viewport | Use `fullPage` or a larger viewport |
+| `CAPTURE_ELEMENT_EMPTY` | Element has a 0×0 rect | Capture a visible element |
+| `CAPTURE_TIMEOUT` | Tile/frame not painted in time | Retry once; avoid `fullPage` on animating pages |
+| `CAPTURE_TILE_OUT_OF_BOUNDS`, `INVALID_CAPTURE_IMAGE` | Internal stitching/image errors | Report; do not fabricate an image |
+| `QUOTA_EXCEEDED` | Artifacts/evidence/recordings quota full (also a download `reason`) | `nautaz artifacts prune`, or raise `NAUTAZ_QUOTA_*` |
+
+## Page features
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `NO_DIALOG` ✓ | `dialog` with nothing pending | Check `status.dialog` first |
+| `INVALID_EMULATION` | Bad emulation value or `reset` combined with fields | Fix ranges (`commands.md`) |
+| `UNSUPPORTED_EMULATION` | This CEF build rejected a field | Do not fake it; report |
+| `INVALID_CONSENT_TARGET` | Bad action, not exactly one target, or target not a visible enabled button/link | Pick one precise target |
+| `CONSENT_TARGET_NOT_FOUND` ✓ | No element for the selector/text | Snapshot the banner |
+| `CONSENT_MARKETING_NOT_CONFIRMED` ✓ | `accept` without `acceptMarketing:true`; no click | Prefer `reject`; accept only when the user explicitly wants it |
+| `PATH_NOT_ALLOWED` ✓ | Upload path outside the uploads dir (`..`, `\`, symlink out) | Copy the file under `NAUTAZ_UPLOADS` and pass a relative path |
+| `UPLOAD_NOT_FOUND` | Not a readable regular file | Check the path |
+| `UPLOAD_TOO_LARGE` | > 50 MiB per file or > 100 MiB total | Smaller files |
+| `UPLOADS_UNAVAILABLE` | Uploads dir missing/unusable | Create it or set `--uploads-dir` |
+| `POLICY_DENY`, `FILE_TOO_LARGE`, `NAME_COLLISION`, `DOWNLOAD_DIR_UNAVAILABLE` | Download record `reason` in `status.downloads` | `policy` `downloads:"allow"` and limits; check the downloads dir |
+| `NOT_ARMED`, `UNSUPPORTED_MODE`, `MULTIPLE_NOT_ALLOWED` | `fileChooserEvents[].reason`: chooser opened without `upload`, folder/save chooser, several files for a single input | Arm with `upload` before clicking; match the input's `multiple` |
+| `POLICY_BLOCK`, `BLANK_POPUP`, `UNSUPPORTED_URL`, `SPACE_LIMIT` | `popupEvents[].reason` for a refused popup | Change `policy.popups`, close spaces |
+| `METRICS_UNAVAILABLE` | Performance APIs did not answer | Report the gap; never invent metrics |
+| `INVALID_METRIC_SCOPE` | `scope` not page/resources/all | Fix it |
+| `CRUX_NO_API_KEY` ✓ | `NAUTAZ_CRUX_API_KEY` unset | Ask the user for a key; never hardcode it |
+| `CRUX_INTERNAL_URL` ✓ | Localhost/private/`.local`/non-HTTP target | Query a public URL; `allowInternal:true` only with consent (sends the URL to Google) |
+| `CRUX_NO_DATA`, `CRUX_QUOTA`, `CRUX_UNAVAILABLE`, `CRUX_INVALID_RESPONSE` | No field data / quota / network / bad response | Report; do not retry in a loop |
+| `NO_EVIDENCE` ✓ | No evidence session for the space | `evidence` `start` |
+| `EVIDENCE_ACTIVE` | Already recording evidence | `stop` first |
+| `EVIDENCE_NOT_ACTIVE` | Session already stopped (`stop` twice) | `export` still works |
+| `RECORDING_UNAVAILABLE` ✓ | Binary built without `recording` | Rebuild with `--features cef-engine,recording` |
+| `RECORDING_ACTIVE`, `NO_RECORDING` | Start twice / stop without start | Check `record status` |
+| `RECORDING_LIMIT` | Already 2 concurrent recordings | Stop one |
+| `RECORDING_RESOLUTION` | Viewport > 1920×1080 | `viewport` smaller first |
+| `RECORDING_ENCODER`, `RECORDING_IO` | Encoder or file failure | Report; check disk/quota |
+| `PROCESS_CRASHED`, `PROCESS_WAS_KILLED`, `PROCESS_OOM`, `ABNORMAL_TERMINATION` | Renderer termination reason (in `status.error`/events) | `reload`; reduce page load |
+
+## Transport, daemon, display, profile
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `SOCKET_CONNECT` ✓ | No daemon at the socket | Start `nautaz serve` or pass the right `--socket` |
+| `SOCKET_IO` ✓ | Read/write failure, including the 20 s client timeout | Keep calls short; the daemon may still be working |
+| `SOCKET_BUSY` | A live daemon already owns the socket | Reuse it or pick another path |
+| `SOCKET_STALE` | Socket file without a listener | Remove the file explicitly, then start |
+| `SOCKET_BIND`, `SOCKET_ERROR` | Cannot bind/accept | Check permissions/path |
+| `SOCKET_PATH_TOO_LONG` | Path exceeds the Unix limit | Shorter path |
+| `SOCKET_INSECURE_DIR` | Socket dir is not private | Use a 0700 directory |
+| `CLI_INVALID_RESPONSE` | Empty/non-JSON daemon reply | Check daemon stderr (`NAUTAZ_LOG=info`) |
+| `DAEMON_ERROR` | Error without a code (fallback) | Read the message |
+| `DISPLAY_REQUIRED` | Display mode or desktop window without `DISPLAY` | Use `--headless` / `serve` |
+| `PROFILE_BUSY` | Persistent profile locked by a live process | Use another profile or the running daemon |
+| `PROFILE_INVALID` | Bad profile directory | Fix `--profile`/`NAUTAZ_PROFILE` |
+
+## MCP (JSON-RPC level and tool text)
+
+| Code | Meaning |
+| --- | --- |
+| `-32700` | Parse error (line is not JSON) |
+| `-32600` | Invalid request (`jsonrpc` not `"2.0"`, no method) |
+| `-32601` | Method not found |
+| `-32602` | Unknown tool, unknown action/argument, missing required argument |
+| `MCP_INVALID_PARAMS`, `MCP_INVALID_REQUEST`, `MCP_INVALID_DAEMON_RESPONSE` | In `isError` text: request could not be built or the daemon reply was unusable |
+
+## Gherkin runner
+
+| Code | Exit | Meaning |
+| --- | --- | --- |
+| `UNKNOWN_STEP` ✓ | 1 | Step text matches no pattern |
+| `AMBIGUOUS_STEP` | 1 | Step matches several patterns |
+| `ELEMENT_NOT_FOUND` | 1 | No visible node with that exact name (and kind) |
+| `AMBIGUOUS_ELEMENT` ✓ | 1 | Several nodes share the name |
+| `MISSING_BASE_URL` ✓ | 1 | Fixture/relative URL without `--base-url` |
+| `SECRET_NOT_FOUND` ✓ | 1 | Secret not given by flag or env |
+| `JAVASCRIPT_ERROR` | 1 | Console error not in the allowlist |
+| `WAIT_TIMEOUT` | 1 | `I see` / URL / load wait failed |
+| `GHERKIN_IO` ✓, `GHERKIN_PARSE`, `INVALID_FEATURE`, `INVALID_TAG` ✓, `INVALID_SECRET` ✓, `GHERKIN_DAEMON`, `GHERKIN_REPORT` | 2 | Cannot read/parse the feature, bad Examples, bad tag or secret flag, daemon problem, report not written |
+
+## Updates and artifacts (`nautaz update`, `nautaz artifacts`)
+
+`UNKNOWN_KEY`, `BAD_SIGNATURE`, `ENVELOPE_INVALID`, `MANIFEST_INVALID`, `KEY_INVALID`,
+`KEY_GENERATION_FAILED`, `KEY_WRITE_FAILED`, `ARTIFACT_SIZE_MISMATCH`, `ARTIFACT_HASH_MISMATCH`,
+`ARTIFACT_VERSION_MISMATCH`, `ARTIFACT_LAYOUT_INVALID`, `ARTIFACT_UNREADABLE`, `HASH_FAILED`,
+`UPDATE_WRONG_PLATFORM`, `UPDATE_DOWNGRADE`, `UPDATE_INCOMPATIBLE`, `UPDATE_ROLLED_BACK`,
+`UPDATE_BUSY`, `UPDATE_INTERRUPTED`, `ROLLBACK_NOT_OLDER`, `ROLLBACK_INCOMPATIBLE`,
+`ROLLBACK_UNAVAILABLE`, `VERSION_INVALID`, `JOURNAL_INVALID`, `INSTALL_IO`, `WRITE_FAILED`,
+`UNSUPPORTED_PLATFORM`. These are release-engineering errors: report them, never bypass a
+signature or downgrade check. Rules table in `docs/release-linux.md`.

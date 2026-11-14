@@ -1,0 +1,151 @@
+# CLI, daemon, transports and environment
+
+Source: `src/main.rs`, `crates/nautaz-interfaces/src/{cli,client,artifacts}.rs`,
+`crates/nautaz-runtime/src/{display,profile,retention,transport}`, `crates/nautaz-cef/src/bootstrap.rs`.
+
+## Builds and binaries
+
+| Build | Command | What it can do |
+| --- | --- | --- |
+| Protocol-only (default) | `cargo build --locked` | `capabilities` (`engine:"none"`, `browserAvailable:false`); every space command → `ENGINE_UNAVAILABLE`; useful to validate JSON |
+| Real engine | `cargo build --locked --features cef-engine` | `serve`, stdin service, everything below |
+| + recording | `cargo build --locked --features cef-engine,recording` | adds `record` (WebM) |
+| Desktop window | `cargo build --locked --features desktop` | egui tiled window, needs X11; not for agents |
+| Linux bundle | `scripts/package-linux.sh --features cef-engine,recording` | `dist/nautaz-<V>-linux-x86_64.tar.gz` and `.deb` (see `docs/release-linux.md`) |
+
+CEF is pinned (`cef = "=154.5.0"`): always pass `--locked`. With a source build every `nautaz`
+process (including `cli`, `mcp`, `gherkin`) links `libcef.so`:
+
+```bash
+export PATH=$PWD/target/debug:$PATH LD_LIBRARY_PATH=$PWD/target/debug
+```
+
+The packaged `bin/nautaz` launcher sets `LD_LIBRARY_PATH` itself. Running `cargo test` after a CEF
+build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
+
+## Subcommands
+
+| Invocation | Purpose |
+| --- | --- |
+| `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless]` | Persistent daemon. Spaces survive between client calls. Linux only (other OSes are gated). |
+| `nautaz cli METHOD ['PARAMS_JSON'] [--socket PATH]` | One request per process. Prints the response line; exit 0 if `ok:true`, 1 if `ok:false`, 2 on usage/transport errors (`INVALID_ARGUMENT`, `SOCKET_CONNECT`, `SOCKET_IO`). |
+| `nautaz mcp [--socket PATH]` | MCP stdio server (see `mcp.md`). |
+| `nautaz gherkin FEATURE [options]` | Gherkin runner (see `gherkin.md`). |
+| `nautaz artifacts usage\|prune [...]` | Offline retention of screenshots/recordings/evidence. |
+| `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status ...` | Offline signed updates (F46). |
+| `nautaz --service [--headless] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR]` | Legacy stdin/stdout service: one JSON request per stdin line, one response per stdout line; EOF shuts down. `cancel` here is best-effort. |
+
+Flags accept `--flag value` and `--flag=value` (except `--headless`). `cli`, `mcp` and `gherkin`
+never start CEF and never need a display.
+
+```bash
+nautaz cli capabilities
+nautaz cli space.create '{}'
+nautaz cli space.create '{"viewport":{"width":1280,"height":800}}' --socket /tmp/nautaz.sock
+nautaz cli navigate '{"space":"SP","url":"http://127.0.0.1:8765/login"}'
+nautaz cli shutdown
+```
+
+`nautaz cli` reads the response with a 20 s timeout (MCP the same, Gherkin 30 s). The daemon
+keeps executing a command after the client gave up; split long work into shorter calls or use
+`scripts/nautaz_client.py`.
+
+## Sockets and named pipes
+
+| Platform | Default endpoint |
+| --- | --- |
+| Linux/Unix | `$XDG_RUNTIME_DIR/nautaz/nautaz.sock`, else `<tmp>/nautaz-<user>/nautaz.sock` |
+| macOS (compile-only) | `$TMPDIR/nautaz-<user>/nautaz.sock` |
+| Windows (compile-only) | `\\.\pipe\nautaz-<user>`, user-only DACL, remote clients rejected |
+
+- One JSON request line and one response line per connection. Directory 0700, socket 0600.
+- `SOCKET_BUSY`: a live daemon already owns the socket. Use it or pick another `--socket`.
+- `SOCKET_STALE`: the file exists but nobody listens; remove it explicitly. Never delete a live
+  socket or kill someone else's daemon.
+- `SOCKET_CONNECT`: no daemon at that path. `SOCKET_PATH_TOO_LONG`: shorten the path (Unix
+  `sun_path` limit). `SOCKET_INSECURE_DIR`: the directory is not private.
+- No TCP listener exists, by design.
+
+## Display and headless
+
+`serve`/`--service` pick the display mode once at start:
+
+| Input | Result |
+| --- | --- |
+| `--headless` flag | headless (`--ozone-platform=headless --use-angle=swiftshader`, sandbox kept) |
+| `NAUTAZ_HEADLESS=1\|true\|on\|yes\|headless` | headless |
+| `NAUTAZ_HEADLESS=0\|false\|off\|no\|display` | X11 display; `DISPLAY_REQUIRED` if `DISPLAY` is unset |
+| unset / `auto` | X11 when `DISPLAY` is set, otherwise headless (`WAYLAND_DISPLAY` alone is ignored) |
+
+`capabilities.display` reports `mode`, `source`, `reason` and `sandbox:true`. Offscreen
+rendering means no window opens even with a display. Never pass `--no-sandbox` (refused) and do
+not run as root. Never use `--xephyr` in automated runs (it opens a visible window).
+
+```bash
+env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.sock
+```
+
+## Profiles
+
+- Default: a unique temporary profile per process, removed on clean shutdown (SIGTERM/SIGINT
+  are handled); `capabilities.profileMode:"temporary"`.
+- Persistent: `--profile DIR` (wins) or `NAUTAZ_PROFILE=DIR`. A lock file
+  `.nautaz-profile.lock` holds the PID; a second process on the same profile fails with
+  `PROFILE_BUSY` naming the path. Stale locks are recovered; never delete a live owner's lock.
+- `PROFILE_INVALID`: unusable directory or empty `--profile`.
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `NAUTAZ_HEADLESS` | display mode override (above) |
+| `NAUTAZ_PROFILE` | persistent profile dir |
+| `NAUTAZ_ARTIFACTS` | screenshots, `evidence/`, `recordings/` and the default `downloads/`/`uploads/` roots (default `./artifacts` of the daemon cwd) |
+| `NAUTAZ_DOWNLOADS` / `--downloads-dir` | download root (default `<artifacts>/downloads`); files go to `<root>/<space>/` |
+| `NAUTAZ_UPLOADS` / `--uploads-dir` | the only directory `upload` may read (default `<artifacts>/uploads`) |
+| `NAUTAZ_QUOTA_ARTIFACTS_BYTES` | quota for screenshots (default 2 GiB; `0` = unlimited) |
+| `NAUTAZ_QUOTA_RECORDINGS_BYTES` | quota for recordings (default 1 GiB) |
+| `NAUTAZ_QUOTA_EVIDENCE_BYTES` | quota for evidence bundles (default 512 MiB) |
+| `NAUTAZ_LOG` | tracing filter for stderr (default `warn`; e.g. `info`) |
+| `NAUTAZ_CRUX_API_KEY` | CrUX key, sent only as `X-Goog-Api-Key`, never returned |
+| `NAUTAZ_CRUX_URL` | CrUX endpoint override, for local mocks in tests only |
+| `NAUTAZ_SECRET_<NAME>` | Gherkin secret values (see `gherkin.md`) |
+| `NAUTAZ_THEME` | `light`/`dark` for the desktop window only |
+
+A write that would exceed its quota fails with `QUOTA_EXCEEDED`; usage and quotas are in
+`capabilities.artifacts`. Nothing is pruned automatically.
+
+## Artifacts retention
+
+```bash
+nautaz artifacts usage
+nautaz artifacts usage --dir /path/to/artifacts
+nautaz artifacts prune --max-age-hours 24 --max-bytes 1073741824 --dry-run
+nautaz artifacts prune --max-age-secs 3600
+```
+
+`prune` needs `--max-age-hours`, `--max-age-secs` or `--max-bytes`; it deletes units older than
+the age, then the oldest until the total fits. Units modified in the last 60 s are protected
+(`protectedInUse`). One JSON line: `dir`, `dryRun`, `deleted[]`, `freedBytes`, `before`, `after`,
+`failures[]`.
+
+## Signed updates (offline)
+
+```bash
+nautaz update verify nautaz-0.2.0.signed.json nautaz-0.2.0-linux-x86_64.tar.gz --pubkey release.pub.json
+nautaz update apply nautaz-0.2.0.signed.json nautaz-0.2.0-linux-x86_64.tar.gz --pubkey release.pub.json --root /opt/nautaz-root
+nautaz update status --root /opt/nautaz-root
+nautaz update rollback --root /opt/nautaz-root
+```
+
+Nautaz never downloads anything: the caller puts the ed25519-signed manifest and the bundle on
+disk. One JSON line per call; exit 0 ok, 1 refused/failed/rolled back, 2 usage. Main refusals:
+`UNKNOWN_KEY`, `BAD_SIGNATURE`, `ARTIFACT_HASH_MISMATCH`, `UPDATE_DOWNGRADE`,
+`UPDATE_INCOMPATIBLE`, `UPDATE_ROLLED_BACK` (health check failed). `keygen`, `manifest` and
+`sign` are for release engineering; see `docs/release-linux.md`.
+
+## Leases (multi-agent)
+
+If several agents or processes may drive one space, `space.claim` it and pass the returned
+`lease` on every mutating command; `status` shows `leaseOwner`/`leaseExpiresAt`, never the
+token. Do not log the token. A second claim gets `LEASE_BUSY`; leases expire after `ttlMs`.
