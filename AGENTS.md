@@ -2,6 +2,8 @@
 
 Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium vía CEF, mosaico nativo con egui/wgpu. Etapa actual: S1 y S2 cerradas en Linux; S3 (spec 004) en curso con el slice Linux verificado: headless nativo, servicio, recuperación, retención y perf (S2: spec 003 en `done/`; `act` por ref, iframes same-origin y cross-origin/OOPIF, shadow DOM abierto, dialogs/popups, descargas/uploads, replay de evidencia, grabación WebM, touch OSR y gates S2 en verde); sigue S3/plataformas (004); refs estables ante mutaciones (007) cerrada. Empezar por `README.md`; separa lo implementado de lo pendiente.
 
+Ramas: el desarrollo va en `develop` (push a `develop` no ejecuta CI); solo un PR `develop`→`main` valida y empaqueta, y al fusionarlo se publica el release (`docs/release-linux.md`, "Flujo de ramas y releases"). Build local para probar: `scripts/build-local-linux.sh`.
+
 ## Mapa del código
 
 - `crates/nautaz-protocol/src/`: contrato JSON (46 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, validez de refs (`refs.rs`, spec 007), buffers acotados, captura pura, emulación, métricas, consentimiento, timeline de evidencia F38, modelo de grabación F31 y modelo CrUX puro. Sin CEF, sin `ureq`, sin `gherkin`.
