@@ -74,6 +74,7 @@
   },
   "popupEvents": [],
   "popupEventsDropped": 0,
+  "recording": null,
   "redirects": [
     "https://example.test/moved"
   ],

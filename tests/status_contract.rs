@@ -4,8 +4,8 @@
 //! before the `StatusView` split. They are the wire contract: the internal model may
 //! move, gain fields or lose `Serialize`, but these bytes must not change. Additive wire
 //! fields (F36: `dialog`, `dialogEvents`, `openerSpace`, `policies`, `popupEvents`; F35:
-//! `downloads`, `downloadBytesUsed`, `fileChooserEvents`, `uploadArmed`, download policies) are
-//! recorded here explicitly.
+//! `downloads`, `downloadBytesUsed`, `fileChooserEvents`, `uploadArmed`, download policies; F31:
+//! `recording`) are recorded here explicitly.
 
 use nautaz::{ConsentEvent, Phase, SpaceState, StatusView, Viewport};
 use serde_json::Value;

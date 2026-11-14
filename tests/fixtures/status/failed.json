@@ -52,6 +52,7 @@
   },
   "popupEvents": [],
   "popupEventsDropped": 0,
+  "recording": null,
   "redirects": [],
   "requestedUrl": "https://example.test/broken",
   "title": "",

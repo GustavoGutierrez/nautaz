@@ -30,6 +30,8 @@ default = []
 cef-engine = ["dep:nautaz-cef"]
 cef-check = ["cef-engine", "nautaz-cef/cef-check"]
 desktop = ["cef-engine", "dep:nautaz-desktop", "nautaz-cef/desktop"]
+# F31: WebM VP8/VP9 recording (static libvpx + libwebm). Implies the real engine.
+recording = ["cef-engine", "nautaz-cef/recording"]
 
 [dependencies]
 nautaz-protocol = { path = "crates/nautaz-protocol" }
@@ -44,3 +46,11 @@ serde_json = "1"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# F31: keep BGRA->I420 and the WebM muxer optimized in dev builds so recording
+# measurements with target/debug reflect the real encoder cost.
+[profile.dev.package.yuv]
+opt-level = 3
+
+[profile.dev.package.webm-sys]
+opt-level = 3

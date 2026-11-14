@@ -349,6 +349,24 @@ pub enum Command {
         #[serde(default)]
         lease: Option<String>,
     },
+    /// F31: on-demand WebM recording of one space (`start`/`stop`/`status`).
+    #[serde(rename = "record")]
+    Record {
+        space: String,
+        action: String,
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        codec: Option<String>,
+        #[serde(rename = "maxDurationMs", default)]
+        max_duration_ms: Option<u64>,
+        #[serde(rename = "maxBytes", default)]
+        max_bytes: Option<u64>,
+        #[serde(default)]
+        cursor: Option<bool>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
     #[serde(rename = "emulation")]
     Emulation {
         space: String,
@@ -742,6 +760,24 @@ impl Command {
                 *download_quota_bytes,
             )?,
             Self::Upload { files, .. } => validate_upload_request(files)?,
+            Self::Record {
+                action,
+                fps,
+                codec,
+                max_duration_ms,
+                max_bytes,
+                cursor,
+                ..
+            } => {
+                parse_record_request(
+                    action,
+                    *fps,
+                    codec.as_deref(),
+                    *max_duration_ms,
+                    *max_bytes,
+                    *cursor,
+                )?;
+            }
             Self::Emulation {
                 dpr,
                 user_agent,
@@ -969,6 +1005,7 @@ impl Command {
             | Self::Dialog { lease, .. }
             | Self::Policy { lease, .. }
             | Self::Upload { lease, .. }
+            | Self::Record { lease, .. }
             | Self::Emulation { lease, .. }
             | Self::Scroll { lease, .. }
             | Self::Plan { lease, .. }
