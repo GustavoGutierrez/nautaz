@@ -752,8 +752,8 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
                 }
             }
             // Read-only observation is not replayed.
-            "status" | "snapshot" | "screenshot" | "resources" | "console" | "assets"
-            | "frames" | "metrics" | "space.claim" | "space.release" => {}
+            "status" | "snapshot" | "text" | "html" | "meta" | "screenshot" | "resources"
+            | "console" | "assets" | "frames" | "metrics" | "space.claim" | "space.release" => {}
             _ => builder.add(entry.seq, op, args),
         }
     }

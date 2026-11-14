@@ -2231,6 +2231,7 @@ fn resource_record(
         age: None,
         redirects: Vec::new(),
         main_frame: Some(false),
+        x_robots_tag: None,
         is_navigation: false,
         completed: true,
     }

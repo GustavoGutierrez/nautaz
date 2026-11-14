@@ -451,6 +451,15 @@ pub enum Command {
         #[serde(rename = "valueMaxChars", default = "default_snapshot_value_chars")]
         value_max_chars: u32,
     },
+    /// Full visible text of a scope (plain or Markdown), paged by character offset.
+    #[serde(rename = "text")]
+    Text(TextQuery),
+    /// Serialized HTML of one block (selector or ref), stripped/redacted and paged.
+    #[serde(rename = "html")]
+    Html(HtmlQuery),
+    /// Structured page metadata (SEO, head, robots, JSON-LD) with factual issue codes.
+    #[serde(rename = "meta")]
+    Meta(MetaQuery),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -668,6 +677,18 @@ impl Command {
                     value_max_chars: *value_max_chars,
                 }
                 .validate()?;
+            }
+            Self::Text(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Html(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Meta(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
             }
             Self::Wait {
                 condition,
@@ -1018,6 +1039,9 @@ impl Command {
                 | Self::Assets { .. }
                 | Self::Frames { .. }
                 | Self::Snapshot { .. }
+                | Self::Text(_)
+                | Self::Html(_)
+                | Self::Meta(_)
                 | Self::Wait { .. }
                 | Self::Claim { .. }
                 | Self::Release { .. }
@@ -1085,6 +1109,28 @@ fn default_metrics_limit() -> u32 {
 }
 fn default_true() -> bool {
     true
+}
+/// `text`/`html`/`meta` share their parameter structs with plan steps: as a command they
+/// need a `space` and never take `as`.
+fn require_command_space(space: &str, as_var: &Option<String>) -> Result<(), CommandError> {
+    if space.is_empty() {
+        return Err(CommandError::invalid_argument("space is required"));
+    }
+    if as_var.is_some() {
+        return Err(CommandError::invalid_argument(
+            "`as` is only valid inside a plan step",
+        ));
+    }
+    Ok(())
+}
+/// The space of a per-space command, from its wire shape.
+pub fn content_command_space(command: &Command) -> Option<&str> {
+    match command {
+        Command::Text(query) => Some(&query.space),
+        Command::Html(query) => Some(&query.space),
+        Command::Meta(query) => Some(&query.space),
+        _ => None,
+    }
 }
 fn validate_viewport_point(x: i32, y: i32) -> Result<(), CommandError> {
     if x < 0 || y < 0 {
