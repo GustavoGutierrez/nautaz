@@ -718,33 +718,72 @@ const metrics = () => ({
 const options = { x: __X__, y: __Y__, edge: __EDGE__, ref: __REF__ };
 if (options.ref) {
   const el = resolveRef(options.ref, __EXPECT__);
-  el.scrollIntoView({ block: 'center', inline: 'center' });
+  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   send({ metrics: metrics(), revision: ensureRegistry().revision, target: info(el) });
 } else if (options.edge) {
   const maxX = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const maxY = Math.max(0, document.documentElement.scrollHeight - document.documentElement.clientHeight);
-  if (options.edge === 'top') window.scrollTo(window.scrollX, 0);
-  if (options.edge === 'bottom') window.scrollTo(window.scrollX, maxY);
-  if (options.edge === 'left') window.scrollTo(0, window.scrollY);
-  if (options.edge === 'right') window.scrollTo(maxX, window.scrollY);
+  const jump = (left, top) => window.scrollTo({ left, top, behavior: 'instant' });
+  if (options.edge === 'top') jump(window.scrollX, 0);
+  if (options.edge === 'bottom') jump(window.scrollX, maxY);
+  if (options.edge === 'left') jump(0, window.scrollY);
+  if (options.edge === 'right') jump(maxX, window.scrollY);
   send({ metrics: metrics(), revision: ensureRegistry().revision });
 } else {
-  window.scrollTo(options.x === null ? window.scrollX : options.x, options.y === null ? window.scrollY : options.y);
+  window.scrollTo({
+    left: options.x === null ? window.scrollX : options.x,
+    top: options.y === null ? window.scrollY : options.y,
+    behavior: 'instant'
+  });
   send({ metrics: metrics(), revision: ensureRegistry().revision });
 }
 "#;
 
 const SCROLL_BY_BODY: &str = r#"
-window.scrollBy(__DX__, __DY__);
+const dx = __DX__, dy = __DY__;
+const root = document.scrollingElement || document.documentElement;
+const metricsOf = (el) => el ? {
+  scrollX: Math.round(el.scrollLeft),
+  scrollY: Math.round(el.scrollTop),
+  scrollWidth: el.scrollWidth,
+  scrollHeight: el.scrollHeight,
+  clientWidth: el.clientWidth,
+  clientHeight: el.clientHeight
+} : {
+  scrollX: Math.round(window.scrollX),
+  scrollY: Math.round(window.scrollY),
+  scrollWidth: document.documentElement.scrollWidth,
+  scrollHeight: document.documentElement.scrollHeight,
+  clientWidth: document.documentElement.clientWidth,
+  clientHeight: document.documentElement.clientHeight
+};
+window.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+// Pages that never scroll the document (app shells: html/body overflow hidden and an
+// inner overflow:auto container) scroll the container under the viewport centre instead.
+const docCannot = (dy !== 0 && root.scrollHeight <= root.clientHeight) ||
+  (dx !== 0 && root.scrollWidth <= root.clientWidth);
+let container = null;
+if (docCannot && (dx !== 0 || dy !== 0)) {
+  const scrolls = (el) => {
+    const style = getComputedStyle(el);
+    const can = (overflow) => /(auto|scroll|overlay)/.test(overflow);
+    return (dy !== 0 && can(style.overflowY) && el.scrollHeight > el.clientHeight) ||
+      (dx !== 0 && can(style.overflowX) && el.scrollWidth > el.clientWidth);
+  };
+  let el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+  while (el && el !== document.documentElement && !scrolls(el)) {
+    const host = el.getRootNode && el.getRootNode().host;
+    el = el.parentElement || host || null;
+  }
+  if (el && el !== document.documentElement && scrolls(el)) {
+    el.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+    container = el;
+  }
+}
 send({
-  metrics: {
-    scrollX: Math.round(window.scrollX),
-    scrollY: Math.round(window.scrollY),
-    scrollWidth: document.documentElement.scrollWidth,
-    scrollHeight: document.documentElement.scrollHeight,
-    clientWidth: document.documentElement.clientWidth,
-    clientHeight: document.documentElement.clientHeight
-  },
+  metrics: metricsOf(container),
+  scroller: container ? 'element' : 'window',
+  container: container ? info(container) : null,
   revision: ensureRegistry().revision
 });
 "#;
@@ -764,7 +803,7 @@ send({
 
 const CAPTURE_ELEMENT_BODY: &str = r#"
 const el = resolveRef(__REF__, __EXPECT__);
-el.scrollIntoView({ block: 'center', inline: 'center' });
+el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
 const rect = el.getBoundingClientRect();
 send({
   rect: {
@@ -1732,11 +1771,9 @@ pub struct FileRoots {
 }
 impl FileRoots {
     /// CLI flag, then `NAUTAZ_DOWNLOADS`/`NAUTAZ_UPLOADS`, then `<artifacts>/downloads`
-    /// and `<artifacts>/uploads` (`NAUTAZ_ARTIFACTS` or `./artifacts`).
+    /// and `<artifacts>/uploads` (`nautaz_runtime::retention::artifacts_dir`).
     pub fn resolve(cli_downloads: Option<PathBuf>, cli_uploads: Option<PathBuf>) -> Self {
-        let artifacts = std::env::var_os("NAUTAZ_ARTIFACTS")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("artifacts"));
+        let artifacts = artifacts_dir();
         let pick = |cli: Option<PathBuf>, env: &str, default: &str| {
             let path = cli
                 .or_else(|| std::env::var_os(env).map(PathBuf::from))
@@ -3041,7 +3078,7 @@ fn scroll_metrics(result: &Value) -> Result<Value, CommandError> {
         .get("metrics")
         .cloned()
         .ok_or_else(|| CommandError::probe_failed("scroll probe missing metrics"))?;
-    Ok(json!({
+    let mut value = json!({
         "accepted":true,
         "scrollX":metrics["scrollX"],
         "scrollY":metrics["scrollY"],
@@ -3051,7 +3088,16 @@ fn scroll_metrics(result: &Value) -> Result<Value, CommandError> {
         "clientHeight":metrics["clientHeight"],
         "revision":result["revision"],
         "target":result.get("target").cloned().unwrap_or(Value::Null)
-    }))
+    });
+    // scrollBy: which box moved (`window`, or `element` + `container` for app shells).
+    if let (Some(scroller), Some(object)) = (result.get("scroller"), value.as_object_mut()) {
+        object.insert("scroller".into(), scroller.clone());
+        object.insert(
+            "container".into(),
+            result.get("container").cloned().unwrap_or(Value::Null),
+        );
+    }
+    Ok(value)
 }
 
 fn perform_scroll_to(
@@ -3241,10 +3287,9 @@ fn evidence_dir(session: &str) -> PathBuf {
     artifacts_dir().join("evidence").join(session)
 }
 
+/// `NAUTAZ_ARTIFACTS`, `./artifacts` for Cargo `target/` builds, else the XDG data dir.
 fn artifacts_dir() -> PathBuf {
-    std::env::var_os("NAUTAZ_ARTIFACTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("artifacts"))
+    nautaz_runtime::retention::artifacts_dir()
 }
 
 fn write_png(image: &CaptureImage, path: &Path) -> Result<(), CommandError> {
@@ -5609,6 +5654,14 @@ impl Engine {
                 lease,
             ),
             command @ Command::Record { .. } => {
+                // E4 for recording: a fresh space can be loaded before its first OSR paint;
+                // wait for it (bounded) instead of failing `start` with NO_FRAME.
+                if let Command::Record { space, action, .. } = &command
+                    && action == "start"
+                    && let Some(page) = self.pages.get(space)
+                {
+                    wait_first_frame(page, FIRST_FRAME_TIMEOUT);
+                }
                 let surfaces: BTreeMap<String, Shared> = self
                     .pages
                     .iter()

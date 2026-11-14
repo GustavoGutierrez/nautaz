@@ -11,7 +11,7 @@ use nautaz_runtime::display::{
 };
 use nautaz_runtime::host::HostEngine;
 use nautaz_runtime::profile::{ENV_PROFILE, ProfileGuard, select_profile};
-use nautaz_runtime::retention::{QuotaPolicy, artifacts_dir};
+use nautaz_runtime::retention::{QuotaPolicy, artifacts_dir, create_private_dir};
 use nautaz_runtime::{ServeOptions, bind_socket, read_request, serve, service};
 use serde::Serialize;
 use std::{
@@ -209,13 +209,19 @@ fn run_with(
             Some(files) => files,
             None => (path_arg("--downloads-dir")?, path_arg("--uploads-dir")?),
         };
+        // Default artifacts dir (XDG data dir for installed bundles), private to the user.
+        let artifacts = artifacts_dir();
+        if let Err(error) = create_private_dir(&artifacts) {
+            tracing::warn!(dir = %artifacts.display(), error = %error, "cannot create artifacts dir");
+        }
+        tracing::info!(dir = %artifacts.display(), "artifacts dir");
         let engine = Engine::new(
             profile_info,
             cancel.clone(),
             FileRoots::resolve(downloads, uploads),
         );
         let host = |engine| {
-            HostEngine::new(engine, quotas, artifacts_dir())
+            HostEngine::new(engine, quotas, artifacts.clone())
                 .with_fact("display", resolution.to_json())
                 .with_fact(
                     "headlessNativeValidated",

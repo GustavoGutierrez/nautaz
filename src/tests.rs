@@ -4202,3 +4202,32 @@ fn spec007_r3_ref_floor_is_monotonic_and_survives_navigation() {
     state.observe_ref_next(30);
     assert_eq!(state.ref_floor(), 30);
 }
+
+#[test]
+fn scroll_by_accepts_dom_delta_aliases_with_the_same_sign() {
+    for json in [
+        r#"{"id":"1","method":"scrollBy","params":{"space":"s","dy":600}}"#,
+        r#"{"id":"1","method":"scrollBy","params":{"space":"s","deltaY":600}}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        request.command.validate().unwrap();
+        let wire = serde_json::to_value(&request.command).unwrap();
+        assert_eq!(wire["params"]["dy"], 600, "{json}");
+        assert_eq!(wire["params"]["dx"], 0, "{json}");
+    }
+    let request: Request = serde_json::from_str(
+        r#"{"id":"1","method":"scrollBy","params":{"space":"s","deltaX":-40,"deltaY":20000}}"#,
+    )
+    .unwrap();
+    assert!(
+        request.command.validate().is_err(),
+        "the 10000 bound applies to aliases too"
+    );
+    // Typos still fail instead of silently scrolling by 0.
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"id":"1","method":"scrollBy","params":{"space":"s","delta_y":600}}"#
+        )
+        .is_err()
+    );
+}

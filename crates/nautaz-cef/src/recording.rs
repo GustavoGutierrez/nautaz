@@ -17,13 +17,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// `<NAUTAZ_ARTIFACTS or ./artifacts>/recordings`, absolute.
+/// `<artifacts>/recordings`, absolute (`nautaz_runtime::retention::artifacts_dir`).
 pub fn recordings_dir() -> PathBuf {
-    let artifacts = std::env::var_os("NAUTAZ_ARTIFACTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("artifacts"));
-    let dir = artifacts.join("recordings");
-    std::path::absolute(&dir).unwrap_or(dir)
+    nautaz_runtime::retention::artifacts_dir().join("recordings")
 }
 
 pub fn available() -> bool {

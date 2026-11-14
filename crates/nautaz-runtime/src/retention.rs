@@ -270,11 +270,81 @@ pub fn plan_prune(units: Vec<Unit>, now: SystemTime, policy: &RetentionPolicy) -
     }
 }
 
-/// `NAUTAZ_ARTIFACTS` or `./artifacts`, matching the engine.
+/// Set by the bundle launcher (`bin/nautaz`): this process runs from an installed bundle.
+pub const ENV_LAUNCHER_LIB: &str = "NAUTAZ_LAUNCHER_LIB";
+
+/// Default artifacts directory, shared by the engine, the daemon and `nautaz artifacts`:
+///
+/// 1. `NAUTAZ_ARTIFACTS` when set and non-empty;
+/// 2. `./artifacts` for a source build run straight from Cargo's `target/` (not through
+///    the bundle launcher), so dev runs and the E2E scripts keep their layout;
+/// 3. otherwise `$XDG_DATA_HOME/nautaz/artifacts` (absolute only, as the XDG spec says),
+///    else `$HOME/.local/share/nautaz/artifacts`, else `./artifacts`.
+pub fn resolve_artifacts_dir(
+    env_artifacts: Option<&std::ffi::OsStr>,
+    launcher: bool,
+    exe: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+    home: Option<&Path>,
+) -> PathBuf {
+    if let Some(dir) = env_artifacts.filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if !launcher && exe.is_some_and(is_cargo_target_binary) {
+        return PathBuf::from("artifacts");
+    }
+    let data = xdg_data_home
+        .filter(|dir| dir.is_absolute())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            home.filter(|dir| dir.is_absolute())
+                .map(|home| home.join(".local").join("share"))
+        });
+    match data {
+        Some(data) => data.join("nautaz").join("artifacts"),
+        None => PathBuf::from("artifacts"),
+    }
+}
+
+/// `target/<profile>/nautaz`, `target/<triple>/<profile>/nautaz` or a test binary in
+/// `target/<profile>/deps`.
+fn is_cargo_target_binary(exe: &Path) -> bool {
+    exe.ancestors()
+        .skip(1)
+        .take(3)
+        .any(|dir| dir.file_name().is_some_and(|name| name == "target"))
+}
+
+/// [`resolve_artifacts_dir`] for this process, made absolute against the cwd.
 pub fn artifacts_dir() -> PathBuf {
-    std::env::var_os(ENV_ARTIFACTS)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("artifacts"))
+    let exe = std::env::current_exe().ok();
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dir = resolve_artifacts_dir(
+        std::env::var_os(ENV_ARTIFACTS).as_deref(),
+        std::env::var_os(ENV_LAUNCHER_LIB).is_some_and(|value| !value.is_empty()),
+        exe.as_deref(),
+        xdg.as_deref(),
+        home.as_deref(),
+    );
+    std::path::absolute(&dir).unwrap_or(dir)
+}
+
+/// Create `dir` (and missing parents) private to the user: 0700 on Unix. An existing
+/// directory keeps its mode.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
 }
 
 fn file_meta(path: &Path) -> Option<(u64, SystemTime)> {
@@ -402,6 +472,93 @@ pub fn apply_prune(plan: &PrunePlan) -> Vec<(PathBuf, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn artifacts_dir_env_then_dev_target_then_xdg_data() {
+        use super::resolve_artifacts_dir as resolve;
+        use std::ffi::OsStr;
+        use std::path::Path;
+        let dev = Path::new("/src/nautaz/target/debug/nautaz");
+        let installed = Path::new("/opt/nautaz/lib/nautaz/nautaz");
+        let xdg = Path::new("/home/a/.data");
+        let home = Path::new("/home/a");
+        // Explicit override always wins, even from the installed bundle.
+        assert_eq!(
+            resolve(
+                Some(OsStr::new("/w/art")),
+                true,
+                Some(installed),
+                Some(xdg),
+                Some(home)
+            ),
+            Path::new("/w/art")
+        );
+        // Source builds straight from Cargo keep ./artifacts (E2E layout).
+        assert_eq!(
+            resolve(None, false, Some(dev), Some(xdg), Some(home)),
+            Path::new("artifacts")
+        );
+        let cross = Path::new("/src/target/x86_64-unknown-linux-gnu/release/nautaz");
+        assert_eq!(
+            resolve(None, false, Some(cross), None, Some(home)),
+            Path::new("artifacts")
+        );
+        let test_bin = Path::new("/src/target/debug/deps/nautaz-0123");
+        assert_eq!(
+            resolve(None, false, Some(test_bin), None, Some(home)),
+            Path::new("artifacts")
+        );
+        // An empty NAUTAZ_ARTIFACTS is ignored.
+        assert_eq!(
+            resolve(Some(OsStr::new("")), false, Some(dev), None, None),
+            Path::new("artifacts")
+        );
+        // Installed bundle (launcher) or any other location: XDG data dir.
+        assert_eq!(
+            resolve(None, true, Some(dev), Some(xdg), Some(home)),
+            Path::new("/home/a/.data/nautaz/artifacts")
+        );
+        assert_eq!(
+            resolve(None, false, Some(installed), None, Some(home)),
+            Path::new("/home/a/.local/share/nautaz/artifacts")
+        );
+        // Relative XDG_DATA_HOME is invalid per the XDG spec: fall back to HOME.
+        assert_eq!(
+            resolve(
+                None,
+                false,
+                Some(installed),
+                Some(Path::new("rel")),
+                Some(home)
+            ),
+            Path::new("/home/a/.local/share/nautaz/artifacts")
+        );
+        assert_eq!(
+            resolve(None, false, Some(installed), None, None),
+            Path::new("artifacts")
+        );
+        assert_eq!(
+            resolve(None, false, None, None, Some(home)),
+            Path::new("/home/a/.local/share/nautaz/artifacts")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_artifact_dirs_are_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("nautaz-art-{}", uuid::Uuid::new_v4().simple()));
+        let dir = root.join("nautaz").join("artifacts");
+        super::create_private_dir(&dir).unwrap();
+        for path in [&root.join("nautaz"), &dir] {
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;

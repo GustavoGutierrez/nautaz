@@ -214,9 +214,10 @@ pub enum Command {
     #[serde(rename = "scrollBy")]
     ScrollBy {
         space: String,
-        #[serde(default)]
+        /// `deltaX`/`deltaY` (DOM wheel names, same sign: positive = right/down) are aliases.
+        #[serde(default, alias = "deltaX")]
         dx: i32,
-        #[serde(default)]
+        #[serde(default, alias = "deltaY")]
         dy: i32,
         #[serde(default)]
         lease: Option<String>,
