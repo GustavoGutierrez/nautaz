@@ -11,6 +11,10 @@ use std::time::Instant;
 fn main() {
     nautaz::init_logging();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // F46: offline update verification/apply/rollback; never starts CEF.
+    if args.first().map(String::as_str) == Some("update") {
+        std::process::exit(nautaz_update::cli::run(&args[1..]));
+    }
     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
     let user = nautaz::transport::current_user_hint();
     let invocation = match parse_invocation(&args, xdg.as_deref(), user.as_deref()) {
