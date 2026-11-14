@@ -1,6 +1,6 @@
 # S2 — control para agentes, E2E y observabilidad
 
-> **Estado:** in-progress — 2026-11-14 — Slices A–W e Y verificados (incluyen `act` por ref, F24 iframes same-origin, shadow DOM abierto y frames cross-origin/OOPIF, F36 dialogs/popups, F35 descargas/uploads, F38 replay de evidencia, F31 grabación WebM y F23 touch OSR) y gates S2 en verde tras corregir B1–B7; pendientes paridad Windows/macOS (en curso en otra rama), benchmarks y la cobertura parcial listada en "Progreso de ejecución".
+> **Estado:** done — 2026-11-14 — suite completa en `main` `b8fb2a5` con CEF 154.5.0: `cargo test --locked` y `--workspace` 174/174, builds `cef-engine,recording` y `cef-check,desktop`, `smoke.py` PASS, `e2e_s1.py` 25/26 (solo el check de puntero físico, documentado), 21 scripts `e2e_s2*.py` en verde y `gate_s2_all.py --runs 3` 189/0/1 (G1) por corrida. Pendientes derivados a 004 y 007. Ver "Cierre".
 
 Estado: especificación a implementar sobre S1. Ampliada el 2026-10-20 con F49–F55 y UC12–UC15 a partir de brechas observadas operando el navegador (ver sección "Ampliación derivada de pruebas reales"). Depende del gate CEF Linux de S1 (done). Implementación en curso desde 2026-10-21; ver "Progreso de ejecución".
 
@@ -106,7 +106,7 @@ Grabar únicamente cuando se solicite: capturar frames por timestamp, cola bound
 
 ## Ampliación derivada de pruebas reales
 
-Origen: sesiones de operación sobre DeepL y Google con el binario S1 (ver [005 — Brechas de control](done/005-brechas-de-control.md), IDs `B01…B17`). Los requerimientos F49–F55 cubren lo que ningún F anterior exigía; esta tabla añade criterios de aceptación a los ya existentes.
+Origen: sesiones de operación sobre DeepL y Google con el binario S1 (ver [005 — Brechas de control](005-brechas-de-control.md), IDs `B01…B17`). Los requerimientos F49–F55 cubren lo que ningún F anterior exigía; esta tabla añade criterios de aceptación a los ya existentes.
 
 | Requerimiento | Criterio añadido | Brecha |
 | --- | --- | --- |
@@ -170,7 +170,38 @@ Cobertura parcial conocida: F24 cubre iframes same-origin, shadow roots abiertos
 
 Gates (2026-11-14, `docs/gates-s2.md`): la suite `examples/gate_s2_*.py` pasa con CEF real (189 PASS / 0 FAIL / 1 GAP por corrida, 3 corridas) tras corregir B1–B7: redacción por valor de secretos, URLs redactadas en `status`/`space.list`/eventos, `plan.variables` sin secretos, hit-test de refs (`TARGET_OBSCURED`), `wait` a través de shadow DOM abierto, asentamiento acotado de `act` (`actionApplied`) y crash del renderer (`phase:"crashed"`, `RENDERER_CRASHED`). UC11: `cancel` **no** libera el lease, por decisión (canal sin autenticar; el dueño hace `space.release`). Quedan como cobertura parcial: G1 (toda mutación invalida todas las refs), los secretos de menos de 4 bytes o escritos en campos no sensibles, que no se rastrean por valor, y el hit-test, que no cubre un `<iframe>` cross-origin tapado.
 
-Pendientes para cerrar 003: ejecución real del transporte en Windows/macOS (hoy compile-only + Wine; requiere 004 para servir con CEF); los benchmarks de tokens/control con corpus público; y los gaps de cobertura parcial listados arriba (G1, secretos cortos o en campos no sensibles, hit-test bajo `<iframe>` cross-origin, `source-build` de libvpx en CI). F16–F38 y F49–F55 están implementados y los gates S2 pasan. La spec no se mueve a `done/` hasta completar lo pendiente.
+## Cierre (2026-11-14)
+
+Verificación completa ejecutada una vez al cerrar la spec sobre `main` (`b8fb2a5`), en Linux 6.8 x86_64, con `cef = "=154.5.0"` (`cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_linux64_minimal`), display existente y sin `--xephyr`:
+
+| Comando / script | Resultado |
+| --- | --- |
+| `cargo test --locked` | 174/174 |
+| `cargo test --workspace --locked` | 174/174 (17 suites) |
+| `cargo build --locked --features cef-engine,recording` (tras los tests) | OK |
+| `cargo check --locked --features cef-check,desktop` | OK |
+| `smoke.py` | PASS |
+| `e2e_s1.py` | 25/26: falla solo UC02 ratón físico (barridos continuos del puntero real del usuario en el display compartido; límite documentado en `docs/operacion-y-evidencia.md`) |
+| `e2e_s2.py` | 171/171 |
+| `e2e_s2_cancel` / `capture` / `cli` / `consent` / `crux` | 13/13, 13/13, 30/30, 12/12, 15/15 |
+| `e2e_s2_dialogs` / `emulation` / `evidence` / `files` / `frames` | 26/26, 17/17, 21/21, 25/25, 25/25 |
+| `e2e_s2_gaps005` / `gherkin` / `mcp` / `metrics` / `observability` | 29/29, 14/14, 33/33, 21/21, 16/16 |
+| `e2e_s2_plan` / `profiles` / `recording` / `snapshot_realsite` / `touch` | 12/12, 21/21, 30/30, 11/11, 28/28 |
+| `gate_s2_all.py --runs 3` | 189 PASS / 0 FAIL / 1 GAP (G1) en cada corrida |
+
+Correcciones de los propios scripts durante el cierre (sin cambios en el motor):
+
+- `e2e_s1.py` asumía que `window.open` se bloquea por defecto; desde F36 la política por defecto es `child`, así que se abría un espacio hijo (pedía `/popup-target` y consumía uno de los 8 espacios, rompiendo después el check F03). El script fija ahora `policy popups:block` en el espacio B, que es el contrato F13 de S1.
+- `e2e_s2_recording.py` fallaba de forma intermitente (1 de cada 3 corridas) en "full decode without errors": el WebM es correcto (bloques estrictamente crecientes en ms), pero `ffmpeg -f null` reescala el VFR a una base 1/fps y dos frames caían en el mismo tick (`non monotonically increasing dts`). La decodificación usa ahora `-enc_time_base -1`; sigue detectando ficheros truncados. 4/4 corridas posteriores en 30/30.
+
+Lo que quedaba pendiente se ha movido:
+
+- Ejecución real del transporte y de CEF en Windows/macOS (hoy compile-only + Wine) → spec [004](../backlog/004-plataformas-rendimiento-release.md).
+- G1 (toda mutación invalida todas las refs) y el hallazgo E2 del benchmark → spec [007](../backlog/007-refs-estables-ante-mutaciones.md).
+- `source-build` de libvpx en CI → release de la spec [004](../backlog/004-plataformas-rendimiento-release.md).
+- Los benchmarks de tokens/control con corpus público están publicados en [`docs/benchmarks-s2.md`](../../docs/benchmarks-s2.md).
+
+Límites conocidos: los del párrafo "Cobertura parcial conocida" de "Progreso de ejecución" y los gaps de cobertura parcial de los gates (secretos de menos de 4 bytes o en campos no sensibles sin rastreo por valor; hit-test que no cubre un `<iframe>` cross-origin tapado). Se mantienen como límites documentados, no como bloqueos.
 
 ## Casos de uso y aceptación
 

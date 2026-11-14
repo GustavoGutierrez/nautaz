@@ -127,7 +127,7 @@ Las specs viven en `specs/`, numeradas con tres dígitos. Reglas de estado y TDD
 
 - [001 — Arquitectura y ADR](specs/done/001-arquitectura.md): investigación, comparación, decisiones, seguridad, licencias y presupuestos. **done**.
 - [002 — S1 base ejecutable](specs/done/002-base-ejecutable.md): alcance, protocolo, casos de uso y gate S1. **done**.
-- [003 — S2 control, E2E y observabilidad](specs/003-control-e2e-observabilidad.md): CLI/MCP/skill, Gherkin, snapshots, recursos, video y métricas. **in-progress**.
+- [003 — S2 control, E2E y observabilidad](specs/done/003-control-e2e-observabilidad.md): CLI/MCP/skill, Gherkin, snapshots, recursos, video y métricas. **done**.
 - [004 — S3 plataformas y release](specs/backlog/004-plataformas-rendimiento-release.md): Windows/macOS/Linux, headless, optimización y distribución. **backlog**.
 - [005 — Brechas de control](specs/done/005-brechas-de-control.md): capacidades que faltaron al operar el navegador; auditadas B01–B17 con evidencia. **done**.
 - [007 — Refs estables ante mutaciones](specs/backlog/007-refs-estables-ante-mutaciones.md): seguimiento de G1/E2. **backlog**.
@@ -574,7 +574,7 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 
 Errores y comportamiento añadidos por los gates S2: `TARGET_OBSCURED` (clic/hover/drag por ref cuyo punto lo tapa otro elemento; `details.obscuredBy` trae ref/role/name/path y no se envía input), `RENDERER_CRASHED` (renderer muerto: `phase:"crashed"`, fallo inmediato de probes/`wait`/`press`; `navigate`/`reload` recuperan) y `actionApplied:true` en errores de `act` posteriores a enviar la acción. `act` sin `wait` devuelve `wait.stable` (`false` si se aceptó el frame por el límite de asentamiento de 1 s). Los targets de `type`/`fill` marcan `sensitive:true` en campos sensibles; ese texto y las variables de `plan` con nombre sensible se redactan por valor en toda salida. `cancel` no libera el lease: es un canal sin autenticar y liberar el lease permitiría a cualquier cliente quitárselo al dueño; el dueño libera con `space.release` justo después del `CANCELLED`.
 
-Para continuar: paridad Windows/macOS (en curso en otra rama), benchmarks y los gaps de cobertura parcial de la spec 003. F16–F38 y F49–F55 están implementados y los gates S2 pasan. Bootstrap Windows/macOS y PoC headless pueden adelantarse. Mantener las decisiones de arquitectura y publicar resultados de medición antes de afirmar mejoras sobre otros productos.
+S2 está cerrada (spec [003](specs/done/003-control-e2e-observabilidad.md) en `done/`): F16–F38 y F49–F55 implementados y los gates S2 pasan. Para continuar: ejecución real en Windows/macOS y `source-build` de libvpx en CI (spec 004) y refs estables ante mutaciones G1/E2 (spec 007). Bootstrap Windows/macOS y PoC headless pueden adelantarse. Mantener las decisiones de arquitectura y publicar resultados de medición antes de afirmar mejoras sobre otros productos.
 
 ## Licencia del proyecto
 

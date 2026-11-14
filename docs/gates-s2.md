@@ -2,7 +2,7 @@
 
 > Las secciones "Resumen" a "Gaps" son el registro histórico de la primera ejecución (bugs abiertos). El estado tras las correcciones está en [Resultados tras las correcciones](#resultados-tras-las-correcciones-2026-11-14).
 
-Este documento recoge los gates de `specs/003-control-e2e-observabilidad.md` (sección "Gates", UC12–UC15) ejecutados con Chromium real vía CEF. Incluye todos los resultados, también los fallos y los gaps. No hay selección de corridas.
+Este documento recoge los gates de `specs/done/003-control-e2e-observabilidad.md` (sección "Gates", UC12–UC15) ejecutados con Chromium real vía CEF. Incluye todos los resultados, también los fallos y los gaps. No hay selección de corridas.
 
 ## Versiones y entorno
 

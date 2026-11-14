@@ -1,7 +1,7 @@
 # ADR · Backend de grabación WebM para F31
 
 > **Estado: aceptada** el 2026-11-14 (opción A; VP8 por defecto y VP9 opcional). Implementada en el Slice W de la spec 003.
-> Alcance: F31 (grabación bajo demanda) y UC10 de `specs/003-control-e2e-observabilidad.md`. Audio fuera de alcance.
+> Alcance: F31 (grabación bajo demanda) y UC10 de `specs/done/003-control-e2e-observabilidad.md`. Audio fuera de alcance.
 > Evidencia: PoC autónoma fuera del repo (sin tocar `Cargo.toml`/`Cargo.lock` ni `target/` del workspace). Ver «Números y comandos».
 
 ## Contexto

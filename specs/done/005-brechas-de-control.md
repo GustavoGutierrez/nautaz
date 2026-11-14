@@ -4,7 +4,7 @@
 
 Registro de capacidades que faltaron al controlar Nautaz Browser desde un agente en sesiones reales (2026-10-20): DeepL (cambiar idioma y traducir) y Google (buscar y leer resultados). Cada brecha indica la evidencia observada, su impacto y si la especificación ya la cubre. Las columnas "Evidencia" describen lo ocurrido; la causa se marca como no verificada cuando no se investigó.
 
-Los IDs `B01…` son de este documento. `F##` remite a [S2](../003-control-e2e-observabilidad.md) y [S3](../backlog/004-plataformas-rendimiento-release.md). "No cubierto" significa que ningún requerimiento F lo exige explícitamente: candidato a añadirse a S2.
+Los IDs `B01…` son de este documento. `F##` remite a [S2](003-control-e2e-observabilidad.md) y [S3](../backlog/004-plataformas-rendimiento-release.md). "No cubierto" significa que ningún requerimiento F lo exige explícitamente: candidato a añadirse a S2.
 
 ## Prioridad alta (bloquearon o forzaron rodeos)
 
@@ -46,7 +46,7 @@ Los IDs `B01…` son de este documento. `F##` remite a [S2](../003-control-e2e-o
 4. **B06** (referencias vinculadas a documento/revisión) una vez exista el snapshot.
 5. **B13** (perfil temporal por instancia) antes de cualquier uso con varios agentes.
 
-Estas brechas se alinean con F16–F25 de S2. Las que no estaban cubiertas ya se redactaron como requerimientos **F49–F55** y criterios añadidos en la sección "Ampliación derivada de pruebas reales" de [S2](../003-control-e2e-observabilidad.md) (con casos de uso UC12–UC15). Estado de implementación: ver "Auditoría" (2026-11-14).
+Estas brechas se alinean con F16–F25 de S2. Las que no estaban cubiertas ya se redactaron como requerimientos **F49–F55** y criterios añadidos en la sección "Ampliación derivada de pruebas reales" de [S2](003-control-e2e-observabilidad.md) (con casos de uso UC12–UC15). Estado de implementación: ver "Auditoría" (2026-11-14).
 
 ## Auditoría (2026-11-14)
 

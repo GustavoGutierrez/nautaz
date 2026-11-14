@@ -12,9 +12,7 @@
 
 ## En progreso / ejecución estable
 
-| ID | Spec | Estado | Evidencia |
-| --- | --- | --- | --- |
-| 003 | [S2 — control, E2E y observabilidad](003-control-e2e-observabilidad.md) | in-progress | Slices A-Y verificados (incluye W grabación, X transporte compile-only, Y touch OSR): teclado, F50/F49, F21/F25/F54, F22/F23/F51/F52, F53 perfiles, F16/F20/F18 daemon/leases/skill, F19 planes, F17 MCP stdio, F30 capturas, F26/F27/F28 recursos/consola/assets, F29 emulación, F55 consentimiento, F33 métricas locales, F34 CrUX de campo, F37 cancelación real, F32 runner Gherkin, F54 `act` por ref, F24 iframes same-origin/shadow abierto/cross-origin OOPIF, F36 dialogs/popups, F35 descargas/uploads, F38 replay de evidencia; `e2e_s2.py` 171/171 + profiles 21/21 + cli 30/30 + plan 12/12 + mcp 33/33 + capture 13/13 + observability 16/16 + emulation 17/17 + consent 12/12 + metrics 21/21 + crux 15/15 + cancel 13/13 + gherkin 14/14 + dialogs 26/26 + files 25/25 + frames 25/25 + evidence 21/21 |
+Ninguna spec en ejecución ahora mismo.
 
 ## Done
 
@@ -24,6 +22,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | --- | --- | --- | --- |
 | 001 | [Arquitectura y ADR](done/001-arquitectura.md) | Arquitectura/ADR | Decisiones base aplicadas en S1 |
 | 002 | [S1 — base ejecutable](done/002-base-ejecutable.md) | Spec | Gate S1 cerrado; `examples/e2e_s1.py` 26/26 |
+| 003 | [S2 — control, E2E y observabilidad](done/003-control-e2e-observabilidad.md) | Spec | F16–F38 y F49–F55; suite completa en `b8fb2a5` (CEF 154.5.0): 174 tests, `e2e_s2*.py` 21 scripts en verde, `e2e_s1.py` 25/26 (puntero físico, documentado), gates 189/0/1 ×3; pendientes a 004 y 007 |
 | 005 | [Brechas de control](done/005-brechas-de-control.md) | Auditoría | B01–B17 resueltas o fuera de alcance justificado; `networkQuiet`, scroll-into-view, E1/E3/E4; `e2e_s2_gaps005.py` 29/29, 174 tests, gates 189/0/1 |
 | 006 | [Arquitectura modular y workspace](done/006-arquitectura-workspace.md) | Arquitectura/refactor | Etapas 0–7; 8 crates; 103 tests; `StatusView` + `runtime::spaces`; `tests/architecture.rs`; `smoke.py` PASS y `e2e_s1.py` 26/26 |
 

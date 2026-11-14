@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium vía CEF, mosaico nativo con egui/wgpu. Etapa actual: S1 cerrada en Linux; S2 en ejecución (Slices A–W e Y verificados; `act` por ref, iframes same-origin y cross-origin/OOPIF, shadow DOM abierto, dialogs/popups, descargas/uploads, replay de evidencia, grabación WebM y touch OSR; gates S2 en verde) y S3 en backlog. Empezar por `README.md`; separa lo implementado de lo pendiente.
+Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium vía CEF, mosaico nativo con egui/wgpu. Etapa actual: S1 y S2 cerradas en Linux (S2: spec 003 en `done/`; `act` por ref, iframes same-origin y cross-origin/OOPIF, shadow DOM abierto, dialogs/popups, descargas/uploads, replay de evidencia, grabación WebM, touch OSR y gates S2 en verde); siguen S3/plataformas (004) y refs estables (007) en backlog. Empezar por `README.md`; separa lo implementado de lo pendiente.
 
 ## Mapa del código
 
