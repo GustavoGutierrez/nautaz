@@ -10,8 +10,8 @@ Source: `src/main.rs`, `crates/nautaz-interfaces/src/{cli,client,artifacts}.rs`,
 | Protocol-only (default) | `cargo build --locked` | `capabilities` (`engine:"none"`, `browserAvailable:false`); every space command → `ENGINE_UNAVAILABLE`; useful to validate JSON |
 | Real engine | `cargo build --locked --features cef-engine` | `serve`, stdin service, everything below |
 | + recording | `cargo build --locked --features cef-engine,recording` | adds `record` (WebM) |
-| Desktop window | `cargo build --locked --features desktop` | egui tiled window, needs X11; not for agents |
-| Linux bundle | `scripts/package-linux.sh --features cef-engine,recording` | `dist/nautaz-<V>-linux-x86_64.tar.gz` and `.deb` (see `docs/release-linux.md`) |
+| Desktop window | `cargo build --locked --features desktop` | `nautaz` with no args opens the egui tiled window (X11/Wayland); `serve`/`cli`/`mcp`/`--service` still work; not for agents |
+| Linux bundle | `scripts/package-linux.sh` (default `--features desktop,recording`) | `dist/nautaz-<V>-linux-x86_64.tar.gz` and `.deb` (see `docs/release-linux.md`) |
 
 CEF is pinned (`cef = "=154.5.0"`): always pass `--locked`. With a source build every `nautaz`
 process (including `cli`, `mcp`, `gherkin`) links `libcef.so`:
@@ -28,8 +28,8 @@ build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
 | Invocation | Purpose |
 | --- | --- |
 | `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless]` | Persistent daemon. Spaces survive between client calls. Linux only (other OSes are gated). |
-| `nautaz cli METHOD ['PARAMS_JSON'] [--socket PATH]` | One request per process. Prints the response line; exit 0 if `ok:true`, 1 if `ok:false`, 2 on usage/transport errors (`INVALID_ARGUMENT`, `SOCKET_CONNECT`, `SOCKET_IO`). |
-| `nautaz mcp [--socket PATH]` | MCP stdio server (see `mcp.md`). |
+| `nautaz cli METHOD ['PARAMS_JSON'] [--socket PATH] [--connect-timeout SECS]` | One request per process. Prints the response line; exit 0 if `ok:true`, 1 if `ok:false`, 2 on usage/transport errors (`INVALID_ARGUMENT`, `SOCKET_CONNECT`, `SOCKET_IO`). |
+| `nautaz mcp [--socket PATH] [--connect-timeout SECS]` | MCP stdio server (see `mcp.md`). |
 | `nautaz gherkin FEATURE [options]` | Gherkin runner (see `gherkin.md`). |
 | `nautaz artifacts usage\|prune [...]` | Offline retention of screenshots/recordings/evidence. |
 | `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status ...` | Offline signed updates (F46). |
@@ -45,6 +45,11 @@ nautaz cli space.create '{"viewport":{"width":1280,"height":800}}' --socket /tmp
 nautaz cli navigate '{"space":"SP","url":"http://127.0.0.1:8765/login"}'
 nautaz cli shutdown
 ```
+
+`cli`, `mcp` and `gherkin` retry the connect while the socket is missing or refusing (daemon
+still starting) for up to 10 s: `--connect-timeout SECS` or `NAUTAZ_CONNECT_TIMEOUT`, `0` = no
+retry. So `nautaz serve --headless & nautaz cli space.create '{}'` needs no sleep. After the
+budget the error is still `SOCKET_CONNECT` (message says how long it waited).
 
 `nautaz cli` reads the response with a 20 s timeout (MCP the same, Gherkin 30 s). The daemon
 keeps executing a command after the client gave up; split long work into shorter calls or use
@@ -62,7 +67,7 @@ keeps executing a command after the client gave up; split long work into shorter
 - `SOCKET_BUSY`: a live daemon already owns the socket. Use it or pick another `--socket`.
 - `SOCKET_STALE`: the file exists but nobody listens; remove it explicitly. Never delete a live
   socket or kill someone else's daemon.
-- `SOCKET_CONNECT`: no daemon at that path. `SOCKET_PATH_TOO_LONG`: shorten the path (Unix
+- `SOCKET_CONNECT`: no daemon at that path after the connect retry (above). `SOCKET_PATH_TOO_LONG`: shorten the path (Unix
   `sun_path` limit). `SOCKET_INSECURE_DIR`: the directory is not private.
 - No TCP listener exists, by design.
 
@@ -100,7 +105,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.s
 | --- | --- |
 | `NAUTAZ_HEADLESS` | display mode override (above) |
 | `NAUTAZ_PROFILE` | persistent profile dir |
-| `NAUTAZ_ARTIFACTS` | screenshots, `evidence/`, `recordings/` and the default `downloads/`/`uploads/` roots (default `./artifacts` of the daemon cwd) |
+| `NAUTAZ_ARTIFACTS` | screenshots, `evidence/`, `recordings/` and the default `downloads/`/`uploads/` roots. Default: `$XDG_DATA_HOME/nautaz/artifacts` (else `~/.local/share/nautaz/artifacts`, dirs 0700); `./artifacts` of the daemon cwd only for a source build run from Cargo's `target/` |
+| `NAUTAZ_CONNECT_TIMEOUT` | client connect retry budget in seconds (default 10, `0` = off); `--connect-timeout` wins |
 | `NAUTAZ_DOWNLOADS` / `--downloads-dir` | download root (default `<artifacts>/downloads`); files go to `<root>/<space>/` |
 | `NAUTAZ_UPLOADS` / `--uploads-dir` | the only directory `upload` may read (default `<artifacts>/uploads`) |
 | `NAUTAZ_QUOTA_ARTIFACTS_BYTES` | quota for screenshots (default 2 GiB; `0` = unlimited) |

@@ -54,7 +54,7 @@ timed-out mutation as possibly applied (inspect the page).
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `NO_FRAME` | Nothing painted yet | `wait` `load`, then capture |
+| `NO_FRAME` | Nothing painted yet (`screenshot`/`record start` already wait up to 1.5 s for the first paint) | `wait` `load`, then capture |
 | `STALE_FRAME` | Latest frame older than `minGeneration` | Retry shortly; CEF merges paints, require only `baseline+1` |
 | `CAPTURE_TOO_LARGE` | > 8192 px per side or > 16,777,216 pixels | Use `clip`/`element` or a smaller viewport |
 | `INVALID_CAPTURE_CLIP` | Negative/zero clip | Fix the rect |
@@ -101,7 +101,7 @@ timed-out mutation as possibly applied (inspect the page).
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `SOCKET_CONNECT` ✓ | No daemon at the socket | Start `nautaz serve` or pass the right `--socket` |
+| `SOCKET_CONNECT` ✓ | No daemon at the socket after the connect retry (10 s default) | Start `nautaz serve`, pass the right `--socket`, or raise `--connect-timeout` |
 | `SOCKET_IO` ✓ | Read/write failure, including the 20 s client timeout | Keep calls short; the daemon may still be working |
 | `SOCKET_BUSY` | A live daemon already owns the socket | Reuse it or pick another path |
 | `SOCKET_STALE` | Socket file without a listener | Remove the file explicitly, then start |

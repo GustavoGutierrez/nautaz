@@ -225,8 +225,8 @@ Result `{matched:true, kind, elapsedMs, navigationId, url, title}` (+ `network` 
 
 Result `{path, width, height, format:"png", mode, scope, frameGeneration, cursorIncluded}` (+
 `rect`/`ref`/`revision` for element, `clip`, `scrollRestored`/`tileCount`/`truncated` for
-fullPage). `path` is relative to the daemon's artifacts dir (`NAUTAZ_ARTIFACTS` or `./artifacts`
-of the daemon's cwd). `fullPage` stitches scrolled tiles: sticky headers may repeat and lazy
+fullPage). `path` is under the daemon's artifacts dir (`capabilities.artifacts.dir`: `NAUTAZ_ARTIFACTS`,
+else `~/.local/share/nautaz/artifacts`; `./artifacts` for source builds in `target/`). `fullPage` stitches scrolled tiles: sticky headers may repeat and lazy
 content may be missing. `NO_FRAME` = nothing painted yet. `QUOTA_EXCEEDED` when the artifacts
 quota is full.
 
@@ -249,7 +249,7 @@ All input commands are lease-gated. Ref actions hit-test first: covered → `TAR
 | `mouseMove` | `x`, `y`, `modifiers` | `{accepted, point}` |
 | `wheel` | `x`, `y`, `deltaX` (0), `deltaY` (0), `modifiers` | `{accepted, point, deltaX, deltaY, positiveDeltaY:"up"}` |
 | `scrollTo` | exactly one of `ref`(+`revision?`), `edge` (`top`/`bottom`/`left`/`right`) or `x`/`y` (≥ 0) | `{accepted, scrollX, scrollY, scrollWidth, scrollHeight, clientWidth, clientHeight, revision, target}` |
-| `scrollBy` | `dx` (0), `dy` (0); positive `dy` = down; ≤ 10000 | same as `scrollTo` |
+| `scrollBy` | `dx` (0), `dy` (0), aliases `deltaX`/`deltaY` (same sign); positive `dy` = down; ≤ 10000 | same as `scrollTo` + `scroller` (`window`, or `element` with `container` when only an inner `overflow:auto` box can scroll) |
 | `scroll` | `delta_y` (snake case; positive = **up**, wheel semantics) | `{accepted, positiveDelta:"up"}`; legacy, prefer `scrollBy` |
 | `touch` | `gesture` (below) | `{accepted, gesture, pointerType:"touch", delivery, events, touchIds, target, durationMs, …}` |
 
@@ -485,7 +485,8 @@ F19 plan that never runs automatically: secrets appear as `${secret_N}` with an 
 {"method":"record","params":{"space":"SP","action":"stop"}}
 ```
 
-WebM written to `<artifacts>/recordings/` (0600, with a `.json` sidecar). `stop`/`status` return
+`start` on a fresh space waits up to 1.5 s for the first paint (no `NO_FRAME` right after
+`space.create`). WebM written to `<artifacts>/recordings/` (0600, with a `.json` sidecar). `stop`/`status` return
 `id`, `state` (`recording`/`stopping`/`stopped`), `codec`, `fps`, `width`, `height`,
 `durationMs`, counters (`captured`, `encoded`, `skippedByFps`, `droppedQueue`, `droppedLimit`,
 `bytes`, …), `stopReason` (`requested`, `maxDuration`, `maxBytes`, `spaceClosed`, `shutdown`,

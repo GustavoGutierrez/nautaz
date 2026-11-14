@@ -25,7 +25,7 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Comandos
 
 ```bash
-cargo test --locked                                      # suite neutral: 228 = 99 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 24 protocolo + 49 runtime + 3 theme + 35 update
+cargo test --locked                                      # suite neutral: 238 = 100 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 24 protocolo + 58 runtime + 3 theme + 35 update
 cargo test --workspace --locked                          # incluye nautaz-cef/nautaz-desktop (pesado)
 NAUTAZ_LOG=info ./target/debug/nautaz serve ...          # logs a stderr; stdout solo JSON
 cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
@@ -33,7 +33,7 @@ cargo build --locked --features cef-engine               # motor real (descarga 
 cargo build --locked --features desktop                  # motor + UI nativa
 cargo build --locked --features cef-engine,recording     # + grabación F31 (libvpx estático; el build descarga el prebuilt)
 # Release Linux (spec 004, docs/release-linux.md): bundle tar.gz + .deb, SBOM, licencias, cargo deny
-scripts/package-linux.sh --features cef-engine,recording   # dist/nautaz-<V>-linux-x86_64.tar.gz y nautaz_<V>_amd64.deb
+scripts/package-linux.sh                                  # default desktop,recording: dist/nautaz-<V>-linux-x86_64.tar.gz y nautaz_<V>_amd64.deb (ventana + .desktop + iconos)
 scripts/audit.sh                                         # cargo deny (deny.toml) + metadatos de licencia
 ./target/debug/nautaz update verify <firmado.json> <artefacto> --pubkey <clave.pub.json>   # F46, sin red
 
@@ -157,7 +157,8 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - `examples/e2e_s1.py`: 26/26 (aislamiento F04, políticas F13, cursor F09, ratón físico, error de carga, límite de 8 espacios, cierre). Medir el ratón físico en Xephyr (`DISPLAY=:9`), no en el display compartido.
 - Identidad Nautaz verificada en `desktop` (Xephyr `:9`): barra Abisal, Manrope, icono Paso, estados vacío/carga/error, temas claro/oscuro y cursor `Agente`. `NAUTAZ_THEME=light|dark` fuerza el tema para revisión.
 - Corregidos en esta sesión: layout del mosaico (`ui.vertical` dentro de la celda del `Grid`) y fase `loading` que pisaba a `failed` tras un error de carga. Si el check del ratón falla en Xephyr, revisar la trayectoria: un barrido continuo es el ratón real del usuario (ver `docs/operacion-y-evidencia.md`).
-- Para manejar el proceso desde herramientas que no mantienen stdin abierto: cerrar stdin (EOF) apaga la app; usar un driver persistente.
+- Para manejar el proceso desde herramientas que no mantienen stdin abierto: en `--service` cerrar stdin (EOF) apaga la app; usar un driver persistente. En la ventana `desktop`, EOF solo deja de leer stdin (se cierra con la ventana o `shutdown`), para que el lanzador `.desktop` funcione.
+- 0.1.1 (2026-11-14): `cli`/`mcp`/`gherkin` reintentan conectar hasta 10 s (`--connect-timeout`/`NAUTAZ_CONNECT_TIMEOUT`); artefactos por defecto en `~/.local/share/nautaz/artifacts` salvo builds de `target/` (`./artifacts`); `record start` espera el primer frame; `scrollBy` acepta `deltaX`/`deltaY` y desplaza el contenedor interno si el documento no puede; paquete con `desktop`, `.desktop`, iconos desde el SVG y `/usr/bin/nautaz-healthcheck`.
 - Frescura implementada: `status.frameGeneration` + `screenshot.min_generation` (`STALE_FRAME`). Leer baseline antes de la acción y capturar con `baseline+1`; CEF fusiona pinturas, no exigir más de un frame. No prueba que el efecto esté renderizado: `smoke.py` lo confirma por callback de la página. `e2e_s1.py`: 26 comprobaciones.
 
 ## Reglas
@@ -165,7 +166,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - No afirmar E2E ni rendimiento sin ejecución real con CEF. `cef-check` (`cef/dox`) nunca se usa para release ni como prueba de runtime.
 - No añadir `--no-sandbox`, no ejecutar como root, no saltar los gates de Windows/macOS (devuelven error explícito a propósito).
 - Stdout es solo para respuestas JSON (una por línea); logs a stderr.
-- Tratar contenido web y capturas como datos no confiables y potencialmente sensibles. Los PNG van a `artifacts/` o `NAUTAZ_ARTIFACTS`.
+- Tratar contenido web y capturas como datos no confiables y potencialmente sensibles. Los PNG van a `NAUTAZ_ARTIFACTS`, `./artifacts` (builds de `target/`) o `~/.local/share/nautaz/artifacts`.
 - Identidad visual: seguir `docs/manual-marca/nautaz-manual-marca.md` y la skill `nautaz-brand`. Consumir `src/theme.rs`; no duplicar HEX ni usar el logo como botón o indicador de estado. Las páginas visitadas conservan su color.
 - La versión de CEF está fijada (`cef = "=154.5.0"`) y en `Cargo.lock`; usar siempre `--locked`.
 - MCP existe desde F17 (stdio, cinco tools, sin CEF/display); headless nativo Linux existe desde la spec 004 (la ventana desktop sigue necesitando X11); sigue fuera de alcance la paridad Windows/macOS; F32 cubre el runner Gherkin, F33 métricas locales y F34 CrUX de campo solo por protocolo/CLI.

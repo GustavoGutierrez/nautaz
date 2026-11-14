@@ -6,7 +6,7 @@ Guía operativa de la Parte B de la [spec 004](../specs/004-plataformas-rendimie
 
 | Pieza | Comando | Resultado |
 | --- | --- | --- |
-| Build + paquete | `scripts/package-linux.sh --features cef-engine,recording` | `dist/nautaz-<V>-linux-x86_64.tar.gz`, `dist/nautaz_<V>_amd64.deb` y sus `.sha256` |
+| Build + paquete | `scripts/package-linux.sh` (por defecto `--features desktop,recording`) | `dist/nautaz-<V>-linux-x86_64.tar.gz`, `dist/nautaz_<V>_amd64.deb` y sus `.sha256` |
 | Smoke del paquete | `env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh dist/nautaz-<V>-linux-x86_64.tar.gz` | Extrae en un directorio temporal y prueba headless con entorno vacío |
 | Contenedores limpios | `scripts/smoke-linux-docker.sh <tar.gz> <deb> [--image ubuntu:24.04] [--seccomp default\|unconfined]` | `.deb` y `tar.gz` en Ubuntu 24.04/22.04, usuario sin privilegios |
 | SBOM | `python3 scripts/third_party.py sbom --features cef-engine,recording --cef-dir <CEF> --out sbom.cdx.json` | CycloneDX 1.5 determinista |
@@ -25,7 +25,7 @@ cargo build --release --locked --features cef-engine,recording-source-build   # 
 
 - CEF está fijado (`cef = "=154.5.0"`, distribución `cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_linux64_minimal`); `cef-dll-sys` la descarga en el build. Con `CEF_PATH=<dir>` se reutiliza una copia ya descargada (CI la cachea así).
 - El perfil `release` ya usa `lto = "thin"`, `codegen-units = 1` y `strip = "debuginfo"`.
-- `desktop` no se empaqueta: la ventana egui necesita X11.
+- El paquete usa por defecto `desktop,recording` (ambas implican `cef-engine`): `nautaz` sin argumentos abre la ventana egui/wgpu (X11 o Wayland) y `serve`/`cli`/`mcp`/`gherkin`/`--service` siguen en el mismo binario. `--features cef-engine,recording` da un bundle solo headless.
 
 ## Paquete (F39)
 
@@ -43,11 +43,17 @@ lib/nautaz/              binario `nautaz` y runtime CEF (libcef.so, chrome-sandb
                          v8_context_snapshot.bin, SwiftShader/Vulkan, locales/)
 share/doc/nautaz/        LEEME.md, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES.md, CREDITS.html (Chromium)
 share/nautaz/            sbom.cdx.json, cef-archive.json, perfil AppArmor
+share/applications/      nautaz.desktop (Icon=nautaz, Exec=nautaz)
+share/icons/hicolor/     nautaz.svg (scalable) y PNG 16–512 renderizados desde el SVG maestro
 ```
+
+- Iconos: `docs/manual-marca/assets/nautaz-icono.svg` es el maestro; los `nautaz-icono-<N>.png` (16, 20, 22, 24, 32, 48, 64, 128, 256, 512, 1024) son renders exactos con `inkscape nautaz-icono.svg --export-type=png -w N -h N`. La ventana usa el de 256.
+- Artefactos: sin `NAUTAZ_ARTIFACTS`, un bundle instalado (lanzador `bin/nautaz`) escribe en `$XDG_DATA_HOME/nautaz/artifacts` (o `~/.local/share/nautaz/artifacts`, directorios 0700); solo un build de fuente ejecutado desde `target/` de Cargo usa `./artifacts`. `capabilities.artifacts.dir` muestra la ruta.
+- Clientes: `cli`/`mcp`/`gherkin` reintentan la conexión hasta 10 s mientras el daemon arranca (`--connect-timeout`, `NAUTAZ_CONNECT_TIMEOUT`, `0` = sin reintento).
 
 - `libcef.so` se reduce con `strip --strip-debug` (1,45 GB → 465 MB; `--no-strip` lo evita). El hash del original queda en `BUNDLE-MANIFEST.json`.
 - Reproducible: entradas ordenadas, uid/gid 0, `mtime = SOURCE_DATE_EPOCH` (por defecto, la fecha del último commit), `gzip -n`. Reempaquetar el mismo binario da los mismos bytes en el `tar.gz` y el `.deb`. El binario Rust en sí no se ha comprobado bit a bit entre máquinas: incluye rutas absolutas del registro de Cargo (`--remap-path-prefix` pendiente).
-- `.deb` (si existe `dpkg-deb`): instala en `/opt/nautaz`, enlace `/usr/bin/nautaz`, `chrome-sandbox` root:root 4755 (vía `--root-owner-group`, sin ejecutar nada como root) y `Depends` sacados de los `NEEDED` de `libcef.so`. Los nombres `t64` van primero (`libasound2t64 | libasound2`): en 24.04 `libasound2` es virtual y apt lo resolvía con `liboss4-salsa-asound2`, sin `snd_device_name_get_hint`. El mantenedor por defecto es un marcador (`release@nautaz.invalid`); para publicar, `NAUTAZ_DEB_MAINTAINER="Nombre <correo>"`.
+- `.deb` (si existe `dpkg-deb`): instala en `/opt/nautaz`, enlaces `/usr/bin/nautaz` y `/usr/bin/nautaz-healthcheck`, `/usr/share/applications/nautaz.desktop` e iconos hicolor en `/usr/share/icons`, `chrome-sandbox` root:root 4755 (vía `--root-owner-group`, sin ejecutar nada como root) y `Depends` sacados de los `NEEDED` de `libcef.so` más las bibliotecas que wgpu/winit cargan con `dlopen` para la ventana (`libvulkan1`, `libegl1`, `libgl1`, `libxkbcommon-x11-0`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libwayland-{client0,cursor0,egl1}`; sin variantes `t64` en 22.04/24.04). Los nombres `t64` van primero (`libasound2t64 | libasound2`): en 24.04 `libasound2` es virtual y apt lo resolvía con `liboss4-salsa-asound2`, sin `snd_device_name_get_hint`. El mantenedor por defecto es un marcador (`release@nautaz.invalid`); para publicar, `NAUTAZ_DEB_MAINTAINER="Nombre <correo>"`.
 - `--sign-key KEY.json --min-compatible V [--url-base URL]` genera además el manifiesto F46 firmado del `tar.gz`.
 
 ### Sandbox: user namespaces frente a `chrome-sandbox` setuid
