@@ -34,6 +34,8 @@ cef-check = ["cef-engine", "nautaz-cef/cef-check"]
 desktop = ["cef-engine", "dep:nautaz-desktop", "nautaz-cef/desktop"]
 # F31: WebM VP8/VP9 recording (static libvpx + libwebm). Implies the real engine.
 recording = ["cef-engine", "nautaz-cef/recording"]
+# Same, with libvpx compiled from source (CI job `libvpx-source-build`; needs nasm and libclang).
+recording-source-build = ["recording", "nautaz-cef/recording-source-build"]
 
 [dependencies]
 nautaz-protocol = { path = "crates/nautaz-protocol" }

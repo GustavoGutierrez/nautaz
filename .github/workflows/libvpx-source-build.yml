@@ -1,0 +1,56 @@
+# F31 follow-up (docs/adr-grabacion-f31.md): build libvpx from source instead of downloading
+# shiguredo_libvpx's prebuilt. Needs git, nasm (or yasm), make and libclang for bindgen.
+name: libvpx source-build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - crates/nautaz-cef/**
+      - .github/workflows/libvpx-source-build.yml
+  pull_request:
+    paths:
+      - Cargo.lock
+      - crates/nautaz-cef/**
+      - .github/workflows/libvpx-source-build.yml
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CEF_PATH: ${{ github.workspace }}/.cef
+
+jobs:
+  source-build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - name: Toolchain for libvpx (nasm, libclang) and the CEF wrapper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm libclang-dev clang make cmake ninja-build
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .cef
+          key: libvpx-source-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: cargo build --release --locked --features cef-engine,recording-source-build
+        run: cargo build --release --locked --features cef-engine,recording-source-build
+      - name: libvpx came from source, not from the prebuilt download
+        run: |
+          out=$(find target/release/build -maxdepth 2 -type d -path '*/shiguredo_libvpx-*/out' | head -1)
+          ls "$out" "$out/build"
+          test -f "$out/build/libvpx/configure"
+          test ! -e "$out/prebuilt.tar.gz"
+          count=$(nm target/release/nautaz | grep -c 'shiguredo_vpx_codec_enc_init' || true)
+          echo "shiguredo_vpx_codec_enc_init symbols: $count"
+          test "$count" -gt 0

@@ -11,6 +11,8 @@ cef-check = ["cef/dox"]
 desktop = []
 # F31: statically linked libvpx (shiguredo_libvpx), libwebm muxer and BGRA->I420.
 recording = ["dep:shiguredo_libvpx", "dep:webm", "dep:yuv"]
+# Release/CI: compile libvpx from source (git, nasm/yasm, libclang) instead of the prebuilt.
+recording-source-build = ["recording", "shiguredo_libvpx/source-build"]
 
 [dependencies]
 nautaz-protocol = { path = "../nautaz-protocol" }
