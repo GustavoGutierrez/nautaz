@@ -29,6 +29,10 @@ pub enum ActAction {
     Navigate {
         url: String,
     },
+    /// F23 touch gesture (tap/longPress/swipe/pinch), same contract as the `touch` command.
+    Touch {
+        gesture: TouchGesture,
+    },
 }
 impl ActAction {
     pub fn kind_name(&self) -> &'static str {
@@ -39,6 +43,7 @@ impl ActAction {
             Self::Press { .. } => "press",
             Self::Clear => "clear",
             Self::Navigate { .. } => "navigate",
+            Self::Touch { .. } => "touch",
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -56,6 +61,7 @@ impl ActAction {
                 revision,
             } => validate_point_or_ref(*x, *y, reference, *revision),
             Self::Clear => Ok(()),
+            Self::Touch { gesture } => gesture.validate(),
         }
     }
 }

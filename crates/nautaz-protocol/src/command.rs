@@ -157,6 +157,14 @@ pub enum Command {
         #[serde(default)]
         lease: Option<String>,
     },
+    /// F23 touch OSR: one gesture through `SendTouchEvent` (`pointerType:"touch"`).
+    #[serde(rename = "touch")]
+    Touch {
+        space: String,
+        gesture: TouchGesture,
+        #[serde(default)]
+        lease: Option<String>,
+    },
     #[serde(rename = "drag")]
     Drag {
         space: String,
@@ -577,6 +585,7 @@ impl Command {
                     ));
                 }
             }
+            Self::Touch { gesture, .. } => gesture.validate()?,
             Self::Select {
                 reference,
                 value,
@@ -1025,6 +1034,7 @@ impl Command {
             | Self::MouseMove { lease, .. }
             | Self::Wheel { lease, .. }
             | Self::Drag { lease, .. }
+            | Self::Touch { lease, .. }
             | Self::Select { lease, .. }
             | Self::ScrollTo { lease, .. }
             | Self::ScrollBy { lease, .. }

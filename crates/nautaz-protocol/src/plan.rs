@@ -121,6 +121,12 @@ pub enum PlanStep {
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
+    /// F23 touch gesture; refs inside the gesture accept `${name}` variables.
+    Touch {
+        gesture: TouchGesture,
+        #[serde(rename = "as", default)]
+        as_var: Option<String>,
+    },
     ScrollBy {
         #[serde(default)]
         dx: i32,
@@ -179,6 +185,7 @@ impl PlanStep {
             Self::Select { .. } => "select",
             Self::Hover { .. } => "hover",
             Self::Drag { .. } => "drag",
+            Self::Touch { .. } => "touch",
             Self::ScrollTo { .. } => "scrollTo",
             Self::ScrollBy { .. } => "scrollBy",
             Self::Snapshot { .. } => "snapshot",
@@ -197,6 +204,7 @@ impl PlanStep {
             | Self::Select { as_var, .. }
             | Self::Hover { as_var, .. }
             | Self::Drag { as_var, .. }
+            | Self::Touch { as_var, .. }
             | Self::ScrollTo { as_var, .. }
             | Self::ScrollBy { as_var, .. }
             | Self::Snapshot { as_var, .. }
@@ -335,6 +343,18 @@ impl PlanStep {
                 button: *button,
                 modifiers: *modifiers,
                 revision: *revision,
+                as_var: as_var.clone(),
+            },
+            Self::Touch { gesture, as_var } => Self::Touch {
+                gesture: gesture
+                    .map_refs(|value| {
+                        Ok(if value.contains("${") {
+                            "r1".to_string()
+                        } else {
+                            value.to_string()
+                        })
+                    })
+                    .unwrap_or_else(|_| gesture.clone()),
                 as_var: as_var.clone(),
             },
             Self::ScrollTo {
@@ -541,6 +561,11 @@ impl PlanStep {
                 revision: *revision,
                 lease: lease(),
             },
+            Self::Touch { gesture, .. } => Command::Touch {
+                space: space.to_string(),
+                gesture: gesture.clone(),
+                lease: lease(),
+            },
             Self::ScrollTo {
                 x,
                 y,
@@ -721,6 +746,10 @@ impl PlanStep {
                 button: *button,
                 modifiers: *modifiers,
                 revision: *revision,
+                as_var: as_var.clone(),
+            },
+            Self::Touch { gesture, as_var } => Self::Touch {
+                gesture: gesture.map_refs(|value| interpolate(value, variables))?,
                 as_var: as_var.clone(),
             },
             Self::ScrollTo {

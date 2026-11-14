@@ -325,13 +325,14 @@ pub fn tool_definitions() -> Value {
     );
     let act = tool(
         "act",
-        "Mutate the page (navigation, keyboard, mouse, scroll). Lease-gated when a lease is active.",
+        "Mutate the page (navigation, keyboard, mouse, touch, scroll). Lease-gated when a lease is active.",
         json!({
             "action": {"type": "string", "enum": [
-                "click","type","fill","clear","press","select","hover","drag","mouseMove",
+                "click","type","fill","clear","press","select","hover","drag","touch","mouseMove",
                 "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload","dialog","upload"
             ]},
             "files": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
+            "gesture": gesture_schema(),
             "dialogAction": {"type": "string", "enum": ["accept","dismiss"]},
             "promptText": {"type": "string"},
             "space": {"type": "string"},
@@ -439,12 +440,35 @@ fn drag_point_schema() -> Value {
     })
 }
 
+/// F23 touch gesture; the daemon validates kind-specific fields and limits.
+fn gesture_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["tap","longPress","swipe","pinch"]},
+            "x": {"type": "integer"},
+            "y": {"type": "integer"},
+            "ref": {"type": "string"},
+            "revision": {"type": "integer", "minimum": 0},
+            "ms": {"type": "integer", "minimum": 1, "maximum": 10000},
+            "from": drag_point_schema(),
+            "to": drag_point_schema(),
+            "durationMs": {"type": "integer", "minimum": 1, "maximum": 10000},
+            "steps": {"type": "integer", "minimum": 1, "maximum": 100},
+            "startDistance": {"type": "integer", "minimum": 2, "maximum": 4000},
+            "endDistance": {"type": "integer", "minimum": 2, "maximum": 4000}
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+    })
+}
+
 fn step_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
             "op": {"type": "string", "enum": [
-                "navigate","wait","click","type","fill","clear","press","select","hover","drag",
+                "navigate","wait","click","type","fill","clear","press","select","hover","drag","touch",
                 "scrollTo","scrollBy","snapshot","screenshot"
             ]},
             "as": {"type": "string"},
@@ -488,7 +512,8 @@ fn step_schema() -> Value {
             "mode": {"type": "string", "enum": ["viewport","fullPage","element","clip"]},
             "clip": clip_schema(),
             "cursor": {"type": "boolean"},
-            "format": {"type": "string", "enum": ["png","jpeg","webp"]}
+            "format": {"type": "string", "enum": ["png","jpeg","webp"]},
+            "gesture": gesture_schema()
         },
         "required": ["op"],
         "additionalProperties": false
@@ -716,6 +741,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "dialogAction",
         "promptText",
         "files",
+        "gesture",
     ];
     ensure_allowed(args, ALL)?;
     let action = action(args)?;
@@ -770,6 +796,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "back" | "forward" | "reload" => &["action", "space", "lease"],
         "dialog" => &["action", "space", "lease", "dialogAction", "promptText"],
         "upload" => &["action", "space", "lease", "files"],
+        "touch" => &["action", "space", "lease", "gesture"],
         other => return Err(invalid(format!("unknown act action {other:?}"))),
     };
     ensure_allowed(args, allowed)?;
@@ -885,6 +912,13 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             let _ = require_str(args, "url")?;
             copy(args, &mut params, &["url", "lease"]);
             "navigate"
+        }
+        "touch" => {
+            if !args.get("gesture").is_some_and(Value::is_object) {
+                return Err(invalid("touch requires a gesture object"));
+            }
+            copy(args, &mut params, &["gesture", "lease"]);
+            "touch"
         }
         "upload" => {
             if !args.get("files").is_some_and(Value::is_array) {
@@ -1131,6 +1165,7 @@ mod tests {
             "select",
             "hover",
             "drag",
+            "touch",
             "mouseMove",
             "wheel",
             "scroll",

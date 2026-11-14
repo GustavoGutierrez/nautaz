@@ -42,6 +42,7 @@ pub fn evidence_op_has_effects(op: &str) -> bool {
             | "mouseMove"
             | "wheel"
             | "drag"
+            | "touch"
             | "scroll"
             | "scrollTo"
             | "scrollBy"
@@ -598,6 +599,7 @@ fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
         "select" => &["ref", "value", "label"],
         "hover" => &["x", "y", "ref"],
         "drag" => &["from", "to", "steps", "button", "modifiers"],
+        "touch" => &["gesture"],
         "scrollTo" => &["x", "y", "ref", "edge"],
         "scrollBy" => &["dx", "dy"],
         _ => return None,
@@ -633,11 +635,18 @@ impl PlanBuilder {
         let mut notes = Vec::new();
         // Recorded refs/revisions belong to the source document; refs may still resolve
         // after a fresh snapshot, revisions never do.
-        let portable = !step.contains_key("ref")
-            && !step
+        let has_drag_ref = |value: &Map<String, Value>| {
+            value
                 .get("from")
-                .zip(step.get("to"))
-                .is_some_and(|(f, t)| f.get("ref").is_some() || t.get("ref").is_some());
+                .zip(value.get("to"))
+                .is_some_and(|(f, t)| f.get("ref").is_some() || t.get("ref").is_some())
+        };
+        let portable = !step.contains_key("ref")
+            && !has_drag_ref(&step)
+            && !step
+                .get("gesture")
+                .and_then(Value::as_object)
+                .is_some_and(|g| g.contains_key("ref") || has_drag_ref(g));
         if !portable {
             notes.push("ref from the source session; re-resolve with snapshot");
         }

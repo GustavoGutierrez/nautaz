@@ -30,6 +30,9 @@ use nautaz_protocol::{
     FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, frame_id, frame_origin, is_cross_origin,
     match_frame_hosts, parse_reference, qualify_frame_nodes, qualify_probe_node,
 };
+use nautaz_protocol::{
+    ResolvedTouch, TouchFrame, TouchGesture, TouchPhase, TouchSignal, TouchTracker, touch_frames,
+};
 use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
 use nautaz_runtime::profile::ProfileInfo;
 use nautaz_runtime::spaces::SpaceState;
@@ -2609,6 +2612,264 @@ fn perform_drag(
     }))
 }
 
+fn cef_touch_event(signal: &TouchSignal) -> TouchEvent {
+    TouchEvent {
+        id: signal.id,
+        x: signal.x,
+        y: signal.y,
+        radius_x: 4.0,
+        radius_y: 4.0,
+        rotation_angle: 0.0,
+        pressure: if signal.phase == TouchPhase::Pressed || signal.phase == TouchPhase::Moved {
+            1.0
+        } else {
+            0.0
+        },
+        type_: match signal.phase {
+            TouchPhase::Pressed => TouchEventType::PRESSED,
+            TouchPhase::Moved => TouchEventType::MOVED,
+            TouchPhase::Released => TouchEventType::RELEASED,
+            TouchPhase::Cancelled => TouchEventType::CANCELLED,
+        },
+        modifiers: 0,
+        pointer_type: PointerType::TOUCH,
+    }
+}
+
+/// Wait `ms` pumping the CEF loop so the renderer sees a timed gesture; `Err` on cancel.
+fn pump_touch_wait(ms: u64, cancel: Option<&CancelContext>) -> Result<(), ()> {
+    let started = Instant::now();
+    let total = Duration::from_millis(ms);
+    loop {
+        if cancel.is_some_and(CancelContext::is_cancelled) {
+            return Err(());
+        }
+        do_message_loop_work();
+        let elapsed = started.elapsed();
+        if elapsed >= total {
+            return Ok(());
+        }
+        std::thread::sleep((total - elapsed).min(Duration::from_millis(10)));
+    }
+}
+
+/// F23: replay a touch plan. Ids are tracked; an interrupted gesture sends `cancelled` for
+/// every point still down, so no touch is left pressed in the renderer.
+fn play_touch_frames(
+    host: &BrowserHost,
+    frames: &[TouchFrame],
+    cancel: Option<&CancelContext>,
+) -> Result<usize, CommandError> {
+    let mut tracker = TouchTracker::default();
+    let mut sent = 0;
+    for frame in frames {
+        if frame.wait_ms > 0 && pump_touch_wait(frame.wait_ms, cancel).is_err() {
+            let cancelled = tracker.cancel_all();
+            let ids: Vec<i32> = cancelled.iter().map(|signal| signal.id).collect();
+            for signal in &cancelled {
+                host.send_touch_event(Some(&cef_touch_event(signal)));
+            }
+            let mut error = cancel
+                .and_then(|context| context.check("touch", sent > 0).err())
+                .unwrap_or_else(|| CommandError::new("CANCELLED", "operation cancelled"));
+            if let Some(details) = error.details.as_mut().and_then(Value::as_object_mut) {
+                details.insert("touchIdsCancelled".into(), json!(ids));
+                details.insert("touchEventsSent".into(), json!(sent));
+            }
+            return Err(error);
+        }
+        for signal in &frame.signals {
+            tracker.apply(signal)?;
+            host.send_touch_event(Some(&cef_touch_event(signal)));
+            sent += 1;
+        }
+    }
+    do_message_loop_work();
+    Ok(sent)
+}
+
+/// Resolved start point, its target and the focus before input.
+type TouchStart = ((i32, i32), Option<Value>, Option<Value>);
+
+/// Target at a touch start point: by ref with the B1 hit-test (`TARGET_OBSCURED`,
+/// `STALE_REFERENCE`) or by point like `click` (`NO_TARGET`).
+fn touch_point_target(
+    page: &Page,
+    x: Option<i32>,
+    y: Option<i32>,
+    reference: Option<&str>,
+    revision: Option<u64>,
+) -> Result<TouchStart, CommandError> {
+    if let Some(reference) = reference {
+        let (x, y, target, focus, _) = resolve_ref_point(page, reference, revision)?;
+        return Ok(((x, y), Some(target), focus));
+    }
+    let point = x
+        .zip(y)
+        .ok_or_else(|| CommandError::invalid_argument("x and y are required"))?;
+    Ok((point, None, None))
+}
+
+/// Click probe at a point. Tap/longPress need an actionable target (`NO_TARGET`, like
+/// `click`); a swipe or pinch may start on non-actionable content and reports `null`.
+fn probe_point_target(
+    page: &Page,
+    (x, y): (i32, i32),
+    require_target: bool,
+) -> Result<(Option<Value>, Option<Value>), CommandError> {
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let body = CLICK_PROBE_BODY
+        .replace("__X__", &x.to_string())
+        .replace("__Y__", &y.to_string());
+    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(2))?;
+    let (target, focus) = parse_click_probe(&value)?;
+    if require_target && target.is_none() {
+        return Err(CommandError::no_target(x, y));
+    }
+    Ok((target, focus))
+}
+
+fn perform_touch(
+    page: &Page,
+    gesture: &TouchGesture,
+    cancel: Option<&CancelContext>,
+) -> Result<Value, CommandError> {
+    require_live_renderer(page)?;
+    let ref_frame = |reference: Option<&String>| -> Result<Option<RefTarget>, CommandError> {
+        match reference {
+            Some(reference) if parse_reference(reference)?.0.is_some() => {
+                Ok(Some(ref_target(page, reference)?))
+            }
+            _ => Ok(None),
+        }
+    };
+    let (resolved, start, mut target, mut focus_before, input_frame, mut geometry) = match gesture {
+        TouchGesture::Tap {
+            x,
+            y,
+            reference,
+            revision,
+        }
+        | TouchGesture::LongPress {
+            x,
+            y,
+            reference,
+            revision,
+            ..
+        } => {
+            let frame = ref_frame(reference.as_ref())?;
+            let (at, target, focus) =
+                touch_point_target(page, *x, *y, reference.as_deref(), *revision)?;
+            let resolved = match gesture {
+                TouchGesture::LongPress { ms, .. } => ResolvedTouch::LongPress { at, ms: *ms },
+                _ => ResolvedTouch::Tap { at },
+            };
+            let mut geometry = json!({"point":{"x":at.0,"y":at.1}});
+            if let TouchGesture::LongPress { ms, .. } = gesture {
+                geometry["holdMs"] = json!(ms);
+            }
+            (resolved, at, target, focus, frame, geometry)
+        }
+        TouchGesture::Swipe {
+            from,
+            to,
+            duration_ms,
+            steps,
+            revision,
+        } => {
+            let frame = ref_frame(from.reference.as_ref())?;
+            let (start, target, focus) =
+                touch_point_target(page, from.x, from.y, from.reference.as_deref(), *revision)?;
+            let (end, _, _) =
+                touch_point_target(page, to.x, to.y, to.reference.as_deref(), *revision)?;
+            let resolved = ResolvedTouch::Swipe {
+                from: start,
+                to: end,
+                duration_ms: *duration_ms,
+                steps: *steps,
+            };
+            let geometry = json!({
+                "from":{"x":start.0,"y":start.1},
+                "to":{"x":end.0,"y":end.1},
+                "durationMs":duration_ms,
+                "steps":steps
+            });
+            (resolved, start, target, focus, frame, geometry)
+        }
+        TouchGesture::Pinch {
+            x,
+            y,
+            start_distance,
+            end_distance,
+            duration_ms,
+            steps,
+        } => {
+            let resolved = ResolvedTouch::Pinch {
+                center: (*x, *y),
+                start_distance: *start_distance,
+                end_distance: *end_distance,
+                duration_ms: *duration_ms,
+                steps: *steps,
+            };
+            let geometry = json!({
+                "center":{"x":x,"y":y},
+                "startDistance":start_distance,
+                "endDistance":end_distance,
+                "durationMs":duration_ms,
+                "steps":steps
+            });
+            (resolved, (*x, *y), None, None, None, geometry)
+        }
+    };
+    let viewport = page.shared.lock().unwrap().state.viewport.clone();
+    // Viewport bounds and the id sequence are checked before any probe or event.
+    let frames = touch_frames(&resolved, &viewport)?;
+    if target.is_none() {
+        let require = matches!(
+            gesture,
+            TouchGesture::Tap { .. } | TouchGesture::LongPress { .. }
+        );
+        (target, focus_before) = probe_point_target(page, start, require)?;
+    }
+    let touch_ids: Vec<i32> = frames
+        .first()
+        .map(|frame| frame.signals.iter().map(|signal| signal.id).collect())
+        .unwrap_or_default();
+    let touch_emulation = page
+        .shared
+        .lock()
+        .unwrap()
+        .state
+        .emulation
+        .touch
+        .unwrap_or(false);
+    let host = page.browser.host().ok_or("Missing host")?;
+    host.set_focus(1);
+    let started = Instant::now();
+    let sent = play_touch_frames(&host, &frames, cancel)?;
+    let main = page.browser.main_frame().ok_or("Missing frame")?;
+    let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &main);
+    let object = geometry.as_object_mut().expect("geometry is an object");
+    object.insert("accepted".into(), json!(true));
+    object.insert("gesture".into(), json!(gesture.kind_name()));
+    object.insert("pointerType".into(), json!("touch"));
+    object.insert("delivery".into(), json!("cef-send-touch-event"));
+    object.insert("mouseFallback".into(), json!(false));
+    object.insert("touchIds".into(), json!(touch_ids));
+    object.insert("events".into(), json!(sent));
+    object.insert(
+        "durationMs".into(),
+        json!(started.elapsed().as_millis() as u64),
+    );
+    object.insert("touchEmulation".into(), json!(touch_emulation));
+    object.insert("target".into(), target.take().unwrap_or(Value::Null));
+    object.insert(
+        "focus".into(),
+        json!({"before":focus_before,"after":focus_after}),
+    );
+    Ok(geometry)
+}
+
 fn scroll_metrics(result: &Value) -> Result<Value, CommandError> {
     let metrics = result
         .get("metrics")
@@ -4087,6 +4348,7 @@ fn perform_act(
         ActAction::Press { key } => perform_press(page, key)?,
         ActAction::Clear => perform_clear(page, None, None)?,
         ActAction::Navigate { url } => perform_navigate(page, url)?,
+        ActAction::Touch { gesture } => perform_touch(page, gesture, cancel)?,
     };
     if let Some(cancel) = cancel {
         cancel.check("act", true)?;
@@ -4856,7 +5118,7 @@ impl Engine {
         c.validate()?;
         match c {
             Command::Capabilities => Ok(crate::recording::with_capabilities(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
+                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
             )),
             Command::List => Ok(json!(
                 self.pages
@@ -5149,6 +5411,7 @@ impl Engine {
                     | Command::MouseMove { space, .. }
                     | Command::Wheel { space, .. }
                     | Command::Drag { space, .. }
+                    | Command::Touch { space, .. }
                     | Command::Select { space, .. }
                     | Command::Scroll { space, .. }
                     | Command::ScrollTo { space, .. }
@@ -5308,6 +5571,10 @@ impl Engine {
                         revision,
                         ..
                     } => perform_drag(p, &from, &to, steps, button, modifiers, revision),
+                    Command::Touch { gesture, .. } => {
+                        let context = CancelContext::new(cancel.clone(), &space);
+                        perform_touch(p, &gesture, Some(&context))
+                    }
                     Command::Select {
                         reference,
                         revision,

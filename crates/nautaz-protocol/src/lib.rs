@@ -20,6 +20,7 @@ mod recording;
 mod request;
 mod snapshot;
 mod status;
+mod touch;
 mod wait;
 
 pub use act::*;
@@ -44,4 +45,5 @@ pub use recording::*;
 pub use request::*;
 pub use snapshot::*;
 pub use status::*;
+pub use touch::*;
 pub use wait::*;
