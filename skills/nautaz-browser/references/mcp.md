@@ -81,6 +81,9 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `wait` | `space`, `condition` (required), `timeoutMs`, `pollMs` | `wait` |
 | `status` | `space` | `status` |
 | `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` | `screenshot` |
+| `text` | `space`, `scope`, `ref`, `revision`, `cursor`, `maxChars`, `format` (`plain`/`markdown`), `links`, `exclude`, `includeHidden`, `frames` | `text` |
+| `html` | `space`, `selector`, `ref`, `revision`, `all`, `index`, `mode` (`outer`/`inner`), `cursor`, `maxChars`, `pretty`, `strip`, `maxDepth`, `frames` | `html` |
+| `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
 
 ### `act` (direct commands, not the F54 `act` command)
 
@@ -148,6 +151,9 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
+{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}
+{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"observe","arguments":{"action":"html","space":"SP","selector":"form","strip":["scripts","styles"]}}}
+{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"observe","arguments":{"action":"meta","space":"SP","sections":["basic","robots"]}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"close","space":"SP"}}}
 ```
 

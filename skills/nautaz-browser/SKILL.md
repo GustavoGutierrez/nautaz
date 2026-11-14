@@ -34,6 +34,9 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`) |
 | `policy`, `consent`, `emulation`, `crux`, `record`, `cancel`, leases, F54 `act` | not in MCP: `nautaz cli` on the same daemon |
 | Shell only | `nautaz cli METHOD 'PARAMS'` (`references/commands.md`) |
+| Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
+| Inspect a specific HTML block | `html` with `selector` + `strip` |
+| SEO / head / metadata | `meta` (issues + sections), recipe in `references/recipes.md` |
 | Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
 
