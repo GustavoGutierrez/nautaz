@@ -409,7 +409,9 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     fn temp_socket(label: &str) -> PathBuf {
-        let id = uuid::Uuid::new_v4();
+        // Short unique suffix: macOS $TMPDIR (/var/folders/../T/) is ~50 bytes and
+        // sun_path allows 103, so a full UUID overflows (SOCKET_PATH_TOO_LONG).
+        let id = &uuid::Uuid::new_v4().simple().to_string()[..12];
         if cfg!(windows) {
             PathBuf::from(format!(r"\\.\pipe\nautaz-{label}-{id}"))
         } else {

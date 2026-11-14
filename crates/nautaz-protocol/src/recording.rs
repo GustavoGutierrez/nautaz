@@ -253,11 +253,7 @@ impl RecordingCounters {
             dropped_limit: self.dropped_limit.load(Ordering::Relaxed),
             encoded,
             bytes: self.bytes.load(Ordering::Relaxed),
-            encode_avg_us: if encoded == 0 {
-                0
-            } else {
-                total / encoded / 1_000
-            },
+            encode_avg_us: total.checked_div(encoded).unwrap_or(0) / 1_000,
             encode_max_us: self.encode_ns_max.load(Ordering::Relaxed) / 1_000,
         }
     }

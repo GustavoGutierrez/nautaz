@@ -32,6 +32,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          # shiguredo_libvpx's source build runs the toolchain's llvm-nm (build.rs).
+          components: llvm-tools
       - name: Toolchain for libvpx (nasm, libclang) and the CEF wrapper
         run: |
           sudo apt-get update

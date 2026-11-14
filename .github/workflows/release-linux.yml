@@ -49,6 +49,10 @@ jobs:
           restore-keys: release-linux-${{ runner.os }}-
       - name: Neutral suite
         run: cargo test --locked
+      # third_party.py runs `cargo metadata --offline`, which needs every locked package
+      # (all platforms), not only the ones the Linux build downloaded.
+      - name: Fetch all locked crates for the offline SBOM
+        run: cargo fetch --locked
       - name: Build and package (cargo build --release --locked --features cef-engine,recording)
         run: scripts/package-linux.sh --features cef-engine,recording --out-dir dist
       - name: Package smoke from an extracted temp dir (headless)
