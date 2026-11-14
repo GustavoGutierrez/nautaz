@@ -428,9 +428,15 @@ pub fn tool_definitions() -> Value {
     );
     let inspect = tool(
         "inspect",
-        "Inspect capabilities, status, navigation events, observability or local lab metrics.",
+        "Inspect capabilities, status, navigation events, observability, local lab metrics or the evidence timeline (start/stop/status/export; export is a visual replay plus a re-execution plan that never runs automatically).",
         json!({
-            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames"]},
+            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames","evidence"]},
+            "evidenceAction": {"type": "string", "enum": ["start","stop","status","export"]},
+            "captureFrames": {"type": "boolean"},
+            "maxEntries": {"type": "integer", "minimum": 1, "maximum": 2000},
+            "maxFrames": {"type": "integer", "minimum": 0, "maximum": 200},
+            "maxFrameBytes": {"type": "integer", "minimum": 1},
+            "lease": {"type": "string"},
             "space": {"type": "string"},
             "since": {"type": "integer", "minimum": 0},
             "limit": {"type": "integer", "minimum": 1, "maximum": 500},
@@ -1056,6 +1062,35 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             copy(args, &mut params, &["since", "limit"]);
             "metrics"
         }
+        "evidence" => {
+            ensure_allowed(
+                args,
+                &[
+                    "action",
+                    "space",
+                    "evidenceAction",
+                    "captureFrames",
+                    "maxEntries",
+                    "maxFrames",
+                    "maxFrameBytes",
+                    "lease",
+                ],
+            )?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            params.insert("action".into(), json!(require_str(args, "evidenceAction")?));
+            copy(
+                args,
+                &mut params,
+                &[
+                    "captureFrames",
+                    "maxEntries",
+                    "maxFrames",
+                    "maxFrameBytes",
+                    "lease",
+                ],
+            );
+            "evidence"
+        }
         other => return Err(invalid(format!("unknown inspect action {other:?}"))),
     };
     Ok(DaemonCall {
@@ -1236,6 +1271,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(con.method, "console");
+        let evidence = map_tool_call(
+            "inspect",
+            &json!({"action":"evidence","space":"s","evidenceAction":"start","captureFrames":true}),
+        )
+        .unwrap();
+        assert_eq!(evidence.method, "evidence");
+        assert_eq!(evidence.params.as_ref().unwrap()["action"], "start");
+        assert_eq!(evidence.params.as_ref().unwrap()["captureFrames"], true);
+        assert!(map_tool_call("inspect", &json!({"action":"evidence","space":"s"})).is_err());
         let assets = map_tool_call("inspect", &json!({"action":"assets","space":"s"})).unwrap();
         assert_eq!(assets.method, "assets");
         let metrics = map_tool_call(

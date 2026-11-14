@@ -3241,3 +3241,379 @@ fn f24_frame_nodes_are_qualified_and_offset() {
     frames.command.validate().unwrap();
     assert!(!frames.command.requires_lease());
 }
+
+fn f38_params(json: &str) -> (String, Value) {
+    let request: Request = serde_json::from_str(json).unwrap();
+    request.command.validate().unwrap();
+    let wire = serde_json::to_value(&request.command).unwrap();
+    (
+        wire["method"].as_str().unwrap().to_string(),
+        wire["params"].clone(),
+    )
+}
+
+fn f38_recorder(max_entries: Option<u32>, frames: bool) -> EvidenceRecorder {
+    EvidenceRecorder::new(
+        "e1".into(),
+        "s".into(),
+        EvidenceConfig::new(frames, max_entries, Some(2), Some(1_000)),
+        1_000,
+        10,
+    )
+}
+
+#[test]
+fn f38_evidence_command_validates_and_gates() {
+    let parse = |json: &str| -> Request { serde_json::from_str(json).unwrap() };
+    for json in [
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"start"}}"#,
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"start","captureFrames":true,"maxEntries":10,"maxFrames":0,"maxFrameBytes":1}}"#,
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"stop"}}"#,
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"export","lease":"t"}}"#,
+    ] {
+        let request = parse(json);
+        request
+            .command
+            .validate()
+            .unwrap_or_else(|e| panic!("{json}: {e:?}"));
+        assert!(request.command.requires_lease(), "{json}");
+    }
+    let status =
+        parse(r#"{"id":"1","method":"evidence","params":{"space":"s","action":"status"}}"#);
+    status.command.validate().unwrap();
+    assert!(!status.command.requires_lease());
+    for json in [
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"replay"}}"#,
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"stop","captureFrames":true}}"#,
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"start","maxEntries":0}}"#,
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"start","maxEntries":2001}}"#,
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"start","maxFrames":201}}"#,
+        r#"{"id":"1","method":"evidence","params":{"space":"s","action":"start","maxFrameBytes":0}}"#,
+    ] {
+        assert_eq!(
+            parse(json).command.validate().unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{json}"
+        );
+    }
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"id":"1","method":"evidence","params":{"space":"s","action":"start","fps":3}}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn f38_timeline_args_never_keep_secrets() {
+    let secret = "hunter2-SECRET";
+    let cases = [
+        format!(
+            r#"{{"id":"1","method":"fill","params":{{"space":"s","text":"{secret}","lease":"tok-LEASE"}}}}"#
+        ),
+        format!(
+            r#"{{"id":"1","method":"type","params":{{"space":"s","text":"{secret}","ref":"r1"}}}}"#
+        ),
+        format!(
+            r#"{{"id":"1","method":"dialog","params":{{"space":"s","action":"accept","promptText":"{secret}"}}}}"#
+        ),
+        format!(
+            r#"{{"id":"1","method":"navigate","params":{{"space":"s","url":"https://h/p?token={secret}&q=ok"}}}}"#
+        ),
+        format!(
+            r#"{{"id":"1","method":"act","params":{{"space":"s","action":{{"kind":"fill","text":"{secret}"}}}}}}"#
+        ),
+        format!(
+            r#"{{"id":"1","method":"plan","params":{{"space":"s","variables":{{"pw":"{secret}"}},"steps":[{{"op":"fill","text":"{secret}"}},{{"op":"type","text":"${{pw}}"}},{{"op":"navigate","url":"https://h/?password={secret}"}}]}}}}"#
+        ),
+    ];
+    let mut recorder = f38_recorder(None, false);
+    for json in &cases {
+        let (op, params) = f38_params(json);
+        let args = redact_evidence_args(&op, &params);
+        let text = args.to_string();
+        assert!(!text.contains(secret), "{op}: {text}");
+        assert!(!text.contains("tok-LEASE"), "{op}: {text}");
+        assert!(args.get("space").is_none());
+        recorder.record_command(&op, &params, Ok(()), 1, None, 20, 2_000);
+    }
+    let (_, snapshot) =
+        f38_params(r#"{"id":"1","method":"snapshot","params":{"space":"s","text":"Sign in"}}"#);
+    assert_eq!(
+        redact_evidence_args("snapshot", &snapshot)["text"],
+        "Sign in"
+    );
+    let doc = recorder.timeline_document();
+    let text = doc.to_string();
+    assert!(
+        !text.contains(secret) && !text.contains("tok-LEASE"),
+        "{text}"
+    );
+    let big = json!({"space":"s","files":["x".repeat(MAX_EVIDENCE_ARGS_BYTES)]});
+    assert_eq!(redact_evidence_args("upload", &big)["truncated"], true);
+}
+
+#[test]
+fn f38_entries_and_frames_are_bounded_and_counted() {
+    let mut recorder = f38_recorder(Some(3), true);
+    let (op, params) =
+        f38_params(r#"{"id":"1","method":"click","params":{"space":"s","x":1,"y":2}}"#);
+    let mut seqs = Vec::new();
+    for i in 0..5 {
+        seqs.push(recorder.record_command(&op, &params, Ok(()), 1, Some(1), 20 + i, 2_000));
+    }
+    assert_eq!(seqs.iter().filter(|s| s.is_some()).count(), 3);
+    assert_eq!(recorder.entries().len(), 3);
+    let counts = recorder.counts();
+    assert_eq!(counts["droppedEntries"], 2);
+    assert!(recorder.truncated());
+    let seq: Vec<u64> = recorder.entries().iter().map(|e| e.seq).collect();
+    assert_eq!(seq, [1, 2, 3]);
+    assert!(
+        recorder
+            .entries()
+            .windows(2)
+            .all(|w| w[0].t_ms <= w[1].t_ms)
+    );
+    assert_eq!(recorder.entries()[0].effects, Some(true));
+    // frames: maxFrames 2, quota 1000 bytes
+    assert!(recorder.frame_slot().is_ok());
+    assert!(recorder.attach_frame(1, "frames/1.png", 600));
+    assert!(
+        !recorder.attach_frame(2, "frames/2.png", 600),
+        "quota exceeded"
+    );
+    assert!(recorder.attach_frame(2, "frames/2.png", 300));
+    assert_eq!(recorder.frame_slot(), Err("maxFrames"));
+    recorder.drop_frame("maxFrames");
+    let counts = recorder.counts();
+    assert_eq!(counts["frames"], 2);
+    assert_eq!(counts["frameBytes"], 900);
+    assert_eq!(counts["droppedFrames"], 2);
+    assert_eq!(counts["frameDropReasons"]["maxFrameBytes"], 1);
+    assert_eq!(recorder.frame_paths(), ["frames/1.png", "frames/2.png"]);
+    assert_eq!(f38_recorder(None, false).frame_slot(), Err("disabled"));
+    recorder.stop(3_000);
+    assert!(
+        recorder
+            .record_command(&op, &params, Ok(()), 1, None, 99, 3_000)
+            .is_none()
+    );
+    assert!(!recorder.summary()["active"].as_bool().unwrap());
+}
+
+#[test]
+fn f38_harvest_appends_only_new_events_and_counts_misses() {
+    let mut recorder = f38_recorder(None, false);
+    let event = |n: u64| json!({"timestampMs": 5_000 + n, "event": "opened", "kind": "alert"});
+    let status = json!({
+        "dialogEvents": [event(0)], "dialogEventsDropped": 0,
+        "navigationEvents": [{"navigationId": 1, "type": "finish", "url": "http://h/"}],
+        "downloads": [], "downloadsDropped": 0
+    });
+    recorder.baseline(&status, &[], 0);
+    recorder.harvest(&status, &[], 0, 30, 2_000);
+    assert!(
+        recorder.entries().is_empty(),
+        "pre-session events are not recorded"
+    );
+    let console = vec![
+        ConsoleMessage {
+            level: "log".into(),
+            source: None,
+            line: None,
+            message: "hi".into(),
+            timestamp_ms: 7,
+            truncated: false,
+        },
+        ConsoleMessage {
+            level: "error".into(),
+            source: None,
+            line: None,
+            message: "boom".into(),
+            timestamp_ms: 8,
+            truncated: false,
+        },
+    ];
+    let status = json!({
+        // 1 old + 4 new, but the 32-cap buffer kept only the last 3: one miss.
+        "dialogEvents": [event(2), event(3), event(4)], "dialogEventsDropped": 2,
+        "navigationEvents": [
+            {"navigationId": 1, "type": "finish", "url": "http://h/"},
+            {"navigationId": 2, "type": "start", "url": "http://h/next?token=abc"},
+            {"navigationId": 2, "type": "commit", "url": "http://h/next?token=abc"}
+        ],
+        "downloads": [
+            {"state": "completed", "finishedAt": 9},
+            {"state": "inProgress"}
+        ],
+        "downloadsDropped": 0
+    });
+    recorder.harvest(&status, &console, 0, 40, 2_100);
+    let kinds: Vec<&str> = recorder.entries().iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "dialog",
+            "dialog",
+            "dialog",
+            "download",
+            "navigation",
+            "navigation",
+            "console"
+        ]
+    );
+    assert_eq!(recorder.counts()["missedEvents"], 1);
+    let nav = &recorder.entries()[4];
+    assert_eq!(nav.navigation_id, Some(2));
+    assert!(
+        !nav.data.as_ref().unwrap()["url"]
+            .as_str()
+            .unwrap()
+            .contains("abc")
+    );
+    assert_eq!(
+        recorder.entries()[6].data.as_ref().unwrap()["message"],
+        "boom"
+    );
+    // Same status again: nothing new; the finished download is emitted next time.
+    let mut status = status;
+    recorder.harvest(&status, &console, 0, 50, 2_200);
+    assert_eq!(recorder.entries().len(), 7);
+    status["downloads"][1] = json!({"state": "failed", "finishedAt": 10});
+    recorder.harvest(&status, &console, 0, 60, 2_300);
+    assert_eq!(recorder.entries().len(), 8);
+    assert_eq!(recorder.entries()[7].kind, "download");
+    assert!(
+        recorder
+            .entries()
+            .windows(2)
+            .all(|w| w[0].seq < w[1].seq && w[0].t_ms <= w[1].t_ms)
+    );
+}
+
+#[test]
+fn f38_reexecution_plan_flags_effects_and_uses_secret_placeholders() {
+    let mut recorder = f38_recorder(None, false);
+    let calls = [
+        (
+            r#"{"id":"1","method":"evidence","params":{"space":"s","action":"status"}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"navigate","params":{"space":"s","url":"http://127.0.0.1:8080/login"}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"click","params":{"space":"s","x":120,"y":40}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"fill","params":{"space":"s","text":"pa55word!"}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"status","params":{"space":"s"}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"click","params":{"space":"s","ref":"r7","revision":3}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"click","params":{"space":"s","x":5,"y":5}}"#,
+            false,
+        ),
+        (
+            r#"{"id":"1","method":"dialog","params":{"space":"s","action":"accept"}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"navigate","params":{"space":"s","url":"http://h/?token=abc"}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"act","params":{"space":"s","action":{"kind":"press","key":"Enter"},"wait":{"kind":"text","text":"Welcome"},"timeoutMs":3000}}"#,
+            true,
+        ),
+        (
+            r#"{"id":"1","method":"plan","params":{"space":"s","steps":[{"op":"type","text":"x"},{"op":"scrollBy","dy":100}]}}"#,
+            true,
+        ),
+    ];
+    for (json, ok) in calls {
+        let (op, params) = f38_params(json);
+        let result = if ok { Ok(()) } else { Err("NO_TARGET") };
+        recorder.record_command(&op, &params, result, 10, None, 20, 2_000);
+    }
+    let doc = recorder.timeline_document();
+    assert_eq!(doc["schemaVersion"], EVIDENCE_SCHEMA_VERSION);
+    assert_eq!(doc["replayKind"], "visual");
+    let re = &doc["reexecution"];
+    assert_eq!(re["replayKind"], "reexecution");
+    assert_eq!(re["automatic"], false);
+    let ops: Vec<&str> = re["plan"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["op"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            "navigate", "click", "fill", "click", "navigate", "press", "wait", "type", "scrollBy"
+        ]
+    );
+    let steps = &re["plan"]["steps"];
+    assert_eq!(steps[2]["text"], "${secret_1}");
+    assert_eq!(steps[4]["url"], "${secret_2}");
+    assert_eq!(steps[7]["text"], "${secret_3}");
+    assert!(
+        steps[3].get("revision").is_none(),
+        "source revisions are never replayed"
+    );
+    let secrets = re["secrets"].as_array().unwrap();
+    assert_eq!(secrets.len(), 3);
+    assert_eq!(secrets[0]["valueFromSecret"], "secret_1");
+    assert_eq!(secrets[0]["stepIndex"], 2);
+    let annotations = re["annotations"].as_array().unwrap();
+    assert!(
+        annotations
+            .iter()
+            .all(|a| a["effects"] == (a["op"] != "wait"))
+    );
+    assert_eq!(annotations[3]["portable"], false);
+    assert_eq!(annotations[0]["portable"], true);
+    let skipped: Vec<(&str, &str)> = re["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["op"].as_str().unwrap(), s["reason"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            ("evidence", "not a plan op"),
+            ("click", "failed in source"),
+            ("dialog", "not a plan op")
+        ]
+    );
+    assert!(!doc.to_string().contains("pa55word"));
+    // The plan is directly runnable once every secret is supplied as a variable.
+    let mut plan = re["plan"].clone();
+    plan["space"] = json!("fresh");
+    plan["variables"] = json!({"secret_1": "a", "secret_2": "http://h/", "secret_3": "b"});
+    let request: Request =
+        serde_json::from_value(json!({"id":"1","method":"plan","params":plan})).unwrap();
+    request.command.validate().unwrap();
+    // Viewer escapes recorded content and has no script or network.
+    let mut hostile = f38_recorder(None, false);
+    let (op, params) =
+        f38_params(r#"{"id":"1","method":"press","params":{"space":"s","key":"Enter"}}"#);
+    hostile.record_command(&op, &params, Ok(()), 1, None, 20, 2_000);
+    let mut doc = hostile.timeline_document();
+    doc["entries"][0]["args"] = json!({"key": "<script>alert(1)</script>"});
+    let html = evidence_viewer_html(&doc);
+    assert!(!html.contains("<script"), "{html}");
+    assert!(html.contains("replayKind: visual") && html.contains("default-src 'none'"));
+}

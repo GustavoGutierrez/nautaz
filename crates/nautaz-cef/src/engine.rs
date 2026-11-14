@@ -18,6 +18,10 @@ use nautaz_protocol::{
     decide_file_chooser, resolve_upload_files, sanitize_download_name, unique_download_path,
 };
 use nautaz_protocol::{
+    EVIDENCE_SCHEMA, EvidenceConfig, EvidenceRecorder, evidence_op_has_effects,
+    evidence_viewer_html,
+};
+use nautaz_protocol::{
     FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, frame_id, frame_origin, is_cross_origin,
     match_frame_hosts, parse_reference, qualify_frame_nodes, qualify_probe_node,
 };
@@ -2636,12 +2640,26 @@ fn capture_frame(
 }
 
 fn write_capture_png(image: &CaptureImage) -> Result<std::path::PathBuf, CommandError> {
-    let dir = std::env::var_os("NAUTAZ_ARTIFACTS")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("artifacts"));
+    let dir = artifacts_dir();
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let path = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
-    let file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
+    write_png(image, &path)?;
+    Ok(path)
+}
+
+/// `<artifacts>/evidence/<session>`: one self-contained bundle per evidence session.
+fn evidence_dir(session: &str) -> PathBuf {
+    artifacts_dir().join("evidence").join(session)
+}
+
+fn artifacts_dir() -> PathBuf {
+    std::env::var_os("NAUTAZ_ARTIFACTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("artifacts"))
+}
+
+fn write_png(image: &CaptureImage, path: &Path) -> Result<(), CommandError> {
+    let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
     let mut encoder = png::Encoder::new(file, image.width, image.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -2650,7 +2668,7 @@ fn write_capture_png(image: &CaptureImage) -> Result<std::path::PathBuf, Command
         .map_err(|error| error.to_string())?
         .write_image_data(&image.rgba)
         .map_err(|error| error.to_string())?;
-    Ok(path)
+    Ok(())
 }
 
 fn capture_scope(mode: CaptureMode) -> &'static str {
@@ -4015,6 +4033,8 @@ pub struct Engine {
     profile: ProfileInfo,
     cancel: Arc<CancelRegistry>,
     files: FileRoots,
+    /// F38 evidence sessions by space; dropped when the space closes.
+    evidence: BTreeMap<String, EvidenceRecorder>,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -4024,6 +4044,7 @@ impl Engine {
             profile,
             cancel,
             files,
+            evidence: BTreeMap::new(),
         }
     }
     pub fn tick(&mut self) {
@@ -4045,6 +4066,7 @@ impl Engine {
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
         let p = self.pages.remove(space).ok_or("Unknown space")?;
+        self.evidence.remove(space);
         if p.shared.lock().unwrap().state.dialog.is_some() {
             let _ = close_dialog(&p.shared, false, None, "reset");
         }
@@ -4404,11 +4426,219 @@ impl Engine {
             }
         }
     }
+    /// F38: run the command and, when its space has an active evidence session, record
+    /// it (redacted), the page events it produced and an optional frame.
     pub fn execute(&mut self, c: Command) -> Result<Value, CommandError> {
+        if self.evidence.values().all(|r| !r.active()) || matches!(c, Command::Evidence { .. }) {
+            return self.execute_inner(c);
+        }
+        let wire = serde_json::to_value(&c).unwrap_or(Value::Null);
+        let Some(space) = wire["params"]["space"]
+            .as_str()
+            .filter(|space| {
+                self.evidence
+                    .get(*space)
+                    .is_some_and(EvidenceRecorder::active)
+            })
+            .map(str::to_string)
+        else {
+            return self.execute_inner(c);
+        };
+        let op = wire["method"].as_str().unwrap_or_default().to_string();
+        self.harvest_evidence(&space);
+        let baseline = self
+            .pages
+            .get(&space)
+            .map_or(0, |p| p.shared.lock().unwrap().frame.generation);
+        let started = Instant::now();
+        let (started_mono, started_unix) = (monotonic_ms(), unix_time_ms());
+        let result = self.execute_inner(c);
+        let duration = started.elapsed().as_millis() as u64;
+        let navigation_id = self
+            .pages
+            .get(&space)
+            .map(|p| p.shared.lock().unwrap().state.navigation_id);
+        let Some(recorder) = self.evidence.get_mut(&space) else {
+            return result;
+        };
+        let seq = recorder.record_command(
+            &op,
+            &wire["params"],
+            result.as_ref().map(|_| ()).map_err(|e| e.code.as_str()),
+            duration,
+            navigation_id,
+            started_mono,
+            started_unix,
+        );
+        if let Some(seq) = seq
+            && result.is_ok()
+            && evidence_op_has_effects(&op)
+            && recorder.config.capture_frames
+        {
+            self.capture_evidence_frame(&space, seq, baseline);
+        }
+        self.harvest_evidence(&space);
+        result
+    }
+    fn harvest_evidence(&mut self, space: &str) {
+        let (Some(page), Some(recorder)) = (self.pages.get(space), self.evidence.get_mut(space))
+        else {
+            return;
+        };
+        let surface = page.shared.lock().unwrap();
+        let status = surface.state.to_json(surface.frame.generation);
+        recorder.harvest(
+            &status,
+            surface.state.console.messages(),
+            surface.state.console.dropped(),
+            monotonic_ms(),
+            unix_time_ms(),
+        );
+    }
+    fn capture_evidence_frame(&mut self, space: &str, seq: u64, baseline: u64) {
+        let (Some(page), Some(recorder)) = (self.pages.get(space), self.evidence.get_mut(space))
+        else {
+            return;
+        };
+        if let Err(reason) = recorder.frame_slot() {
+            recorder.drop_frame(reason);
+            return;
+        }
+        // Let the effect paint (bounded); a dialog or a no-op may never repaint.
+        let _ = wait_for_fresh_frame(page, baseline, Duration::from_millis(600), None);
+        let image = match capture_frame(page, None) {
+            Ok((image, _)) => image,
+            Err(error) => {
+                recorder.drop_frame(&error.code);
+                return;
+            }
+        };
+        let relative = format!("frames/{seq:06}.png");
+        let path = evidence_dir(&recorder.id).join(&relative);
+        let written = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .map_err(|error| CommandError::from(error.to_string()))
+            .and_then(|_| write_png(&image, &path));
+        if written.is_err() {
+            recorder.drop_frame("writeFailed");
+            return;
+        }
+        let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+        if !recorder.attach_frame(seq, &relative, bytes) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    fn evidence_command(
+        &mut self,
+        space: String,
+        action: String,
+        config: EvidenceConfig,
+        lease: Option<String>,
+    ) -> Result<Value, CommandError> {
+        if let Some(page) = self.pages.get(&space) {
+            if action != "status" {
+                page.shared
+                    .lock()
+                    .unwrap()
+                    .state
+                    .check_lease(lease.as_deref(), unix_time_ms())?;
+            }
+        } else {
+            return Err("Unknown space".into());
+        }
+        let no_session = || {
+            CommandError::new(
+                "NO_EVIDENCE",
+                "No evidence session in this space; start one with action start",
+            )
+        };
+        match action.as_str() {
+            "start" => {
+                if self
+                    .evidence
+                    .get(&space)
+                    .is_some_and(EvidenceRecorder::active)
+                {
+                    return Err(CommandError::new(
+                        "EVIDENCE_ACTIVE",
+                        "An evidence session is already recording this space; stop it first",
+                    ));
+                }
+                let id = uuid::Uuid::new_v4().to_string();
+                let mut recorder = EvidenceRecorder::new(
+                    id,
+                    space.clone(),
+                    config,
+                    unix_time_ms(),
+                    monotonic_ms(),
+                );
+                {
+                    let surface = self.pages[&space].shared.lock().unwrap();
+                    let status = surface.state.to_json(surface.frame.generation);
+                    recorder.baseline(
+                        &status,
+                        surface.state.console.messages(),
+                        surface.state.console.dropped(),
+                    );
+                }
+                let mut summary = recorder.summary();
+                summary["dir"] = json!(evidence_dir(&recorder.id));
+                self.evidence.insert(space, recorder);
+                Ok(summary)
+            }
+            "stop" => {
+                self.harvest_evidence(&space);
+                let recorder = self.evidence.get_mut(&space).ok_or_else(no_session)?;
+                if !recorder.active() {
+                    return Err(CommandError::new(
+                        "EVIDENCE_NOT_ACTIVE",
+                        "The evidence session of this space is already stopped",
+                    ));
+                }
+                recorder.stop(unix_time_ms());
+                Ok(recorder.summary())
+            }
+            "status" => {
+                self.harvest_evidence(&space);
+                let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
+                Ok(recorder.summary())
+            }
+            "export" => {
+                self.harvest_evidence(&space);
+                let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
+                let dir = evidence_dir(&recorder.id);
+                std::fs::create_dir_all(dir.join("frames")).map_err(|error| error.to_string())?;
+                let doc = recorder.timeline_document();
+                let timeline = dir.join("timeline.json");
+                let viewer = dir.join("index.html");
+                let bytes = serde_json::to_vec_pretty(&doc).map_err(|error| error.to_string())?;
+                std::fs::write(&timeline, bytes).map_err(|error| error.to_string())?;
+                std::fs::write(&viewer, evidence_viewer_html(&doc))
+                    .map_err(|error| error.to_string())?;
+                let frames: Vec<PathBuf> =
+                    recorder.frame_paths().iter().map(|p| dir.join(p)).collect();
+                let mut summary = recorder.summary();
+                summary["dir"] = json!(dir);
+                summary["timeline"] = json!(timeline);
+                summary["viewer"] = json!(viewer);
+                summary["frames"] = json!(frames);
+                summary["schema"] = json!(EVIDENCE_SCHEMA);
+                summary["replayKinds"] = json!({
+                    "visual": {"viewer": viewer, "timeline": timeline, "reExecutes": false},
+                    "reexecution": {"pointer": "timeline.json#/reexecution/plan", "automatic": false}
+                });
+                Ok(summary)
+            }
+            _ => unreachable!("validated"),
+        }
+    }
+    fn execute_inner(&mut self, c: Command) -> Result<Value, CommandError> {
         c.validate()?;
         match c {
             Command::Capabilities => Ok(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
+                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
             ),
             Command::List => Ok(json!(
                 self.pages
@@ -4655,6 +4885,20 @@ impl Engine {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
                 take_frames(page)
             }
+            Command::Evidence {
+                space,
+                action,
+                capture_frames,
+                max_entries,
+                max_frames,
+                max_frame_bytes,
+                lease,
+            } => self.evidence_command(
+                space,
+                action,
+                EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
+                lease,
+            ),
             Command::Shutdown => {
                 self.close_all();
                 Ok(json!({"shuttingDown":true}))

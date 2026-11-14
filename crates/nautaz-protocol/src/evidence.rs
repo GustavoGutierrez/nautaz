@@ -1,0 +1,859 @@
+//! F38: per-space evidence timeline, visual replay bundle and derived re-execution plan.
+//!
+//! Pure model only. The engine feeds executed commands, harvested page events and frame
+//! captures; this module bounds them, redacts arguments and derives the plan. Visual
+//! replay (timeline + frames + static viewer) never re-runs anything; re-execution is a
+//! plan the user feeds to `plan` explicitly.
+
+use super::*;
+
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+pub const EVIDENCE_SCHEMA: &str = "nautaz.evidence/v1";
+pub const EVIDENCE_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_EVIDENCE_MAX_ENTRIES: u32 = 2_000;
+pub const MAX_EVIDENCE_ENTRIES: u32 = 2_000;
+pub const DEFAULT_EVIDENCE_MAX_FRAMES: u32 = 200;
+pub const MAX_EVIDENCE_FRAMES: u32 = 200;
+pub const DEFAULT_EVIDENCE_MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_EVIDENCE_FRAME_BYTES: u64 = 512 * 1024 * 1024;
+/// Redacted command arguments larger than this are replaced by a size marker.
+pub const MAX_EVIDENCE_ARGS_BYTES: usize = 4_096;
+pub const REDACTED: &str = "[redacted]";
+
+/// Ops whose execution may change page or space state. They get `effects:true` and, with
+/// `captureFrames`, a frame afterwards.
+pub fn evidence_op_has_effects(op: &str) -> bool {
+    matches!(
+        op,
+        "navigate"
+            | "back"
+            | "forward"
+            | "reload"
+            | "click"
+            | "type"
+            | "press"
+            | "fill"
+            | "clear"
+            | "select"
+            | "hover"
+            | "mouseMove"
+            | "wheel"
+            | "drag"
+            | "scroll"
+            | "scrollTo"
+            | "scrollBy"
+            | "act"
+            | "plan"
+            | "dialog"
+            | "consent"
+            | "upload"
+            | "viewport"
+            | "emulation"
+            | "policy"
+            | "space.close"
+    )
+}
+
+pub fn validate_evidence(
+    action: &str,
+    capture_frames: bool,
+    max_entries: Option<u32>,
+    max_frames: Option<u32>,
+    max_frame_bytes: Option<u64>,
+) -> Result<(), CommandError> {
+    if !matches!(action, "start" | "stop" | "status" | "export") {
+        return Err(CommandError::invalid_argument(format!(
+            "evidence action must be start, stop, status or export; got {action:?}"
+        )));
+    }
+    let configured = capture_frames
+        || max_entries.is_some()
+        || max_frames.is_some()
+        || max_frame_bytes.is_some();
+    if action != "start" && configured {
+        return Err(CommandError::invalid_argument(
+            "captureFrames/maxEntries/maxFrames/maxFrameBytes are only valid with start",
+        ));
+    }
+    if max_entries.is_some_and(|n| !(1..=MAX_EVIDENCE_ENTRIES).contains(&n)) {
+        return Err(CommandError::invalid_argument(format!(
+            "maxEntries must be 1..={MAX_EVIDENCE_ENTRIES}"
+        )));
+    }
+    if max_frames.is_some_and(|n| n > MAX_EVIDENCE_FRAMES) {
+        return Err(CommandError::invalid_argument(format!(
+            "maxFrames must be 0..={MAX_EVIDENCE_FRAMES}"
+        )));
+    }
+    if max_frame_bytes.is_some_and(|n| !(1..=MAX_EVIDENCE_FRAME_BYTES).contains(&n)) {
+        return Err(CommandError::invalid_argument(format!(
+            "maxFrameBytes must be 1..={MAX_EVIDENCE_FRAME_BYTES}"
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceConfig {
+    pub capture_frames: bool,
+    pub max_entries: u32,
+    pub max_frames: u32,
+    pub max_frame_bytes: u64,
+}
+impl EvidenceConfig {
+    pub fn new(
+        capture_frames: bool,
+        max_entries: Option<u32>,
+        max_frames: Option<u32>,
+        max_frame_bytes: Option<u64>,
+    ) -> Self {
+        Self {
+            capture_frames,
+            max_entries: max_entries.unwrap_or(DEFAULT_EVIDENCE_MAX_ENTRIES),
+            max_frames: max_frames.unwrap_or(DEFAULT_EVIDENCE_MAX_FRAMES),
+            max_frame_bytes: max_frame_bytes.unwrap_or(DEFAULT_EVIDENCE_MAX_FRAME_BYTES),
+        }
+    }
+}
+
+/// One timeline entry. `seq` is strictly increasing; `tMs` is monotonic milliseconds
+/// since the session started (non-decreasing with `seq`); `atMs` is wall clock.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceEntry {
+    pub seq: u64,
+    pub t_ms: u64,
+    pub at_ms: u64,
+    /// `command`, `navigation`, `dialog`, `popup`, `consent`, `download`, `fileChooser`
+    /// or `console`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effects: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation_id: Option<u64>,
+    /// Bundle-relative PNG path (`frames/<seq>.png`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+impl EvidenceEntry {
+    fn event(kind: &str, data: Value) -> Self {
+        Self {
+            seq: 0,
+            t_ms: 0,
+            at_ms: 0,
+            kind: kind.to_string(),
+            op: None,
+            args: None,
+            ok: None,
+            code: None,
+            duration_ms: None,
+            effects: None,
+            navigation_id: None,
+            frame: None,
+            data: Some(data),
+        }
+    }
+}
+
+/// Redact command arguments for the timeline. Never keeps lease tokens, typed text
+/// (`type`/`fill`, including plan steps and `act` actions), prompt answers or plan
+/// variable values; URLs go through `redact_url`.
+pub fn redact_evidence_args(op: &str, params: &Value) -> Value {
+    let mut value = params.clone();
+    if let Value::Object(map) = &mut value {
+        map.remove("space");
+    }
+    redact_value(&mut value, Some(op));
+    let bytes = serde_json::to_vec(&value).map(|b| b.len()).unwrap_or(0);
+    if bytes > MAX_EVIDENCE_ARGS_BYTES {
+        return json!({"truncated": true, "bytes": bytes});
+    }
+    value
+}
+
+fn redact_value(value: &mut Value, op: Option<&str>) {
+    match value {
+        Value::Object(map) => {
+            let local = map
+                .get("op")
+                .or_else(|| map.get("kind"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let op = local.as_deref().or(op);
+            let typed = matches!(op, Some("type" | "fill"));
+            for (key, child) in map.iter_mut() {
+                match key.as_str() {
+                    "lease" | "promptText" => *child = json!(REDACTED),
+                    "variables" => {
+                        if let Value::Object(vars) = child {
+                            for var in vars.values_mut() {
+                                *var = json!(REDACTED);
+                            }
+                        }
+                    }
+                    "text" if typed => *child = json!(REDACTED),
+                    "url" => {
+                        if let Some(url) = child.as_str() {
+                            *child = json!(redact_url(url));
+                        }
+                    }
+                    // Nested action/steps carry their own `kind`/`op`.
+                    "action" | "steps" => redact_value(child, None),
+                    "condition" | "wait" => redact_value(child, Some("wait")),
+                    _ => redact_value(child, op),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_value(item, op);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Bounded, append-only evidence session for one space. Keeps the first `maxEntries`
+/// entries (the start of a session is what makes a replay and its plan coherent) and
+/// counts the rest as dropped.
+#[derive(Debug, Clone)]
+pub struct EvidenceRecorder {
+    pub id: String,
+    pub space: String,
+    pub config: EvidenceConfig,
+    pub started_at_ms: u64,
+    started_mono_ms: u64,
+    pub stopped_at_ms: Option<u64>,
+    entries: Vec<EvidenceEntry>,
+    next_seq: u64,
+    last_t_ms: u64,
+    dropped_entries: u64,
+    frames: u32,
+    frame_bytes: u64,
+    dropped_frames: u64,
+    frame_drop_reasons: BTreeMap<String, u64>,
+    missed_events: u64,
+    cursors: BTreeMap<&'static str, u64>,
+    last_navigation: Option<(u64, u8)>,
+}
+
+/// Page event streams harvested from the status view: (array key, dropped key, kind).
+const EVENT_STREAMS: [(&str, &str, &str); 4] = [
+    ("dialogEvents", "dialogEventsDropped", "dialog"),
+    ("popupEvents", "popupEventsDropped", "popup"),
+    ("consentEvents", "consentEventsDropped", "consent"),
+    (
+        "fileChooserEvents",
+        "fileChooserEventsDropped",
+        "fileChooser",
+    ),
+];
+
+impl EvidenceRecorder {
+    pub fn new(
+        id: String,
+        space: String,
+        config: EvidenceConfig,
+        now_unix_ms: u64,
+        now_mono_ms: u64,
+    ) -> Self {
+        Self {
+            id,
+            space,
+            config,
+            started_at_ms: now_unix_ms,
+            started_mono_ms: now_mono_ms,
+            stopped_at_ms: None,
+            entries: Vec::new(),
+            next_seq: 1,
+            last_t_ms: 0,
+            dropped_entries: 0,
+            frames: 0,
+            frame_bytes: 0,
+            dropped_frames: 0,
+            frame_drop_reasons: BTreeMap::new(),
+            missed_events: 0,
+            cursors: BTreeMap::new(),
+            last_navigation: None,
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.stopped_at_ms.is_none()
+    }
+    pub fn stop(&mut self, now_unix_ms: u64) {
+        if self.stopped_at_ms.is_none() {
+            self.stopped_at_ms = Some(now_unix_ms);
+        }
+    }
+    pub fn entries(&self) -> &[EvidenceEntry] {
+        &self.entries
+    }
+
+    fn push(
+        &mut self,
+        mut entry: EvidenceEntry,
+        now_mono_ms: u64,
+        now_unix_ms: u64,
+    ) -> Option<u64> {
+        if !self.active() {
+            return None;
+        }
+        if self.entries.len() >= self.config.max_entries as usize {
+            self.dropped_entries += 1;
+            return None;
+        }
+        let t_ms = now_mono_ms
+            .saturating_sub(self.started_mono_ms)
+            .max(self.last_t_ms);
+        self.last_t_ms = t_ms;
+        entry.seq = self.next_seq;
+        self.next_seq += 1;
+        entry.t_ms = t_ms;
+        if entry.at_ms == 0 {
+            entry.at_ms = now_unix_ms;
+        }
+        self.entries.push(entry);
+        Some(self.next_seq - 1)
+    }
+
+    /// Record one executed command. Returns its `seq`, or `None` when dropped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_command(
+        &mut self,
+        op: &str,
+        params: &Value,
+        result: Result<(), &str>,
+        duration_ms: u64,
+        navigation_id: Option<u64>,
+        started_mono_ms: u64,
+        started_unix_ms: u64,
+    ) -> Option<u64> {
+        let effects = evidence_op_has_effects(op);
+        let entry = EvidenceEntry {
+            seq: 0,
+            t_ms: 0,
+            at_ms: started_unix_ms,
+            kind: "command".into(),
+            op: Some(op.to_string()),
+            args: Some(redact_evidence_args(op, params)),
+            ok: Some(result.is_ok()),
+            code: Some(result.err().unwrap_or("OK").to_string()),
+            duration_ms: Some(duration_ms),
+            effects: Some(effects),
+            navigation_id,
+            frame: None,
+            data: None,
+        };
+        self.push(entry, started_mono_ms, started_unix_ms)
+    }
+
+    /// Whether one more frame may be written; `Err` carries the drop reason.
+    pub fn frame_slot(&self) -> Result<(), &'static str> {
+        if !self.config.capture_frames {
+            return Err("disabled");
+        }
+        if self.frames >= self.config.max_frames {
+            return Err("maxFrames");
+        }
+        if self.frame_bytes >= self.config.max_frame_bytes {
+            return Err("maxFrameBytes");
+        }
+        Ok(())
+    }
+    /// Account a written frame. A frame that would exceed the byte quota is refused
+    /// (`false`): the caller deletes the file and it is counted as dropped.
+    pub fn attach_frame(&mut self, seq: u64, path: &str, bytes: u64) -> bool {
+        if self.frame_bytes.saturating_add(bytes) > self.config.max_frame_bytes {
+            self.drop_frame("maxFrameBytes");
+            return false;
+        }
+        let Some(entry) = self.entries.iter_mut().find(|e| e.seq == seq) else {
+            self.drop_frame("entryDropped");
+            return false;
+        };
+        entry.frame = Some(path.to_string());
+        self.frames += 1;
+        self.frame_bytes += bytes;
+        true
+    }
+    pub fn drop_frame(&mut self, reason: &str) {
+        self.dropped_frames += 1;
+        *self
+            .frame_drop_reasons
+            .entry(reason.to_string())
+            .or_default() += 1;
+    }
+    pub fn frame_paths(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .filter_map(|e| e.frame.as_deref())
+            .collect()
+    }
+
+    /// Append page events that appeared in `status` (the `StatusView` JSON) and console
+    /// errors since the previous harvest. Events evicted from the bounded per-space
+    /// buffers before a harvest are counted in `missedEvents`.
+    pub fn harvest(
+        &mut self,
+        status: &Value,
+        console: &[ConsoleMessage],
+        console_dropped: u64,
+        now_mono_ms: u64,
+        now_unix_ms: u64,
+    ) {
+        if !self.active() {
+            return;
+        }
+        let mut fresh: Vec<EvidenceEntry> = Vec::new();
+        for (key, dropped_key, kind) in EVENT_STREAMS {
+            let items = status[key].as_array().cloned().unwrap_or_default();
+            let dropped = status[dropped_key].as_u64().unwrap_or(0);
+            for item in self.take_new(key, &items, dropped) {
+                let at = item["timestampMs"].as_u64().unwrap_or(0);
+                let mut entry = EvidenceEntry::event(kind, item);
+                entry.at_ms = at;
+                fresh.push(entry);
+            }
+        }
+        // Downloads mutate in place: emit a record once it reached a terminal state.
+        let downloads = status["downloads"].as_array().cloned().unwrap_or_default();
+        let dropped = status["downloadsDropped"].as_u64().unwrap_or(0);
+        let seen = *self.cursors.get("downloads").unwrap_or(&0);
+        let total = dropped + downloads.len() as u64;
+        let mut cursor = seen.min(total);
+        if cursor < dropped {
+            self.missed_events += dropped - cursor;
+            cursor = dropped;
+        }
+        while cursor < total {
+            let record = &downloads[(cursor - dropped) as usize];
+            if record["state"] == "inProgress" {
+                break;
+            }
+            let at = record["finishedAt"].as_u64().unwrap_or(0);
+            let mut entry = EvidenceEntry::event("download", record.clone());
+            entry.at_ms = at;
+            fresh.push(entry);
+            cursor += 1;
+        }
+        self.cursors.insert("downloads", cursor);
+        // Navigation events carry no dropped counter; order them by (navigationId, type).
+        for event in status["navigationEvents"].as_array().into_iter().flatten() {
+            let id = event["navigationId"].as_u64().unwrap_or(0);
+            let rank = match event["type"].as_str() {
+                Some("start") => 0,
+                Some("commit") => 1,
+                _ => 2,
+            };
+            if self.last_navigation.is_some_and(|last| (id, rank) <= last) {
+                continue;
+            }
+            self.last_navigation = Some((id, rank));
+            let mut data = event.clone();
+            if let Some(url) = data["url"].as_str() {
+                data["url"] = json!(redact_url(url));
+            }
+            let mut entry = EvidenceEntry::event("navigation", data);
+            entry.navigation_id = Some(id);
+            fresh.push(entry);
+        }
+        // Console: only errors reach the timeline; the cursor counts every message.
+        let messages: Vec<Value> = console
+            .iter()
+            .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
+            .collect();
+        for message in self.take_new("console", &messages, console_dropped) {
+            if matches!(message["level"].as_str(), Some("error" | "fatal")) {
+                let at = message["timestampMs"].as_u64().unwrap_or(0);
+                let mut entry = EvidenceEntry::event("console", message);
+                // Console timestamps are monotonic process time, not wall clock.
+                entry.at_ms = 0;
+                entry.data.as_mut().unwrap()["monotonicMs"] = json!(at);
+                fresh.push(entry);
+            }
+        }
+        for entry in fresh {
+            self.push(entry, now_mono_ms, now_unix_ms);
+        }
+    }
+
+    fn take_new(&mut self, key: &'static str, items: &[Value], dropped: u64) -> Vec<Value> {
+        let total = dropped + items.len() as u64;
+        let seen = self.cursors.get(key).copied();
+        let Some(seen) = seen else {
+            // First harvest: everything that already happened predates the session.
+            self.cursors.insert(key, total);
+            return Vec::new();
+        };
+        // A cleared buffer (console `clear`) shrinks the total; resync without emitting.
+        let seen = seen.min(total);
+        self.cursors.insert(key, total);
+        let new = total - seen;
+        let available = (items.len() as u64).min(new);
+        self.missed_events += new - available;
+        items[items.len() - available as usize..].to_vec()
+    }
+
+    /// Mark the pre-session event baseline so only later events are recorded.
+    pub fn baseline(&mut self, status: &Value, console: &[ConsoleMessage], console_dropped: u64) {
+        for (key, dropped_key, _) in EVENT_STREAMS {
+            let len = status[key].as_array().map_or(0, Vec::len) as u64;
+            let dropped = status[dropped_key].as_u64().unwrap_or(0);
+            self.cursors.insert(key, dropped + len);
+        }
+        let downloads = status["downloads"].as_array().map_or(0, Vec::len) as u64;
+        self.cursors.insert(
+            "downloads",
+            status["downloadsDropped"].as_u64().unwrap_or(0) + downloads,
+        );
+        self.cursors
+            .insert("console", console_dropped + console.len() as u64);
+        self.last_navigation = status["navigationEvents"]
+            .as_array()
+            .and_then(|events| events.last())
+            .map(|event| {
+                let rank = match event["type"].as_str() {
+                    Some("start") => 0,
+                    Some("commit") => 1,
+                    _ => 2,
+                };
+                (event["navigationId"].as_u64().unwrap_or(0), rank)
+            });
+    }
+
+    pub fn counts(&self) -> Value {
+        json!({
+            "entries": self.entries.len(),
+            "droppedEntries": self.dropped_entries,
+            "frames": self.frames,
+            "frameBytes": self.frame_bytes,
+            "droppedFrames": self.dropped_frames,
+            "frameDropReasons": self.frame_drop_reasons,
+            "missedEvents": self.missed_events,
+        })
+    }
+    pub fn truncated(&self) -> bool {
+        self.dropped_entries > 0 || self.dropped_frames > 0 || self.missed_events > 0
+    }
+    pub fn summary(&self) -> Value {
+        json!({
+            "session": self.id,
+            "space": self.space,
+            "active": self.active(),
+            "startedAt": self.started_at_ms,
+            "stoppedAt": self.stopped_at_ms,
+            "config": self.config,
+            "counts": self.counts(),
+            "truncated": self.truncated(),
+        })
+    }
+
+    /// The full `timeline.json` document (visual replay + derived re-execution plan).
+    pub fn timeline_document(&self) -> Value {
+        let mut doc = self.summary();
+        doc["schema"] = json!(EVIDENCE_SCHEMA);
+        doc["schemaVersion"] = json!(EVIDENCE_SCHEMA_VERSION);
+        doc["replayKind"] = json!("visual");
+        doc["replayNote"] = json!(
+            "Visual replay: this timeline, its frames and index.html show what happened; \
+             nothing is re-executed. See reexecution for a plan to run explicitly."
+        );
+        doc["limits"] = json!({
+            "maxEntries": self.config.max_entries,
+            "maxFrames": self.config.max_frames,
+            "maxFrameBytes": self.config.max_frame_bytes,
+            "maxArgsBytes": MAX_EVIDENCE_ARGS_BYTES,
+        });
+        doc["entries"] = json!(self.entries);
+        doc["reexecution"] = derive_reexecution_plan(&self.entries);
+        doc
+    }
+}
+
+/// Plan-step keys copied from recorded (already redacted) command args, per op.
+fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
+    Some(match op {
+        "navigate" => &["url"],
+        "wait" => &["condition", "timeoutMs", "pollMs"],
+        "click" => &["x", "y", "ref", "button", "clickCount", "modifiers"],
+        "type" | "fill" => &["text", "ref"],
+        "clear" => &["ref"],
+        "press" => &["key"],
+        "select" => &["ref", "value", "label"],
+        "hover" => &["x", "y", "ref"],
+        "drag" => &["from", "to", "steps", "button", "modifiers"],
+        "scrollTo" => &["x", "y", "ref", "edge"],
+        "scrollBy" => &["dx", "dy"],
+        _ => return None,
+    })
+}
+
+struct PlanBuilder {
+    steps: Vec<Value>,
+    annotations: Vec<Value>,
+    secrets: Vec<Value>,
+    skipped: Vec<Value>,
+    omitted: u64,
+    duration_ms: u64,
+}
+impl PlanBuilder {
+    fn add(&mut self, seq: u64, op: &str, args: &Map<String, Value>) {
+        let Some(keys) = plan_keys(op) else {
+            self.skipped
+                .push(json!({"sourceSeq": seq, "op": op, "reason": "not a plan op"}));
+            return;
+        };
+        if self.steps.len() >= MAX_PLAN_STEPS {
+            self.omitted += 1;
+            return;
+        }
+        let mut step = Map::new();
+        step.insert("op".into(), json!(op));
+        for key in keys {
+            if let Some(value) = args.get(*key).filter(|v| !v.is_null()) {
+                step.insert((*key).to_string(), value.clone());
+            }
+        }
+        let mut notes = Vec::new();
+        // Recorded refs/revisions belong to the source document; refs may still resolve
+        // after a fresh snapshot, revisions never do.
+        let portable = !step.contains_key("ref")
+            && !step
+                .get("from")
+                .zip(step.get("to"))
+                .is_some_and(|(f, t)| f.get("ref").is_some() || t.get("ref").is_some());
+        if !portable {
+            notes.push("ref from the source session; re-resolve with snapshot");
+        }
+        let index = self.steps.len();
+        let mut secret = |kind: &str, step: &mut Map<String, Value>, key: &str| {
+            let name = format!("secret_{}", self.secrets.len() + 1);
+            step.insert(key.to_string(), json!(format!("${{{name}}}")));
+            self.secrets.push(json!({
+                "name": name,
+                "valueFromSecret": name,
+                "kind": kind,
+                "op": op,
+                "stepIndex": index,
+                "sourceSeq": seq,
+            }));
+        };
+        if matches!(op, "type" | "fill") {
+            secret("text", &mut step, "text");
+        }
+        if op == "navigate"
+            && step["url"]
+                .as_str()
+                .is_some_and(|u| u.contains(REDACTED) || u.contains("%5Bredacted%5D"))
+        {
+            secret("url", &mut step, "url");
+        }
+        let step = Value::Object(step);
+        if serde_json::from_value::<PlanStep>(step.clone()).is_err() {
+            self.skipped.push(
+                json!({"sourceSeq": seq, "op": op, "reason": "not representable as a plan step"}),
+            );
+            return;
+        }
+        self.annotations.push(json!({
+            "index": index,
+            "sourceSeq": seq,
+            "op": op,
+            "effects": evidence_op_has_effects(op),
+            "portable": portable,
+            "notes": notes,
+        }));
+        self.steps.push(step);
+    }
+}
+
+/// Derive the re-execution plan: successful recorded commands that map to F19 `plan`
+/// steps, in order. Typed text and redacted URLs become `${secret_N}` variables declared
+/// in `secrets` (`valueFromSecret`); their values are never part of the evidence.
+pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
+    let mut builder = PlanBuilder {
+        steps: Vec::new(),
+        annotations: Vec::new(),
+        secrets: Vec::new(),
+        skipped: Vec::new(),
+        omitted: 0,
+        duration_ms: 0,
+    };
+    for entry in entries.iter().filter(|e| e.kind == "command") {
+        let op = entry.op.as_deref().unwrap_or_default();
+        let empty = Map::new();
+        let args = entry
+            .args
+            .as_ref()
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        if entry.ok != Some(true) {
+            builder.skipped.push(
+                json!({"sourceSeq": entry.seq, "op": op, "reason": "failed in source", "code": entry.code}),
+            );
+            continue;
+        }
+        builder.duration_ms += entry.duration_ms.unwrap_or(0);
+        match op {
+            "plan" => {
+                for step in args
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(step) = step.as_object() {
+                        let op = step.get("op").and_then(Value::as_str).unwrap_or_default();
+                        builder.add(entry.seq, op, step);
+                    }
+                }
+            }
+            "act" => {
+                let Some(action) = args.get("action").and_then(Value::as_object) else {
+                    continue;
+                };
+                let kind = action
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                builder.add(entry.seq, kind, action);
+                if let Some(condition) = args.get("wait").filter(|w| !w.is_null()) {
+                    let mut wait = Map::new();
+                    wait.insert("condition".into(), condition.clone());
+                    if let Some(timeout) = args.get("timeoutMs") {
+                        wait.insert("timeoutMs".into(), timeout.clone());
+                    }
+                    builder.add(entry.seq, "wait", &wait);
+                }
+            }
+            // Read-only observation is not replayed.
+            "status" | "snapshot" | "screenshot" | "resources" | "console" | "assets"
+            | "frames" | "metrics" | "space.claim" | "space.release" => {}
+            _ => builder.add(entry.seq, op, args),
+        }
+    }
+    let deadline = builder
+        .duration_ms
+        .saturating_mul(2)
+        .saturating_add(10_000)
+        .clamp(1, MAX_PLAN_DEADLINE_MS);
+    json!({
+        "replayKind": "reexecution",
+        "automatic": false,
+        "note": "Re-execution is never automatic: review the steps, supply every secret as a \
+                 plan variable and send the plan with the plan command to a space you choose.",
+        "plan": {
+            "deadlineMs": deadline,
+            "stopOnError": true,
+            "steps": builder.steps,
+        },
+        "annotations": builder.annotations,
+        "secrets": builder.secrets,
+        "skipped": builder.skipped,
+        "truncated": builder.omitted > 0,
+        "omittedSteps": builder.omitted,
+        "maxSteps": MAX_PLAN_STEPS,
+    })
+}
+
+fn html_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Minimal static viewer for the visual replay. No scripts and no network: a CSP that
+/// only allows local images and inline styles.
+pub fn evidence_viewer_html(doc: &Value) -> String {
+    let mut rows = String::new();
+    for entry in doc["entries"].as_array().into_iter().flatten() {
+        let kind = entry["kind"].as_str().unwrap_or_default();
+        let label = entry["op"].as_str().unwrap_or(kind);
+        let detail = if kind == "command" {
+            entry["args"].to_string()
+        } else {
+            entry["data"].to_string()
+        };
+        let result = match (entry["ok"].as_bool(), entry["code"].as_str()) {
+            (Some(true), _) => "OK".to_string(),
+            (Some(false), Some(code)) => code.to_string(),
+            _ => String::new(),
+        };
+        let frame = entry["frame"]
+            .as_str()
+            .map(|path| {
+                let path = html_escape(path);
+                format!(r#"<a href="{path}"><img src="{path}" alt="frame" loading="lazy"></a>"#)
+            })
+            .unwrap_or_default();
+        rows.push_str(&format!(
+            "<tr class=\"{kind}\"><td>{seq}</td><td>{t}</td><td>{kind}</td><td>{label}</td><td><code>{detail}</code></td><td>{result}</td><td>{frame}</td></tr>\n",
+            kind = html_escape(kind),
+            seq = entry["seq"],
+            t = entry["tMs"],
+            label = html_escape(label),
+            detail = html_escape(&truncate_chars(&detail, 600)),
+            result = html_escape(&result),
+        ));
+    }
+    let counts = html_escape(&doc["counts"].to_string());
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'">
+<title>Nautaz evidence {session}</title>
+<style>
+body{{font:14px system-ui,sans-serif;margin:16px;color:#111;background:#fff}}
+table{{border-collapse:collapse;width:100%}}
+td,th{{border-bottom:1px solid #ddd;padding:4px 6px;text-align:left;vertical-align:top}}
+code{{white-space:pre-wrap;word-break:break-all;font-size:12px}}
+img{{width:240px;height:auto;border:1px solid #ccc}}
+tr.command td:nth-child(4){{font-weight:600}}
+</style></head><body>
+<h1>Evidence timeline</h1>
+<p><strong>replayKind: visual</strong> — this page only shows recorded evidence; it never re-executes anything. The re-execution plan lives in <code>timeline.json</code> under <code>reexecution</code> (replayKind: reexecution) and must be sent to <code>plan</code> explicitly.</p>
+<p>Space <code>{space}</code>, session <code>{session}</code>, schema <code>{schema}</code>. Counts: <code>{counts}</code>. Truncated: {truncated}.</p>
+<table><thead><tr><th>seq</th><th>tMs</th><th>kind</th><th>op</th><th>detail</th><th>result</th><th>frame</th></tr></thead><tbody>
+{rows}</tbody></table>
+</body></html>
+"#,
+        session = html_escape(doc["session"].as_str().unwrap_or_default()),
+        space = html_escape(doc["space"].as_str().unwrap_or_default()),
+        schema = EVIDENCE_SCHEMA,
+        truncated = doc["truncated"],
+    )
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
+}

@@ -426,6 +426,22 @@ pub enum Command {
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
+    /// F38: per-space evidence timeline (start/stop/status/export).
+    #[serde(rename = "evidence")]
+    Evidence {
+        space: String,
+        action: String,
+        #[serde(rename = "captureFrames", default)]
+        capture_frames: bool,
+        #[serde(rename = "maxEntries", default)]
+        max_entries: Option<u32>,
+        #[serde(rename = "maxFrames", default)]
+        max_frames: Option<u32>,
+        #[serde(rename = "maxFrameBytes", default)]
+        max_frame_bytes: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
     #[serde(rename = "wait")]
     Wait {
         space: String,
@@ -742,6 +758,20 @@ impl Command {
                 *download_quota_bytes,
             )?,
             Self::Upload { files, .. } => validate_upload_request(files)?,
+            Self::Evidence {
+                action,
+                capture_frames,
+                max_entries,
+                max_frames,
+                max_frame_bytes,
+                ..
+            } => validate_evidence(
+                action,
+                *capture_frames,
+                *max_entries,
+                *max_frames,
+                *max_frame_bytes,
+            )?,
             Self::Emulation {
                 dpr,
                 user_agent,
@@ -943,7 +973,7 @@ impl Command {
                 | Self::Claim { .. }
                 | Self::Release { .. }
                 | Self::Shutdown
-        )
+        ) && !matches!(self, Self::Evidence { action, .. } if action == "status")
     }
     pub fn lease_token(&self) -> Option<&str> {
         match self {
@@ -969,6 +999,7 @@ impl Command {
             | Self::Dialog { lease, .. }
             | Self::Policy { lease, .. }
             | Self::Upload { lease, .. }
+            | Self::Evidence { lease, .. }
             | Self::Emulation { lease, .. }
             | Self::Scroll { lease, .. }
             | Self::Plan { lease, .. }
