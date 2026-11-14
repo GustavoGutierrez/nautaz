@@ -5,6 +5,7 @@
 
 mod bootstrap;
 mod engine;
+mod recording;
 
 pub use bootstrap::{run, run_serve, run_with_desktop};
 pub use engine::{Engine, FileRoots, Shared, Surface};

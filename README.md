@@ -10,7 +10,7 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 
 | Componente | Estado |
 | --- | --- |
-| Núcleo Rust, validación, estado y buffers | Implementado; 103 pruebas pasan |
+| Núcleo Rust, validación, estado y buffers | Implementado; 141 pruebas pasan (`cargo test --locked`) |
 | Protocolo JSONL persistente | Implementado; build diagnóstico ejecutable |
 | Backend CEF offscreen | Implementado; compila y corre en Linux (smoke real pasa, DeepL verificado); aislamiento, popups, descargas, permisos y diálogos validados (e2e_s1) |
 | Control de teclado S2 (Slice A) | `press`, `fill`, `clear` y rechazo de controles en `type`; verificado con CEF real (`e2e_s2.py`) |
@@ -23,6 +23,7 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 | Frames cross-origin/OOPIF S2 (Slice U) | `frames` enumera el árbol de frames CEF (id, parentId, URL redactada, origin, isMain, crossOrigin); `snapshot` con `crossOriginFrames:true` ejecuta el probe dentro de cada frame cross-origin (OOPIF incluido) y fusiona sus nodos con `frameId` y rect top-level; refs `f<n>:r<m>` para fill/click/select/hover en el frame correcto, `STALE_REFERENCE` tras mutación; sin desactivar site isolation. Verificado (`e2e_s2_frames.py` 25/25) |
 | Replay de evidencia S2 (Slice V) | `evidence` start/stop/status/export por espacio (off por defecto): timeline acotado de comandos con args redactados, eventos de navegación/diálogo/popup/consentimiento/descarga/file chooser/errores de consola y frames PNG opcionales tras acciones mutadoras; `export` escribe un bundle con `timeline.json` versionado, `frames/` e `index.html` estático (**replay visual**) y un plan F19 derivado (**reejecución**, nunca automática, secretos como `${secret_N}`/`valueFromSecret`). Verificado (`e2e_s2_evidence.py` 21/21) |
 | Gates S2 (spec 003) | Suite `examples/gate_s2_*.py` con Chromium real; bugs B1–B7 corregidos: redacción por valor de secretos, URLs redactadas en `status`/`space.list`/eventos, `plan.variables` sin secretos, hit-test en clics por ref (`TARGET_OBSCURED`), `wait` que atraviesa shadow DOM, `act` sin `wait` acotado en páginas que repintan (`actionApplied`), crash del renderer como `phase:"crashed"`/`RENDERER_CRASHED`. Resultados en `docs/gates-s2.md` |
+| Grabación WebM S2 (Slice W) | `record` start/stop/status bajo demanda con la feature `recording`: VP8 por defecto, VP9 opt-in (libvpx estático + libwebm), timestamps reales, cola acotada con drops contados, encoder en un worker fuera del hilo UI de CEF, límites de fps/resolución/duración/cuota, sha256 al parar y `status.recording`. Sin la feature, `RECORDING_UNAVAILABLE`. Verificado (`e2e_s2_recording.py` 30/30 con `ffprobe`) |
 | Perfil aislado S2 (Slice E) | Perfil temporal único por proceso, perfil persistente opt-in, lock `PROFILE_BUSY` y recuperación de locks stale. Verificado (`e2e_s2_profiles.py` 21/21) |
 | Daemon, CLI, leases y skill S2 (Slice F) | `serve`/`cli` por socket Unix, espacios persistentes, leases opt-in y skill `nautaz-browser`. Verificado (`e2e_s2_cli.py` 30/30) |
 | Planes tipados S2 (Slice G) | `plan` con variables `${name}`, `as`, deadline total, stop-on-error, 1–64 pasos y resultado por paso. Verificado (`e2e_s2_plan.py` 12/12) |
@@ -185,6 +186,15 @@ cargo build --locked --features desktop
 # Observador nativo; conservar stdin abierto:
 ./target/debug/nautaz
 ```
+
+Grabación F31 (opcional): `cargo build --locked --features cef-engine,recording` enlaza libvpx estático (`shiguredo_libvpx`, que en el build descarga un prebuilt) y libwebm. Los avisos de licencia están en `THIRD_PARTY_NOTICES.md`.
+
+```json
+{"id":"20","method":"record","params":{"space":"ID","action":"start","fps":15,"codec":"vp8","maxDurationMs":60000,"maxBytes":209715200,"cursor":false}}
+{"id":"21","method":"record","params":{"space":"ID","action":"stop"}}
+```
+
+`stop` devuelve `path` (`<artifacts>/recordings/<id>.webm`), `encoded`, `droppedQueue`, `durationMs`, `bytes` y `sha256`. El vídeo es VFR: una página estática apenas genera frames, y CEF pinta a 15 fps como máximo.
 
 No hay un instalador ni auto-configurador de librerías nativas en esta entrega. No desactivar sandbox ni ejecutar el motor como root para eludir problemas de entorno. Windows/macOS están bloqueados expresamente hasta implementar sus bootstraps nativos.
 
@@ -531,13 +541,14 @@ python3 examples/e2e_s2_dialogs.py $PWD/target/debug/nautaz   # solo display exi
 python3 examples/e2e_s2_files.py $PWD/target/debug/nautaz     # solo display existente, sin --xephyr
 python3 examples/e2e_s2_frames.py $PWD/target/debug/nautaz    # solo display existente, sin --xephyr
 python3 examples/e2e_s2_evidence.py $PWD/target/debug/nautaz  # solo display existente, sin --xephyr
+python3 examples/e2e_s2_recording.py $PWD/target/debug/nautaz # requiere --features cef-engine,recording y ffprobe; sin --xephyr
 ```
 
 Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `/delayed`, `/act`, `/controls`), usa un proceso `--service` y verifica teclado, navegación, target/foco, refs/revisión, snapshot/redacción/paginación, select/hover/drag, scroll, ratón completo, esperas y `act`: **171 comprobaciones**. `--xephyr` arranca un X privado y lo cierra al terminar; también acepta `--display` para usar uno existente. El directorio de sesión, logs y PID quedan bajo `/tmp/nautaz-e2e-s2-<pid>` y se eliminan si la prueba pasa. `examples/e2e_s2_profiles.py` añade **21 comprobaciones** de perfiles (dos instancias temporales aisladas, persistente, `PROFILE_BUSY`, lock stale, limpieza y `NAUTAZ_PROFILE`). `examples/e2e_s2_cli.py` añade **30 comprobaciones** de daemon/CLI/leases (socket 0600/padre 0700, CLI sin display, reutilización de espacio, `LEASE_*`, socket vivo/stale, shutdown y limpieza). `examples/e2e_s2_plan.py` añade **12 comprobaciones** de planes (variables, `as`, stop/continue, `PLAN_TIMEOUT`, lease y 65 pasos). `examples/e2e_s2_mcp.py` añade **33 comprobaciones** de MCP stdio (initialize, cinco tools, workspace, act, observe, run, inspect, errores, cancelación y shutdown con `DISPLAY` ausente). `examples/e2e_s2_capture.py` añade **13 comprobaciones** de capturas (viewport legacy, cursor, clip, element, stale ref, fullPage con contenido y restauración, bounds y formato). `examples/e2e_s2_observability.py` añade **16 comprobaciones** de recursos/consola/assets (red, tipos, 404, caché, filtros, paginación, redacción, consola y límites). `examples/e2e_s2_emulation.py` añade **17 comprobaciones** de emulación (UA/header, idioma, timezone, dark/reduced, touch, DPR, cursor, capabilities, aislamiento y reset). `examples/e2e_s2_consent.py` añade **12 comprobaciones** de consentimiento (default off, reject/accept, marketing, targets y límites). `examples/e2e_s2_metrics.py` añade **21 comprobaciones** de métricas locales (navegación/paint/LCP/CLS, INP no disponible, entorno, heap Chrome-only, recursos, límites, scope, `since` y redacción). `examples/e2e_s2_crux.py` añade **15 comprobaciones** de CrUX (URL/origen, body, cabecera, caché, guard interno/allow, no-data, quota, unavailable, malformed y falta de key) contra un mock local, sin llamada real. `examples/e2e_s2_cancel.py` añade **13 comprobaciones** de cancelación con dos clientes CLI (respuesta prompt, wait/act/plan abortados, semántica parcial, lease, generación no pegajosa y shutdown). `examples/e2e_s2_gherkin.py` añade **14 comprobaciones** del runner Gherkin (feature español con Background/Outline/secreto, reports JSON/JUnit, tags, screenshot, allowlist de consola, fallo y parseo).
 
 ## Diseño del código
 
-- `crates/nautaz-protocol/`: contrato JSON (39 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
+- `crates/nautaz-protocol/`: contrato JSON (45 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
 - `crates/nautaz-runtime/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), espacios y leases (`spaces`), cancelación, perfiles, CrUX (feature `crux`) y modo diagnóstico. Sin CEF ni UI.
 - `crates/nautaz-theme/`: tokens semánticos Nautaz (claro/oscuro), paleta documentada y contraste WCAG; compartido por CEF y desktop.
 - `crates/nautaz-interfaces/`: CLI, cliente del socket, MCP stdio y runner Gherkin; features `mcp`/`gherkin`.
@@ -559,7 +570,7 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 
 Errores y comportamiento añadidos por los gates S2: `TARGET_OBSCURED` (clic/hover/drag por ref cuyo punto lo tapa otro elemento; `details.obscuredBy` trae ref/role/name/path y no se envía input), `RENDERER_CRASHED` (renderer muerto: `phase:"crashed"`, fallo inmediato de probes/`wait`/`press`; `navigate`/`reload` recuperan) y `actionApplied:true` en errores de `act` posteriores a enviar la acción. `act` sin `wait` devuelve `wait.stable` (`false` si se aceptó el frame por el límite de asentamiento de 1 s). Los targets de `type`/`fill` marcan `sensitive:true` en campos sensibles; ese texto y las variables de `plan` con nombre sensible se redactan por valor en toda salida. `cancel` no libera el lease: es un canal sin autenticar y liberar el lease permitiría a cualquier cliente quitárselo al dueño; el dueño libera con `space.release` justo después del `CANCELLED`.
 
-Para continuar: F31 (grabación), touch OSR, paridad Windows/macOS y benchmarks. Bootstrap Windows/macOS y PoC headless pueden adelantarse. Mantener las decisiones de arquitectura y publicar resultados de medición antes de afirmar mejoras sobre otros productos.
+Para continuar: touch OSR, paridad Windows/macOS (en curso en otra rama), benchmarks y los gaps de cobertura parcial de la spec 003. F16–F38 y F49–F55 están implementados y los gates S2 pasan. Bootstrap Windows/macOS y PoC headless pueden adelantarse. Mantener las decisiones de arquitectura y publicar resultados de medición antes de afirmar mejoras sobre otros productos.
 
 ## Licencia del proyecto
 

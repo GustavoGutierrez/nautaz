@@ -8,8 +8,8 @@ use nautaz_protocol::{
     CommandError, ConsentTimeline, ConsoleBuffer, DialogEvent, DownloadLedger, EmulationState,
     EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS, MAX_REDIRECTS,
     NavigationEvent, NavigationEventType, PagePolicies, PendingDialog, Phase, PopupEvent,
-    ResourceBuffer, SecretValues, StatusView, Viewport, redact_display_url, unix_time_ms,
-    validate_reference,
+    RecordingStatus, ResourceBuffer, SecretValues, StatusView, Viewport, redact_display_url,
+    unix_time_ms, validate_reference,
 };
 use serde_json::Value;
 
@@ -48,6 +48,8 @@ pub struct SpaceState {
     /// F35 canonical upload paths armed for the next file chooser.
     pub upload_armed: Option<Vec<std::path::PathBuf>>,
     pub file_chooser_events: EventTimeline<FileChooserEvent>,
+    /// F31 latest recording view (active or last stopped), refreshed by the engine.
+    pub recording: Option<RecordingStatus>,
     /// Monotonic id: allocated exactly once per top-level navigation by a CEF callback.
     pub navigation_id: u64,
     /// Last URL requested by the `navigate` command. Click/form/back/forward/reload do not
@@ -98,6 +100,7 @@ impl SpaceState {
             downloads: DownloadLedger::default(),
             upload_armed: None,
             file_chooser_events: EventTimeline::default(),
+            recording: None,
             navigation_id: 0,
             requested_url: String::new(),
             title: String::new(),
@@ -185,6 +188,7 @@ impl SpaceState {
             opener_space: self.opener_space.clone(),
             phase: self.phase.clone(),
             policies: self.policies,
+            recording: self.recording.clone(),
             popup_events,
             popup_events_dropped: self.popup_events.dropped(),
             redirects: self.redirects.iter().map(|raw| url(raw)).collect(),

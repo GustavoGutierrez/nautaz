@@ -1549,6 +1549,8 @@ pub struct Surface {
     pub frame_numbers: HashMap<String, u32>,
     /// F24: hosting `<iframe>` of each cross-origin frame probed by the latest snapshot.
     pub frame_bindings: HashMap<u32, FrameBinding>,
+    /// F31 recorder of this space (inert without the `recording` feature).
+    pub recording: crate::recording::SpaceRecorder,
 }
 
 /// F24: where a cross-origin frame is hosted: the probe root that owns its `<iframe>`
@@ -1792,7 +1794,8 @@ wrap_render_handler! {
    // SAFETY: CEF guarantees a BGRA width*height*4 buffer during this callback.
    // Bound dimensions before slicing and copy before returning to CEF.
    let bytes=unsafe{std::slice::from_raw_parts(buffer,(width as usize)*(height as usize)*4)};
-   let _=self.shared.lock().unwrap().frame.replace(width as u32,height as u32,bytes);
+   let mut s=self.shared.lock().unwrap();
+   if s.frame.replace(width as u32,height as u32,bytes).is_ok(){let cursor=s.state.cursor;s.recording.on_paint(bytes,width as u32,height as u32,cursor);}
   }
  }
 }
@@ -4205,6 +4208,9 @@ impl Engine {
     pub fn tick(&mut self) {
         do_message_loop_work();
         self.process_page_events();
+        for page in self.pages.values() {
+            crate::recording::refresh(&page.shared);
+        }
         self.closing.retain(|p| !p.shared.lock().unwrap().closed);
     }
     pub fn surfaces(&self) -> Vec<Shared> {
@@ -4215,6 +4221,9 @@ impl Engine {
     }
     pub fn close_all(&mut self) {
         let ids: Vec<_> = self.pages.keys().cloned().collect();
+        for page in self.pages.values() {
+            crate::recording::stop_for_close(&page.shared, nautaz_protocol::StopReason::Shutdown);
+        }
         for space in ids {
             let _ = self.close_page(&space);
         }
@@ -4222,6 +4231,7 @@ impl Engine {
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
+        crate::recording::stop_for_close(&p.shared, nautaz_protocol::StopReason::SpaceClosed);
         if p.shared.lock().unwrap().state.dialog.is_some() {
             let _ = close_dialog(&p.shared, false, None, "reset");
         }
@@ -4478,6 +4488,7 @@ impl Engine {
             uploads_root: self.files.uploads.clone(),
             frame_numbers: HashMap::new(),
             frame_bindings: HashMap::new(),
+            recording: Default::default(),
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
@@ -4836,9 +4847,9 @@ impl Engine {
     fn execute_inner(&mut self, c: Command) -> Result<Value, CommandError> {
         c.validate()?;
         match c {
-            Command::Capabilities => Ok(
+            Command::Capabilities => Ok(crate::recording::with_capabilities(
                 json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
-            ),
+            )),
             Command::List => Ok(json!(
                 self.pages
                     .values()
@@ -5098,6 +5109,14 @@ impl Engine {
                 EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
                 lease,
             ),
+            command @ Command::Record { .. } => {
+                let surfaces: BTreeMap<String, Shared> = self
+                    .pages
+                    .iter()
+                    .map(|(id, page)| (id.clone(), page.shared.clone()))
+                    .collect();
+                crate::recording::execute(command, &surfaces)
+            }
             Command::Shutdown => {
                 self.close_all();
                 Ok(json!({"shuttingDown":true}))

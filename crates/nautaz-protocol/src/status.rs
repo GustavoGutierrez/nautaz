@@ -72,6 +72,8 @@ pub struct StatusView {
     pub policies: PagePolicies,
     pub popup_events: Vec<PopupEvent>,
     pub popup_events_dropped: u64,
+    /// F31: active or last stopped recording of this space (`null` if none).
+    pub recording: Option<RecordingStatus>,
     pub redirects: Vec<String>,
     pub requested_url: String,
     pub title: String,
