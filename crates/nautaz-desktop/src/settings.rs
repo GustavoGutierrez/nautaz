@@ -1,0 +1,659 @@
+//! Persistent desktop preferences: theme and UI language of the Nautaz frame.
+//!
+//! File: `$NAUTAZ_CONFIG_DIR/desktop.json` (tests), else
+//! `$XDG_CONFIG_HOME/nautaz/desktop.json`, else `~/.config/nautaz/desktop.json`
+//! (`%APPDATA%\nautaz\desktop.json` when only `APPDATA` exists).
+//! Format: `{"version":1,"theme":"system|light|dark","locale":"system|es|en"}`.
+//! Writes are atomic (temp + rename), the file is 0600 and its directory 0700.
+//! An unreadable, corrupt or unknown-version file yields defaults with a
+//! warning; before the next save it is moved aside to `desktop.json.bak`, never
+//! silently overwritten. Unknown fields of a v1 file are preserved.
+use crate::i18n::{self, Locale};
+use serde_json::{Map, Value};
+use std::{
+    fs, io,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+pub const FILE_NAME: &str = "desktop.json";
+pub const VERSION: u64 = 1;
+/// A preferences file is a few dozen bytes; anything larger is not ours.
+const MAX_BYTES: u64 = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemePref::System => "system",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "system" => Some(ThemePref::System),
+            "light" => Some(ThemePref::Light),
+            "dark" => Some(ThemePref::Dark),
+            _ => None,
+        }
+    }
+    /// Order of the top-bar control: Sistema → Claro → Oscuro → Sistema.
+    pub fn next(self) -> Self {
+        match self {
+            ThemePref::System => ThemePref::Light,
+            ThemePref::Light => ThemePref::Dark,
+            ThemePref::Dark => ThemePref::System,
+        }
+    }
+    pub fn label_key(self) -> i18n::Key {
+        match self {
+            ThemePref::System => i18n::Key::ThemeSystem,
+            ThemePref::Light => i18n::Key::ThemeLight,
+            ThemePref::Dark => i18n::Key::ThemeDark,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalePref {
+    #[default]
+    System,
+    Es,
+    En,
+}
+
+impl LocalePref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LocalePref::System => "system",
+            LocalePref::Es => "es",
+            LocalePref::En => "en",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "system" => Some(LocalePref::System),
+            "es" => Some(LocalePref::Es),
+            "en" => Some(LocalePref::En),
+            _ => None,
+        }
+    }
+}
+
+impl From<Locale> for LocalePref {
+    fn from(locale: Locale) -> Self {
+        match locale {
+            Locale::Es => LocalePref::Es,
+            Locale::En => LocalePref::En,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Settings {
+    pub theme: ThemePref,
+    pub locale: LocalePref,
+    /// Fields this version does not know, kept verbatim on save.
+    extra: Map<String, Value>,
+}
+
+impl Settings {
+    pub fn new(theme: ThemePref, locale: LocalePref) -> Self {
+        Settings {
+            theme,
+            locale,
+            extra: Map::new(),
+        }
+    }
+
+    /// Parses a v1 document. Unknown versions and non-objects are errors; a bad
+    /// `theme`/`locale` value only resets that field and adds a warning.
+    pub fn parse(bytes: &[u8]) -> Result<(Settings, Vec<String>), String> {
+        let value: Value =
+            serde_json::from_slice(bytes).map_err(|e| format!("invalid JSON: {e}"))?;
+        let Value::Object(mut object) = value else {
+            return Err("not a JSON object".into());
+        };
+        match object.remove("version") {
+            Some(Value::Number(n)) if n.as_u64() == Some(VERSION) => {}
+            Some(other) => return Err(format!("unsupported version {other}")),
+            None => return Err("missing version".into()),
+        }
+        let mut warnings = Vec::new();
+        let theme = match object.remove("theme") {
+            None => ThemePref::default(),
+            Some(Value::String(s)) if ThemePref::parse(&s).is_some() => {
+                ThemePref::parse(&s).unwrap_or_default()
+            }
+            Some(other) => {
+                warnings.push(format!("unknown theme {other}; using system"));
+                ThemePref::default()
+            }
+        };
+        let locale = match object.remove("locale") {
+            None => LocalePref::default(),
+            Some(Value::String(s)) if LocalePref::parse(&s).is_some() => {
+                LocalePref::parse(&s).unwrap_or_default()
+            }
+            Some(other) => {
+                warnings.push(format!("unknown locale {other}; using system"));
+                LocalePref::default()
+            }
+        };
+        Ok((
+            Settings {
+                theme,
+                locale,
+                extra: object,
+            },
+            warnings,
+        ))
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut object = Map::new();
+        object.insert("version".into(), Value::from(VERSION));
+        object.insert("theme".into(), Value::from(self.theme.as_str()));
+        object.insert("locale".into(), Value::from(self.locale.as_str()));
+        for (key, value) in &self.extra {
+            object.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        let mut text = serde_json::to_string_pretty(&Value::Object(object))
+            .unwrap_or_else(|_| String::from("{}"));
+        text.push('\n');
+        text
+    }
+}
+
+/// How the file looked when it was loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadState {
+    /// No file yet: defaults, created on the first save.
+    Missing,
+    Loaded,
+    /// Present but unusable: defaults, moved aside before the next save.
+    Invalid(String),
+}
+
+/// Preferences file location; `None` when no base directory is known.
+pub fn config_path(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let non_empty = |name: &str| get(name).filter(|v| !v.trim().is_empty());
+    if let Some(dir) = non_empty("NAUTAZ_CONFIG_DIR") {
+        return Some(PathBuf::from(dir).join(FILE_NAME));
+    }
+    if let Some(xdg) = non_empty("XDG_CONFIG_HOME").map(PathBuf::from)
+        && xdg.is_absolute()
+    {
+        return Some(xdg.join("nautaz").join(FILE_NAME));
+    }
+    if let Some(home) = non_empty("HOME") {
+        return Some(PathBuf::from(home).join(".config/nautaz").join(FILE_NAME));
+    }
+    non_empty("APPDATA").map(|dir| PathBuf::from(dir).join("nautaz").join(FILE_NAME))
+}
+
+pub fn load(path: &Path) -> (Settings, LoadState, Vec<String>) {
+    let bytes = match fs::metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return (Settings::default(), LoadState::Missing, Vec::new());
+        }
+        Err(e) => return invalid(format!("cannot stat: {e}")),
+        Ok(meta) if !meta.is_file() => return invalid("not a regular file".into()),
+        Ok(meta) if meta.len() > MAX_BYTES => {
+            return invalid(format!("larger than {MAX_BYTES} bytes"));
+        }
+        Ok(_) => match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => return invalid(format!("cannot read: {e}")),
+        },
+    };
+    match Settings::parse(&bytes) {
+        Ok((settings, warnings)) => (settings, LoadState::Loaded, warnings),
+        Err(reason) => invalid(reason),
+    }
+}
+
+fn invalid(reason: String) -> (Settings, LoadState, Vec<String>) {
+    (
+        Settings::default(),
+        LoadState::Invalid(reason.clone()),
+        vec![format!(
+            "ignoring preferences file: {reason}; using defaults"
+        )],
+    )
+}
+
+/// Path the unusable file is moved to before a save replaces it.
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".bak");
+    path.with_file_name(name)
+}
+
+/// Atomically writes `settings` to `path` (0600 file, 0700 directory).
+pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent directory"))?;
+    create_private_dir(dir)?;
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    let result = write_new_private(&tmp, settings.to_json().as_bytes())
+        .and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result?;
+    sync_dir(dir);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)
+}
+
+fn write_new_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    // A stale temp file from a crashed run of this same PID is ours to replace.
+    let _ = fs::remove_file(path);
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = fs::File::open(dir) {
+        let _ = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// `NAUTAZ_THEME=light|dark` forces the frame theme; other values are ignored.
+pub fn forced_theme(value: Option<&str>) -> Option<ThemePref> {
+    match value?.trim() {
+        "light" => Some(ThemePref::Light),
+        "dark" => Some(ThemePref::Dark),
+        _ => None,
+    }
+}
+
+/// Theme precedence: `NAUTAZ_THEME` > saved choice (which may be `system`).
+pub fn effective_theme(forced: Option<ThemePref>, saved: ThemePref) -> ThemePref {
+    forced.unwrap_or(saved)
+}
+
+/// Locale precedence: saved explicit choice > system language.
+pub fn effective_locale(saved: LocalePref, system: Locale) -> Locale {
+    match saved {
+        LocalePref::Es => Locale::Es,
+        LocalePref::En => Locale::En,
+        LocalePref::System => system,
+    }
+}
+
+/// Runtime preferences of the desktop window: resolved values plus persistence.
+#[derive(Debug)]
+pub struct Prefs {
+    settings: Settings,
+    path: Option<PathBuf>,
+    state: LoadState,
+    forced_theme: Option<ThemePref>,
+    system_locale: Locale,
+}
+
+impl Prefs {
+    /// Reads the environment through `get` and the preferences file. Never fails.
+    pub fn load(get: impl Fn(&str) -> Option<String>) -> Prefs {
+        let forced_theme = forced_theme(get("NAUTAZ_THEME").as_deref());
+        let system_locale = i18n::system_locale(&get);
+        let path = config_path(&get);
+        let (settings, state) = match &path {
+            Some(path) => {
+                let (settings, state, warnings) = load(path);
+                for warning in warnings {
+                    warn(&format!("{}: {warning}", path.display()));
+                }
+                (settings, state)
+            }
+            None => {
+                warn("no HOME/XDG_CONFIG_HOME: preferences are not persisted");
+                (Settings::default(), LoadState::Missing)
+            }
+        };
+        Prefs {
+            settings,
+            path,
+            state,
+            forced_theme,
+            system_locale,
+        }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+    pub fn load_state(&self) -> &LoadState {
+        &self.state
+    }
+    pub fn theme(&self) -> ThemePref {
+        effective_theme(self.forced_theme, self.settings.theme)
+    }
+    pub fn theme_forced(&self) -> bool {
+        self.forced_theme.is_some()
+    }
+    pub fn locale(&self) -> Locale {
+        effective_locale(self.settings.locale, self.system_locale)
+    }
+
+    /// Saves the choice. While `NAUTAZ_THEME` forces the theme the saved value
+    /// changes but the effective theme stays forced.
+    pub fn set_theme(&mut self, theme: ThemePref) -> io::Result<()> {
+        if self.settings.theme == theme && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.theme = theme;
+        self.persist()
+    }
+
+    pub fn set_locale(&mut self, locale: LocalePref) -> io::Result<()> {
+        if self.settings.locale == locale && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.locale = locale;
+        self.persist()
+    }
+
+    fn persist(&mut self) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let LoadState::Invalid(reason) = &self.state
+            && path.exists()
+        {
+            let backup = backup_path(path);
+            fs::rename(path, &backup)?;
+            warn(&format!(
+                "{}: moved unusable preferences ({reason}) to {}",
+                path.display(),
+                backup.display()
+            ));
+        }
+        save(path, &self.settings)?;
+        self.state = LoadState::Loaded;
+        Ok(())
+    }
+}
+
+fn warn(message: &str) {
+    // stdout is reserved for protocol JSON; logs go to stderr.
+    eprintln!("nautaz desktop: warning: {message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        collections::HashMap,
+        sync::atomic::{AtomicU32, Ordering},
+    };
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "nautaz-desktop-settings-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn config_path_precedence() {
+        let p = |pairs: &[(&str, &str)]| config_path(env(pairs));
+        assert_eq!(
+            p(&[
+                ("NAUTAZ_CONFIG_DIR", "/t/cfg"),
+                ("XDG_CONFIG_HOME", "/x"),
+                ("HOME", "/h")
+            ]),
+            Some(PathBuf::from("/t/cfg/desktop.json"))
+        );
+        assert_eq!(
+            p(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")]),
+            Some(PathBuf::from("/x/nautaz/desktop.json"))
+        );
+        // The XDG spec says relative XDG_CONFIG_HOME values must be ignored.
+        assert_eq!(
+            p(&[("XDG_CONFIG_HOME", "rel"), ("HOME", "/h")]),
+            Some(PathBuf::from("/h/.config/nautaz/desktop.json"))
+        );
+        assert_eq!(
+            p(&[("XDG_CONFIG_HOME", ""), ("HOME", "/h")]),
+            Some(PathBuf::from("/h/.config/nautaz/desktop.json"))
+        );
+        assert_eq!(p(&[]), None);
+    }
+
+    #[test]
+    fn round_trip_through_the_file() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join("nautaz").join(FILE_NAME);
+        let settings = Settings::new(ThemePref::Dark, LocalePref::En);
+        save(&path, &settings).unwrap();
+        let (loaded, state, warnings) = load(&path);
+        assert_eq!(state, LoadState::Loaded);
+        assert!(warnings.is_empty());
+        assert_eq!(loaded, settings);
+        let text = fs::read_to_string(&path).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"version":1,"theme":"dark","locale":"en"})
+        );
+        // No temp file is left behind.
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(FILE_NAME)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_is_0600_and_directory_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new();
+        let dir = tmp.0.join("nautaz");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join(FILE_NAME);
+        save(&path, &Settings::default()).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+    }
+
+    #[test]
+    fn missing_file_is_defaults_without_warning() {
+        let tmp = TempDir::new();
+        let (settings, state, warnings) = load(&tmp.0.join(FILE_NAME));
+        assert_eq!(settings, Settings::default());
+        assert_eq!(state, LoadState::Missing);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn corrupt_file_falls_back_to_defaults_with_warning() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join(FILE_NAME);
+        for garbage in [&b"{not json"[..], b"[1,2]", b"\"dark\"", b"", b"\xff\xfe"] {
+            fs::write(&path, garbage).unwrap();
+            let (settings, state, warnings) = load(&path);
+            assert_eq!(settings, Settings::default());
+            assert!(matches!(state, LoadState::Invalid(_)), "{garbage:?}");
+            assert_eq!(warnings.len(), 1);
+        }
+    }
+
+    #[test]
+    fn oversized_or_non_regular_file_is_invalid() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join(FILE_NAME);
+        fs::write(&path, vec![b' '; (MAX_BYTES + 1) as usize]).unwrap();
+        assert!(matches!(load(&path).1, LoadState::Invalid(_)));
+        let dir_path = tmp.0.join("as-dir");
+        fs::create_dir_all(&dir_path).unwrap();
+        assert!(matches!(load(&dir_path).1, LoadState::Invalid(_)));
+    }
+
+    #[test]
+    fn unknown_or_missing_version_is_invalid() {
+        for doc in [
+            r#"{"version":2,"theme":"dark","locale":"en"}"#,
+            r#"{"version":"1","theme":"dark"}"#,
+            r#"{"theme":"dark"}"#,
+        ] {
+            assert!(Settings::parse(doc.as_bytes()).is_err(), "{doc}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_are_preserved_and_bad_values_reset_per_field() {
+        let doc = br#"{"version":1,"theme":"blue","locale":"en","future":{"a":1}}"#;
+        let (settings, warnings) = Settings::parse(doc).unwrap();
+        assert_eq!(settings.theme, ThemePref::System);
+        assert_eq!(settings.locale, LocalePref::En);
+        assert_eq!(warnings.len(), 1);
+        let value: Value = serde_json::from_str(&settings.to_json()).unwrap();
+        assert_eq!(value["future"], serde_json::json!({"a":1}));
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["theme"], "system");
+    }
+
+    #[test]
+    fn saving_after_a_corrupt_load_keeps_a_backup() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join(FILE_NAME);
+        fs::write(&path, b"{garbage").unwrap();
+        let dir = tmp.0.to_string_lossy().into_owned();
+        let mut prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
+        assert!(matches!(prefs.load_state(), LoadState::Invalid(_)));
+        // Loading alone never touches the file.
+        assert_eq!(fs::read(&path).unwrap(), b"{garbage");
+        prefs.set_theme(ThemePref::Light).unwrap();
+        assert_eq!(fs::read(backup_path(&path)).unwrap(), b"{garbage");
+        let (settings, state, _) = load(&path);
+        assert_eq!(state, LoadState::Loaded);
+        assert_eq!(settings.theme, ThemePref::Light);
+    }
+
+    #[test]
+    fn env_force_beats_saved_theme_which_beats_system() {
+        assert_eq!(forced_theme(Some("dark")), Some(ThemePref::Dark));
+        assert_eq!(forced_theme(Some("light")), Some(ThemePref::Light));
+        assert_eq!(forced_theme(Some("system")), None);
+        assert_eq!(forced_theme(Some("blue")), None);
+        assert_eq!(forced_theme(None), None);
+        assert_eq!(
+            effective_theme(Some(ThemePref::Light), ThemePref::Dark),
+            ThemePref::Light
+        );
+        assert_eq!(effective_theme(None, ThemePref::Dark), ThemePref::Dark);
+        assert_eq!(effective_theme(None, ThemePref::System), ThemePref::System);
+    }
+
+    #[test]
+    fn saved_locale_beats_system_locale() {
+        assert_eq!(effective_locale(LocalePref::En, Locale::Es), Locale::En);
+        assert_eq!(effective_locale(LocalePref::Es, Locale::En), Locale::Es);
+        assert_eq!(effective_locale(LocalePref::System, Locale::En), Locale::En);
+    }
+
+    #[test]
+    fn prefs_resolve_precedence_and_persist_choices() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.to_string_lossy().into_owned();
+        let mut prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir), ("LANG", "es_ES.UTF-8")]));
+        assert_eq!(prefs.theme(), ThemePref::System);
+        assert_eq!(prefs.locale(), Locale::Es);
+        prefs.set_locale(LocalePref::En).unwrap();
+        prefs.set_theme(ThemePref::Dark).unwrap();
+
+        // Next launch with a Spanish system: the saved choice wins.
+        let prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir), ("LANG", "es_ES.UTF-8")]));
+        assert_eq!(prefs.locale(), Locale::En);
+        assert_eq!(prefs.theme(), ThemePref::Dark);
+        assert!(!prefs.theme_forced());
+
+        // NAUTAZ_THEME still forces the theme over the saved choice.
+        let mut prefs = Prefs::load(env(&[
+            ("NAUTAZ_CONFIG_DIR", &dir),
+            ("NAUTAZ_THEME", "light"),
+        ]));
+        assert_eq!(prefs.theme(), ThemePref::Light);
+        assert!(prefs.theme_forced());
+        prefs.set_theme(ThemePref::System).unwrap();
+        assert_eq!(prefs.theme(), ThemePref::Light);
+        assert_eq!(prefs.settings().theme, ThemePref::System);
+    }
+
+    #[test]
+    fn theme_control_cycles_system_light_dark() {
+        let mut theme = ThemePref::System;
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            theme = theme.next();
+            seen.push(theme);
+        }
+        assert_eq!(seen, [ThemePref::Light, ThemePref::Dark, ThemePref::System]);
+    }
+}

@@ -79,6 +79,27 @@ pub const DARK: Theme = Theme {
     accent: ARENA,
 };
 
+/// Roles of the Abisal signature bar. It is the same in light and dark mode,
+/// so its controls use these roles instead of the light/dark `Theme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignatureBar {
+    pub background: Rgb,
+    pub text: Rgb,
+    /// 1 px outline of controls placed on the bar.
+    pub control_border: Rgb,
+    /// Fill and text of the selected option of a bar control.
+    pub selected_fill: Rgb,
+    pub selected_text: Rgb,
+}
+
+pub const SIGNATURE_BAR: SignatureBar = SignatureBar {
+    background: ABISAL,
+    text: SAL,
+    control_border: SAL,
+    selected_fill: SAL,
+    selected_text: ABISAL,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +131,16 @@ mod tests {
             assert!(theme.on_action.contrast(theme.action) >= 4.5);
             assert!(theme.focus.contrast(theme.background) >= 3.0);
         }
+    }
+
+    #[test]
+    fn signature_bar_controls_stay_readable() {
+        let bar = SIGNATURE_BAR;
+        assert!(bar.text.contrast(bar.background) >= 4.5);
+        assert!(bar.control_border.contrast(bar.background) >= 3.0);
+        assert!(bar.selected_text.contrast(bar.selected_fill) >= 4.5);
+        // The selected option must also stand out from the bar itself.
+        assert!(bar.selected_fill.contrast(bar.background) >= 3.0);
     }
 
     #[test]

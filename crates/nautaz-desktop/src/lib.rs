@@ -7,14 +7,19 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout,
     Margin, RichText, Stroke, TextureHandle, TextureOptions,
 };
+use i18n::{Key, Locale, tr, tr_n};
 use nautaz_cef::Engine;
 use nautaz_protocol::{Command, Phase, Request, respond};
 use nautaz_theme::{self as theme, Rgb};
+use settings::{LocalePref, Prefs, ThemePref};
 use std::{
     collections::BTreeMap,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
+
+pub mod i18n;
+pub mod settings;
 
 const ICON_128: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
 const ICON_256: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-256.png");
@@ -36,6 +41,246 @@ struct Viewer {
     logo_large: TextureHandle,
     closing: bool,
     close_deadline: Option<Instant>,
+    prefs: Prefs,
+}
+
+impl Viewer {
+    fn set_theme(&mut self, ctx: &egui::Context, theme: ThemePref) {
+        if let Err(e) = self.prefs.set_theme(theme) {
+            eprintln!("nautaz desktop: warning: cannot save preferences: {e}");
+        }
+        ctx.set_theme(theme_preference(self.prefs.theme()));
+    }
+
+    fn set_locale(&mut self, locale: LocalePref) {
+        if let Err(e) = self.prefs.set_locale(locale) {
+            eprintln!("nautaz desktop: warning: cannot save preferences: {e}");
+        }
+    }
+
+    /// Theme and language controls of the signature bar, laid out right to left.
+    fn bar_controls(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, locale: Locale) {
+        let mut chosen_locale = None;
+        for option in Locale::ALL.iter().rev() {
+            let name = tr(
+                locale,
+                match option {
+                    Locale::Es => Key::LanguageSpanish,
+                    Locale::En => Key::LanguageEnglish,
+                },
+            );
+            let tooltip = format!("{}: {name}", tr(locale, Key::LanguageTooltip));
+            let selected = *option == locale;
+            let response = bar_segment(ui, &option.code().to_uppercase(), selected, &tooltip);
+            if response.clicked() && !selected {
+                chosen_locale = Some(*option);
+            }
+            ui.add_space(-4.0);
+        }
+        if let Some(option) = chosen_locale {
+            self.set_locale(option.into());
+        }
+        ui.add_space(12.0);
+
+        let current = self.prefs.theme();
+        let forced = self.prefs.theme_forced();
+        let name = tr(locale, current.label_key());
+        let tooltip = if forced {
+            tr_n(locale, Key::ThemeForcedTooltip, name)
+        } else {
+            tr_n(locale, Key::ThemeTooltip, name)
+                .replace("{next}", tr(locale, current.next().label_key()))
+        };
+        let response = theme_button(ui, current, forced, &format!("{name}. {tooltip}"));
+        let response = response.on_hover_text(tooltip);
+        if response.clicked() && !forced {
+            self.set_theme(ctx, current.next());
+        }
+        if forced {
+            ui.label(
+                RichText::new(tr(locale, Key::ThemeForced))
+                    .size(12.0)
+                    .family(family(FAMILY_SEMIBOLD))
+                    .color(fill(theme::SIGNATURE_BAR.text)),
+            );
+        }
+    }
+
+    /// Desktop-only stdin hook for tests: `{"id":"1","method":"ui.settings",
+    /// "params":{"theme":"dark","locale":"en"}}` applies the same path as the
+    /// top-bar controls; without params it only reports. Not part of the protocol.
+    fn ui_command(
+        &mut self,
+        ctx: &egui::Context,
+        line: &[u8],
+        start: Instant,
+    ) -> Option<nautaz_protocol::Response> {
+        let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+        if value.get("method")?.as_str()? != "ui.settings" {
+            return None;
+        }
+        let id = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("invalid")
+            .to_owned();
+        let params = value.get("params").cloned().unwrap_or_default();
+        let field = |name: &str| params.get(name).map(|v| v.as_str().unwrap_or(""));
+        let theme = match field("theme") {
+            None => None,
+            Some(v) => match ThemePref::parse(v) {
+                Some(t) => Some(t),
+                None => return Some(respond(id, start, Err(format!("invalid theme {v:?}")))),
+            },
+        };
+        let locale = match field("locale") {
+            None => None,
+            Some(v) => match LocalePref::parse(v) {
+                Some(l) => Some(l),
+                None => return Some(respond(id, start, Err(format!("invalid locale {v:?}")))),
+            },
+        };
+        if let Some(theme) = theme {
+            self.set_theme(ctx, theme);
+        }
+        if let Some(locale) = locale {
+            self.set_locale(locale);
+        }
+        let saved = self.prefs.settings();
+        Some(respond(
+            id,
+            start,
+            Ok::<_, String>(serde_json::json!({
+                "theme": saved.theme.as_str(),
+                "locale": saved.locale.as_str(),
+                "effectiveTheme": self.prefs.theme().as_str(),
+                "themeForced": self.prefs.theme_forced(),
+                "effectiveLocale": self.prefs.locale().code(),
+                "path": self.prefs.path().map(|p| p.display().to_string()),
+            })),
+        ))
+    }
+}
+
+/// Paints the 2 px focus outline (2 px offset) used by the bar controls.
+fn paint_focus(ui: &egui::Ui, response: &egui::Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(2.0),
+            egui::CornerRadius::same(theme::RADIUS_CONTROL + 2),
+            Stroke::new(2.0_f32, fill(theme::SIGNATURE_BAR.control_border)),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+/// One option of the language selector on the Abisal bar.
+fn bar_segment(ui: &mut egui::Ui, text: &str, selected: bool, tooltip: &str) -> egui::Response {
+    let bar = theme::SIGNATURE_BAR;
+    let text_color = fill(if selected {
+        bar.selected_text
+    } else {
+        bar.text
+    });
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        FontId::new(13.0, family(FAMILY_SEMIBOLD)),
+        text_color,
+    );
+    let size = egui::vec2((galley.size().x + 20.0).max(40.0), 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, tooltip)
+    });
+    let radius = egui::CornerRadius::same(theme::RADIUS_CONTROL);
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, radius, fill(bar.selected_fill));
+    } else {
+        let width = if response.hovered() { 2.0 } else { 1.0 };
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            radius,
+            Stroke::new(width, fill(bar.control_border)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    painter.galley(rect.center() - galley.size() / 2.0, galley, text_color);
+    paint_focus(ui, &response);
+    if response.hovered() || response.has_focus() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.on_hover_text(tooltip)
+}
+
+/// Theme cycle button: icon for the current choice; disabled when forced.
+fn theme_button(
+    ui: &mut egui::Ui,
+    current: ThemePref,
+    forced: bool,
+    accessible: &str,
+) -> egui::Response {
+    let bar = theme::SIGNATURE_BAR;
+    let sense = if forced {
+        egui::Sense::hover()
+    } else {
+        egui::Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), sense);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !forced, accessible));
+    let painter = ui.painter();
+    let ink = fill(bar.text);
+    let width = if response.hovered() && !forced {
+        2.0
+    } else {
+        1.0
+    };
+    let border = if forced {
+        // Dashed-looking corners would be noise; a muted 1 px outline marks "locked".
+        Stroke::new(1.0_f32, ink.gamma_multiply(0.6))
+    } else {
+        Stroke::new(width, fill(bar.control_border))
+    };
+    painter.rect_stroke(
+        rect.shrink(0.5),
+        egui::CornerRadius::same(theme::RADIUS_CONTROL),
+        border,
+        egui::StrokeKind::Inside,
+    );
+    let center = rect.center();
+    let stroke = Stroke::new(1.5_f32, ink);
+    match current {
+        ThemePref::System => {
+            // Half-filled disc: follows the OS.
+            painter.circle_stroke(center, 7.0, stroke);
+            let points: Vec<egui::Pos2> = (0..=16)
+                .map(|i| {
+                    let angle =
+                        std::f32::consts::FRAC_PI_2 + i as f32 / 16.0 * std::f32::consts::PI;
+                    center + 7.0 * egui::vec2(angle.cos(), angle.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+        }
+        ThemePref::Light => {
+            painter.circle_stroke(center, 4.0, stroke);
+            for i in 0..8 {
+                let angle = i as f32 / 8.0 * std::f32::consts::TAU;
+                let dir = egui::vec2(angle.cos(), angle.sin());
+                painter.line_segment([center + dir * 6.5, center + dir * 9.0], stroke);
+            }
+        }
+        ThemePref::Dark => {
+            painter.circle_filled(center, 7.0, ink);
+            painter.circle_filled(center + egui::vec2(3.5, -3.0), 6.0, fill(bar.background));
+        }
+    }
+    paint_focus(ui, &response);
+    if response.hovered() && !forced {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
 }
 
 impl eframe::App for Viewer {
@@ -46,6 +291,12 @@ impl eframe::App for Viewer {
             match self.rx.try_recv() {
                 Ok(line) => {
                     let start = Instant::now();
+                    if let Some(reply) = self.ui_command(ctx, &line, start) {
+                        if let Ok(line) = serde_json::to_string(&reply) {
+                            println!("{line}");
+                        }
+                        continue;
+                    }
                     let reply = match serde_json::from_slice::<Request>(&line) {
                         Ok(r) => {
                             if matches!(r.command, Command::Shutdown) {
@@ -89,6 +340,7 @@ impl eframe::App for Viewer {
         }
 
         let palette = active_palette(ctx);
+        let locale = self.prefs.locale();
         let surfaces = self.engine.surfaces();
         let ids: Vec<String> = surfaces
             .iter()
@@ -121,8 +373,10 @@ impl eframe::App for Viewer {
                             .color(Color32::from_rgba_unmultiplied(246, 248, 247, 190)),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.bar_controls(ctx, ui, locale);
+                        ui.add_space(16.0);
                         ui.label(
-                            RichText::new("Navega con propósito")
+                            RichText::new(tr(locale, Key::Tagline))
                                 .size(14.0)
                                 .family(family(FAMILY_REGULAR))
                                 .color(fill(theme::SAL)),
@@ -140,19 +394,11 @@ impl eframe::App for Viewer {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("El navegador que tus agentes pueden controlar")
+                        RichText::new(tr(locale, Key::Descriptor))
                             .size(12.0)
                             .family(family(FAMILY_REGULAR))
                             .color(fill(palette.text_muted)),
                     );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new("S2 / EXPERIMENTAL")
-                                .size(12.0)
-                                .family(family(FAMILY_SEMIBOLD))
-                                .color(fill(palette.text_muted)),
-                        );
-                    });
                 });
             });
 
@@ -166,20 +412,17 @@ impl eframe::App for Viewer {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Espacios de trabajo")
+                            RichText::new(tr(locale, Key::Workspaces))
                                 .size(28.0)
                                 .family(family(FAMILY_BOLD))
                                 .color(fill(palette.text)),
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!(
-                                "{} espacios activos",
-                                surfaces.len()
-                            ))
-                            .size(14.0)
-                            .family(family(FAMILY_REGULAR))
-                            .color(fill(palette.text_muted)),
+                            RichText::new(i18n::active_spaces(locale, surfaces.len()))
+                                .size(14.0)
+                                .family(family(FAMILY_REGULAR))
+                                .color(fill(palette.text_muted)),
                         );
                     });
                 });
@@ -194,19 +437,17 @@ impl eframe::App for Viewer {
                         )));
                         ui.add_space(16.0);
                         ui.label(
-                            RichText::new("El siguiente movimiento es de tu agente.")
+                            RichText::new(tr(locale, Key::EmptyTitle))
                                 .size(20.0)
                                 .family(family(FAMILY_BOLD))
                                 .color(fill(palette.text)),
                         );
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new(
-                                "Crea un espacio mediante el protocolo JSONL para observar su página.",
-                            )
-                            .size(14.0)
-                            .family(family(FAMILY_REGULAR))
-                            .color(fill(palette.text_muted)),
+                            RichText::new(tr(locale, Key::EmptyBody))
+                                .size(14.0)
+                                .family(family(FAMILY_REGULAR))
+                                .color(fill(palette.text_muted)),
                         );
                     });
                     ctx.request_repaint_after(Duration::from_millis(16));
@@ -216,8 +457,7 @@ impl eframe::App for Viewer {
                 let gap = 16.0;
                 let available = ui.available_width();
                 let columns = if available >= 860.0 { 2 } else { 1 };
-                let tile_width =
-                    (available - gap * (columns as f32 - 1.0)) / columns as f32;
+                let tile_width = (available - gap * (columns as f32 - 1.0)) / columns as f32;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::Grid::new("mosaic")
                         .num_columns(columns)
@@ -228,15 +468,14 @@ impl eframe::App for Viewer {
                                 // A fresh CEF browser paints about:blank and may report
                                 // loaded before any navigation. Show "Creado" until there
                                 // is a requested URL; the protocol phase is unchanged.
-                                let display_phase = if s.state.url.is_empty()
-                                    && s.state.phase == Phase::Loaded
-                                {
-                                    Phase::Created
-                                } else {
-                                    s.state.phase.clone()
-                                };
+                                let display_phase =
+                                    if s.state.url.is_empty() && s.state.phase == Phase::Loaded {
+                                        Phase::Created
+                                    } else {
+                                        s.state.phase.clone()
+                                    };
                                 let (label, status_color) =
-                                    phase_display(&display_phase, &palette);
+                                    phase_display(&display_phase, &palette, locale);
                                 let content_width = tile_width - 34.0;
                                 Frame::new()
                                     .fill(fill(palette.surface))
@@ -248,9 +487,10 @@ impl eframe::App for Viewer {
                                         ui.vertical(|ui| {
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "Espacio {}",
-                                                        index + 1
+                                                    RichText::new(tr_n(
+                                                        locale,
+                                                        Key::SpaceTitle,
+                                                        index + 1,
                                                     ))
                                                     .size(14.0)
                                                     .family(family(FAMILY_SEMIBOLD))
@@ -258,19 +498,13 @@ impl eframe::App for Viewer {
                                                 );
                                                 ui.add_space(6.0);
                                                 ui.label(
-                                                    RichText::new(short_id(
-                                                        &s.state.id,
-                                                    ))
-                                                    .size(12.0)
-                                                    .family(FontFamily::Monospace)
-                                                    .color(fill(
-                                                        palette.text_muted,
-                                                    )),
+                                                    RichText::new(short_id(&s.state.id))
+                                                        .size(12.0)
+                                                        .family(FontFamily::Monospace)
+                                                        .color(fill(palette.text_muted)),
                                                 );
                                                 ui.with_layout(
-                                                    Layout::right_to_left(
-                                                        Align::Center,
-                                                    ),
+                                                    Layout::right_to_left(Align::Center),
                                                     |ui| {
                                                         status_chip(
                                                             ui,
@@ -286,20 +520,15 @@ impl eframe::App for Viewer {
                                             if s.frame.generation > 0 {
                                                 let entry = self
                                                     .textures
-                                                    .entry(
-                                                        s.state.id.clone(),
-                                                    )
+                                                    .entry(s.state.id.clone())
                                                     .or_insert_with(|| {
                                                         (
                                                             0,
                                                             ctx.load_texture(
-                                                                s.state.id
-                                                                    .clone(),
+                                                                s.state.id.clone(),
                                                                 egui::ColorImage::new(
                                                                     [1, 1],
-                                                                    vec![
-                                                                        Color32::WHITE,
-                                                                    ],
+                                                                    vec![Color32::WHITE],
                                                                 ),
                                                                 TextureOptions::LINEAR,
                                                             ),
@@ -309,101 +538,70 @@ impl eframe::App for Viewer {
                                                     entry.1.set(
                                                         egui::ColorImage::from_rgba_unmultiplied(
                                                             [
-                                                                s.frame.width
-                                                                    as usize,
-                                                                s.frame.height
-                                                                    as usize,
+                                                                s.frame.width as usize,
+                                                                s.frame.height as usize,
                                                             ],
                                                             &s.frame.rgba(),
                                                         ),
                                                         TextureOptions::LINEAR,
                                                     );
-                                                    entry.0 =
-                                                        s.frame.generation;
+                                                    entry.0 = s.frame.generation;
                                                 }
                                                 let image_size = egui::vec2(
                                                     content_width,
-                                                    content_width
-                                                        * s.state
-                                                            .viewport
-                                                            .height
-                                                            as f32
-                                                        / s.state
-                                                            .viewport
-                                                            .width
-                                                            as f32,
+                                                    content_width * s.state.viewport.height as f32
+                                                        / s.state.viewport.width as f32,
                                                 );
-                                                let response = ui.add(
-                                                    egui::Image::new((
-                                                        entry.1.id(),
-                                                        image_size,
-                                                    )),
-                                                );
-                                                if let Some((x, y)) =
-                                                    s.state.cursor
-                                                {
+                                                let response = ui.add(egui::Image::new((
+                                                    entry.1.id(),
+                                                    image_size,
+                                                )));
+                                                if let Some((x, y)) = s.state.cursor {
                                                     paint_agent_cursor(
                                                         ui,
                                                         response.rect,
-                                                        x,
-                                                        y,
+                                                        (x, y),
                                                         s.state.viewport.width,
                                                         s.state.viewport.height,
                                                         &palette,
+                                                        tr(locale, Key::AgentCursor),
                                                     );
                                                 }
                                             } else {
-                                                let (rect, _) = ui
-                                                    .allocate_exact_size(
-                                                        egui::vec2(
-                                                            content_width,
-                                                            180.0,
-                                                        ),
-                                                        egui::Sense::hover(),
-                                                    );
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(content_width, 180.0),
+                                                    egui::Sense::hover(),
+                                                );
                                                 ui.painter().rect_filled(
                                                     rect,
-                                                    egui::CornerRadius::same(
-                                                        theme::RADIUS_CONTROL,
-                                                    ),
-                                                    fill(
-                                                        palette
-                                                            .surface_muted,
-                                                    ),
+                                                    egui::CornerRadius::same(theme::RADIUS_CONTROL),
+                                                    fill(palette.surface_muted),
                                                 );
                                                 ui.painter().text(
                                                     rect.center(),
                                                     Align2::CENTER_CENTER,
-                                                    "Sin frame todavía",
-                                                    FontId::new(
-                                                        12.0,
-                                                        family(
-                                                            FAMILY_REGULAR,
-                                                        ),
-                                                    ),
-                                                    fill(
-                                                        palette.text_muted,
-                                                    ),
+                                                    tr(locale, Key::NoFrame),
+                                                    FontId::new(12.0, family(FAMILY_REGULAR)),
+                                                    fill(palette.text_muted),
                                                 );
                                             }
                                             ui.add_space(8.0);
-                                            let url = if s.state.url.is_empty()
-                                            {
-                                                "Sin URL"
+                                            let url = if s.state.url.is_empty() {
+                                                tr(locale, Key::NoUrl)
                                             } else {
                                                 s.state.url.as_str()
                                             };
                                             let dimensions = format!(
                                                 "{} × {}",
-                                                s.state.viewport.width,
-                                                s.state.viewport.height
+                                                s.state.viewport.width, s.state.viewport.height
                                             );
                                             let scale = content_width
                                                 / s.state.viewport.width as f32
                                                 * 100.0;
                                             let meta = if s.frame.generation > 0 {
                                                 format!(
-                                                    "{dimensions} · escala {scale:.0} % · {url}"
+                                                    "{dimensions} · {} · {url}",
+                                                    tr_n(locale, Key::Scale, format!("{scale:.0}"),)
                                                 )
                                             } else {
                                                 format!("{dimensions} · {url}")
@@ -412,30 +610,19 @@ impl eframe::App for Viewer {
                                                 egui::Label::new(
                                                     RichText::new(meta)
                                                         .size(12.0)
-                                                        .family(
-                                                            FontFamily::Monospace,
-                                                        )
-                                                        .color(fill(
-                                                            palette.text_muted,
-                                                        )),
+                                                        .family(FontFamily::Monospace)
+                                                        .color(fill(palette.text_muted)),
                                                 )
                                                 .truncate(),
                                             );
-                                            if let Some(error) =
-                                                &s.state.error
-                                            {
+                                            if let Some(error) = &s.state.error {
                                                 ui.add_space(4.0);
                                                 ui.add(
                                                     egui::Label::new(
                                                         RichText::new(error)
                                                             .size(11.0)
-                                                            .family(
-                                                                FontFamily::Monospace,
-                                                            )
-                                                            .color(fill(
-                                                                palette
-                                                                    .danger,
-                                                            )),
+                                                            .family(FontFamily::Monospace)
+                                                            .color(fill(palette.danger)),
                                                     )
                                                     .truncate(),
                                                 );
@@ -473,16 +660,17 @@ fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
-fn phase_display(phase: &Phase, palette: &theme::Theme) -> (&'static str, Color32) {
-    match phase {
-        Phase::Created => ("Creado", fill(palette.text_muted)),
-        Phase::Loading => ("Cargando", fill(palette.action)),
-        Phase::Loaded => ("Carga completa", fill(palette.action)),
-        Phase::Failed => ("Error", fill(palette.danger)),
-        Phase::Crashed => ("Renderer caído", fill(palette.danger)),
-        Phase::Closing => ("Cerrando", fill(palette.text_muted)),
-        Phase::Closed => ("Cerrado", fill(palette.text_muted)),
-    }
+fn phase_display(phase: &Phase, palette: &theme::Theme, locale: Locale) -> (&'static str, Color32) {
+    let (key, color) = match phase {
+        Phase::Created => (Key::PhaseCreated, palette.text_muted),
+        Phase::Loading => (Key::PhaseLoading, palette.action),
+        Phase::Loaded => (Key::PhaseLoaded, palette.action),
+        Phase::Failed => (Key::PhaseFailed, palette.danger),
+        Phase::Crashed => (Key::PhaseCrashed, palette.danger),
+        Phase::Closing => (Key::PhaseClosing, palette.text_muted),
+        Phase::Closed => (Key::PhaseClosed, palette.text_muted),
+    };
+    (tr(locale, key), fill(color))
 }
 
 fn status_chip(
@@ -582,11 +770,11 @@ fn paint_status_icon(painter: &egui::Painter, rect: egui::Rect, phase: &Phase, c
 fn paint_agent_cursor(
     ui: &egui::Ui,
     rect: egui::Rect,
-    x: i32,
-    y: i32,
+    (x, y): (i32, i32),
     viewport_width: u32,
     viewport_height: u32,
     palette: &theme::Theme,
+    label: &str,
 ) {
     let painter = ui.painter().with_clip_rect(rect);
     let point = rect.min
@@ -604,14 +792,19 @@ fn paint_agent_cursor(
         fill(palette.action),
         Stroke::new(1.0_f32, fill(palette.on_action)),
     ));
-    let label_rect =
-        egui::Rect::from_min_size(point + egui::vec2(14.0, 12.0), egui::vec2(52.0, 18.0));
-    painter.rect_filled(label_rect, egui::CornerRadius::same(4), fill(theme::ABISAL));
-    painter.text(
-        label_rect.center(),
-        Align2::CENTER_CENTER,
-        "Agente",
+    let galley = painter.layout_no_wrap(
+        label.to_owned(),
         FontId::new(10.0, family(FAMILY_SEMIBOLD)),
+        fill(theme::SAL),
+    );
+    let label_rect = egui::Rect::from_min_size(
+        point + egui::vec2(14.0, 12.0),
+        egui::vec2((galley.size().x + 12.0).max(40.0), 18.0),
+    );
+    painter.rect_filled(label_rect, egui::CornerRadius::same(4), fill(theme::ABISAL));
+    painter.galley(
+        label_rect.center() - galley.size() / 2.0,
+        galley,
         fill(theme::SAL),
     );
 }
@@ -782,12 +975,12 @@ fn load_texture(ctx: &egui::Context, name: &str, bytes: &'static [u8]) -> Textur
     ctx.load_texture(name, decode_png(bytes), TextureOptions::LINEAR)
 }
 
-/// Development aid for reviewing both brand themes: `NAUTAZ_THEME=light|dark`.
-fn theme_override() -> Option<egui::Theme> {
-    match std::env::var("NAUTAZ_THEME").ok()?.as_str() {
-        "light" => Some(egui::Theme::Light),
-        "dark" => Some(egui::Theme::Dark),
-        _ => None,
+/// Frame theme for egui. `System` follows the OS preference reported by winit.
+fn theme_preference(theme: ThemePref) -> egui::ThemePreference {
+    match theme {
+        ThemePref::System => egui::ThemePreference::System,
+        ThemePref::Light => egui::ThemePreference::Light,
+        ThemePref::Dark => egui::ThemePreference::Dark,
     }
 }
 
@@ -806,9 +999,8 @@ pub fn run(engine: Engine, rx: mpsc::Receiver<Vec<u8>>) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             configure_context(&cc.egui_ctx);
-            if let Some(theme) = theme_override() {
-                cc.egui_ctx.set_theme(theme);
-            }
+            let prefs = Prefs::load(|name| std::env::var(name).ok());
+            cc.egui_ctx.set_theme(theme_preference(prefs.theme()));
             let logo = load_texture(&cc.egui_ctx, "nautaz-logo", ICON_128);
             let logo_large = load_texture(&cc.egui_ctx, "nautaz-logo-large", ICON_256);
             Ok(Box::new(Viewer {
@@ -819,6 +1011,7 @@ pub fn run(engine: Engine, rx: mpsc::Receiver<Vec<u8>>) -> Result<(), String> {
                 logo_large,
                 closing: false,
                 close_deadline: None,
+                prefs,
             }))
         }),
     );
