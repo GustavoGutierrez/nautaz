@@ -71,6 +71,33 @@ pub enum LocalePref {
 }
 
 impl LocalePref {
+    /// Choices of the top-bar language selector, left to right.
+    pub const OPTIONS: [LocalePref; 3] = [LocalePref::System, LocalePref::Es, LocalePref::En];
+
+    /// Compact label of the selector button (`Auto`, `ES`, `EN`).
+    pub fn short_label(self, ui: Locale) -> String {
+        match self {
+            LocalePref::System => i18n::tr(ui, i18n::Key::LanguageSystemShort).to_owned(),
+            LocalePref::Es => Locale::Es.code().to_uppercase(),
+            LocalePref::En => Locale::En.code().to_uppercase(),
+        }
+    }
+
+    /// Tooltip and accessible name in the UI language `ui`; the System choice
+    /// names the language detected from the environment (`system`).
+    pub fn tooltip(self, ui: Locale, system: Locale) -> String {
+        let name = i18n::tr(
+            ui,
+            match (self, system) {
+                (LocalePref::System, Locale::Es) => i18n::Key::LanguageSystemSpanish,
+                (LocalePref::System, Locale::En) => i18n::Key::LanguageSystemEnglish,
+                (LocalePref::Es, _) => i18n::Key::LanguageSpanish,
+                (LocalePref::En, _) => i18n::Key::LanguageEnglish,
+            },
+        );
+        format!("{}: {name}", i18n::tr(ui, i18n::Key::LanguageTooltip))
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             LocalePref::System => "system",
@@ -372,6 +399,10 @@ impl Prefs {
     pub fn theme_forced(&self) -> bool {
         self.forced_theme.is_some()
     }
+    /// Language detected from the environment at startup.
+    pub fn system_locale(&self) -> Locale {
+        self.system_locale
+    }
     pub fn locale(&self) -> Locale {
         effective_locale(self.settings.locale, self.system_locale)
     }
@@ -644,6 +675,88 @@ mod tests {
         prefs.set_theme(ThemePref::System).unwrap();
         assert_eq!(prefs.theme(), ThemePref::Light);
         assert_eq!(prefs.settings().theme, ThemePref::System);
+    }
+
+    #[test]
+    fn language_selector_offers_system_es_en_in_that_order() {
+        assert_eq!(
+            LocalePref::OPTIONS,
+            [LocalePref::System, LocalePref::Es, LocalePref::En]
+        );
+        assert_eq!(LocalePref::System.short_label(Locale::Es), "Auto");
+        assert_eq!(LocalePref::System.short_label(Locale::En), "Auto");
+        assert_eq!(LocalePref::Es.short_label(Locale::En), "ES");
+        assert_eq!(LocalePref::En.short_label(Locale::Es), "EN");
+    }
+
+    #[test]
+    fn system_choice_tooltip_names_the_detected_language() {
+        assert_eq!(
+            LocalePref::System.tooltip(Locale::Es, Locale::Es),
+            "Idioma de la interfaz: Sistema (español)"
+        );
+        assert_eq!(
+            LocalePref::System.tooltip(Locale::Es, Locale::En),
+            "Idioma de la interfaz: Sistema (inglés)"
+        );
+        assert_eq!(
+            LocalePref::System.tooltip(Locale::En, Locale::En),
+            "Interface language: System (English)"
+        );
+        assert_eq!(
+            LocalePref::System.tooltip(Locale::En, Locale::Es),
+            "Interface language: System (Spanish)"
+        );
+        assert_eq!(
+            LocalePref::Es.tooltip(Locale::En, Locale::En),
+            "Interface language: Spanish"
+        );
+        assert_eq!(
+            LocalePref::En.tooltip(Locale::Es, Locale::Es),
+            "Idioma de la interfaz: Inglés"
+        );
+    }
+
+    #[test]
+    fn choosing_system_saves_it_and_resolves_the_detected_language() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.to_string_lossy().into_owned();
+        let launch = || Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir), ("LANG", "en_US.UTF-8")]));
+        let mut prefs = launch();
+        assert_eq!(prefs.system_locale(), Locale::En);
+        prefs.set_locale(LocalePref::Es).unwrap();
+        assert_eq!(prefs.locale(), Locale::Es);
+        assert_eq!(prefs.settings().locale, LocalePref::Es);
+
+        // Back to "follow the system": saved as `system`, UI turns English.
+        prefs.set_locale(LocalePref::System).unwrap();
+        assert_eq!(prefs.settings().locale, LocalePref::System);
+        assert_eq!(prefs.locale(), Locale::En);
+        let path = prefs.path().unwrap().to_path_buf();
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["locale"], "system");
+
+        // It persists and keeps following the environment on the next launch.
+        let prefs = launch();
+        assert_eq!(prefs.settings().locale, LocalePref::System);
+        assert_eq!(prefs.locale(), Locale::En);
+        let prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir), ("LANG", "es_AR.UTF-8")]));
+        assert_eq!(prefs.locale(), Locale::Es);
+    }
+
+    #[test]
+    fn system_locale_round_trips_through_the_file() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join(FILE_NAME);
+        let settings = Settings::new(ThemePref::Light, LocalePref::System);
+        save(&path, &settings).unwrap();
+        let (loaded, state, warnings) = load(&path);
+        assert_eq!(state, LoadState::Loaded);
+        assert!(warnings.is_empty());
+        assert_eq!(loaded, settings);
+        for pref in LocalePref::OPTIONS {
+            assert_eq!(LocalePref::parse(pref.as_str()), Some(pref));
+        }
     }
 
     #[test]
