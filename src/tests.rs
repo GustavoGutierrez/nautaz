@@ -866,7 +866,7 @@ fn f21_snapshot_filters_redaction_and_pagination() {
 fn f21_snapshot_default_depth_reaches_real_site_nesting() {
     assert_eq!(DEFAULT_SNAPSHOT_DEPTH, MAX_SNAPSHOT_DEPTH);
     assert_eq!(SnapshotQuery::default().max_depth, MAX_SNAPSHOT_DEPTH);
-    assert!(DEFAULT_SNAPSHOT_DEPTH >= 24);
+    const _: () = assert!(DEFAULT_SNAPSHOT_DEPTH >= 24);
 }
 
 #[test]
@@ -3957,7 +3957,7 @@ fn b3_frame_settle_is_bounded_on_continuous_repaint() {
     };
     assert!(!outcome.stable);
     assert!(
-        now >= 100 + FRAME_MAX_SETTLE_MS && now <= 100 + FRAME_MAX_SETTLE_MS + 100,
+        (100 + FRAME_MAX_SETTLE_MS..=100 + FRAME_MAX_SETTLE_MS + 100).contains(&now),
         "{now}"
     );
     let error = CommandError::act_timeout(4000, 4000).with_action_applied();

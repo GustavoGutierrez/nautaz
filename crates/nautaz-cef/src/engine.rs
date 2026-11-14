@@ -4216,7 +4216,7 @@ fn snapshot_cross_origin_frames(
         let Some(&root_offset) = offsets.get(&host_root) else {
             continue;
         };
-        if !hosts_by_root.contains_key(&host_root) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = hosts_by_root.entry(host_root) {
             let root_frame = if host_root == 0 {
                 page.browser.main_frame().ok_or("Missing frame")?
             } else {
@@ -4237,10 +4237,9 @@ fn snapshot_cross_origin_frames(
             .unwrap_or_else(|error| json!({"error": error.message}));
             if let Some(error) = probe_error(&value) {
                 probe_errors.push(json!({"frameId": frame_id(host_root), "error": error.message}));
-                hosts_by_root.insert(host_root, Vec::new());
+                slot.insert(Vec::new());
             } else {
-                let hosts = value["hosts"].as_array().cloned().unwrap_or_default();
-                hosts_by_root.insert(host_root, hosts);
+                slot.insert(value["hosts"].as_array().cloned().unwrap_or_default());
             }
         }
         let hosts = &hosts_by_root[&host_root];
