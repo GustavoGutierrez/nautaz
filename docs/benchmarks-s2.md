@@ -151,7 +151,7 @@ Lectura:
 - **CLI vs MCP es sobre todo contexto fijo.** La skill (6062 tokens proxy) pesa 2,7 veces el catálogo MCP (2271). Por llamada, las respuestas MCP son algo más cortas (sin el sobre `{id,ok,result}`) y las peticiones algo más largas (`{"name","arguments"}`). Un host que cargue skill y catálogo paga los dos.
 - **A gasta casi todo en imágenes:** 58738 de 68963 tokens variables (estimación) en el corpus propio. Además no puede devolver texto sin visión: 3 de sus 8 tareas comunes quedan sin puntuar.
 - **D (`act`) cuesta más entrada que B** pese a tener menos llamadas: cada respuesta de `act` trae el objeto `status` completo (~1,3 KB con eventos, políticas, descargas…) y, con `include.snapshot`, un snapshot sin filtros. No admite `limit`/`scope`/`fields`.
-- **MiniWoB amplifica G1:** cada clic invalida todas las refs (E2). B y D pagan un `STALE_REFERENCE` y un snapshot extra por clic encadenado (click-checkboxes: hasta 17 llamadas y 5 errores); C esquiva el problema con coordenadas del `rect` dentro de un plan (2 llamadas).
+- **MiniWoB amplifica G1:** cada clic invalida todas las refs (E2). B y D pagan un `STALE_REFERENCE` y un snapshot extra por clic encadenado (click-checkboxes: hasta 17 llamadas y 5 errores); C esquiva el problema con coordenadas del `rect` dentro de un plan (2 llamadas). **Cerrado en la spec 007**: ver «MiniWoB tras la spec 007».
 - **Tiempos:** son de una sola máquina. El CLI paga un proceso por petición; MCP reutiliza la conexión stdio. El tiempo de pared del corpus propio lo dominan las esperas de la página (JS a 300–1500 ms), no el transporte.
 
 ### Todos los fallos, n/p y n/a
@@ -184,16 +184,28 @@ B, C y D, 3 corridas, con el "Time left" de 1 s reescribiendo el DOM:
 
 Sin diferencias medibles: cada episodio scriptado dura menos de 1 s (B y C) o unos pocos segundos (D), así que casi ningún tic cae entre un snapshot y su acción. Un modelo real tarda segundos por turno: con el contador activo, cada turno encontraría las refs caducadas. Por eso el contador se apaga por defecto y la variante queda documentada. Los únicos fallos son los mismos de scroll-text con la semilla 1 (E1).
 
+### MiniWoB tras la spec 007 (2026-11-14)
+
+Las refs ya no caducan por mutaciones ajenas ni del propio elemento; `revision` es opt-in (estricto). Las políticas B/C/D envían ahora la ref **sin** `revision` (como recomienda la skill) y C encadena los clics por ref dentro del `plan` en vez de usar coordenadas; `run.py --strict-refs` reproduce las políticas anteriores. Una corrida (`--suite miniwob --runs 1 --strategies B,C,D --transports cli`, semilla 1), mismo binario:
+
+| Estrategia | Llamadas (estricto → identidad) | Errores | Éxitos | click-checkboxes (llamadas/errores) |
+|---|---:|---:|---:|---|
+| B | 51 → 39 | 6 → 0 | 9/10 → 9/10 | 17/5 → 7/0 |
+| C | 24 → 24 | 0 → 0 | 9/10 → 9/10 | 2/0 → 2/0 (por ref) |
+| D | 65 → 43 | 11 → 0 | 9/10 → 9/10 | 17/5 → 7/0 |
+
+El fallo restante es MW-scroll-text con la semilla 1 en las tres estrategias (no relacionado con refs; las políticas no piden `valueMaxChars`). Sin `STALE_REFERENCE` en ninguna tarea con refs de identidad. Es una sola corrida y solo CLI: no sustituye a las tablas de arriba.
+
 ## Hallazgos del motor
 
-> **Estado (2026-11-14, spec 005):** E1, E3 y E4 corregidos tras publicar estos resultados; las cifras de abajo son del binario anterior y no se recalcularon. E1: `nameTruncated`/`valueTruncated`/`valueLength`, `fieldsTruncated` y `valueMaxChars` (1–20000). E3: scroll-into-view del ref y `OUT_OF_VIEWPORT` tipado. E4: `wait load` exige primer frame y `screenshot` lo espera hasta 1,5 s. `bench/repro_findings.py` da ahora NOT-REPRODUCED para E1/E3/E4 y REPRO para E2 (G1, seguimiento en la spec [007](../specs/backlog/007-refs-estables-ante-mutaciones.md)). Evidencia: `examples/e2e_s2_gaps005.py`.
+> **Estado (2026-11-14, spec 005):** E1, E3 y E4 corregidos tras publicar estos resultados; las cifras de abajo son del binario anterior y no se recalcularon. E1: `nameTruncated`/`valueTruncated`/`valueLength`, `fieldsTruncated` y `valueMaxChars` (1–20000). E3: scroll-into-view del ref y `OUT_OF_VIEWPORT` tipado. E4: `wait load` exige primer frame y `screenshot` lo espera hasta 1,5 s. `bench/repro_findings.py` daba entonces NOT-REPRODUCED para E1/E3/E4 y REPRO para E2; tras la spec [007](../specs/done/007-refs-estables-ante-mutaciones.md) (refs ligadas al elemento) da NOT-REPRODUCED para los cuatro. Evidencia: `examples/e2e_s2_gaps005.py`.
 
 Se reproducen con `python3 bench/repro_findings.py` (misma configuración de entorno). Salida en este binario: los cuatro `REPRO`.
 
 | Id | Hallazgo | Reproducción | Impacto en el benchmark |
 |---|---|---|---|
 | E1 | **Truncado silencioso en snapshot.** `value` se corta a 500 caracteres y `name` a 200 (`crates/nautaz-cef/src/engine.rs`, probe: `.slice(0, 500)` / `.slice(0, 200)`). El nodo no lleva marca de truncado y `snapshot.truncated` es `false`. | MiniWoB scroll-text semilla 1: `snapshot {"scope":"#area","includeValues":true}`; el `value` del textarea mide exactamente 500 y no hay ninguna clave `truncated` en el nodo. | MW-scroll-text falla en B/C/D con la semilla 1: el agente cree tener el texto completo. Un agente no puede distinguir un texto corto de uno cortado. |
-| E2 | **G1 medido: una escritura de atributo renueva todas las refs**, también las de nodos no tocados y las refs sin `revision`. | MiniWoB click-checkboxes: clic por ref en la casilla 1 (el core pone `data-tampered`); el clic por ref en la casilla 2 con la ref anterior da `STALE_REFERENCE`, con y sin `revision`; las refs pasan de `r6,r8,…` a `r32,r39,…`. | Es el gap G1 ya documentado en `docs/gates-s2.md`, no uno nuevo. Aquí cuesta un error y un snapshot extra por clic (B/D) e impide encadenar clics por ref dentro de un `plan`. |
+| E2 | **(cerrado, spec 007)** **G1 medido: una escritura de atributo renueva todas las refs**, también las de nodos no tocados y las refs sin `revision`. | MiniWoB click-checkboxes: clic por ref en la casilla 1 (el core pone `data-tampered`); el clic por ref en la casilla 2 con la ref anterior da `STALE_REFERENCE`, con y sin `revision`; las refs pasan de `r6,r8,…` a `r32,r39,…`. | Es el gap G1 ya documentado en `docs/gates-s2.md`, no uno nuevo. Aquí cuesta un error y un snapshot extra por clic (B/D) e impide encadenar clics por ref dentro de un `plan`. |
 | E3 | **Clic por ref fuera del viewport devuelve `COMMAND_ERROR` genérico** (`Point outside viewport`), sin scroll automático. `touch` sí usa el código tipado `OUT_OF_VIEWPORT`. | T7: `snapshot role=button` → ref con `rect.y=5220` → `click` por ref. | Las políticas hacen `scrollTo` antes (sin errores en las tablas). Un agente no puede distinguir este caso de otros `COMMAND_ERROR` sin leer el mensaje. |
 | E4 | **`wait load` puede casar antes del primer frame:** un `screenshot` inmediato en un espacio nuevo da `NO_FRAME`. | 10 espacios nuevos por MCP: `navigate` → `wait load` → `screenshot` sin pausa; 2/10 dieron `NO_FRAME` en la ejecución de verificación. | 14 errores `NO_FRAME` recuperados en A por MCP (por CLI, el arranque del proceso basta como pausa). |
 

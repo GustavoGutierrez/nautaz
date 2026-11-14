@@ -1,6 +1,6 @@
 # 007 — Refs estables ante mutaciones no relacionadas
 
-> **Estado:** in-progress — 2026-11-14 — diseño decidido (identidad de elemento + `revision` estricta opt-in); implementación en curso.
+> **Estado:** done — 2026-11-14 — refs ligadas a la identidad del elemento y `revision` como modo estricto; `cargo test --locked` 193, `e2e_s2_refs007.py` 78/78, gates 190/0/0, E2 NOT-REPRODUCED. Evidencia abajo.
 
 ## Problema
 
@@ -77,3 +77,40 @@ Las reglas de validez dentro del probe (JS en el renderer) se validan con E2E re
 - **Riesgo principal:** una ref de identidad sigue valiendo aunque el elemento cambie de significado (texto/rol) sin ser reemplazado. Decisión: identidad = mismo elemento, que es exactamente la garantía F22; quien necesite "nada cambió desde el snapshot" usa `revision`.
 - Memoria: el registro guarda `WeakRef`, no referencias fuertes; se poda de entradas muertas al superar 4096 entradas.
 - El suelo de refs solo sube con respuestas que el host leyó; una ref que el cliente nunca recibió no puede reutilizarse en su contra.
+
+## Progreso y evidencia (2026-11-14, Linux, CEF 154.5.0)
+
+| Requisito / paso | Estado | Evidencia |
+| --- | --- | --- |
+| TDD 1–3 `ref_check` | hecho | `crates/nautaz-protocol/src/refs.rs`: 4 tests `spec007_*`, rojos con `todo!()` antes de implementar |
+| TDD 4 suelo de refs | hecho | `src/tests.rs::spec007_r3_ref_floor_is_monotonic_and_survives_navigation`, rojo (métodos inexistentes) antes de `SpaceState::observe_ref_next`/`ref_floor` |
+| TDD 5 `revision` existente | verde | `f22_reference_parsing_and_revision_validation` sin cambios |
+| Suite neutral | verde | `cargo test --locked`: 193 = 99 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 24 protocolo + 49 runtime + 3 theme |
+| Build real | verde | `cargo build --locked --features cef-engine` después de los tests |
+| R1–R8 | hecho | `examples/e2e_s2_refs007.py` (top-level, plan, iframe same-origin, shadow abierto, frame cross-origin; overlay `TARGET_OBSCURED` y scroll-into-view): 78/78; la 2.ª corrida dio 76/2 por una carrera del propio test (el clic estricto llegó antes del siguiente tick de 120 ms del documento superior, así que aceptarlo era correcto); con una espera de 0,4 s antes de esa aserción, 78/78 en dos corridas más |
+| Regresiones | verde | `e2e_s2.py` 171/171, `e2e_s2_frames.py` 25/25, `e2e_s2_plan.py` 12/12, `e2e_s2_evidence.py` 21/21 |
+| R8 gates | verde | `gate_s2_all.py --runs 1`: 190 PASS / 0 FAIL / 0 GAP (gate 5: 28/0/0; antes 27/0/1 con G1 como GAP) |
+| E2 | cerrado | `bench/repro_findings.py`: E1–E4 NOT-REPRODUCED; E2 detalle: sin `revision` ok, refs `r10,r12,r14` iguales antes y después del clic |
+| MiniWoB | mejora medida | `bench/run.py --suite miniwob --runs 1 --strategies B,C,D --transports cli`: B 51→39 llamadas y 6→0 errores, D 65→43 y 11→0; click-checkboxes 17/5 → 7/0; 9/10 éxitos igual (scroll-text semilla 1, ajeno). Detalle en `docs/benchmarks-s2.md` |
+
+Cambios de comportamiento visibles para clientes:
+
+- Sin `revision`, una ref ya no caduca por mutaciones ajenas ni del propio elemento; el mismo elemento conserva la misma ref entre snapshots y en `target.ref`.
+- Los números de ref no se reinician al navegar (únicos por espacio): tras una navegación las refs nuevas empiezan por encima de las anteriores.
+- `capabilities.refs`: `{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}`.
+- Con `revision` el contrato no cambia (estricto). Para `f<n>:r<m>` estricto se usa la revisión del propio frame y el `<iframe>` anfitrión se valida contra la revisión de su raíz.
+
+Aserciones E2E actualizadas por codificar la regla anterior:
+
+- `examples/e2e_s2_frames.py` «fresh snapshot re-issues refs in the same frame id» (`paid.ref != pay.ref`) → «fresh snapshot keeps the same frame ref for the same element» (`==`): el mismo botón conserva su ref (R5).
+- `examples/gate_s2_dom.py` (ticker sin `revision`): la rama GAP de G1 se sustituye por un check obligatorio.
+- `examples/e2e_s2.py`: ninguna. Todas sus comprobaciones de stale usan `revision` (estricto) o navegan.
+
+Benchmark: las políticas B/C/D envían refs sin `revision` y C encadena clics por ref en el `plan`; `bench/run.py --strict-refs` reproduce las políticas anteriores.
+
+Límites conocidos (no bloquean el cierre):
+
+- Una ref de identidad sigue valiendo si su elemento cambia de texto o rol sin reemplazarse; quien necesite «nada cambió» usa `revision`.
+- Sin rebind: un componente que re-renderiza su nodo invalida la ref; hay que pedir un snapshot.
+- El registro vive en el mundo JS de la página (como antes): una página hostil podría manipularlo; F22 no protege contra eso.
+- La navegación same-document (`pushState`/fragmento) no invalida refs de identidad; sí las estrictas.

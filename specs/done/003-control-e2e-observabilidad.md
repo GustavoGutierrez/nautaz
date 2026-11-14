@@ -197,7 +197,7 @@ Correcciones de los propios scripts durante el cierre (sin cambios en el motor):
 Lo que quedaba pendiente se ha movido:
 
 - Ejecución real del transporte y de CEF en Windows/macOS (hoy compile-only + Wine) → spec [004](../004-plataformas-rendimiento-release.md).
-- G1 (toda mutación invalida todas las refs) y el hallazgo E2 del benchmark → spec [007](../backlog/007-refs-estables-ante-mutaciones.md).
+- G1 (toda mutación invalida todas las refs) y el hallazgo E2 del benchmark → spec [007](007-refs-estables-ante-mutaciones.md).
 - `source-build` de libvpx en CI → release de la spec [004](../004-plataformas-rendimiento-release.md).
 - Los benchmarks de tokens/control con corpus público están publicados en [`docs/benchmarks-s2.md`](../../docs/benchmarks-s2.md).
 

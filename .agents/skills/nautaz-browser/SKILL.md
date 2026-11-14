@@ -45,7 +45,11 @@ the response has `ok:true`; response JSON is printed to stdout.
    `value` at `valueMaxChars` (default 500, max 20000): cut nodes carry `nameTruncated` /
    `valueTruncated` + `valueLength`, counted in `fieldsTruncated`. To read a long value in full,
    snapshot with `scope` on that field and a larger `valueMaxChars`.
-5. Act by `ref` (or by coordinates when needed) and pass `revision`.
+5. Act by `ref` (or by coordinates when needed). A ref is bound to its element (spec 007): it
+   stays valid while that element stays connected to the same document, even if the page or the
+   element itself mutates, and the same element keeps the same ref across snapshots, so a `plan`
+   can chain clicks by ref. Pass `revision` only for strict mode (any DOM mutation since that
+   snapshot → `STALE_REFERENCE`).
 6. Verify with `wait`/`snapshot`/`status`, not with assumptions or old frames.
 
 ```json
@@ -374,7 +378,9 @@ unsupported.
 ## Errors and safety
 
 - `NO_TARGET` / `NO_FOCUS`: nothing was sent; inspect the snapshot and try another ref.
-- `STALE_REFERENCE`: the document or DOM revision changed. Take a new snapshot and use its refs.
+- `STALE_REFERENCE`: the element was removed or replaced (a re-rendered clone is a different
+  element, never rebound), the document/frame navigated or is gone, or — with `revision` — the DOM
+  mutated since that snapshot. Nothing was sent. Take a new snapshot and use its refs.
 - `PROBE_FAILED`: the page probe did not return; do not guess, reload/retry later.
 - `WAIT_TIMEOUT` / `ACT_TIMEOUT`: increase the deadline only with a reason; do not loop forever.
 - `SOCKET_CONNECT`, `SOCKET_STALE`, `SOCKET_BUSY`: fix the daemon/socket; a stale socket must be

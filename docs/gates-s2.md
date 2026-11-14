@@ -210,7 +210,7 @@ Reproducción (`gate_s2_crash.py`):
 
 ## Gaps (diseño o limitación documentada)
 
-- **G1.** Cualquier mutación del DOM invalida todas las refs (registro global). Esto es coherente con F22, pero hace frágiles las refs en páginas con tickers, WS o animaciones DOM. Una alternativa es invalidar solo las refs cuyo nodo se desconectó o cambió.
+- **G1.** Cualquier mutación del DOM invalida todas las refs (registro global). Esto es coherente con F22, pero hace frágiles las refs en páginas con tickers, WS o animaciones DOM. Una alternativa es invalidar solo las refs cuyo nodo se desconectó o cambió. **Resuelto en la spec 007 (2026-11-14):** ver «Spec 007» más abajo.
 - **G2.** `wait selector` no atraviesa shadow roots.
 - **G3.** `chrome://crash` no se puede usar (política de URL solo HTTP(S)). Para provocar un crash se necesita una señal externa.
 - **Pendiente fuera de este documento:** iframes cross-origin (F24) y benchmarks de tokens/control con corpus público.
@@ -261,9 +261,14 @@ Regresiones con el mismo binario: `e2e_s2.py` 171/171, `e2e_s2_evidence.py` 21/2
 
 En DuckDuckGo (1280x800) `snapshot {role:"combobox"}` devolvía 0 nodos y los títulos y enlaces de resultados no aparecían, aunque `wait text` los encontraba y un clic por coordenadas daba foco al buscador. **Causa:** el `maxDepth` por defecto era 8 y el recorrido podaba los subárboles más profundos sin avisarlo (`truncated:false`). El buscador está a profundidad 13 y los `h2`/enlaces de resultados a 12–14. Había un segundo corte: el probe solo recogía los primeros 500 nodos (y 120 KB), así que `total` era la cifra ya recortada (307 con `limit:300`) y `cursor` no llegaba más allá. **Corrección:** `maxDepth` vale 32 por defecto. Un corte por profundidad devuelve `depthTruncated:true` y `truncated:true`. El probe devuelve la ventana `[cursor, cursor+limit)` y cuenta todas las coincidencias, así que `total` es real. El filtro del probe es el mismo que el del host (rol y texto recortados, texto contra `name`). Con `crossOriginFrames` se sigue paginando en el host. Lógica pura (`SnapshotScan`, `build_snapshot_window`, `probe_window`) con TDD. Fixture offline `examples/e2e_s2_snapshot_realsite.py` (11/11; falla con el código anterior). En vivo tras el fix: combobox `textarea` "Buscar con DuckDuckGo" a profundidad 13, 13 headings con los títulos de resultados, 71 enlaces y `total` 488 en la portada. Regresiones: `e2e_s2.py` 171/171, `e2e_s2_frames.py` 25/25 y gates 189/0/1.
 
+### Spec 007: refs estables (G1 cerrado, 2026-11-14)
+
+Las refs quedan ligadas a la identidad del elemento (`WeakRef` en el registro del probe): sin `revision` siguen valiendo mientras el elemento siga conectado al mismo documento vivo, aunque la página o el propio elemento muten; eliminado, reemplazado (sin rebind), navegación o frame desaparecido → `STALE_REFERENCE` sin input. `revision` es el modo estricto (cualquier mutación → stale). Los números de ref no se repiten entre documentos del espacio. `gate_s2_dom.py`: el GAP del ticker pasa a check («ref without revision stays actionable while unrelated DOM mutates (G1)»).
+
+Build `cargo build --locked --features cef-engine` tras `cargo test --locked` (193 = 99 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 24 protocolo + 49 runtime + 3 theme). `gate_s2_all.py --runs 1`: **190 PASS / 0 FAIL / 0 GAP** (gate 5: 28/0/0). Mismo binario: `e2e_s2_refs007.py` 78/78, `e2e_s2.py` 171/171, `e2e_s2_frames.py` 25/25 (un check actualizado a la regla nueva), `e2e_s2_plan.py` 12/12, `e2e_s2_evidence.py` 21/21; `bench/repro_findings.py`: E1–E4 NOT-REPRODUCED.
+
 ### Lo que queda
 
-- **G1**: cualquier mutación del DOM invalida todas las refs. Es coherente con F22; no se cambió.
 - Valores secretos de menos de 4 bytes no se rastrean por valor (solo se redactan por nombre de clave). Un secreto escrito en un campo no reconocido como sensible tampoco se rastrea. Las variables de `plan` sensibles se reconocen solo por su nombre.
 - El hit-test de B1 no se aplica a un `<iframe>` cross-origin tapado en el documento padre. Scroll-into-view: resuelto el 2026-11-14 (spec 005): un ref del frame principal fuera del viewport se desplaza al centro antes del clic/hover/drag/touch (`target.scrolledIntoView:true`, `examples/e2e_s2_gaps005.py`); los refs de frames cross-origin no se desplazan.
 - G3 (`chrome://crash` vetado por la política de URL) sigue igual. El crash se provoca con `SIGKILL`.

@@ -14,7 +14,6 @@
 
 | ID | Spec | Estado |
 | --- | --- | --- |
-| 007 | [Refs estables ante mutaciones](007-refs-estables-ante-mutaciones.md) | in-progress: diseño decidido (identidad de elemento + `revision` estricta opt-in) |
 | 004 | [S3 — plataformas, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); parte B Windows/macOS/release pendiente de máquinas/CI |
 
 ## Done
@@ -28,6 +27,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 003 | [S2 — control, E2E y observabilidad](done/003-control-e2e-observabilidad.md) | Spec | F16–F38 y F49–F55; suite completa en `b8fb2a5` (CEF 154.5.0): 174 tests, `e2e_s2*.py` 21 scripts en verde, `e2e_s1.py` 25/26 (puntero físico, documentado), gates 189/0/1 ×3; pendientes a 004 y 007 |
 | 005 | [Brechas de control](done/005-brechas-de-control.md) | Auditoría | B01–B17 resueltas o fuera de alcance justificado; `networkQuiet`, scroll-into-view, E1/E3/E4; `e2e_s2_gaps005.py` 29/29, 174 tests, gates 189/0/1 |
 | 006 | [Arquitectura modular y workspace](done/006-arquitectura-workspace.md) | Arquitectura/refactor | Etapas 0–7; 8 crates; 103 tests; `StatusView` + `runtime::spaces`; `tests/architecture.rs`; `smoke.py` PASS y `e2e_s1.py` 26/26 |
+| 007 | [Refs estables ante mutaciones](done/007-refs-estables-ante-mutaciones.md) | Spec | Refs ligadas al elemento, `revision` estricta opt-in; 193 tests, `e2e_s2_refs007.py` 78/78, gates 190/0/0, E2 NOT-REPRODUCED, MiniWoB sin `STALE_REFERENCE` |
 
 > La documentación operativa vive en [Operación y evidencia](../docs/operacion-y-evidencia.md) y no consume ID de spec.
 
@@ -35,5 +35,6 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 
 | ID | Spec | Motivo |
 | --- | --- | --- |
+| — | (vacío) | — |
 
 Siguiente ID libre: **008**.
