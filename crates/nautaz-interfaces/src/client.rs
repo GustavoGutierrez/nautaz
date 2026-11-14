@@ -2,8 +2,9 @@
 //! The transport is a Unix socket on Unix and a named pipe on Windows.
 
 use nautaz_protocol::CommandError;
-use nautaz_runtime::transport::{self, TransportPlatform};
+use nautaz_runtime::transport::{self, TransportPlatform, retry};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub(crate) fn invalid(message: impl Into<String>) -> CommandError {
@@ -34,13 +35,37 @@ fn default_socket() -> Result<PathBuf, CommandError> {
     resolve_socket_path(None, xdg.as_deref(), user.as_deref())
 }
 
+static CONNECT_TIMEOUT: OnceLock<Duration> = OnceLock::new();
+
+/// `--connect-timeout` if given, else `NAUTAZ_CONNECT_TIMEOUT`, else 10 s (`0` disables).
+pub fn effective_connect_timeout(flag: Option<Duration>) -> Result<Duration, CommandError> {
+    if let Some(flag) = flag {
+        return Ok(flag);
+    }
+    let env = std::env::var(retry::ENV_CONNECT_TIMEOUT).ok();
+    retry::resolve_connect_timeout(None, env.as_deref())
+        .map_err(|message| invalid(format!("{}: {message}", retry::ENV_CONNECT_TIMEOUT)))
+}
+
+/// Fix the connect budget for this process (CLI, MCP and Gherkin call it once at start).
+pub fn set_connect_timeout(budget: Duration) {
+    let _ = CONNECT_TIMEOUT.set(budget);
+}
+
+fn connect_timeout() -> Duration {
+    CONNECT_TIMEOUT.get().copied().unwrap_or_else(|| {
+        effective_connect_timeout(None).unwrap_or(retry::DEFAULT_CONNECT_TIMEOUT)
+    })
+}
+
 /// Send one request line over the daemon transport and return the raw response line.
+/// Connecting retries while the daemon is still starting (bounded, see `transport::retry`).
 pub(crate) fn exchange_line(
     socket: &Path,
     request: &str,
     timeout: Duration,
 ) -> Result<String, CommandError> {
-    transport::exchange(socket, request, timeout)
+    transport::exchange_with_retry(socket, request, timeout, connect_timeout())
         .map_err(|error| CommandError::new(error.code, error.message))
 }
 

@@ -3,10 +3,14 @@
 use nautaz_protocol::CommandError;
 use nautaz_runtime::ServeOptions;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::client::invalid;
 pub(crate) use crate::client::validate_params;
-pub use crate::client::{build_request, daemon_call, default_socket_path, resolve_socket_path};
+pub use crate::client::{
+    build_request, daemon_call, default_socket_path, effective_connect_timeout,
+    resolve_socket_path, set_connect_timeout,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
@@ -25,11 +29,14 @@ pub struct CliOptions {
     pub socket: PathBuf,
     pub method: String,
     pub params: Option<String>,
+    /// `--connect-timeout <secs>`; `None` = `NAUTAZ_CONNECT_TIMEOUT` or 10 s.
+    pub connect_timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpOptions {
     pub socket: PathBuf,
+    pub connect_timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +49,29 @@ pub struct GherkinOptions {
     pub tags: Vec<String>,
     pub json_report: Option<PathBuf>,
     pub junit_report: Option<PathBuf>,
+    pub connect_timeout: Option<Duration>,
+}
+
+/// `--connect-timeout <secs>` / `--connect-timeout=<secs>` at `args[index]`: returns the
+/// parsed value and how many arguments it consumed.
+fn connect_timeout_arg(
+    args: &[String],
+    index: usize,
+) -> Result<Option<(Duration, usize)>, CommandError> {
+    let arg = &args[index];
+    let (value, used) = if arg == "--connect-timeout" {
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| invalid("--connect-timeout requires seconds"))?;
+        (value.as_str(), 2)
+    } else if let Some(value) = arg.strip_prefix("--connect-timeout=") {
+        (value, 1)
+    } else {
+        return Ok(None);
+    };
+    nautaz_runtime::transport::retry::parse_connect_timeout(value)
+        .map(|duration| Some((duration, used)))
+        .map_err(invalid)
 }
 
 /// Parse top-level arguments. Unknown legacy arguments are left for the existing native
@@ -103,9 +133,15 @@ pub fn parse_invocation(
         }
         Some("mcp") => {
             let mut socket = None;
+            let mut connect_timeout = None;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
+                if let Some((value, used)) = connect_timeout_arg(args, index)? {
+                    connect_timeout = Some(value);
+                    index += used;
+                    continue;
+                }
                 if arg == "--socket" {
                     socket = Some(PathBuf::from(
                         args.get(index + 1)
@@ -122,7 +158,10 @@ pub fn parse_invocation(
                 index += 1;
             }
             let socket = resolve_socket_path(socket.as_deref(), xdg_runtime, user)?;
-            Ok(Invocation::Mcp(McpOptions { socket }))
+            Ok(Invocation::Mcp(McpOptions {
+                socket,
+                connect_timeout,
+            }))
         }
         Some("gherkin") => {
             let mut socket = None;
@@ -133,9 +172,15 @@ pub fn parse_invocation(
             let mut tags = Vec::new();
             let mut json_report = None;
             let mut junit_report = None;
+            let mut connect_timeout = None;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
+                if let Some((value, used)) = connect_timeout_arg(args, index)? {
+                    connect_timeout = Some(value);
+                    index += used;
+                    continue;
+                }
                 let take_value = |name: &str| -> Result<String, CommandError> {
                     args.get(index + 1)
                         .cloned()
@@ -212,15 +257,22 @@ pub fn parse_invocation(
                 tags,
                 json_report,
                 junit_report,
+                connect_timeout,
             }))
         }
         Some("artifacts") => crate::artifacts::parse(&args[1..]).map(Invocation::Artifacts),
         Some("cli") => {
             let mut socket = None;
+            let mut connect_timeout = None;
             let mut positionals = Vec::new();
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
+                if let Some((value, used)) = connect_timeout_arg(args, index)? {
+                    connect_timeout = Some(value);
+                    index += used;
+                    continue;
+                }
                 if arg == "--socket" {
                     socket = Some(PathBuf::from(
                         args.get(index + 1)
@@ -253,6 +305,7 @@ pub fn parse_invocation(
                 socket,
                 method: method.clone(),
                 params,
+                connect_timeout,
             }))
         }
         _ => Ok(Invocation::Native),
@@ -378,8 +431,67 @@ mod tests {
                 assert_eq!(options.method, "status");
                 assert_eq!(options.params.as_deref(), Some(r#"{"space":"s"}"#));
                 assert_eq!(options.socket, Path::new("/tmp/c.sock"));
+                assert_eq!(options.connect_timeout, None);
             }
             other => panic!("unexpected invocation: {other:?}"),
+        }
+
+        // Bounded connect retry while the daemon starts: flag on cli, mcp and gherkin.
+        let invocation = parse_invocation(
+            &args(&[
+                "cli",
+                "--connect-timeout",
+                "2.5",
+                "capabilities",
+                "--socket=/tmp/c.sock",
+            ]),
+            None,
+            None,
+        )
+        .unwrap();
+        match invocation {
+            Invocation::Cli(options) => {
+                assert_eq!(options.method, "capabilities");
+                assert_eq!(options.connect_timeout, Some(Duration::from_millis(2500)));
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        match parse_invocation(
+            &args(&["mcp", "--connect-timeout=0", "--socket=/tmp/m.sock"]),
+            None,
+            None,
+        )
+        .unwrap()
+        {
+            Invocation::Mcp(options) => assert_eq!(options.connect_timeout, Some(Duration::ZERO)),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        match parse_invocation(
+            &args(&[
+                "gherkin",
+                "f.feature",
+                "--connect-timeout",
+                "30",
+                "--socket=/tmp/g.sock",
+            ]),
+            None,
+            None,
+        )
+        .unwrap()
+        {
+            Invocation::Gherkin(options) => {
+                assert_eq!(options.connect_timeout, Some(Duration::from_secs(30)))
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        for bad in [
+            &["cli", "--connect-timeout", "-1", "status"][..],
+            &["cli", "status", "--connect-timeout"],
+        ] {
+            assert_eq!(
+                parse_invocation(&args(bad), None, None).unwrap_err().code,
+                "INVALID_ARGUMENT"
+            );
         }
 
         assert_eq!(

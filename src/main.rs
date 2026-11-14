@@ -1,4 +1,6 @@
-use nautaz::cli::{Invocation, parse_invocation, run_client};
+use nautaz::cli::{
+    Invocation, effective_connect_timeout, parse_invocation, run_client, set_connect_timeout,
+};
 #[cfg(not(feature = "cef-engine"))]
 use nautaz::diagnostic::diagnostic;
 #[cfg(not(feature = "cef-engine"))]
@@ -24,6 +26,22 @@ fn main() {
             std::process::exit(2)
         }
     };
+    // F16: clients retry the connect while `nautaz serve` is still starting.
+    let connect_timeout = match &invocation {
+        Invocation::Cli(options) => Some(options.connect_timeout),
+        Invocation::Mcp(options) => Some(options.connect_timeout),
+        Invocation::Gherkin(options) => Some(options.connect_timeout),
+        _ => None,
+    };
+    if let Some(flag) = connect_timeout {
+        match effective_connect_timeout(flag) {
+            Ok(budget) => set_connect_timeout(budget),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2)
+            }
+        }
+    }
     match invocation {
         Invocation::Cli(options) => match run_client(&options) {
             Ok(code) => std::process::exit(code),

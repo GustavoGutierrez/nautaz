@@ -5,6 +5,7 @@
 //! and one newline-terminated JSON response per connection.
 
 pub mod endpoint;
+pub mod retry;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -89,17 +90,63 @@ pub fn io_error(error: &io::Error) -> TransportError {
     }
 }
 
-/// Send one request line and read one response line (client side).
+/// Send one request line and read one response line (client side), without retrying
+/// the connect.
 pub fn exchange(
     endpoint: &Path,
     request: &str,
     timeout: Duration,
 ) -> Result<String, TransportError> {
+    exchange_with_retry(endpoint, request, timeout, Duration::ZERO)
+}
+
+/// Dial, retrying only daemon-startup errors (missing or refusing endpoint) for up to
+/// `connect_budget` ([`retry::decide`]). The last dial error is reported as
+/// `SOCKET_CONNECT`, with the time waited when a retry happened.
+#[cfg(any(unix, windows))]
+fn dial(
+    endpoint: &Path,
+    timeout: Duration,
+    connect_budget: Duration,
+) -> Result<impl Connection, TransportError> {
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        let error = match connect(endpoint, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => error,
+        };
+        match retry::decide(error.kind(), attempt, started.elapsed(), connect_budget) {
+            retry::ConnectDecision::Retry(delay) => {
+                std::thread::sleep(delay);
+                attempt = attempt.saturating_add(1);
+            }
+            retry::ConnectDecision::GiveUp => {
+                let mut failure = connect_error(endpoint, &error);
+                if attempt > 0 {
+                    failure.message.push_str(&format!(
+                        "; waited {:.1}s (--connect-timeout / {})",
+                        started.elapsed().as_secs_f64(),
+                        retry::ENV_CONNECT_TIMEOUT
+                    ));
+                }
+                return Err(failure);
+            }
+        }
+    }
+}
+
+/// [`exchange`] with a bounded connect retry while the daemon starts.
+pub fn exchange_with_retry(
+    endpoint: &Path,
+    request: &str,
+    timeout: Duration,
+    connect_budget: Duration,
+) -> Result<String, TransportError> {
     #[cfg(any(unix, windows))]
     {
         use std::io::{BufRead, BufReader};
-        let mut stream =
-            connect(endpoint, timeout).map_err(|error| connect_error(endpoint, &error))?;
+        let mut stream = dial(endpoint, timeout, connect_budget)?;
         stream
             .set_timeouts(Some(timeout), Some(timeout))
             .map_err(|error| io_error(&error))?;
@@ -119,7 +166,7 @@ pub fn exchange(
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (endpoint, request, timeout);
+        let _ = (endpoint, request, timeout, connect_budget);
         Err(TransportError {
             code: "UNSUPPORTED_ACTION",
             message: "daemon transport is not available on this target".into(),
@@ -154,5 +201,55 @@ mod tests {
         let path = std::env::temp_dir().join(format!("nautaz-missing-{id}.sock"));
         let error = exchange(&path, "{}", Duration::from_secs(1)).unwrap_err();
         assert_eq!(error.code, "SOCKET_CONNECT");
+        assert!(!error.message.contains("waited"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_gives_up_after_the_connect_budget_with_a_clear_error() {
+        let id = &uuid::Uuid::new_v4().simple().to_string()[..12];
+        let path = std::env::temp_dir().join(format!("nautaz-late-{id}.sock"));
+        let started = std::time::Instant::now();
+        let error = exchange_with_retry(
+            &path,
+            "{}",
+            Duration::from_secs(1),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(error.code, "SOCKET_CONNECT");
+        assert!(error.message.contains("nautaz serve"), "{}", error.message);
+        assert!(error.message.contains("waited"), "{}", error.message);
+        assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_waits_for_a_daemon_that_binds_late() {
+        use std::io::{BufRead, BufReader};
+        let id = &uuid::Uuid::new_v4().simple().to_string()[..12];
+        let path = std::env::temp_dir().join(format!("nautaz-late-{id}.sock"));
+        let server_path = path.clone();
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let listener = std::os::unix::net::UnixListener::bind(&server_path).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+            std::fs::remove_file(&server_path).unwrap();
+            line
+        });
+        let reply = exchange_with_retry(
+            &path,
+            "{\"id\":\"1\"}",
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(reply.trim(), "{\"ok\":true}");
+        assert_eq!(server.join().unwrap().trim(), "{\"id\":\"1\"}");
     }
 }
