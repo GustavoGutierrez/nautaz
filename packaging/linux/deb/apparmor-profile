@@ -1,0 +1,11 @@
+# Nautaz (F39): allow unprivileged user namespaces for the Chromium namespace sandbox on
+# AppArmor 4 (Ubuntu 24.04+). Unconfined otherwise, like the profiles Ubuntu ships for
+# other Chromium-based browsers. Installed by the .deb postinst only when abi/4.0 exists.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile nautaz /opt/nautaz/lib/nautaz/nautaz flags=(unconfined) {
+  userns,
+
+  include if exists <local/opt.nautaz.lib.nautaz.nautaz>
+}

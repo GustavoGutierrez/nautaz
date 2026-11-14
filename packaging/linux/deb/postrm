@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+profile_dst=/etc/apparmor.d/opt.nautaz.lib.nautaz.nautaz
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    if [ -f "$profile_dst" ]; then
+        if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+            apparmor_parser -R "$profile_dst" >/dev/null 2>&1 || true
+        fi
+        rm -f "$profile_dst"
+    fi
+fi
+exit 0

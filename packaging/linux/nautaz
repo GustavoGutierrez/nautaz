@@ -1,0 +1,13 @@
+#!/bin/sh
+# Nautaz launcher for the Linux bundle (F39).
+#
+# Resolves the bundle directory through any symlink (/usr/bin/nautaz, <root>/current/bin/nautaz),
+# puts the bundled CEF runtime first on the library path and execs the real binary, so the
+# process tree is the same as running lib/nautaz/nautaz directly. It never adds --no-sandbox.
+set -eu
+self=$(readlink -f "$0")
+bundle=$(dirname "$(dirname "$self")")
+lib="$bundle/lib/nautaz"
+LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+exec "$lib/nautaz" "$@"

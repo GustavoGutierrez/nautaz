@@ -1,0 +1,66 @@
+#!/bin/sh
+# Nautaz bundle health check (F39/F46). Used by `nautaz update apply` after the swap and by the
+# package smoke. Exit 0 only when this bundle starts a headless daemon with the sandbox on,
+# creates a space, loads it and writes a non-empty PNG. No network, no display, no root.
+set -eu
+self=$(readlink -f "$0")
+bundle=$(dirname "$(dirname "$self")")
+nautaz="$bundle/bin/nautaz"
+timeout_s=${NAUTAZ_HEALTH_TIMEOUT:-60}
+
+fail() {
+    echo "nautaz-healthcheck: $*" >&2
+    if [ -n "${work:-}" ] && [ -f "$work/serve.log" ]; then
+        tail -n 20 "$work/serve.log" >&2 || true
+    fi
+    exit 1
+}
+
+if [ "$(id -u)" = 0 ]; then
+    fail "refusing to run as root (the Chromium sandbox requires a normal user)"
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/nautaz-health.XXXXXX")
+sock="$work/nautaz.sock"
+pid=""
+cleanup() {
+    if [ -n "$pid" ]; then
+        "$nautaz" cli shutdown --socket "$sock" >/dev/null 2>&1 || true
+        i=0
+        while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+        kill "$pid" 2>/dev/null || true
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+NAUTAZ_ARTIFACTS="$work/artifacts" "$nautaz" serve --headless --socket "$sock" 2>"$work/serve.log" &
+pid=$!
+
+deadline=$(( $(date +%s) + timeout_s ))
+until [ -S "$sock" ]; do
+    kill -0 "$pid" 2>/dev/null || fail "daemon exited during startup"
+    [ "$(date +%s)" -lt "$deadline" ] || fail "daemon socket did not appear in ${timeout_s}s"
+    sleep 0.2
+done
+
+caps=$("$nautaz" cli capabilities --socket "$sock") || fail "capabilities failed"
+case "$caps" in *'"engine":"cef"'*) ;; *) fail "engine is not CEF: $caps" ;; esac
+case "$caps" in *'"sandbox":true'*) ;; *) fail "sandbox is not reported on: $caps" ;; esac
+
+created=$("$nautaz" cli space.create '{}' --socket "$sock") || fail "space.create failed: $created"
+space=$(printf '%s' "$created" | sed -n 's/.*"space":"\([^"]*\)".*/\1/p')
+[ -n "$space" ] || fail "no space id in: $created"
+
+until "$nautaz" cli status "{\"space\":\"$space\"}" --socket "$sock" | grep -q '"phase":"loaded"'; do
+    [ "$(date +%s)" -lt "$deadline" ] || fail "space did not reach phase loaded"
+    sleep 0.2
+done
+
+shot=$("$nautaz" cli screenshot "{\"space\":\"$space\"}" --socket "$sock") || fail "screenshot failed: $shot"
+png=$(printf '%s' "$shot" | sed -n 's/.*"path":"\([^"]*\)".*/\1/p')
+[ -s "$png" ] || fail "screenshot file missing or empty: $shot"
+head -c 8 "$png" | od -An -c | grep -q 'P   N   G' || fail "screenshot is not a PNG"
+
+echo "nautaz-healthcheck: ok ($(cat "$bundle/VERSION" 2>/dev/null || echo unknown))" >&2

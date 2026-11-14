@@ -1,0 +1,15 @@
+#!/bin/sh
+# Nautaz .deb postinst: on AppArmor 4 systems (Ubuntu 24.04+), unprivileged user namespaces
+# are denied to unconfined binaries; load a profile that only grants `userns` to the Nautaz
+# binary so Chromium can use its namespace sandbox. Older systems ignore it and fall back to
+# the setuid chrome-sandbox shipped by the package. Never disables the sandbox.
+set -e
+profile_src=/opt/nautaz/share/nautaz/apparmor/opt.nautaz.lib.nautaz.nautaz
+profile_dst=/etc/apparmor.d/opt.nautaz.lib.nautaz.nautaz
+if [ "$1" = configure ] && [ -d /etc/apparmor.d/abi ] && [ -f /etc/apparmor.d/abi/4.0 ]; then
+    cp "$profile_src" "$profile_dst"
+    if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+        apparmor_parser -r -T -W "$profile_dst" || echo "nautaz: could not load AppArmor profile; the setuid sandbox will be used" >&2
+    fi
+fi
+exit 0
