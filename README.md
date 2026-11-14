@@ -20,6 +20,7 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 | Observación y acción S2 (Slice C) | `snapshot` DOM acotado con redacción, `wait` por selector/texto/rol/URL y `act` con espera+captura/snapshot. Verificado (`e2e_s2.py` 115/115) |
 | Control avanzado S2 (Slice D) | Refs accionables con revisión, `act` por `ref`, `select`/`hover`/`drag`, `scrollTo`/`scrollBy` y ratón completo (botones, doble clic, modificadores, wheel). Verificado (`e2e_s2.py` 171/171); touch en Slice Y |
 | Touch OSR S2 (Slice Y) | `touch` con `tap` (punto o ref), `longPress`, `swipe` y `pinch` (dos ids) por `SendTouchEvent`: eventos `touch*`/`pointer*` con `pointerType:"touch"`, click sintetizado en tap, scroll en swipe; sin fallback a ratón; también en `act`/`plan`. Verificado (`e2e_s2_touch.py` 28/28) |
+| Lectura de contenido (`text`/`html`/`meta`) | `text`: texto visible completo en `plain`/`markdown` paginado por `cursor`; `html`: bloque por selector/ref con `strip` y redacción; `meta`: SEO/head con `issues`. El clic por ref en enlaces partidos en dos líneas usa los fragmentos de línea. Verificado (`e2e_s2_text.py` 63/63) |
 | Iframes y shadow DOM S2 (Slice R) | `snapshot`/refs atraviesan iframes same-origin y shadow roots abiertos; un iframe cross-origin no se recorre. Verificado (`e2e_s2.py` 171/171) |
 | Dialogs y popups S2 (Slice S) | `dialog` acepta/descarta alert/confirm/prompt/beforeunload (`promptText`, `NO_DIALOG`); `policy` por espacio (`dialogs` manual\|accept\|dismiss con timeout, `popups` child\|sameSpace\|block); `window.open`/`target=_blank` nunca se pierden: emiten `popupEvents` y, en `child`, abren un espacio hijo con `openerSpace` (sin `window.opener`). Verificado (`e2e_s2_dialogs.py` 26/26) |
 | Descargas y uploads S2 (Slice T) | Nunca abre diálogos del sistema: descargas `deny` por defecto y, con `policy.downloads=allow`, guardadas solo bajo `<downloads>/<space>` (`NAUTAZ_DOWNLOADS`/`--downloads-dir`) con nombre saneado, cuotas por archivo/espacio y sha256 en `status.downloads`; `upload` arma archivos de `<uploads>` (`NAUTAZ_UPLOADS`/`--uploads-dir`) para el siguiente `<input type=file>` y rechaza traversal/symlinks con `PATH_NOT_ALLOWED`. Verificado (`e2e_s2_files.py` 25/25) |
@@ -560,7 +561,7 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 
 ## Diseño del código
 
-- `crates/nautaz-protocol/`: contrato JSON (46 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
+- `crates/nautaz-protocol/`: contrato JSON (49 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX. Sin CEF, sin `ureq`, sin `gherkin`.
 - `crates/nautaz-runtime/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), espacios y leases (`spaces`), cancelación, perfiles, CrUX (feature `crux`) y modo diagnóstico. Sin CEF ni UI.
 - `crates/nautaz-theme/`: tokens semánticos Nautaz (claro/oscuro), paleta documentada y contraste WCAG; compartido por CEF y desktop.
 - `crates/nautaz-interfaces/`: CLI, cliente del socket, MCP stdio y runner Gherkin; features `mcp`/`gherkin`.
@@ -569,7 +570,7 @@ Levanta un fixture local (formularios, `/one`, `/two`, `/redirect`, `/nested`, `
 - `src/lib.rs`: fachada del crate raíz; reexporta `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme` y `nautaz-interfaces`. Las pruebas raíz viven en `src/tests.rs`.
 - `src/main.rs`: punto de entrada; composición, selección de features y modo diagnóstico.
 - `examples/`: clientes Python (`smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_profiles.py`, `e2e_s2_cli.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py`, `e2e_s2_gherkin.py`) y features de ejemplo en `examples/features/`, driver persistente (`session_driver.py` + `send.sh`) e instrucciones operativas para agentes.
-- `skills/nautaz-browser/`: skill distribuible para controlar Nautaz desde un agente (Claude Code u otros): `SKILL.md`, referencia de los 46 comandos, MCP, CLI/daemon, Gherkin ES/EN, testing, errores y recetas; `scripts/check_examples.py` valida todos los ejemplos contra el protocolo. Instalación en `skills/nautaz-browser/README.md`. `.agents/skills/nautaz-browser` enlaza aquí.
+- `skills/nautaz-browser/`: skill distribuible para controlar Nautaz desde un agente (Claude Code u otros): `SKILL.md`, referencia de los 49 comandos, MCP, CLI/daemon, Gherkin ES/EN, testing, errores y recetas; `scripts/check_examples.py` valida todos los ejemplos contra el protocolo. Instalación en `skills/nautaz-browser/README.md`. `.agents/skills/nautaz-browser` enlaza aquí.
 - `.agents/skills/nautaz-brand/SKILL.md`: reglas de marca, naming, tokens y checklist para agentes.
 - `.agents/skills/nautaz-specs/SKILL.md`: reglas de specs, numeración, carpetas de estado y TDD obligatorio.
 - `docs/operacion-y-evidencia.md`: documentación operativa y evidencia de S1 (no es una spec).

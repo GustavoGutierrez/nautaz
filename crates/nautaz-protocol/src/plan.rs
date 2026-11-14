@@ -153,6 +153,10 @@ pub enum PlanStep {
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
+    /// Read-only `text`/`html`/`meta`; `scope`/`selector`/`ref` accept `${name}`.
+    Text(TextQuery),
+    Html(HtmlQuery),
+    Meta(MetaQuery),
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -198,6 +202,9 @@ impl PlanStep {
             Self::ScrollTo { .. } => "scrollTo",
             Self::ScrollBy { .. } => "scrollBy",
             Self::Snapshot { .. } => "snapshot",
+            Self::Text(_) => "text",
+            Self::Html(_) => "html",
+            Self::Meta(_) => "meta",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -220,11 +227,25 @@ impl PlanStep {
             | Self::Snapshot { as_var, .. }
             | Self::Screenshot { as_var, .. }
             | Self::Layout { as_var, .. } => as_var.as_deref(),
+            Self::Text(query) => query.as_var.as_deref(),
+            Self::Html(query) => query.as_var.as_deref(),
+            Self::Meta(query) => query.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
         if let Some(name) = self.as_var() {
             validate_variable_name(name)?;
+        }
+        let step_space = match self {
+            Self::Text(query) => Some(&query.space),
+            Self::Html(query) => Some(&query.space),
+            Self::Meta(query) => Some(&query.space),
+            _ => None,
+        };
+        if step_space.is_some_and(|space| !space.is_empty()) {
+            return Err(CommandError::invalid_argument(
+                "plan steps use the plan's space; remove `space` from the step",
+            ));
         }
         // URLs, key names and refs may be placeholders; validate them with neutral values
         // and let Engine::execute validate the interpolated command at run time.
@@ -242,7 +263,27 @@ impl PlanStep {
                 }
             })
         };
+        let placeholder = |value: &Option<String>, neutral: &str| {
+            value.as_ref().map(|value| {
+                if value.contains("${") {
+                    neutral.to_string()
+                } else {
+                    value.clone()
+                }
+            })
+        };
         match self {
+            Self::Text(query) => Self::Text(TextQuery {
+                scope: placeholder(&query.scope, "body"),
+                reference: placeholder(&query.reference, "r1"),
+                ..query.clone()
+            }),
+            Self::Html(query) => Self::Html(HtmlQuery {
+                selector: placeholder(&query.selector, "body"),
+                reference: placeholder(&query.reference, "r1"),
+                ..query.clone()
+            }),
+            Self::Meta(query) => Self::Meta(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: if url.contains("${") {
                     "http://placeholder".into()
@@ -448,6 +489,21 @@ impl PlanStep {
     ) -> Result<Command, CommandError> {
         let lease = || lease.map(str::to_string);
         Ok(match self {
+            Self::Text(query) => Command::Text(TextQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
+            Self::Html(query) => Command::Html(HtmlQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
+            Self::Meta(query) => Command::Meta(MetaQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
             Self::Navigate { url, .. } => Command::Navigate {
                 space: space.to_string(),
                 url: url.clone(),
@@ -659,6 +715,17 @@ impl PlanStep {
             None => Ok(None),
         };
         Ok(match self {
+            Self::Text(query) => Self::Text(TextQuery {
+                scope: optional(&query.scope)?,
+                reference: optional(&query.reference)?,
+                ..query.clone()
+            }),
+            Self::Html(query) => Self::Html(HtmlQuery {
+                selector: optional(&query.selector)?,
+                reference: optional(&query.reference)?,
+                ..query.clone()
+            }),
+            Self::Meta(query) => Self::Meta(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: text(url)?,
                 as_var: as_var.clone(),
