@@ -61,7 +61,7 @@ Cada estrategia se ejecuta por **CLI** (`nautaz cli`, un proceso por petición) 
 
 Todo lo que entraría en el contexto de un modelo, con sus bytes exactos:
 
-- **Contexto fijo.** CLI: el texto de la skill `.agents/skills/nautaz-browser/SKILL.md`, que es como un agente aprende la CLI. MCP: el resultado de `tools/list` (catálogo de herramientas) en JSON compacto. Se informan por separado; un host que cargue ambos debe sumarlos.
+- **Contexto fijo.** CLI: el texto de la skill `skills/nautaz-browser/SKILL.md`, que es como un agente aprende la CLI (las cifras de 2026-11-14 midieron la versión 1.0 de la skill, entonces en `.agents/skills/nautaz-browser/`). MCP: el resultado de `tools/list` (catálogo de herramientas) en JSON compacto. Se informan por separado; un host que cargue ambos debe sumarlos.
 - **Prompt de la tarea** (incluye el id del espacio y, en MiniWoB, el enunciado).
 - **Petición** (= tokens de **salida**, lo que el modelo genera). CLI: `nautaz cli <method> '<json>'` (el `--socket` se añade al ejecutar y no se cuenta). MCP: `{"name":<tool>,"arguments":{...}}`.
 - **Respuesta** (= tokens de **entrada**). CLI: la línea de stdout. MCP: `result.content[0].text`.

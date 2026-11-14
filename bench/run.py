@@ -37,7 +37,7 @@ from miniwob_tasks import MINIWOB_TASKS, READY as MINIWOB_READY, reward_of  # no
 from tokenizers import make_tokenizer  # noqa: E402
 from transports import CliTransport, McpTransport, NotApplicable  # noqa: E402
 
-SKILL = ROOT / ".agents" / "skills" / "nautaz-browser" / "SKILL.md"
+SKILL = ROOT / "skills" / "nautaz-browser" / "SKILL.md"
 MINIWOB_COMMIT = "33c3b4ddef8c6eb67c57a29663d844b1eda7e614"
 NA_MCP_ACT = "MCP no expone F54 act (la tool `act` reenvía comandos directos)"
 

@@ -15,6 +15,7 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 - `src/main.rs`: punto de entrada; parsea la invocación, compone motor/daemon/UI y ejecuta el modo diagnóstico.
 - `docs/manual-marca/`: manual de marca v2.1, tokens JSON/CSS y assets maestros (símbolo, icono, firma, Manrope).
 - `docs/operacion-y-evidencia.md`: operación real, control, driver, DeepL, defectos corregidos y límites. Documentación, no spec.
+- `skills/nautaz-browser/SKILL.md`: skill canónica y distribuible para controlar el navegador (CLI/daemon, MCP, stdin, Gherkin, testing, errores, recetas). `.agents/skills/nautaz-browser` es un symlink relativo a ella; tras cambiar el protocolo, actualizar `references/commands.md` y ejecutar `scripts/check_examples.py`.
 - `.agents/skills/nautaz-brand/SKILL.md`: reglas de marca para agentes (naming, color, tipografía, logo, UI).
 - `.agents/skills/nautaz-specs/SKILL.md`: ciclo de vida de specs, numeración de tres dígitos y TDD para lógica crítica.
 - `examples/smoke.py`: cliente persistente para smoke real. `examples/agent-instructions.md`: contexto operativo para agentes que usen el protocolo.
