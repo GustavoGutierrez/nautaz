@@ -39,6 +39,7 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 | UI nativa mosaico + cursor por espacio | Abre y muestra espacios en mosaico (Linux); arreglados pánico wgpu y cierre; cursor propio verificado; layout del mosaico corregido y comprobado con 1 y 8 espacios; identidad Nautaz (Manrope, icono Paso, temas claro/oscuro) aplicada |
 | Bootstrap Linux | Implementación inicial, requiere SDK y sandbox/display funcionales |
 | Bootstrap Windows/macOS | Pendiente; devuelve error explícito |
+| Transporte daemon Windows/macOS (Slice X) | Una abstracción `Listener`/`Connection` en `nautaz-runtime::transport`: socket Unix en Linux/macOS (default `$TMPDIR/nautaz-<user>/nautaz.sock` en macOS, límite `sun_path` 104/108 con `SOCKET_PATH_TOO_LONG`, directorio propio o sticky o `SOCKET_INSECURE_DIR`) y Named Pipe `\\.\pipe\nautaz-<user>` en Windows (DACL solo del usuario, `PIPE_REJECT_REMOTE_CLIENTS`, primera instancia exclusiva → `SOCKET_BUSY`, cliente con identificación y verificación del dueño). **Compile-only, sin ejecución real en Windows/macOS**; `serve` sigue bloqueado por el gate CEF |
 | Headless sin X11/Wayland | Pendiente de PoC; offscreen no demuestra headless |
 | MCP, Gherkin, video, CrUX, cancelación, AX nativo | MCP stdio (Slice H), métricas locales (Slice M), CrUX de campo (Slice N), cancelación real (Slice O) y runner Gherkin (Slice P); video y AX nativo siguen pendientes; el snapshot es DOM/JS, no AX |
 

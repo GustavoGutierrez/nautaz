@@ -5,7 +5,7 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Mapa del código
 
 - `crates/nautaz-protocol/src/`: contrato JSON (45 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento, timeline de evidencia F38, modelo de grabación F31 y modelo CrUX puro. Sin CEF, sin `ureq`, sin `gherkin`.
-- `crates/nautaz-runtime/src/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), espacios y leases (`spaces.rs`), cancelación por generaciones, perfiles, cliente CrUX (feature `crux`), modo diagnóstico y logging (`NAUTAZ_LOG`). Sin CEF, Gherkin ni UI.
+- `crates/nautaz-runtime/src/`: puerto `BrowserEngine`, daemon y transporte (Unix socket, Named Pipe Windows, stdin), espacios y leases (`spaces.rs`), cancelación por generaciones, perfiles, cliente CrUX (feature `crux`), modo diagnóstico y logging (`NAUTAZ_LOG`). Sin CEF, Gherkin ni UI.
 - `crates/nautaz-theme/src/`: tokens semánticos de marca, paleta documentada y contraste WCAG; compartido por el overlay CEF y la UI.
 - `crates/nautaz-interfaces/src/`: CLI (`cli`), cliente del socket (`client`), MCP stdio (`mcp`) y runner Gherkin (`gherkin_runner`); features `mcp`/`gherkin`.
 - `crates/nautaz-cef/src/`: motor CEF (`engine.rs` + `bootstrap.rs`), callbacks, probes, input, captura, DevTools e implementación de `BrowserEngine`. Solo con `cef-engine`. `recording.rs`: grabación F31 (worker libvpx/libwebm), activa solo con la feature `recording`.
@@ -36,6 +36,7 @@ export LD_LIBRARY_PATH=$PWD/target/debug
 python3 examples/smoke.py $PWD/target/debug/nautaz
 
 # Daemon/CLI (Linux/Unix): socket por defecto en $XDG_RUNTIME_DIR/nautaz/nautaz.sock
+# Transporte (Slice X, compile-only fuera de Linux): macOS $TMPDIR/nautaz-<user>/nautaz.sock; Windows --socket \\.\pipe\nautaz-<user>
 ./target/debug/nautaz serve --socket /tmp/nautaz.sock --profile ~/.local/share/nautaz-profile
 ./target/debug/nautaz cli capabilities --socket /tmp/nautaz.sock
 ./target/debug/nautaz cli shutdown --socket /tmp/nautaz.sock
@@ -105,6 +106,7 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - Touch OSR queda como gap explícito: CEF expone `SendTouchEvent`, pero no se validó su entrega a eventos DOM táctiles y no se expone comando.
 - S2 Slice E verificado con CEF real: F53 perfil temporal único por proceso, `NAUTAZ_PROFILE`/`--profile` persistente, lock OS `.nautaz-profile.lock` con PID, `PROFILE_BUSY` con ruta, recuperación de lock stale, limpieza temporal y `root_cache_path` fijado (aviso CEF desaparecido). `examples/e2e_s2_profiles.py`: 21/21.
 - S2 Slice F verificado con CEF real: F16 daemon `serve`/`cli` por socket Unix (permisos 0700/0600, listener thread separado del UI, una petición por conexión, espacios persistentes, `SOCKET_BUSY`/`SOCKET_STALE`, shutdown con respuesta y limpieza), F20 leases opt-in (`LEASE_REQUIRED`/`MISMATCH`/`BUSY`, TTL, status sin token) y F18 skill `nautaz-browser`. `examples/e2e_s2_cli.py`: 30/30.
+- Slice X (paridad de transporte, compile-only, sin ejecución real en Windows/macOS): `crates/nautaz-runtime/src/transport/` (`endpoint.rs` puro y testeado, `unix.rs`, `windows.rs`) con traits `Listener`/`Connection`; `serve` es genérico y CLI/MCP/Gherkin usan `transport::exchange`. Unix: límite `sun_path` por plataforma, `SOCKET_INSECURE_DIR`, accept bloqueante en macOS. Windows: Named Pipe con DACL solo del usuario, `PIPE_REJECT_REMOTE_CLIENTS`, `SOCKET_BUSY` por primera instancia, sin estado stale. Verificación: `cargo check --target x86_64-pc-windows-gnu|x86_64-apple-darwin -p nautaz-runtime -p nautaz-interfaces`; tests `windows-gnu` bajo Wine no equivalen a Windows real. Los gates CEF de Windows/macOS siguen intactos.
 - S2 Slice G verificado con CEF real: F19 `plan` 1–64 pasos, `deadlineMs` total, `stopOnError`, variables `${name}` en URL/texto/ref/key/select, `as`, resultado por paso, `PLAN_TIMEOUT`, lease-gated y 65 pasos rechazados. `examples/e2e_s2_plan.py`: 12/12.
 - S2 Slice H verificado con CEF real: F17 `nautaz mcp` por stdio JSON-RPC 2.0, initialize `2025-11-25`, cinco tools (`workspace`/`observe`/`act`/`run`/`inspect`), mapping al daemon y errores `isError`; `nautaz mcp` sin `DISPLAY`. `examples/e2e_s2_mcp.py`: 33/33. El servidor MCP es secuencial y no reenvía `notifications/cancelled`; usar `nautaz cli cancel`.
 - S2 Slice I verificado con CEF real: F30 `screenshot` viewport/fullPage/element/clip, cursor opcional, PNG-only, límites 8192/16 MP, fullPage por tiles con scroll restaurado y element por ref F22. `examples/e2e_s2_capture.py`: 13/13. fullPage no promete fixed/sticky/lazy-load; element que no cabe da error preciso.

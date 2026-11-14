@@ -1,7 +1,8 @@
-//! Transport-agnostic daemon loop plus Unix socket and stdin transports.
+//! Transport-agnostic daemon loop over [`crate::transport`] plus the stdin transport.
 
 use crate::BrowserEngine;
 use crate::cancel::{CancelRegistry, cancel_result};
+use crate::transport::{Connection, Listener};
 use nautaz_protocol::{Command, CommandError, MAX_REQUEST_BYTES, Request, Response, respond};
 use serde_json::Value;
 use std::io::BufRead;
@@ -87,64 +88,7 @@ pub fn read_request(reader: &mut impl BufRead) -> std::io::Result<Option<Vec<u8>
     }
 }
 
-#[cfg(unix)]
-pub struct SocketFile(std::path::PathBuf);
-
-#[cfg(unix)]
-impl Drop for SocketFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-#[cfg(unix)]
-pub fn bind_socket(
-    path: &std::path::Path,
-) -> Result<(std::os::unix::net::UnixListener, SocketFile), String> {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::{UnixListener, UnixStream};
-
-    if let Some(parent) = path.parent() {
-        let existed = parent.exists();
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("SOCKET_ERROR: {}: {error}", parent.display()))?;
-        if !existed {
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                .map_err(|error| format!("SOCKET_ERROR: {}: {error}", parent.display()))?;
-        }
-    }
-    if path.exists() {
-        match UnixStream::connect(path) {
-            Ok(_) => {
-                return Err(format!(
-                    "SOCKET_BUSY: {} already accepts connections",
-                    path.display()
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-                return Err(format!(
-                    "SOCKET_STALE: {} exists but no daemon is listening; remove it explicitly",
-                    path.display()
-                ));
-            }
-            Err(error) => {
-                return Err(format!("SOCKET_ERROR: {}: {error}", path.display()));
-            }
-        }
-    }
-    let listener = UnixListener::bind(path)
-        .map_err(|error| format!("SOCKET_BIND: {}: {error}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("SOCKET_ERROR: {}: {error}", path.display()))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| format!("SOCKET_ERROR: {error}"))?;
-    Ok((listener, SocketFile(path.to_path_buf())))
-}
-
-#[cfg(unix)]
-fn write_socket_response(stream: &mut std::os::unix::net::UnixStream, response: &Response) {
-    use std::io::Write;
+fn write_socket_response(stream: &mut impl std::io::Write, response: &Response) {
     if let Ok(mut bytes) = serde_json::to_vec(response) {
         bytes.push(b'\n');
         let _ = stream.write_all(&bytes);
@@ -152,38 +96,37 @@ fn write_socket_response(stream: &mut std::os::unix::net::UnixStream, response: 
     }
 }
 
-#[cfg(unix)]
-fn handle_socket_connection(
-    stream: std::os::unix::net::UnixStream,
+fn handle_socket_connection<C: Connection>(
+    mut stream: C,
     request_tx: mpsc::Sender<(Request, mpsc::SyncSender<Response>)>,
     cancel: Arc<CancelRegistry>,
 ) {
     use std::io::BufReader;
 
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
-    let mut writer = match stream.try_clone() {
-        Ok(writer) => writer,
-        Err(error) => {
-            tracing::warn!(error = %error, "socket clone failed");
-            return;
-        }
-    };
-    let mut reader = BufReader::new(stream);
+    if let Err(error) =
+        stream.set_timeouts(Some(Duration::from_secs(5)), Some(Duration::from_secs(20)))
+    {
+        tracing::warn!(error = %error, "socket timeout setup failed");
+        return;
+    }
     let start = Instant::now();
-    let request = match read_request(&mut reader) {
+    // One request per connection: the reader is dropped before the response is
+    // written, so any bytes after the first line are intentionally ignored.
+    let line = read_request(&mut BufReader::new(&mut stream));
+    let writer = &mut stream;
+    let request = match line {
         Ok(Some(line)) => match serde_json::from_slice::<Request>(&line) {
             Ok(request) => request,
             Err(error) => {
                 let reply = respond("invalid".into(), start, Err(error.to_string()));
-                write_socket_response(&mut writer, &reply);
+                write_socket_response(writer, &reply);
                 return;
             }
         },
         Ok(None) => return,
         Err(error) => {
             let reply = respond("invalid".into(), start, Err(error.to_string()));
-            write_socket_response(&mut writer, &reply);
+            write_socket_response(writer, &reply);
             return;
         }
     };
@@ -208,7 +151,7 @@ fn handle_socket_connection(
             Err(error) => respond(request.id, start, Err(error)),
         };
         log_request(&id, &method, space.as_deref(), &reply);
-        write_socket_response(&mut writer, &reply);
+        write_socket_response(writer, &reply);
         return;
     }
 
@@ -219,26 +162,26 @@ fn handle_socket_connection(
             start,
             Err("SOCKET_ERROR: daemon control queue is unavailable"),
         );
-        write_socket_response(&mut writer, &reply);
+        write_socket_response(writer, &reply);
         return;
     }
     match reply_rx.recv_timeout(Duration::from_secs(180)) {
-        Ok(reply) => write_socket_response(&mut writer, &reply),
+        Ok(reply) => write_socket_response(writer, &reply),
         Err(_) => {
             let reply = respond(
                 "timeout".into(),
                 start,
                 Err("SOCKET_ERROR: daemon did not produce a response"),
             );
-            write_socket_response(&mut writer, &reply);
+            write_socket_response(writer, &reply);
         }
     }
 }
 
-#[cfg(unix)]
-pub fn serve<E: BrowserEngine>(
+/// Serve the engine over a bound [`Listener`] (Unix socket or Windows named pipe).
+pub fn serve<E: BrowserEngine, L: Listener>(
     mut engine: E,
-    listener: std::os::unix::net::UnixListener,
+    mut listener: L,
     cancel: Arc<CancelRegistry>,
     on_shutdown: impl FnOnce(),
 ) {
@@ -246,21 +189,17 @@ pub fn serve<E: BrowserEngine>(
     let (request_tx, request_rx) = mpsc::channel::<(Request, mpsc::SyncSender<Response>)>();
     let listener_stop = stop.clone();
     let listener_cancel = cancel.clone();
-    if let Ok(address) = listener.local_addr()
-        && let Some(path) = address.as_pathname()
-    {
-        tracing::info!(socket = %path.display(), "daemon listening");
-    }
+    tracing::info!(socket = %listener.endpoint(), "daemon listening");
     let listener_thread = std::thread::spawn(move || {
         while !listener_stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
+            match listener.poll_accept() {
+                Ok(Some(stream)) => {
                     let tx = request_tx.clone();
                     let cancel = listener_cancel.clone();
                     std::thread::spawn(move || handle_socket_connection(stream, tx, cancel));
+                    continue;
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Ok(None) => {}
                 Err(error) => tracing::warn!(error = %error, "socket accept error"),
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -384,8 +323,9 @@ pub fn service<E: BrowserEngine>(
 mod tests {
     use super::*;
     use crate::engine::FakeEngine;
+    #[cfg(any(unix, windows))]
+    use crate::transport::{SocketFile, bind_socket};
     use serde_json::json;
-    use std::io::{BufReader, Write};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
@@ -452,12 +392,17 @@ mod tests {
         assert_eq!(responses[1], ("2".to_string(), true));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn temp_socket(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("nautaz-{label}-{}.sock", uuid::Uuid::new_v4()))
+        let id = uuid::Uuid::new_v4();
+        if cfg!(windows) {
+            PathBuf::from(format!(r"\\.\pipe\nautaz-{label}-{id}"))
+        } else {
+            std::env::temp_dir().join(format!("nautaz-{label}-{id}.sock"))
+        }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn start_daemon(engine: FakeEngine, path: &Path) -> (std::thread::JoinHandle<()>, SocketFile) {
         let cancel = Arc::new(CancelRegistry::new());
         let (listener, socket_file) = bind_socket(path).unwrap();
@@ -465,19 +410,13 @@ mod tests {
         (handle, socket_file)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn request(path: &Path, body: &str) -> Value {
-        use std::os::unix::net::UnixStream;
-        let mut stream = UnixStream::connect(path).unwrap();
-        stream.write_all(body.as_bytes()).unwrap();
-        stream.write_all(b"\n").unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
+        let line = crate::transport::exchange(path, body, Duration::from_secs(10)).unwrap();
         serde_json::from_str(&line).unwrap()
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn daemon_serves_capabilities_and_shutdown_over_socket() {
         let path = temp_socket("serve");
@@ -499,7 +438,7 @@ mod tests {
         drop(socket);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn daemon_rejects_invalid_json_without_dying() {
         let path = temp_socket("invalid");
@@ -515,7 +454,7 @@ mod tests {
         drop(socket);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn daemon_propagates_lease_errors() {
         let path = temp_socket("lease");
@@ -538,7 +477,7 @@ mod tests {
         drop(socket);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn daemon_answers_cancel_while_the_engine_is_busy() {
         let path = temp_socket("cancel");

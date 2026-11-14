@@ -12,14 +12,15 @@ pub mod logging;
 pub mod options;
 pub mod profile;
 pub mod spaces;
+pub mod transport;
 
 #[cfg(feature = "crux")]
 pub mod crux;
 
-#[cfg(unix)]
-pub use daemon::{SocketFile, bind_socket, serve};
-pub use daemon::{read_request, service};
+pub use daemon::{read_request, serve, service};
 pub use engine::BrowserEngine;
 pub use logging::init_logging;
 pub use options::ServeOptions;
 pub use spaces::SpaceState;
+#[cfg(any(unix, windows))]
+pub use transport::{SocketFile, bind_socket};
