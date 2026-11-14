@@ -60,10 +60,9 @@ impl eframe::App for Viewer {
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.closing = true;
-                    break;
-                }
+                // stdin EOF (desktop launcher, `< /dev/null`, controller gone): stop reading
+                // and keep the window; it closes from the window or with `shutdown`.
+                Err(mpsc::TryRecvError::Disconnected) => break,
             }
         }
         // Once CEF has drained, our own Close comes back as close_requested: let it through.

@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # F39: reproducible Linux bundle (.tar.gz) and .deb for Nautaz.
 #
-#   scripts/package-linux.sh [--features cef-engine[,recording]] [--version V] [--out-dir DIR]
+#   scripts/package-linux.sh [--features desktop,recording] [--version V] [--out-dir DIR]
 #                            [--cef-dir DIR] [--no-build] [--no-strip] [--no-deb]
 #                            [--sign-key KEY.json --min-compatible V [--url-base URL]]
 #
-# Builds `cargo build --release --locked --features <features>` (unless --no-build), stages
+# Builds `cargo build --release --locked --features <features>` (unless --no-build; default
+# `desktop,recording`: native window + headless/serve/cli/mcp from the same binary), stages
 # nautaz-<V>-linux-x86_64/ with the binary, the CEF runtime, launcher, health check, licenses,
-# SBOM, BUNDLE-MANIFEST.json and SHA256SUMS, then writes a deterministic tar.gz (sorted
-# entries, uid/gid 0, mtime = SOURCE_DATE_EPOCH, gzip -n) and, if dpkg-deb exists, a .deb
-# installing to /opt/nautaz. With --sign-key it also writes the signed F46 update manifest.
+# SBOM, desktop entry, icons, BUNDLE-MANIFEST.json and SHA256SUMS, then writes a deterministic
+# tar.gz (sorted entries, uid/gid 0, mtime = SOURCE_DATE_EPOCH, gzip -n) and, if dpkg-deb
+# exists, a .deb installing to /opt/nautaz with /usr/bin/nautaz, /usr/bin/nautaz-healthcheck,
+# the .desktop file and hicolor icons. With --sign-key it also writes the signed F46 manifest.
 #
 # SOURCE_DATE_EPOCH defaults to the last commit time. Never runs anything as root; the .deb
 # marks chrome-sandbox setuid root through dpkg-deb --root-owner-group only.
@@ -18,7 +20,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-features=cef-engine
+features=desktop,recording
 version=""
 out_dir="$root/dist"
 cef_dir=""
@@ -52,8 +54,8 @@ done
 
 [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] || die "only Linux x86_64 is packaged here"
 [[ "$(id -u)" != 0 ]] || die "do not package as root"
-[[ ",$features," == *",cef-engine,"* || ",$features," == *",recording,"* ]] || die "--features must include cef-engine"
-[[ ",$features," != *",desktop,"* ]] || die "the desktop feature is not packaged (needs X11)"
+# desktop and recording imply cef-engine (Cargo.toml).
+[[ ",$features," =~ ,(cef-engine|recording|desktop), ]] || die "--features must include cef-engine (or desktop/recording)"
 [[ -z "$sign_key" || -n "$min_compatible" ]] || die "--sign-key needs --min-compatible"
 
 cargo_version=$(cargo metadata --no-deps --format-version 1 --locked |
@@ -89,7 +91,7 @@ out_dir=$(cd "$out_dir" && pwd)
 stage_root="$out_dir/stage"
 stage="$stage_root/$name"
 rm -rf "$stage_root"
-mkdir -p "$stage"/{bin,lib/nautaz/locales,share/doc/nautaz,share/nautaz/apparmor}
+mkdir -p "$stage"/{bin,lib/nautaz/locales,share/doc/nautaz,share/nautaz/apparmor,share/applications}
 
 echo "== staging $name from $cef_dir" >&2
 install -m 0755 "$binary" "$stage/lib/nautaz/nautaz"
@@ -117,6 +119,17 @@ install -m 0644 THIRD_PARTY_NOTICES.md "$stage/share/doc/nautaz/THIRD_PARTY_NOTI
 install -m 0644 "$cef_dir/CREDITS.html" "$stage/share/doc/nautaz/CREDITS.html"
 install -m 0644 "$cef_dir/archive.json" "$stage/share/nautaz/cef-archive.json"
 install -m 0644 packaging/linux/deb/apparmor-profile "$stage/share/nautaz/apparmor/opt.nautaz.lib.nautaz.nautaz"
+# Desktop entry and hicolor icons: the SVG master (scalable) plus exact-size PNG renders of it
+# (docs/manual-marca/assets, regenerated with inkscape); the .deb copies them to /usr/share.
+install -m 0644 packaging/linux/nautaz.desktop "$stage/share/applications/nautaz.desktop"
+icon_sizes=(16 22 24 32 48 64 128 256 512)
+for size in "${icon_sizes[@]}"; do
+    icon_dir="$stage/share/icons/hicolor/${size}x${size}/apps"
+    mkdir -p "$icon_dir"
+    install -m 0644 "docs/manual-marca/assets/nautaz-icono-$size.png" "$icon_dir/nautaz.png"
+done
+mkdir -p "$stage/share/icons/hicolor/scalable/apps"
+install -m 0644 docs/manual-marca/assets/nautaz-icono.svg "$stage/share/icons/hicolor/scalable/apps/nautaz.svg"
 printf '%s\n' "$version" > "$stage/VERSION"
 chmod 0644 "$stage/VERSION"
 
@@ -193,12 +206,16 @@ deb=""
 if [[ $make_deb == 1 ]] && command -v dpkg-deb >/dev/null 2>&1; then
     debroot="$out_dir/deb-stage"
     rm -rf "$debroot"
-    mkdir -p "$debroot/DEBIAN" "$debroot/opt" "$debroot/usr/bin" "$debroot/usr/share/doc/nautaz"
+    mkdir -p "$debroot/DEBIAN" "$debroot/opt" "$debroot/usr/bin" "$debroot/usr/share/doc/nautaz" \
+        "$debroot/usr/share/applications"
     cp -a "$stage" "$debroot/opt/nautaz"
     # Setuid fallback for systems without unprivileged user namespaces; owner root via
     # --root-owner-group, so nothing here runs as root.
     chmod 4755 "$debroot/opt/nautaz/lib/nautaz/chrome-sandbox"
     ln -s /opt/nautaz/bin/nautaz "$debroot/usr/bin/nautaz"
+    ln -s /opt/nautaz/bin/nautaz-healthcheck "$debroot/usr/bin/nautaz-healthcheck"
+    install -m 0644 "$stage/share/applications/nautaz.desktop" "$debroot/usr/share/applications/nautaz.desktop"
+    cp -a "$stage/share/icons" "$debroot/usr/share/icons"
     printf 'Nautaz %s. Avisos y licencias: /opt/nautaz/share/doc/nautaz/\n' "$version" \
         > "$debroot/usr/share/doc/nautaz/copyright"
     installed_kb=$(du -sk --apparent-size "$debroot/opt" "$debroot/usr" | awk '{s+=$1} END {print s}')

@@ -8,10 +8,12 @@ tar -xzf nautaz-<versión>-linux-x86_64.tar.gz
 cd nautaz-<versión>-linux-x86_64
 sha256sum -c SHA256SUMS                     # integridad de cada fichero
 bin/nautaz-healthcheck                      # daemon headless + captura; exit 0 = OK
+bin/nautaz                                  # ventana Nautaz (si el bundle trae `desktop`)
 bin/nautaz serve --headless --socket "$XDG_RUNTIME_DIR/nautaz/nautaz.sock" &
 bin/nautaz cli capabilities --socket "$XDG_RUNTIME_DIR/nautaz/nautaz.sock"
 ```
 
+- Artefactos por defecto en `~/.local/share/nautaz/artifacts` (`NAUTAZ_ARTIFACTS` lo cambia).
 - Ejecutar siempre como usuario normal. Nautaz nunca pasa `--no-sandbox`.
 - Sandbox: con user namespaces sin privilegios (por defecto en Ubuntu 22.04) no hace falta nada.
   Si el sistema los desactiva (`kernel.unprivileged_userns_clone=0`, o Ubuntu 24.04 con la

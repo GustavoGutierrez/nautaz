@@ -5,10 +5,11 @@ Maintainer: @MAINTAINER@
 Section: web
 Priority: optional
 Installed-Size: @INSTALLED_SIZE@
-Depends: libc6 (>= 2.31), libgcc-s1, libstdc++6, libasound2t64 | libasound2, libatk1.0-0t64 | libatk1.0-0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libatspi2.0-0t64 | libatspi2.0-0, libcairo2, libcups2t64 | libcups2, libdbus-1-3, libexpat1, libgbm1, libglib2.0-0t64 | libglib2.0-0, libnspr4, libnss3, libpango-1.0-0, libudev1, libx11-6, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon0, libxrandr2
-Recommends: fonts-liberation, fonts-dejavu-core
+Depends: libc6 (>= 2.31), libgcc-s1, libstdc++6, libasound2t64 | libasound2, libatk1.0-0t64 | libatk1.0-0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libatspi2.0-0t64 | libatspi2.0-0, libcairo2, libcups2t64 | libcups2, libdbus-1-3, libexpat1, libgbm1, libglib2.0-0t64 | libglib2.0-0, libnspr4, libnss3, libpango-1.0-0, libudev1, libx11-6, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon0, libxrandr2, libvulkan1, libegl1, libgl1, libxkbcommon-x11-0, libx11-xcb1, libxcursor1, libxi6, libwayland-client0, libwayland-cursor0, libwayland-egl1
+Recommends: fonts-liberation, fonts-dejavu-core, mesa-vulkan-drivers | vulkan-icd, libgl1-mesa-dri
 Description: Nautaz Browser: embedded Chromium (CEF @CEF_VERSION@) for coding agents
- Self-contained Nautaz bundle under /opt/nautaz with the CEF runtime, a
- headless daemon (serve), the CLI, MCP and the Gherkin runner. The Chromium
+ Self-contained Nautaz bundle under /opt/nautaz with the CEF runtime, the
+ native Nautaz window (egui/wgpu, X11 or Wayland), a headless daemon (serve),
+ the CLI, MCP and the Gherkin runner. The Chromium
  sandbox stays on: user namespaces when available, otherwise the setuid
  chrome-sandbox helper installed by this package.

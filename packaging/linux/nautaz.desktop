@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Nautaz Browser
+GenericName=Agent browser
+Comment=Embedded Chromium workspace for coding agents
+Exec=nautaz
+TryExec=nautaz
+Icon=nautaz
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=browser;chromium;agent;automation;
+StartupNotify=true
+StartupWMClass=nautaz
