@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Solicitud - corpus Nautaz</title>
+<!-- T3 multi-step form: text + select (step 1), checkbox (step 2). Step 1 is removed from the
+     DOM when advancing, so refs from the first snapshot become stale on purpose. -->
+<style>
+body{margin:0;font:16px sans-serif}
+.a{position:absolute;box-sizing:border-box;margin:0}
+input.a[type=text],button.a,select.a{height:36px}
+</style>
+<form method="post" action="/wizard/submit" id="form">
+  <div id="s1">
+    <h1 class="a" style="left:40px;top:20px;font-size:24px">Paso 1 de 2</h1>
+    <label class="a" for="name" style="left:40px;top:76px">Nombre</label>
+    <input class="a" type="text" id="name" name="name" aria-label="Nombre" style="left:40px;top:100px;width:300px">
+    <label class="a" for="country" style="left:360px;top:166px">País</label>
+    <select class="a" id="country" name="country" aria-label="País" style="left:40px;top:160px;width:200px">
+      <option value="es">España</option>
+      <option value="fr">Francia</option>
+      <option value="pt">Portugal</option>
+      <option value="it">Italia</option>
+    </select>
+    <button class="a" type="button" id="next" style="left:40px;top:220px;width:140px">Siguiente</button>
+  </div>
+  <div id="s2" hidden>
+    <h1 class="a" style="left:40px;top:20px;font-size:24px">Paso 2 de 2</h1>
+    <input class="a" type="checkbox" id="terms" name="terms" aria-label="Acepto las condiciones" style="left:40px;top:100px;width:20px;height:20px">
+    <label class="a" for="terms" style="left:70px;top:100px">Acepto las condiciones</label>
+    <button class="a" type="submit" style="left:40px;top:150px;width:140px">Enviar</button>
+  </div>
+</form>
+<script>
+document.getElementById('next').addEventListener('click', () => {
+  const s1 = document.getElementById('s1');
+  const hidden = document.createElement('div');
+  hidden.hidden = true;
+  hidden.append(document.getElementById('name'), document.getElementById('country'));
+  s1.replaceWith(hidden);
+  document.getElementById('s2').hidden = false;
+});
+</script>
+</html>

@@ -1,0 +1,17 @@
+MiniWoB++ subset vendored for the Nautaz S2 benchmark (bench/, docs/benchmarks-s2.md).
+
+Upstream:  https://github.com/Farama-Foundation/miniwob-plusplus
+Commit:    33c3b4ddef8c6eb67c57a29663d844b1eda7e614 (committed 2026-08-13T20:55:32+02:00)
+License:   MIT, see LICENSE in this directory (copied verbatim from the upstream root).
+           Copyright 2016 OpenAI, 2018 Stanford University, 2022 Farama Foundation.
+
+Files are copied byte-for-byte from upstream `miniwob/html/`, keeping relative paths:
+  core/core.css, core/core.js, core/d3.v3.min.js, core/jquery-ui-hacks.js, core/jquery-ui/
+  common/ui_utils.js, common/special/search-engine/jquery.twbsPagination.min.js
+  miniwob/{click-button,click-link,enter-text,login-user,choose-list,click-checkboxes,
+           use-autocomplete,scroll-text,click-tab,search-engine}.html
+
+Nothing in this directory is modified. At serve time `bench/server.py` injects
+`<script src="/miniwob-bench.js"></script>` before `</body>` of the task pages; that bootstrap
+(bench/corpus/miniwob-bench.js, Nautaz code, not MiniWoB++) seeds Math.random, sets the episode
+time limit, starts the episode and reports the core's own reward. No network is used at run time.

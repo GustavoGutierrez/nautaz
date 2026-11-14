@@ -1,0 +1,1 @@
+window.three = 3;

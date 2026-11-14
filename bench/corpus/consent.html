@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Artículo - corpus Nautaz</title>
+<!-- T6 modal/consent: a full-viewport overlay covers the "Continuar" button until it is dismissed. -->
+<style>
+body{margin:0;font:16px sans-serif}
+.a{position:absolute;box-sizing:border-box;margin:0}
+button.a{height:40px}
+#overlay{position:fixed;inset:0;background:rgba(0,0,0,.55)}
+#dialog{position:absolute;left:400px;top:300px;width:480px;height:160px;background:#fff;border-radius:8px}
+</style>
+<h1 class="a" style="left:40px;top:20px;font-size:24px">Artículo</h1>
+<p class="a" style="left:40px;top:80px;width:600px">Contenido de ejemplo detrás de un aviso de cookies.</p>
+<button class="a" id="continue" style="left:40px;top:300px;width:160px">Continuar</button>
+<p class="a" id="done" style="left:40px;top:360px"></p>
+<div id="overlay">
+  <div id="dialog" role="dialog" aria-label="Consentimiento de cookies">
+    <p style="margin:20px">Usamos cookies sintéticas. ¿Aceptas las de marketing?</p>
+    <button class="a" id="reject" style="left:40px;top:100px;width:180px">Rechazar todo</button>
+    <button class="a" id="accept" style="left:260px;top:100px;width:180px">Aceptar todo</button>
+  </div>
+</div>
+<script>
+const report = (tag, value) => fetch('/report?tag=' + tag + '&value=' + value);
+document.getElementById('reject').onclick = () => { report('consent', 'reject'); document.getElementById('overlay').remove(); };
+document.getElementById('accept').onclick = () => { report('consent', 'accept'); document.getElementById('overlay').remove(); };
+document.getElementById('continue').onclick = () => { report('continue', '1'); document.getElementById('done').textContent = 'Continuado'; };
+</script>
+</html>

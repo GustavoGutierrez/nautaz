@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><title>Lectura larga - corpus Nautaz</title>
+<!-- T7 long page: the only button sits at document y=5200, far below the 800 px viewport. -->
+<style>
+body{margin:0;font:16px sans-serif;height:6000px;position:relative}
+p{margin:0 40px 24px;max-width:700px}
+#confirm{position:absolute;left:40px;top:5200px;width:220px;height:40px}
+#thanks{position:absolute;left:300px;top:5210px;margin:0}
+</style>
+<h1 style="margin:20px 40px">Lectura larga</h1>
+<p>Este documento sintético obliga a desplazarse antes de poder confirmar la lectura.</p>
+<p>Párrafo de relleno 1. Lorem ipsum sustituido por texto neutro para el corpus.</p>
+<p>Párrafo de relleno 2. El objetivo está cerca del final de la página.</p>
+<p>Párrafo de relleno 3. No hay enlaces externos ni recursos remotos.</p>
+<button id="confirm">Confirmar lectura</button>
+<p id="thanks"></p>
+<script>
+document.getElementById('confirm').onclick = () => {
+  fetch('/report?tag=long&value=confirmed');
+  document.getElementById('thanks').textContent = 'Gracias por leer';
+};
+</script>
+</html>
