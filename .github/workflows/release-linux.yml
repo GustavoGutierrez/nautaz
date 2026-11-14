@@ -2,31 +2,96 @@
 # smoke. Real CEF, headless (no DISPLAY, no Xvfb), sandbox on, unprivileged user.
 # Runs on ubuntu-22.04: GitHub's ubuntu-24.04 image restricts unprivileged user namespaces via
 # AppArmor, which the bundle tarball does not configure (the .deb does; see docs/release-linux.md).
+#
+# Branching model (docs/release-linux.md, "Flujo de ramas y releases"):
+# - pull_request to main (only from develop): full validation, packages uploaded as workflow
+#   artifacts, nothing published.
+# - push to main (a merged develop -> main PR): validate and package again, then publish the
+#   GitHub Release v<version>, with <version> read from Cargo.toml (package `nautaz`).
+# - Never on develop pushes, and no tag trigger: the tag is created by `gh release create` with
+#   GITHUB_TOKEN, which does not start workflows, and only branch pushes match `on.push`.
 name: Linux release (F39/F46)
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-linux-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   # cef-dll-sys downloads the pinned CEF distribution here once; the cache keeps it.
   CEF_PATH: ${{ github.workspace }}/.cef
+  # Features of the published bundle (headless: serve/cli/mcp/gherkin + recording).
+  RELEASE_FEATURES: cef-engine,recording
 
 jobs:
+  version:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    # A newer push/PR update on the same ref cancels the older validation. The publish job has
+    # its own group and is never cancelled.
+    concurrency:
+      group: release-linux-validate-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - name: main only takes PRs from develop
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "$HEAD_REF" != develop || "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]]; then
+            echo "::error::main only accepts PRs from $GITHUB_REPOSITORY:develop (got $HEAD_REPO:$HEAD_REF)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - name: Read the version from Cargo.toml (package nautaz)
+        id: read
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked |
+            python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="nautaz"))')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::unexpected version '$version' in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Nautaz version: $version"
+      - name: Tag v<version> must not exist yet (the version was bumped)
+        env:
+          VERSION: ${{ steps.read.outputs.version }}
+        run: |
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null || status=$?
+          case $status in
+            2) echo "Tag v$VERSION is free." ;;
+            0)
+              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+                echo "::warning::tag v$VERSION already exists (workflow_dispatch only validates)"
+              else
+                echo "::error::tag v$VERSION already exists: bump the version in Cargo.toml (and Cargo.lock) before merging develop into main"
+                exit 1
+              fi
+              ;;
+            *) echo "::error::git ls-remote failed with status $status"; exit 1 ;;
+          esac
+
   package:
+    needs: version
     runs-on: ubuntu-22.04
     timeout-minutes: 120
+    concurrency:
+      group: release-linux-validate-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.93.1
@@ -53,32 +118,108 @@ jobs:
       # (all platforms), not only the ones the Linux build downloaded.
       - name: Fetch all locked crates for the offline SBOM
         run: cargo fetch --locked
-      - name: Build and package (cargo build --release --locked --features cef-engine,recording)
-        run: scripts/package-linux.sh --features cef-engine,recording --out-dir dist
+      - name: Build and package (cargo build --release --locked)
+        run: scripts/package-linux.sh --features "$RELEASE_FEATURES" --out-dir dist
+      - name: Packaged files match the Cargo.toml version
+        run: |
+          test -f "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
+          test -f "dist/nautaz_${VERSION}_amd64.deb"
       - name: Package smoke from an extracted temp dir (headless)
-        run: env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh dist/nautaz-*-linux-x86_64.tar.gz
+        run: env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
       - name: Headless S3 suite against the packaged launcher
         run: |
           bundle=$(mktemp -d)
-          tar -xzf dist/nautaz-*-linux-x86_64.tar.gz -C "$bundle"
+          tar -xzf "dist/nautaz-$VERSION-linux-x86_64.tar.gz" -C "$bundle"
           cd "$(mktemp -d)"
           env -u DISPLAY -u WAYLAND_DISPLAY -u LD_LIBRARY_PATH \
-            python3 "$GITHUB_WORKSPACE/examples/e2e_s3_linux.py" "$bundle"/nautaz-*/bin/nautaz
+            python3 "$GITHUB_WORKSPACE/examples/e2e_s3_linux.py" "$bundle/nautaz-$VERSION-linux-x86_64/bin/nautaz"
       - name: Signed update verify/apply/rollback E2E (local, throwaway keys)
-        run: env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_update.py dist/nautaz-*-linux-x86_64.tar.gz
+        run: env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_update.py "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
       - name: Clean Ubuntu containers (.deb and tar.gz)
-        run: scripts/smoke-linux-docker.sh dist/nautaz-*-linux-x86_64.tar.gz dist/nautaz_*_amd64.deb --image ubuntu:24.04 --image ubuntu:22.04
+        run: |
+          scripts/smoke-linux-docker.sh "dist/nautaz-$VERSION-linux-x86_64.tar.gz" "dist/nautaz_${VERSION}_amd64.deb" \
+            --image ubuntu:24.04 --image ubuntu:22.04
       - name: Reproducibility (repackage the same binary)
         run: |
-          scripts/package-linux.sh --features cef-engine,recording --no-build --out-dir dist-again >/dev/null
+          scripts/package-linux.sh --features "$RELEASE_FEATURES" --no-build --out-dir dist-again >/dev/null
           (cd dist && sha256sum -- *.tar.gz *.deb) > first.sha256
           (cd dist-again && sha256sum -- *.tar.gz *.deb) > second.sha256
           diff first.sha256 second.sha256
+      - name: SBOM and license report shipped in the bundle
+        run: |
+          name="nautaz-$VERSION-linux-x86_64"
+          tar -xzf "dist/$name.tar.gz" -O "$name/share/nautaz/sbom.cdx.json" > "dist/nautaz-$VERSION-sbom.cdx.json"
+          tar -xzf "dist/$name.tar.gz" -O "$name/share/doc/nautaz/THIRD_PARTY_LICENSES.md" \
+            > "dist/nautaz-$VERSION-THIRD_PARTY_LICENSES.md"
+          test -s "dist/nautaz-$VERSION-sbom.cdx.json"
+          test -s "dist/nautaz-$VERSION-THIRD_PARTY_LICENSES.md"
       - uses: actions/upload-artifact@v4
         with:
           name: nautaz-linux-x86_64
           path: |
             dist/*.tar.gz
             dist/*.deb
+            dist/*.AppImage
             dist/*.sha256
+            dist/*.cdx.json
+            dist/*-THIRD_PARTY_LICENSES.md
+          if-no-files-found: error
           retention-days: 14
+
+  publish:
+    needs: [version, package]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    # Never cancelled mid-publish; a later release waits for this one.
+    concurrency:
+      group: release-linux-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: nautaz-linux-x86_64
+          path: dist
+      - name: Tag v<version> must still be free
+        run: |
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null || status=$?
+          case $status in
+            2) echo "Tag v$VERSION is free." ;;
+            0) echo "::error::tag v$VERSION already exists: the version was not bumped"; exit 1 ;;
+            *) echo "::error::git ls-remote failed with status $status"; exit 1 ;;
+          esac
+      - name: Create GitHub Release v<version>
+        run: |
+          shopt -s nullglob
+          required=(
+            "dist/nautaz_${VERSION}_amd64.deb"
+            "dist/nautaz_${VERSION}_amd64.deb.sha256"
+            "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
+            "dist/nautaz-$VERSION-linux-x86_64.tar.gz.sha256"
+            "dist/nautaz-$VERSION-sbom.cdx.json"
+            "dist/nautaz-$VERSION-THIRD_PARTY_LICENSES.md"
+          )
+          for file in "${required[@]}"; do
+            [[ -f "$file" ]] || { echo "::error::missing release asset $file"; exit 1; }
+          done
+          # AppImage and its .sha256 only when the runner had appimagetool.
+          optional=(dist/nautaz-"$VERSION"-x86_64.AppImage*)
+          assets=("${required[@]}" "${optional[@]}")
+          appimage=""
+          [[ ${#optional[@]} -eq 0 ]] || appimage=", AppImage"
+          header="Nautaz $VERSION para Linux x86_64 (commit ${GITHUB_SHA:0:12}, features \`$RELEASE_FEATURES\`).
+          Paquetes: .deb (Ubuntu 22.04/24.04), tar.gz$appimage; cada uno con su .sha256 (\`sha256sum -c\`). SBOM CycloneDX e informe de licencias adjuntos.
+          Instalar: \`sudo apt install ./nautaz_${VERSION}_amd64.deb\`."
+          gh release create "v$VERSION" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Nautaz $VERSION" \
+            --notes "$header" \
+            --generate-notes

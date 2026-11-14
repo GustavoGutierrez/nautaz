@@ -3,23 +3,22 @@
 name: libvpx source-build
 
 on:
-  push:
+  # Slow (~11 min): only on PRs into main that touch these paths, plus manual runs.
+  # Pushing to develop runs nothing.
+  pull_request:
     branches: [main]
     paths:
       - Cargo.lock
       - crates/nautaz-cef/**
       - .github/workflows/libvpx-source-build.yml
-  pull_request:
-    paths:
-      - Cargo.lock
-      - crates/nautaz-cef/**
-      - .github/workflows/libvpx-source-build.yml
-  schedule:
-    - cron: "41 5 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: libvpx-source-build-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
