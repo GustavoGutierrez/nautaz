@@ -3,8 +3,9 @@
 
 - Stale refs: a ref whose element was removed/replaced, or whose snapshot revision is
   old, returns STALE_REFERENCE and sends no input.
-- Changing DOM: an unrelated ticker mutates the page every 100 ms; refs to a stable
-  button should stay actionable (page registry) and the click must land.
+- Changing DOM: an unrelated ticker mutates the page every 100 ms; a ref without
+  `revision` to a stable button stays actionable (spec 007, identity-bound refs) and the
+  click must land; with `revision` it is STALE_REFERENCE (strict mode).
 - Overlays: a button covered by a fixed overlay. A coordinate click is hit-tested; a
   ref click must not report success while the event lands on the overlay
   (expected: an actionability/hit-test error, or the click reaching the button).
@@ -105,15 +106,13 @@ def body(session, r):
         with_rev = d.try_call("click", {"space": space, "ref": target["ref"], "revision": snap["revision"]})
         r.check("ticker: ref+revision on a mutating page is rejected as STALE_REFERENCE (strict revision)",
                 with_rev[0] is False and with_rev[1].get("code") == "STALE_REFERENCE", with_rev)
+        # G1 (spec 007): without revision the ref is bound to the element, not to a global
+        # mutation counter, so unrelated mutations no longer invalidate it.
         no_rev = d.try_call("click", {"space": space, "ref": target["ref"]})
-        if no_rev[0]:
-            r.check("ticker: ref without revision stays actionable while unrelated DOM mutates", True)
-            r.check("ticker: click by ref lands on the stable button",
-                    wait_until(lambda: "target" in fx.events("click"), 5), fx.events("click"))
-        else:
-            # Documented design: the MutationObserver clears the whole registry on ANY mutation.
-            r.gap("ticker: any unrelated DOM mutation invalidates every ref (even without revision)", no_rev)
-            r.check("ticker: invalidated ref sends no click", "target" not in fx.events("click"), fx.events("click"))
+        r.check("ticker: ref without revision stays actionable while unrelated DOM mutates (G1)",
+                no_rev[0], no_rev)
+        r.check("ticker: click by ref lands on the stable button",
+                wait_until(lambda: "target" in fx.events("click"), 5), fx.events("click"))
         fresh_hits = 0
         for _ in range(5):
             s = d.call("snapshot", {"space": space, "role": "button"})

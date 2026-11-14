@@ -338,8 +338,9 @@ def main():
 
         refreshed = call("snapshot", {"space": space, "crossOriginFrames": True})
         paid = find(refreshed, "Pay now")
-        check("fresh snapshot re-issues refs in the same frame id",
-              paid is not None and paid["frameId"] == cross["id"] and paid["ref"] != pay["ref"], paid)
+        # Spec 007: refs are bound to the element, so the same button keeps its frame ref.
+        check("fresh snapshot keeps the same frame ref for the same element",
+              paid is not None and paid["frameId"] == cross["id"] and paid["ref"] == pay["ref"], paid)
 
         gone = call("click", {"space": space, "ref": "f999:r1"}, ok=False)
         check("unknown frame ref is STALE_REFERENCE", gone.get("code") == "STALE_REFERENCE", gone)
