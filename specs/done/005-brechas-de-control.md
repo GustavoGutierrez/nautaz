@@ -1,10 +1,10 @@
-# Brechas de control detectadas al operar el navegador
+# 005 — Brechas de control detectadas al operar el navegador
 
-> **Estado:** backlog — brechas observadas y priorizadas; ninguna implementada. Pendiente decidir alcance y convertirlas en requisitos/tareas de S2/S3.
+> **Estado:** done — 2026-11-14 — B01–B17 auditadas contra el código con evidencia ejecutada: todas resueltas (B05 `networkQuiet` y el scroll-into-view de refs de B06 se implementaron en esta auditoría), con las partes fuera de alcance justificadas; hallazgos E1/E3/E4 del benchmark corregidos y E2 (G1) derivado a la spec 007. Ver "Auditoría".
 
 Registro de capacidades que faltaron al controlar Nautaz Browser desde un agente en sesiones reales (2026-10-20): DeepL (cambiar idioma y traducir) y Google (buscar y leer resultados). Cada brecha indica la evidencia observada, su impacto y si la especificación ya la cubre. Las columnas "Evidencia" describen lo ocurrido; la causa se marca como no verificada cuando no se investigó.
 
-Los IDs `B01…` son de este documento. `F##` remite a [S2](../003-control-e2e-observabilidad.md) y [S3](004-plataformas-rendimiento-release.md). "No cubierto" significa que ningún requerimiento F lo exige explícitamente: candidato a añadirse a S2.
+Los IDs `B01…` son de este documento. `F##` remite a [S2](../003-control-e2e-observabilidad.md) y [S3](../backlog/004-plataformas-rendimiento-release.md). "No cubierto" significa que ningún requerimiento F lo exige explícitamente: candidato a añadirse a S2.
 
 ## Prioridad alta (bloquearon o forzaron rodeos)
 
@@ -46,4 +46,46 @@ Los IDs `B01…` son de este documento. `F##` remite a [S2](../003-control-e2e-o
 4. **B06** (referencias vinculadas a documento/revisión) una vez exista el snapshot.
 5. **B13** (perfil temporal por instancia) antes de cualquier uso con varios agentes.
 
-Estas brechas se alinean con F16–F25 de S2. Las que no estaban cubiertas ya se redactaron como requerimientos **F49–F55** y criterios añadidos en la sección "Ampliación derivada de pruebas reales" de [S2](../003-control-e2e-observabilidad.md) (con casos de uso UC12–UC15). Estado de implementación: ninguno.
+Estas brechas se alinean con F16–F25 de S2. Las que no estaban cubiertas ya se redactaron como requerimientos **F49–F55** y criterios añadidos en la sección "Ampliación derivada de pruebas reales" de [S2](../003-control-e2e-observabilidad.md) (con casos de uso UC12–UC15). Estado de implementación: ver "Auditoría" (2026-11-14).
+
+## Auditoría (2026-11-14)
+
+Cada brecha se comprobó contra el código actual (binario `cargo build --locked --features cef-engine`, Linux, display existente, sin `--xephyr`) con un test o E2E ejecutado en esta sesión; no se marcó nada como resuelto solo por la documentación. Comandos y resultados en "Evidencia ejecutada".
+
+| Brecha | Estado | Requisito / comando | Evidencia |
+| --- | --- | --- | --- |
+| B01 teclas y atajos | resuelta | F23 `press` (teclas con nombre y acordes), `type` rechaza controles con `USE_PRESS` | `e2e_s2.py` ("press Enter submits…", "type \r -> USE_PRESS", "named chords accepted"); `gate_s2_keyboard.py` UC12 22/0/0 |
+| B02 URL final y título | resuelta | F50 `status.url`/`title`/`requestedUrl`/`navigationId`/eventos | `e2e_s2.py` ("F50 final url and title", "F50 redirect…", "F50 click does not rewrite requestedUrl") |
+| B03 leer texto de la página | resuelta | F21 `snapshot` DOM/JS acotado (rol/texto/scope/paginación; `maxDepth` 32 y `total` real tras B8) | `gate_s2_search.py` UC15 12/0/0 (top-N desde el DOM, sin `screenshot`); `e2e_s2_snapshot_realsite.py` 11/11. **Fuera de alcance:** repetir la sesión sobre Google real: responde con su página anti-bot `/sorry` (CAPTCHA), que no se intenta sortear nunca; se valida con un buscador local equivalente. El snapshot es DOM, no AX nativo (decisión de F21) |
+| B04 feedback de `click`/`type` | resuelta | F49 `target`/`focus`, `NO_TARGET`/`NO_FOCUS` | `e2e_s2.py` ("F49 click empty area -> NO_TARGET", "F49 NO_FOCUS sends no input"); `gate_s2_keyboard.py` UC13 |
+| B05 esperas por condición | resuelta (completada aquí) | F25 `wait` load/domReady/selector/text/role/url/all + **`networkQuiet`** nuevo (`idleMs` 100–10000, `maxInflight` 0–8); también en `act` y `plan` | `e2e_s2.py` (F25); `e2e_s2_gaps005.py` B05 ×13 (espera el fetch lento, long-poll bloquea salvo `maxInflight` explícito, `act`/`plan`, límites); TDD `b05_network_*`. `response` sigue `UNSUPPORTED_CONDITION` (no lo pedía B05) |
+| B06 refs en vez de coordenadas | resuelta (completada aquí) | F22 refs con `revision`/`STALE_REFERENCE`, hit-test `TARGET_OBSCURED`; **scroll-into-view** nuevo para refs fuera del viewport (`target.scrolledIntoView`) | `e2e_s2.py` (F22/F54 por ref); `gate_s2_dom.py` 27/0/1; `e2e_s2_gaps005.py` F23 ×6. Límite conocido G1 (toda mutación invalida todas las refs) → spec [007](../backlog/007-refs-estables-ante-mutaciones.md) |
+| B07 navegación iniciada por clic | resuelta | F50 `navigationId` por navegación de clic/formulario + eventos start/commit/finish | `e2e_s2.py` ("F50 click navigation allocates one id", "F50 form Enter allocates one id", "F50 start/commit/finish events") |
+| B08 reemplazar/borrar texto | resuelta | F23 `fill`/`clear` | `e2e_s2.py` ("fill replaces hola with mundo", "clear + Enter submits empty value", "F22 fill/clear by ref") |
+| B09 scroll con control | resuelta | F51 `scrollTo` (punto/ref/borde), `scrollBy` (Y positivo abajo), métricas | `e2e_s2.py` ("F51 scrollTo absolute", "F51 scrollBy positive Y goes down", "F51 scrollTo ref", "F51 scroll metrics are present") |
+| B10 capturas completas/elemento/recorte, cursor | resuelta | F30 `screenshot` viewport/fullPage/element/clip, cursor opcional | `e2e_s2_capture.py` 13/13 |
+| B11 popups y `target=_blank` | resuelta | F36 `policy.popups` child/sameSpace/block con `popupEvents` | `e2e_s2_dialogs.py` 26/26. `window.opener` no se preserva (documentado en F36) |
+| B12 tema, idioma y zona | resuelta | F29 `emulation` (DPR/UA/acceptLanguage/timezone/colorScheme/reducedMotion/touch) en `status.emulation` | `e2e_s2_emulation.py` 17/17. Sin `emulation` la página sigue el tema del sistema: para reproducir hay que fijarlo. **Fuera de alcance:** la región que el sitio deduce por IP (Google "Colombia") es decisión del servidor |
+| B13 perfil por instancia | resuelta | F53 perfil temporal por proceso, `--profile`, `PROFILE_BUSY` | `e2e_s2_profiles.py` 21/21; `gate_s2_parallel.py` UC14 24/0/0 |
+| B14 ratón completo, hover, drag | resuelta | F52 botones/doble clic/modificadores/rueda; F23 hover/drag | `e2e_s2.py` ("F52 right/double/middle/modifier click", "F52 wheel at point", "F23 hover/drag…") |
+| B15 diálogos, consola y red | resuelta | F36 `dialog`/`policy`, F28 `console`, F26 `resources` | `e2e_s2_dialogs.py` 26/26; `e2e_s2_observability.py` 16/16 en el binario final (15/15 en una corrida previa: el error JS no capturado no siempre llega; los redirects de CEF siguen como GAP documentado) |
+| B16 daemon y planes en una llamada | resuelta | F16 `serve`/`cli` (una petición por conexión), F19 `plan`, F54 `act` | `e2e_s2_cli.py` 30/30; `e2e_s2_plan.py` 12/12; `e2e_s2_gaps005.py` B16 (dos peticiones concurrentes con el mismo id reciben cada una su respuesta) |
+| B17 banners de consentimiento | resuelta | F55 `consent` explícito y opt-in (reject/accept, `acceptMarketing` obligatorio) | `e2e_s2_consent.py` 12/12. **Fuera de alcance por decisión:** auto-detección y descarte automático (F55: por defecto no se toca el banner) |
+
+### Hallazgos del benchmark (`docs/benchmarks-s2.md`)
+
+| Hallazgo | Estado | Cambio | Evidencia |
+| --- | --- | --- | --- |
+| E1 truncado silencioso de `value`/`name` | resuelto | Nodos con `valueTruncated` + `valueLength` / `nameTruncated`; `fieldsTruncated` por página; `valueMaxChars` 1–20000 (500 por defecto) para leer un valor largo entero; un valor redactado nunca lleva marca ni longitud | TDD `e1_snapshot_*`; `e2e_s2_gaps005.py` E1 ×6; `bench/repro_findings.py` NOT-REPRODUCED |
+| E2 una mutación invalida todas las refs (G1) | seguimiento | Sin rediseño aquí | Spec [007](../backlog/007-refs-estables-ante-mutaciones.md); `bench/repro_findings.py` sigue REPRO |
+| E3 clic por ref fuera del viewport → `COMMAND_ERROR` | resuelto | Scroll-into-view (centro) y nuevo hit-test; si sigue fuera (p. ej. `position:fixed`), `OUT_OF_VIEWPORT` tipado con `point`/`viewport` (también para clics por punto) | TDD `e3_point_outside_viewport_is_typed`; `e2e_s2_gaps005.py` E3 ×2; `bench/repro_findings.py` NOT-REPRODUCED |
+| E4 `NO_FRAME` tras `wait load` | resuelto | `wait load` exige primer frame pintado; `screenshot` espera el primer frame hasta 1,5 s | `e2e_s2_gaps005.py` E4 (8 espacios nuevos, 0 `NO_FRAME`); `bench/repro_findings.py` 0/10 |
+
+### Evidencia ejecutada
+
+- `cargo test --locked`: 174 pruebas (98 raíz + 2 arquitectura + 3 contrato + 12 interfaces + 20 protocolo + 36 runtime + 3 theme). TDD en rojo primero: `b05_network_quiet_condition_serde_and_bounds`, `b05_network_activity_tracks_pending_requests_and_idle_window`, `e1_snapshot_marks_truncated_fields_and_never_for_redacted_values`, `e1_snapshot_value_max_chars_bounds`, `e3_point_outside_viewport_is_typed`.
+- `cargo build --locked --features cef-engine` después de los tests.
+- Binario final: `examples/e2e_s2_gaps005.py` 29/29; `e2e_s2.py` 171/171; `e2e_s2_dialogs.py` 26/26 (se corrigió una aserción obsoleta del propio script: comparaba `policies` entero y F35 añadió claves de descarga); `e2e_s2_capture.py` 13/13; `e2e_s2_plan.py` 12/12; `e2e_s2_mcp.py` 33/33; `e2e_s2_snapshot_realsite.py` 11/11; `e2e_s2_frames.py` 25/25; `e2e_s2_touch.py` 28/28; `e2e_s2_evidence.py` 21/21; `gate_s2_all.py --runs 1` 189 PASS / 0 FAIL / 1 GAP (G1); `bench/repro_findings.py`: E1/E3/E4 NOT-REPRODUCED, E2 REPRO.
+- Binario final: `e2e_s2_profiles.py` 21/21, `e2e_s2_cli.py` 30/30, `e2e_s2_emulation.py` 17/17, `e2e_s2_consent.py` 12/12 y `e2e_s2_observability.py` 16/16 (GAP CEF de redirects).
+
+Seguimiento: spec [007](../backlog/007-refs-estables-ante-mutaciones.md) (G1/E2). Ninguna brecha de plataformas: nada para la spec 004.

@@ -184,7 +184,9 @@ B, C y D, 3 corridas, con el "Time left" de 1 s reescribiendo el DOM:
 
 Sin diferencias medibles: cada episodio scriptado dura menos de 1 s (B y C) o unos pocos segundos (D), así que casi ningún tic cae entre un snapshot y su acción. Un modelo real tarda segundos por turno: con el contador activo, cada turno encontraría las refs caducadas. Por eso el contador se apaga por defecto y la variante queda documentada. Los únicos fallos son los mismos de scroll-text con la semilla 1 (E1).
 
-## Hallazgos del motor (sin corregir)
+## Hallazgos del motor
+
+> **Estado (2026-11-14, spec 005):** E1, E3 y E4 corregidos tras publicar estos resultados; las cifras de abajo son del binario anterior y no se recalcularon. E1: `nameTruncated`/`valueTruncated`/`valueLength`, `fieldsTruncated` y `valueMaxChars` (1–20000). E3: scroll-into-view del ref y `OUT_OF_VIEWPORT` tipado. E4: `wait load` exige primer frame y `screenshot` lo espera hasta 1,5 s. `bench/repro_findings.py` da ahora NOT-REPRODUCED para E1/E3/E4 y REPRO para E2 (G1, seguimiento en la spec [007](../specs/backlog/007-refs-estables-ante-mutaciones.md)). Evidencia: `examples/e2e_s2_gaps005.py`.
 
 Se reproducen con `python3 bench/repro_findings.py` (misma configuración de entorno). Salida en este binario: los cuatro `REPRO`.
 

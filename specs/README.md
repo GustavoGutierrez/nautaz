@@ -24,6 +24,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | --- | --- | --- | --- |
 | 001 | [Arquitectura y ADR](done/001-arquitectura.md) | Arquitectura/ADR | Decisiones base aplicadas en S1 |
 | 002 | [S1 — base ejecutable](done/002-base-ejecutable.md) | Spec | Gate S1 cerrado; `examples/e2e_s1.py` 26/26 |
+| 005 | [Brechas de control](done/005-brechas-de-control.md) | Auditoría | B01–B17 resueltas o fuera de alcance justificado; `networkQuiet`, scroll-into-view, E1/E3/E4; `e2e_s2_gaps005.py` 29/29, 174 tests, gates 189/0/1 |
 | 006 | [Arquitectura modular y workspace](done/006-arquitectura-workspace.md) | Arquitectura/refactor | Etapas 0–7; 8 crates; 103 tests; `StatusView` + `runtime::spaces`; `tests/architecture.rs`; `smoke.py` PASS y `e2e_s1.py` 26/26 |
 
 > La documentación operativa vive en [Operación y evidencia](../docs/operacion-y-evidencia.md) y no consume ID de spec.
@@ -33,6 +34,6 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | ID | Spec | Motivo |
 | --- | --- | --- |
 | 004 | [S3 — plataformas, rendimiento y release](backlog/004-plataformas-rendimiento-release.md) | Pendiente de decisión de plataformas/headless/release |
-| 005 | [Brechas de control](backlog/005-brechas-de-control.md) | Brechas observadas y priorizadas; ninguna implementada |
+| 007 | [Refs estables ante mutaciones](backlog/007-refs-estables-ante-mutaciones.md) | Seguimiento de G1/E2; pendiente de diseño |
 
-Siguiente ID libre: **007**.
+Siguiente ID libre: **008**.

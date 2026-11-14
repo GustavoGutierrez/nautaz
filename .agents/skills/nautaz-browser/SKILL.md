@@ -41,7 +41,10 @@ the response has `ok:true`; response JSON is printed to stdout.
 3. `navigate` — then `wait` for `load`, a selector, text or URL. Do not sleep blindly.
 4. `snapshot` — read `revision` and `navigationId`; pick a `ref` (`rN`). `path` is only a
    human-readable DOM path, not actionable. Nodes inside same-origin iframes or open shadow roots
-   carry `frame`/`shadow`; cross-origin frames are not traversed.
+   carry `frame`/`shadow`; cross-origin frames are not traversed. `name` is cut at 200 chars and
+   `value` at `valueMaxChars` (default 500, max 20000): cut nodes carry `nameTruncated` /
+   `valueTruncated` + `valueLength`, counted in `fieldsTruncated`. To read a long value in full,
+   snapshot with `scope` on that field and a larger `valueMaxChars`.
 5. Act by `ref` (or by coordinates when needed) and pass `revision`.
 6. Verify with `wait`/`snapshot`/`status`, not with assumptions or old frames.
 
@@ -68,9 +71,15 @@ command uses wheel semantics with positive = up and should be avoided.
 
 ## Wait conditions
 
-Supported: `load`, `domReady`, `selector`, `text`, `role`+`name`, `url` (contains/equals) and
-`all`. `response` and `networkQuiet` return `UNSUPPORTED_CONDITION`; there is no network
-instrumentation yet. `timeoutMs` is 1–30000.
+Supported: `load`, `domReady`, `selector`, `text`, `role`+`name`, `url` (contains/equals),
+`networkQuiet` and `all`. `networkQuiet` matches when no request started, got its response
+headers or finished for `idleMs` (100–10000, default 500) and at most `maxInflight` (0–8,
+default 0) requests still wait for headers; pass `maxInflight` explicitly for long-poll pages.
+Body transfer after the headers is not observed (CEF may skip `on_resource_load_complete`).
+`response` returns `UNSUPPORTED_CONDITION`. `timeoutMs` is 1–30000.
+
+Ref clicks/hover/drag/touch scroll an off-viewport target into view first and report
+`target.scrolledIntoView:true` (main-frame refs; cross-origin frame refs are not scrolled).
 
 ## Leases (multi-agent)
 
@@ -359,8 +368,8 @@ inline styles, stylesheet links and inline CSS imports; no inline source text.
 CEF coverage gaps to respect: in this build `on_resource_load_complete` may be missing for
 XHR/fetch (leaving `completed:false` and no bytes/duration), `on_resource_redirect` may not
 deliver browser redirects, and uncaught JS errors may not arrive through
-`on_console_message`. Never synthesize those values; report the gap. `response`/`networkQuiet`
-wait conditions remain unsupported.
+`on_console_message`. Never synthesize those values; report the gap. The `response` wait condition remains
+unsupported.
 
 ## Errors and safety
 

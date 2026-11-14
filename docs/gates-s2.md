@@ -265,6 +265,6 @@ En DuckDuckGo (1280x800) `snapshot {role:"combobox"}` devolvía 0 nodos y los t�
 
 - **G1**: cualquier mutación del DOM invalida todas las refs. Es coherente con F22; no se cambió.
 - Valores secretos de menos de 4 bytes no se rastrean por valor (solo se redactan por nombre de clave). Un secreto escrito en un campo no reconocido como sensible tampoco se rastrea. Las variables de `plan` sensibles se reconocen solo por su nombre.
-- El hit-test de B1 no se aplica a un `<iframe>` cross-origin tapado en el documento padre, y no hace scroll-into-view: un ref fuera del viewport sigue fallando con "Point outside viewport".
+- El hit-test de B1 no se aplica a un `<iframe>` cross-origin tapado en el documento padre. Scroll-into-view: resuelto el 2026-11-14 (spec 005): un ref del frame principal fuera del viewport se desplaza al centro antes del clic/hover/drag/touch (`target.scrolledIntoView:true`, `examples/e2e_s2_gaps005.py`); los refs de frames cross-origin no se desplazan.
 - G3 (`chrome://crash` vetado por la política de URL) sigue igual. El crash se provoca con `SIGKILL`.
 - Benchmarks de tokens/control con corpus público: pendientes.

@@ -106,7 +106,7 @@ Grabar únicamente cuando se solicite: capturar frames por timestamp, cola bound
 
 ## Ampliación derivada de pruebas reales
 
-Origen: sesiones de operación sobre DeepL y Google con el binario S1 (ver [005 — Brechas de control](backlog/005-brechas-de-control.md), IDs `B01…B17`). Los requerimientos F49–F55 cubren lo que ningún F anterior exigía; esta tabla añade criterios de aceptación a los ya existentes.
+Origen: sesiones de operación sobre DeepL y Google con el binario S1 (ver [005 — Brechas de control](done/005-brechas-de-control.md), IDs `B01…B17`). Los requerimientos F49–F55 cubren lo que ningún F anterior exigía; esta tabla añade criterios de aceptación a los ya existentes.
 
 | Requerimiento | Criterio añadido | Brecha |
 | --- | --- | --- |
