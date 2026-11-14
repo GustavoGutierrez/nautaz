@@ -8,7 +8,7 @@ Construir una base Rust pequeña que controle múltiples páginas Chromium integ
 
 **Actualización 2026-10-20:** ejecución real validada en Linux; ver [Operación y evidencia](../../docs/operacion-y-evidencia.md). El texto siguiente describe el estado de la entrega original.
 
-**Estado final:** código implementado, núcleo probado y runtime CEF/UI validado en Linux. Windows/macOS y headless nativo quedan fuera de S1 y pertenecen a [004 — Plataformas, rendimiento y release](../backlog/004-plataformas-rendimiento-release.md). La arquitectura final es multiplataforma; S1 no certifica esa propiedad.
+**Estado final:** código implementado, núcleo probado y runtime CEF/UI validado en Linux. Windows/macOS y headless nativo quedan fuera de S1 y pertenecen a [004 — Plataformas, rendimiento y release](../004-plataformas-rendimiento-release.md). La arquitectura final es multiplataforma; S1 no certifica esa propiedad.
 
 ## Requerimientos funcionales
 

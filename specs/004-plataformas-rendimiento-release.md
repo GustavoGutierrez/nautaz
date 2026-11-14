@@ -1,27 +1,124 @@
-# S3 — plataformas, headless, rendimiento y release comercial
+# 004 — S3: plataformas, headless, rendimiento y release comercial
 
-> **Estado:** backlog — especificación pendiente. El bootstrap de plataformas puede adelantarse cuando se decida iniciar S2/S3; no autoriza anunciar soporte no probado.
-
-Estado: especificación pendiente. Las tareas de bootstrap pueden adelantarse en paralelo al desarrollo funcional de S2; no requieren terminar todo S2. No autoriza a anunciar soporte no probado.
+> **Estado:** in-progress — 2026-11-14 — slice Linux en ejecución: F43 headless nativo, F42 servicio, F44 recuperación y F47 limpieza verificados con CEF real (`e2e_s3_linux.py` 46 PASS / 0 FAIL / 1 GAP, `e2e_s2.py --headless` 171/171); F48 parcial. Windows/macOS/release siguen pendientes y bloqueados por máquinas reales, CI, certificados y notarización.
 
 ## Resultado esperado
 
 Distribución autocontenida para Ubuntu, Windows y macOS, y servicio Linux sin escritorio del usuario. El agente controla el mismo contrato en todos los modos. CEF está incluido en el producto; no se descarga un Chrome externo en cada ejecución.
 
+## Partes de la spec
+
+La spec se divide en dos partes con criterios de cierre distintos:
+
+- **Parte A — slice Linux (en ejecución).** Todo lo que se puede ejecutar y verificar en este Linux x86_64: F42, F43, F44, F47 y la parte de F48 de latencia/CPU/RSS. Se verifica con CEF real en esta máquina.
+- **Parte B — Windows, macOS y release (pendiente).** F39 (bundle Ubuntu en máquina limpia, Wayland), F40, F41, F45, F46, el resto de F48 y "Distribución y comercialización". Necesita máquinas reales Windows/macOS o CI con esos runners, certificados de firma, cuenta de notarización Apple y máquinas limpias. Nada de la Parte B se marca como hecho desde Linux; los gates de error de Windows/macOS en `bootstrap.rs` siguen intactos.
+
+La spec solo pasa a `done/` cuando las dos partes estén cerradas. Si la Parte B no arranca, la Parte A puede cerrarse en una spec nueva con su propio ID.
+
+## Alcance / no alcance
+
+**Alcance (Parte A):**
+
+- Headless nativo en Linux sin `DISPLAY`, `WAYLAND_DISPLAY` ni Xvfb, con sandbox activo y como usuario no-root.
+- Selección del modo por flag (`--headless`), entorno (`NAUTAZ_HEADLESS`) y autodetección; `capabilities.display` informa el modo.
+- `serve` y `--service` sin observador: misma API y evidencia que con display.
+- Aislamiento de un crash del renderer por espacio y recreación.
+- Cuotas de disco para capturas, grabaciones y evidencia; retención opt-in del directorio de artefactos; cierre sin procesos huérfanos tras `shutdown`, SIGTERM o la muerte del padre.
+- Harness reproducible de latencia por comando, CPU y RSS por árbol de procesos, headless frente a display.
+
+**No alcance:**
+
+- Ejecución real en Windows/macOS, firma, notarización, instaladores, actualización y SBOM (Parte B).
+- Ozone Wayland: no se verifica; una sesión solo Wayland resuelve a headless.
+- Ventana desktop (egui) sin display: requiere `DISPLAY` y falla con `DISPLAY_REQUIRED`.
+- Poda automática: la retención solo se ejecuta con `nautaz artifacts prune`.
+- Tokens, éxito y fidelidad en F48: ya los mide `bench/run.py` (ver [benchmarks S2](../docs/benchmarks-s2.md)); este slice no los repite.
+- Optimización del event loop (`on_schedule_message_pump_work`), dirty rects y zero-copy: se miden antes de tocarse.
+
+## Dependencias y supuestos
+
+- CEF fijado: crate `cef = "=154.5.0"` (`154.5.0+154.0.34`), binario `cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_linux64_minimal`, Linux 6.8 x86_64.
+- El sandbox de Linux funciona como usuario no-root con user namespaces (el `chrome-sandbox` no es setuid). Si una distribución los desactiva, el sandbox falla de forma explícita; nunca se pasa `--no-sandbox`.
+- La spec 003 (S2) aporta el contrato; los E2E S2 son la regresión.
+- Parte B depende de hardware, CI y credenciales que no existen en este entorno.
+
 ## Requerimientos
 
-| ID | Requerimiento | Gate verificable |
-| --- | --- | --- |
-| F39 | Ubuntu desktop | Bundle y smoke en máquina limpia, X11 y Wayland según soporte declarado |
-| F40 | Windows desktop | Bootstrap sandbox CEF, input sin foco global, empaquetado y actualización |
-| F41 | macOS desktop | App/helper bundles, NSApplication, sandbox configurado, firma/notarización |
-| F42 | Linux servicio | Sin observador; misma API y evidencia que desktop |
-| F43 | Linux headless nativo | Ejecutar sin DISPLAY ni WAYLAND_DISPLAY ni Xvfb; renderer/sandbox/PNG/E2E correctos |
-| F44 | Recuperación | Renderer crash afecta espacio correspondiente; reporta error y permite recrear |
-| F45 | Perfiles persistentes opt-in | Cifrado de secretos del SO, locking, exportación autorizada y versión de perfil |
-| F46 | Actualización | Paquetes/manifiestos firmados, verificación, rollback compatible |
-| F47 | Limpieza y retención | Cuotas de memoria/disco/frames, cierre sin procesos huérfanos |
-| F48 | Benchmark reproducible | Reporte de latencia, CPU/RSS, tokens, éxito y fidelidad, con dataset y scripts |
+| ID | Requerimiento | Gate verificable | Parte | Estado |
+| --- | --- | --- | --- | --- |
+| F39 | Ubuntu desktop | Bundle y smoke en máquina limpia, X11 y Wayland según soporte declarado | B | pendiente |
+| F40 | Windows desktop | Bootstrap sandbox CEF, input sin foco global, empaquetado y actualización | B | pendiente |
+| F41 | macOS desktop | App/helper bundles, NSApplication, sandbox configurado, firma/notarización | B | pendiente |
+| F42 | Linux servicio | Sin observador; misma API y evidencia que desktop | A | verificado (serve y `--service`) |
+| F43 | Linux headless nativo | Ejecutar sin DISPLAY ni WAYLAND_DISPLAY ni Xvfb; renderer/sandbox/PNG/E2E correctos | A | verificado |
+| F44 | Recuperación | Renderer crash afecta espacio correspondiente; reporta error y permite recrear | A | verificado |
+| F45 | Perfiles persistentes opt-in | Cifrado de secretos del SO, locking, exportación autorizada y versión de perfil | B | pendiente (locking ya existe por F53) |
+| F46 | Actualización | Paquetes/manifiestos firmados, verificación, rollback compatible | B | pendiente |
+| F47 | Limpieza y retención | Cuotas de memoria/disco/frames, cierre sin procesos huérfanos | A | verificado en disco y procesos; ver límites |
+| F48 | Benchmark reproducible | Reporte de latencia, CPU/RSS, tokens, éxito y fidelidad, con dataset y scripts | A/B | parcial: latencia, CPU y RSS |
+
+## Criterios de aceptación — Parte A
+
+- [x] **F43-1** Sin `DISPLAY`/`WAYLAND_DISPLAY`/Xvfb, `serve` y `--service` arrancan, y `capabilities.display.mode` es `headless` (`source:"auto"`); `--headless` y `NAUTAZ_HEADLESS=1` lo fuerzan; `NAUTAZ_HEADLESS=0` sin display falla con `DISPLAY_REQUIRED`.
+- [x] **F43-2** Ningún proceso del árbol abre un socket X11/Wayland; ningún helper corre con `--no-sandbox` o `--single-process`; los renderers tienen seccomp-bpf (`Seccomp: 2`) y PID namespace propio; no se ejecuta como root.
+- [x] **F43-3** Se renderizan CSS, canvas 2D y fuentes (píxeles comprobados en el PNG); la captura tiene el tamaño del viewport; input, `snapshot` y `wait` funcionan; WebGL está disponible por SwiftShader.
+- [x] **F43-4** `e2e_s2.py` pasa completo en headless y con display.
+- [x] **F42-1** `nautaz cli` contra el daemon headless funciona; la API es la misma en los dos modos (misma suite S2).
+- [x] **F44-1** Con dos espacios, matar un renderer deja en `crashed` solo su espacio; ese espacio da `RENDERER_CRASHED`, el otro sigue `loaded` y responde a probes; `navigate` recupera el espacio y un espacio cerrado se puede recrear; el daemon sobrevive.
+- [x] **F47-1** Cuotas de disco: `screenshot`, `act` con captura, `plan` con captura, `evidence export`/`start captureFrames` y `record start` (que reserva su `maxBytes`) devuelven `QUOTA_EXCEEDED` con `scope`/`usedBytes`/`limitBytes` sin llegar al motor.
+- [x] **F47-2** `nautaz artifacts usage|prune` (opt-in, sin daemon) poda por edad y por tamaño, el más antiguo primero, por unidades (captura, grabación con sidecar, bundle de evidencia), protege lo modificado hace menos de 60 s, admite `--dry-run` y nunca toca `downloads/` ni `uploads/` ni sigue symlinks.
+- [x] **F47-3** Sin procesos huérfanos tras `shutdown`, SIGTERM (salida 0, perfil temporal y socket borrados) y la muerte del padre de `--service` (EOF en stdin); tras SIGKILL del navegador tampoco quedan helpers.
+- [x] **F48-1** `bench/perf.py` mide latencia por comando (RTT y motor), CPU y RSS/PSS del árbol, headless frente a display, 1 y 4 espacios, con fallos incluidos y JSON reproducible.
+
+## TDD
+
+Lógica crítica con TDD (tests en el mismo cambio que la implementación; se comprobó que fallan con mutaciones del código: orden de poda invertido, `>=`→`>` en la cuota y autodetección invertida dan 6 tests en rojo):
+
+1. `display::f43_flag_wins_over_env_and_env_values_parse`, `f43_auto_uses_display_when_x_is_present_and_headless_otherwise`, `f43_explicit_requests_and_desktop_ui_are_checked`, `f43_headless_switches_never_disable_the_sandbox`.
+2. `retention::f47_quota_policy_defaults_env_and_errors`, `f47_quota_rejects_writes_at_or_over_the_limit`, `f47_quota_reserves_the_recording_budget_and_zero_is_unlimited`, `f47_prune_by_age_keeps_recent_and_guarded_units`, `f47_prune_by_size_deletes_oldest_first_until_it_fits`, `f47_prune_without_limits_deletes_nothing`, `f47_scan_groups_units_and_ignores_downloads_uploads_and_symlinks`.
+3. `host::f47_artifact_write_classifies_disk_writers`, `f47_host_engine_refuses_writes_over_quota_without_calling_the_engine`.
+4. `artifacts::f47_artifacts_prune_requires_an_explicit_limit` y `--headless` en `f16_serve_and_cli_argument_parsing`.
+
+El resto (bootstrap CEF, señales, aislamiento) se valida con E2E real.
+
+## Progreso
+
+| Fecha | Trabajo | Estado | Evidencia |
+| --- | --- | --- | --- |
+| 2026-11-14 | Promoción a activa; división Parte A (Linux) / Parte B (Windows/macOS/release) | hecho | Esta spec |
+| 2026-11-14 | F43 headless nativo | verificado | Sin flags CEF falla: `Missing X server or $DISPLAY` en `ozone_platform_x11`. Con `--ozone-platform=headless` arranca, pero ANGLE/EGL intenta abrir X y el proceso GPU sale en bucle; con `--use-angle=swiftshader` no hay errores. Ambos switches se añaden en `OnBeforeCommandLineProcessing` (`HostApp`); Chromium los propaga a los helpers. `e2e_s3_linux.py` sección F43 17/17; `e2e_s2.py --headless` 171/171; `smoke.py` headless PASS |
+| 2026-11-14 | F42 servicio sin observador | verificado | `serve`/`--service` headless con la misma suite S2 (171/171) y `nautaz cli` (1/1 en `e2e_s3_linux.py`); `capabilities.display`/`artifacts` añadidos por `HostEngine` en los dos transportes |
+| 2026-11-14 | F44 aislamiento de crash | verificado | `e2e_s3_linux.py` sección F44 8/8 con dos espacios (y un tercero abierto) |
+| 2026-11-14 | F47 cuotas, retención y huérfanos | verificado con 1 GAP | `e2e_s3_linux.py` secciones F47 20/20 + 1 GAP (SIGKILL deja el perfil temporal) |
+| 2026-11-14 | F48 latencia/CPU/RSS | parcial | `bench/perf.py`, `bench/results/2026-11-14-s3-perf.json`, [resultados](../docs/benchmarks-s3-perf.md) |
+| — | F39/F40/F41/F45/F46, distribución, resto de F48 | pendiente | Requiere máquinas Windows/macOS, CI, certificados y notarización |
+
+## Evidencia (Parte A)
+
+Commits en la rama `spec004-linux`; binario `cargo build --locked --features cef-engine` (debug).
+
+- `cargo test --locked`: 183 = 93 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 20 protocolo + 49 runtime + 3 theme (nuevos: 13 runtime, 1 interfaces). `cargo check --locked --features cef-check,desktop` pasa.
+- `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_linux.py $PWD/target/debug/nautaz`: **46 PASS / 0 FAIL / 1 GAP**.
+- `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s2.py $PWD/target/debug/nautaz --headless`: **171/171**.
+- Regresión con display (`DISPLAY=:0`, sin Xephyr): `e2e_s2.py` 171/171, `smoke.py` PASS; `e2e_s2_cli.py` 30/30, `e2e_s2_evidence.py` 21/21 y `e2e_s2_capture.py` 13/13 (estos tres sobre el binario previo al `cargo fmt`, mismo código).
+- WebGL headless: `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)`.
+- Rendimiento (`bench/perf.py --runs 3 --spaces 1,4`, 8 páginas del corpus, 1280×800): latencias iguales en los dos modos (`screenshot` ~165 ms, `snapshot` 6–10 ms, `status` 0,6 ms de mediana); headless usa ~50 % más CPU (3,6 s frente a 2,4 s con 1 espacio; 14,0 s frente a 9,4 s con 4) por el GL por software; RSS pico similar (~932 MB con 1 espacio; 1423 frente a 1365 MB con 4). Fallos incluidos: 3 clics por corrida y espacio (`TARGET_OBSCURED` en `/consent`, `STALE_REFERENCE` en `/app`, `COMMAND_ERROR` en `/long`), idénticos en los dos modos.
+
+### Límites conocidos (Parte A)
+
+- El modo desktop (egui) no pasa por `HostEngine`: sin cuotas de disco ni `capabilities.display` en ese modo.
+- La cuota se comprueba antes de cada escritura: una sola escritura puede superarla en su propio tamaño (las grabaciones reservan `maxBytes`). `plan` solo se comprueba si contiene una captura. Las descargas siguen con su cuota F35 propia.
+- SIGKILL del navegador no puede borrar el perfil temporal (GAP registrado); los helpers sí terminan.
+- Cuotas de memoria/frames: siguen siendo los límites acotados existentes (frame más nuevo, `maxFrames`/`maxFrameBytes` de evidencia, cola de grabación de 4 frames); no se añadió una cuota global de RAM.
+- En headless solo se ejecutaron `e2e_s2.py`, `smoke.py` y `e2e_s3_linux.py`; el resto de E2E S2 (MCP, Gherkin, grabación, etc.) no se ha corrido en headless.
+- Sesiones solo Wayland usan headless; la ventana desktop requiere X11.
+
+## Riesgos y decisiones abiertas
+
+- **GL por software en headless.** SwiftShader cuesta ~50 % más CPU. Decidir si se prueba `--use-angle=vulkan` con GPU real o EGL sin X (surfaceless) en una máquina con GPU disponible.
+- **User namespaces.** Distribuciones que los restringen (AppArmor de Ubuntu 24.04 para binarios no confinados) pueden romper el sandbox; el paquete Linux de la Parte B debe declararlo o instalar `chrome-sandbox` setuid.
+- **Cuota por defecto.** 2 GiB total / 1 GiB grabaciones / 512 MiB evidencia; ajustable por `NAUTAZ_QUOTA_*_BYTES` (`0` = sin límite).
+- **Parte B bloqueada** por hardware, CI, certificados y notarización.
 
 ## Matriz de plataformas
 
@@ -43,6 +140,8 @@ No basta con que Rust compile para otro target. Los archivos CEF, sandbox, helpe
 4. Verificar sandbox activo y límites de recursos; navegar fixture con JS/CSS/fuentes/canvas/WebGL según capacidades.
 5. Obtener screenshot, input, AX, red, video y métricas; comparar con modo desktop. Documentar diferencias de GPU/visibility/timing.
 6. Si no funciona, mantener backend Linux+Xvfb como fallback explícito y abrir decisión entre ajustar integración CEF o construir un target headless Chromium empotrado propio. No sustituir silenciosamente por Chrome del sistema.
+
+**Resultado del PoC (2026-11-14, Linux x86_64, CEF 154.0.34/Chromium 154.0.8037.98):** pasa. El browser offscreen arranca sin `DISPLAY`/`WAYLAND_DISPLAY`/Xvfb con `--ozone-platform=headless` y `--use-angle=swiftshader`, sandbox activo y no-root; captura, input, snapshot, `wait`, canvas, fuentes y WebGL (SwiftShader) funcionan y `e2e_s2.py` pasa 171/171 en headless. Diferencia medida frente a display: ~50 % más CPU por GL por software, latencias y RSS similares. No probado en headless: vídeo (feature `recording`) y AX nativo (el snapshot es DOM). Evidencia en la sección "Evidencia (Parte A)".
 
 El release que anuncie “headless nativo” queda bloqueado si este PoC falla. Un servicio sin monitor con Xvfb puede distribuirse como modo alternativo identificado, pero no satisface por sí solo ese término.
 
@@ -70,7 +169,7 @@ Construcción custom de Chromium/CEF solo si el perfil demuestra un ahorro mater
 
 ## Rendimiento y metodología
 
-Usar los presupuestos de `../done/001-arquitectura.md`; primero medir baseline, después fijar gates definitivos. Corpus mínimo:
+Usar los presupuestos de `done/001-arquitectura.md`; primero medir baseline, después fijar gates definitivos. Corpus mínimo:
 
 - HTML estático, formulario React controlado, SPA con router, tabla 1000 filas.
 - Iframe cross-origin y OOPIF, shadow DOM abierto, canvas, redirecciones, errores TLS.
