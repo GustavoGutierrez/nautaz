@@ -32,6 +32,11 @@ use nautaz_protocol::{
     qualify_probe_node, ref_check,
 };
 use nautaz_protocol::{
+    HtmlNode, HtmlQuery, MAX_CONTENT_SOURCE_CHARS, MAX_HTML_DEPTH, MAX_HTML_SOURCE_NODES,
+    MetaContext, MetaQuery, MetaRaw, TextBlock, TextQuery, build_html_result, build_meta_result,
+    build_text_result,
+};
+use nautaz_protocol::{
     ResolvedTouch, TouchFrame, TouchGesture, TouchPhase, TouchSignal, TouchTracker, touch_frames,
 };
 use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
@@ -576,6 +581,261 @@ if (!root) {
 }
 "#;
 
+/// Helpers shared by the `text`/`html` probes: selector validation (a bad selector is a
+/// typed `INVALID_SELECTOR`, never a silent miss) and deep matching (document, then open
+/// shadow roots and same-origin iframe documents, like `deepRoots`).
+const CONTENT_HELPERS: &str = r#"
+const options = __OPTIONS__;
+const validSelector = (selector) => {
+  try { document.createDocumentFragment().querySelector(selector); return true; } catch (_) { return false; }
+};
+const findAll = (selector, deep) => {
+  const roots = deep ? deepRoots(document) : [document];
+  const out = [];
+  const seen = new Set();
+  for (const root of roots) {
+    for (const el of root.querySelectorAll(selector)) {
+      if (!seen.has(el)) { seen.add(el); out.push(el); }
+    }
+  }
+  return out;
+};
+const contentRoot = (selector) => {
+  if (options.ref !== null) return resolveRef(options.ref, options.expect);
+  if (!validSelector(selector)) throw new Error('INVALID_SELECTOR:' + selector);
+  if (selector === 'body') return document.body;
+  return document.querySelector(selector) || (options.frames ? (findAll(selector, true)[0] || null) : null);
+};
+"#;
+
+/// `text`: one structural walk (innerText whitespace and visibility rules) emitting blocks
+/// the host renders as plain text or Markdown. Form control values are never read.
+const TEXT_PROBE_BODY: &str = r#"
+const bad = options.exclude.find((selector) => !validSelector(selector));
+if (bad !== undefined) throw new Error('INVALID_SELECTOR:' + bad);
+const root = contentRoot(options.scope);
+if (!root) {
+  send({ error: 'NO_MATCH:' + options.scope });
+} else {
+  const SKIP = new Set(['script','style','noscript','template','head','title','meta','link','input','textarea','select','datalist','option','svg','math','canvas','object','embed','audio','video','img','picture','source','track','map','area','param']);
+  const BLOCK_TAGS = new Set(['address','article','aside','blockquote','details','dialog','dd','div','dl','dt','fieldset','figcaption','figure','footer','form','h1','h2','h3','h4','h5','h6','header','hgroup','hr','li','main','nav','ol','p','pre','section','table','tbody','thead','tfoot','tr','td','th','ul','caption','summary']);
+  const blocks = [];
+  let sink = blocks;
+  let cur = null;
+  let chars = 0;
+  let truncated = false;
+  const nonEmpty = (block) => block.kind === 'pre' ? block.text.trim() !== '' : block.runs.some((run) => run.text.trim() !== '');
+  const flush = () => { if (cur && nonEmpty(cur)) sink.push(cur); cur = null; };
+  const add = (text, href) => {
+    if (!text || truncated) return;
+    chars += text.length;
+    if (chars > options.maxSource) { truncated = true; return; }
+    if (!cur) cur = { kind: 'paragraph', runs: [] };
+    if (cur.kind === 'pre') { cur.text += text; return; }
+    const last = cur.runs[cur.runs.length - 1];
+    if (last && (last.href || null) === (href || null)) last.text += text;
+    else cur.runs.push(href ? { text, href } : { text });
+  };
+  const excluded = (el) => options.exclude.length > 0 && options.exclude.some((selector) => {
+    try { return el.matches(selector); } catch (_) { return false; }
+  });
+  const kids = (el) => {
+    if (options.frames && el.shadowRoot) return el.shadowRoot.childNodes;
+    if (el.localName === 'slot' && el.assignedNodes) {
+      const assigned = el.assignedNodes();
+      if (assigned.length) return assigned;
+    }
+    return el.childNodes;
+  };
+  const visit = (node, ctx) => {
+    if (truncated) return;
+    if (node.nodeType === 3) {
+      if (ctx.hidden) return;
+      let text = node.data;
+      if (!ctx.pre) text = text.replace(/[ \t\n\r\f]+/g, ' ');
+      add(text, ctx.href);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node;
+    const tag = el.localName;
+    if (SKIP.has(tag) || excluded(el)) return;
+    const style = styleOf(el);
+    const display = style.display;
+    if (display === 'none' && !options.includeHidden) return;
+    const c = {
+      listDepth: ctx.listDepth, ordered: ctx.ordered, href: ctx.href, pre: ctx.pre,
+      hidden: !options.includeHidden && (style.visibility === 'hidden' || style.visibility === 'collapse')
+    };
+    if (tag === 'br') { if (!c.hidden) add('\n', ctx.href); return; }
+    if (tag === 'a' && options.links && el.hasAttribute('href')) c.href = el.href;
+    if (/^pre/.test(style.whiteSpace) || style.whiteSpace === 'break-spaces') c.pre = true;
+    const walk = () => { for (const child of Array.from(kids(el))) visit(child, c); };
+    if (tag === 'iframe' || tag === 'frame') {
+      if (!options.frames) return;
+      let doc = null;
+      try { doc = el.contentDocument; } catch (_) { doc = null; }
+      if (doc && doc.body) {
+        flush();
+        visit(doc.body, { listDepth: 0, ordered: false, href: null, pre: false, hidden: false });
+        flush();
+      }
+      return;
+    }
+    const heading = /^h([1-6])$/.exec(tag);
+    if (heading) { flush(); cur = { kind: 'heading', level: Number(heading[1]), runs: [] }; walk(); flush(); return; }
+    if (tag === 'ul' || tag === 'ol' || tag === 'menu') {
+      flush(); c.listDepth = (ctx.listDepth || 0) + 1; c.ordered = tag === 'ol'; walk(); flush(); return;
+    }
+    if (tag === 'li') {
+      flush(); cur = { kind: 'listItem', depth: Math.max(1, ctx.listDepth || 0), ordered: !!ctx.ordered, runs: [] };
+      walk(); flush(); return;
+    }
+    if (tag === 'pre') { flush(); cur = { kind: 'pre', text: '' }; c.pre = true; walk(); flush(); return; }
+    if (tag === 'tr') {
+      flush();
+      const cells = [];
+      let header = true;
+      for (const cell of Array.from(el.children)) {
+        const cellTag = cell.localName;
+        if (cellTag !== 'td' && cellTag !== 'th') continue;
+        if (excluded(cell)) continue;
+        const cellStyle = styleOf(cell);
+        if (cellStyle.display === 'none' && !options.includeHidden) continue;
+        if (cellTag === 'td') header = false;
+        const saved = [sink, cur];
+        sink = [];
+        cur = null;
+        const cellCtx = { ...c, hidden: !options.includeHidden && cellStyle.visibility === 'hidden' };
+        for (const child of Array.from(kids(cell))) visit(child, cellCtx);
+        flush();
+        const runs = [];
+        sink.forEach((block, index) => {
+          if (index > 0) runs.push({ text: ' ' });
+          if (block.kind === 'pre') runs.push({ text: block.text });
+          else if (block.kind === 'row') block.cells.forEach((cellRuns) => { runs.push(...cellRuns); runs.push({ text: ' ' }); });
+          else runs.push(...block.runs);
+        });
+        [sink, cur] = saved;
+        cells.push(runs);
+      }
+      if (cells.length) sink.push({ kind: 'row', cells, header });
+      return;
+    }
+    const block = display === 'none' ? BLOCK_TAGS.has(tag) : !(display.startsWith('inline') || display === 'contents');
+    if (block) { flush(); walk(); flush(); } else { walk(); }
+  };
+  visit(root, { listDepth: 0, ordered: false, href: null, pre: false, hidden: false });
+  flush();
+  send({ blocks, sourceTruncated: truncated, revision: ensureRegistry().revision });
+}
+"#;
+
+/// `html`: a JSON tree of the matched element (the host serializes, strips and redacts).
+/// Sensitive form fields are flagged (`r`) so the host drops their value attribute; the
+/// live `.value` property is never read. Depth is capped so the payload stays parseable.
+const HTML_PROBE_BODY: &str = r#"
+let matches = [];
+if (options.ref !== null) {
+  matches = [resolveRef(options.ref, options.expect)];
+} else {
+  if (!validSelector(options.selector)) throw new Error('INVALID_SELECTOR:' + options.selector);
+  matches = findAll(options.selector, options.frames);
+}
+if (matches.length === 0) {
+  send({ error: 'NO_MATCH:' + options.selector });
+} else if (options.index >= matches.length) {
+  send({ error: 'NO_MATCH:index ' + options.index + ' of ' + matches.length + ' matches for ' + options.selector });
+} else {
+  let count = 0;
+  let chars = 0;
+  let truncated = false;
+  const build = (node, depth) => {
+    if (count >= options.maxNodes || chars >= options.maxSource) { truncated = true; return null; }
+    if (node.nodeType === 3) { count += 1; chars += node.data.length; return { t: 'x', v: node.data }; }
+    if (node.nodeType === 8) { count += 1; chars += node.data.length; return { t: 'c', v: node.data }; }
+    if (node.nodeType !== 1) return null;
+    count += 1;
+    const el = node;
+    const tag = el.localName;
+    const a = [];
+    for (const attr of Array.from(el.attributes)) { a.push([attr.name, attr.value]); chars += attr.name.length + attr.value.length; }
+    const out = { t: 'e', n: tag, a, c: [] };
+    if ((tag === 'input' || tag === 'textarea' || tag === 'select') && isSensitiveField(el)) out.r = true;
+    const source = tag === 'template' && el.content ? el.content.childNodes : el.childNodes;
+    if (depth >= options.maxProbeDepth) {
+      const cut = source.length + (el.shadowRoot ? 1 : 0);
+      if (cut > 0) out.d = cut;
+      return out;
+    }
+    for (const child of Array.from(source)) { const built = build(child, depth + 1); if (built) out.c.push(built); }
+    if (options.frames && el.shadowRoot) {
+      out.s = [];
+      for (const child of Array.from(el.shadowRoot.childNodes)) { const built = build(child, depth + 1); if (built) out.s.push(built); }
+    }
+    if (options.frames && (tag === 'iframe' || tag === 'frame')) {
+      let doc = null;
+      try { doc = el.contentDocument; } catch (_) { doc = null; }
+      if (doc && doc.documentElement) { const built = build(doc.documentElement, depth + 1); if (built) out.f = built; }
+    }
+    return out;
+  };
+  const tree = build(matches[options.all ? options.index : 0], 0);
+  send({ tree, matchCount: matches.length, sourceTruncated: truncated, revision: ensureRegistry().revision });
+}
+"#;
+
+/// `meta`: read-only DOM reads of the head and SEO signals. Nothing is fetched or run.
+const META_PROBE_BODY: &str = r#"
+const attr = (el, name) => el.getAttribute(name);
+const head = document.head;
+const metas = Array.from(document.querySelectorAll('meta')).slice(0, 2000).map((m) => ({
+  name: attr(m, 'name'), property: attr(m, 'property'), httpEquiv: attr(m, 'http-equiv'),
+  charset: attr(m, 'charset'), itemprop: attr(m, 'itemprop'), content: attr(m, 'content')
+}));
+const links = head ? Array.from(head.querySelectorAll('link')).slice(0, 2000).map((l) => ({
+  rel: attr(l, 'rel'), href: l.hasAttribute('href') ? l.href : null, hreflang: attr(l, 'hreflang'),
+  type: attr(l, 'type'), media: attr(l, 'media'), sizes: attr(l, 'sizes'), as: attr(l, 'as'),
+  crossorigin: attr(l, 'crossorigin')
+})) : [];
+const jsonld = Array.from(document.querySelectorAll('script[type="application/ld+json" i]'))
+  .slice(0, 100).map((script) => (script.textContent || '').slice(0, 200000));
+const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).slice(0, 2000)
+  .map((h) => ({ level: Number(h.localName[1]), text: (h.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 1000) }));
+const allImages = Array.from(document.querySelectorAll('img'));
+const images = allImages.slice(0, 5000).map((img) => ({
+  src: img.hasAttribute('src') ? img.src : (img.currentSrc || null),
+  alt: img.hasAttribute('alt') ? attr(img, 'alt') : null,
+  loading: attr(img, 'loading')
+}));
+const KEY_ATTRS = ['name','property','http-equiv','charset','content','rel','href','hreflang','type','src','as','media','sizes','async','defer','crossorigin','itemprop','lang','id'];
+const headList = head ? Array.from(head.children).slice(0, 1000).map((el) => {
+  const attrs = {};
+  for (const name of KEY_ATTRS) { if (el.hasAttribute(name)) attrs[name] = attr(el, name); }
+  if (el.localName === 'style' || (el.localName === 'script' && !el.hasAttribute('src'))) attrs.bytes = String((el.textContent || '').length);
+  return { tag: el.localName, attrs, text: el.localName === 'title' ? (el.textContent || '') : null };
+}) : [];
+const doctype = document.doctype
+  ? (document.doctype.name + (document.doctype.publicId ? ' PUBLIC "' + document.doctype.publicId + '"' : ''))
+  : null;
+const base = document.querySelector('base[href]');
+send({
+  title: document.title || '',
+  lang: attr(document.documentElement, 'lang'),
+  dir: attr(document.documentElement, 'dir'),
+  charset: document.characterSet || null,
+  doctype,
+  contentType: document.contentType || null,
+  documentURL: document.URL,
+  baseHref: base ? base.href : null,
+  metas, links, jsonld, headings, images,
+  imagesTotal: allImages.length,
+  head: headList,
+  microdata: document.querySelectorAll('[itemscope]').length,
+  rdfa: document.querySelectorAll('[typeof],[vocab]').length
+});
+"#;
+
 const WAIT_DOM_READY_BODY: &str = "send({ matched: document.readyState === 'interactive' || document.readyState === 'complete' });";
 // B2: selector/text/role waits see open shadow roots and same-origin iframes, like the
 // snapshot. The cheap top-level check runs first; the deep walk only when it misses.
@@ -631,18 +891,15 @@ if (!actionable(el)) {
   }
   const rect = el.getBoundingClientRect();
   const offset = frameOffset(el);
-  const localX = rect.x + rect.width / 2, localY = rect.y + rect.height / 2;
-  // B1 hit-test: the element at the click point must be the target or inside it, in its
-  // own document and, for same-origin iframes, the hosting <iframe> in every ancestor.
-  let hit = null;
-  let hitOk = true;
   const viewW = (el.ownerDocument.defaultView || window).innerWidth;
   const viewH = (el.ownerDocument.defaultView || window).innerHeight;
-  if (localX >= 0 && localY >= 0 && localX < viewW && localY < viewH) {
-    hit = deepHit(el.ownerDocument, localX, localY);
-    hitOk = !!hit && composedContains(el, hit);
+  // B1 hit-test: the element at the click point must be the target or inside it, in its
+  // own document and, for same-origin iframes, the hosting <iframe> in every ancestor.
+  const hitAt = (localX, localY) => {
+    let hit = deepHit(el.ownerDocument, localX, localY);
+    let ok = !!hit && composedContains(el, hit);
     let view = el.ownerDocument.defaultView;
-    for (let level = 0; hitOk && level < 8 && view && view !== window; level++) {
+    for (let level = 0; ok && level < 8 && view && view !== window; level++) {
       let frame = null;
       try { frame = view.frameElement; } catch (_) { frame = null; }
       if (!frame) break;
@@ -650,12 +907,49 @@ if (!actionable(el)) {
       const px = localX + offset.x - parentOffset.x;
       const py = localY + offset.y - parentOffset.y;
       const outer = deepHit(frame.ownerDocument, px, py);
-      if (!outer || !composedContains(frame, outer)) { hit = outer; hitOk = false; }
+      if (!outer || !composedContains(frame, outer)) { hit = outer; ok = false; }
       view = frame.ownerDocument.defaultView;
     }
+    return { ok, hit };
+  };
+  // A wrapped inline element (a link over two lines) has one client rect per line box and
+  // its bounding-box centre can fall between them, on the parent. Candidates: the visible
+  // part of the first fragment inside the viewport, then the other visible fragments by
+  // area; the bounding-box centre only when no fragment is visible. TARGET_OBSCURED only
+  // when no candidate centre hits the target or a descendant.
+  const fragments = [];
+  const rects = el.getClientRects ? Array.from(el.getClientRects()) : [];
+  rects.forEach((r, index) => {
+    const left = Math.max(r.left, 0), top = Math.max(r.top, 0);
+    const right = Math.min(r.right, viewW), bottom = Math.min(r.bottom, viewH);
+    if (r.width > 0 && r.height > 0 && right > left && bottom > top) {
+      fragments.push({ index, x: (left + right) / 2, y: (top + bottom) / 2, area: (right - left) * (bottom - top) });
+    }
+  });
+  const ordered = fragments.slice(0, 1).concat(fragments.slice(1).sort((a, b) => (b.area - a.area) || (a.index - b.index)));
+  let point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  let hit = null;
+  let hitOk = true;
+  let fragmentIndex = null;
+  if (ordered.length === 0) {
+    if (point.x >= 0 && point.y >= 0 && point.x < viewW && point.y < viewH) {
+      const result = hitAt(point.x, point.y);
+      hitOk = result.ok;
+      hit = result.hit;
+    }
+  } else {
+    hitOk = false;
+    for (const candidate of ordered) {
+      const result = hitAt(candidate.x, candidate.y);
+      if (hit === null) hit = result.hit;
+      if (result.ok) { hitOk = true; hit = null; point = { x: candidate.x, y: candidate.y }; fragmentIndex = candidate.index; break; }
+    }
+    if (!hitOk) point = { x: ordered[0].x, y: ordered[0].y };
   }
   send({
-    point: { x: Math.round(rect.x + offset.x + rect.width / 2), y: Math.round(rect.y + offset.y + rect.height / 2) },
+    point: { x: Math.round(point.x + offset.x), y: Math.round(point.y + offset.y) },
+    fragments: rects.length,
+    fragment: fragmentIndex,
     target: info(el),
     hitOk,
     hit: hitOk ? null : info(hit),
@@ -1196,6 +1490,12 @@ fn probe_error(value: &Value) -> Option<CommandError> {
     if message.starts_with("OPTION_NOT_FOUND") {
         return Some(CommandError::option_not_found(message));
     }
+    if message.starts_with("NO_MATCH") {
+        return Some(CommandError::new("NO_MATCH", message));
+    }
+    if message.starts_with("INVALID_SELECTOR") {
+        return Some(CommandError::new("INVALID_SELECTOR", message));
+    }
     if message.starts_with("SCOPE_NOT_FOUND")
         || message.contains("not a valid selector")
         || message.contains("querySelector")
@@ -1588,6 +1888,14 @@ fn resolve_ref_point(
     };
     if value.get("scrolledIntoView").and_then(Value::as_bool) == Some(true) {
         target["scrolledIntoView"] = Value::Bool(true);
+    }
+    // Wrapped inline targets: which line-box fragment the input point was taken from.
+    if let (Some(count), Some(index)) = (
+        value.get("fragments").and_then(Value::as_u64),
+        value.get("fragment").and_then(Value::as_u64),
+    ) && count > 1
+    {
+        target["fragment"] = json!({"index": index, "count": count});
     }
     let mut hit_probe = value.clone();
     hit_probe["target"] = target.clone();
@@ -2056,6 +2364,7 @@ wrap_request_handler! {
     age:None,
     redirects:Vec::new(),
     main_frame:frame.map(|frame|frame.is_main()!=0),
+    x_robots_tag:None,
     is_navigation:is_navigation!=0,
     completed:false,
    };
@@ -2145,6 +2454,7 @@ fn update_resource_response(buffer: &mut ResourceBuffer, id: u64, response: &Res
             expires: response_header(response, "expires"),
             age: response_header(response, "age"),
             error: response_error(response),
+            x_robots_tag: response_header(response, "x-robots-tag"),
         },
     );
 }
@@ -4171,6 +4481,151 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
     Ok(snapshot)
 }
 
+/// Where a `text`/`html` probe runs: the main frame, or the frame owning a ref (`f<n>:r<m>`
+/// runs in that cross-origin frame's own probe).
+struct ContentTarget {
+    frame: cef::Frame,
+    reference: Value,
+    expect: Value,
+}
+
+fn content_target(
+    page: &Page,
+    reference: Option<&str>,
+    revision: Option<u64>,
+) -> Result<ContentTarget, CommandError> {
+    match reference {
+        None => Ok(ContentTarget {
+            frame: page.browser.main_frame().ok_or("Missing frame")?,
+            reference: Value::Null,
+            expect: Value::Null,
+        }),
+        Some(reference) => {
+            check_ref(page, reference, revision)?;
+            let target = ref_target(page, reference, revision)?;
+            let expect = serde_json::from_str(&target.expect()).unwrap_or(Value::Null);
+            Ok(ContentTarget {
+                reference: json!(target.local),
+                expect,
+                frame: target.frame,
+            })
+        }
+    }
+}
+
+/// Run a content probe with its options injected once, as one JSON literal (page or user
+/// strings are never spliced into the script source).
+fn run_content_probe(
+    page: &Page,
+    frame: &cef::Frame,
+    body: &str,
+    options: Value,
+) -> Result<Value, CommandError> {
+    let script = format!("{CONTENT_HELPERS}{body}").replace(
+        "__OPTIONS__",
+        &serde_json::to_string(&options).expect("options serialize"),
+    );
+    let value = run_probe(&page.shared, frame, &script, Duration::from_secs(20))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    Ok(value)
+}
+
+fn content_envelope(page: &Page, mut result: Value, revision: &Value) -> Value {
+    let navigation_id = page.shared.lock().unwrap().state.navigation_id;
+    result["navigationId"] = json!(navigation_id);
+    result["revision"] = revision.clone();
+    result
+}
+
+fn take_text(page: &Page, query: &TextQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    let target = content_target(page, query.reference.as_deref(), query.revision)?;
+    let value = run_content_probe(
+        page,
+        &target.frame,
+        TEXT_PROBE_BODY,
+        json!({
+            "scope": query.scope.as_deref().unwrap_or("body"),
+            "ref": target.reference,
+            "expect": target.expect,
+            "exclude": query.exclude,
+            "includeHidden": query.include_hidden,
+            "frames": query.frames,
+            "links": query.links,
+            "maxSource": MAX_CONTENT_SOURCE_CHARS,
+        }),
+    )?;
+    let blocks: Vec<TextBlock> = serde_json::from_value(value["blocks"].clone())
+        .map_err(|error| CommandError::probe_failed(format!("invalid text blocks: {error}")))?;
+    let secrets = page.shared.lock().unwrap().state.secrets.clone();
+    let source_truncated = value["sourceTruncated"].as_bool().unwrap_or(false);
+    let result = build_text_result(&blocks, query, &secrets, source_truncated)?;
+    Ok(content_envelope(page, result, &value["revision"]))
+}
+
+fn take_html(page: &Page, query: &HtmlQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    let target = content_target(page, query.reference.as_deref(), query.revision)?;
+    let value = run_content_probe(
+        page,
+        &target.frame,
+        HTML_PROBE_BODY,
+        json!({
+            "selector": query.selector.as_deref().unwrap_or(""),
+            "ref": target.reference,
+            "expect": target.expect,
+            "all": query.all,
+            "index": query.index,
+            "frames": query.frames,
+            "maxNodes": MAX_HTML_SOURCE_NODES,
+            "maxSource": MAX_CONTENT_SOURCE_CHARS,
+            "maxProbeDepth": MAX_HTML_DEPTH,
+        }),
+    )?;
+    let tree: HtmlNode = serde_json::from_value(value["tree"].clone())
+        .map_err(|error| CommandError::probe_failed(format!("invalid html tree: {error}")))?;
+    let match_count = value["matchCount"].as_u64().unwrap_or(1) as u32;
+    let secrets = page.shared.lock().unwrap().state.secrets.clone();
+    let source_truncated = value["sourceTruncated"].as_bool().unwrap_or(false);
+    let result = build_html_result(&tree, query, match_count, &secrets, source_truncated)?;
+    Ok(content_envelope(page, result, &value["revision"]))
+}
+
+fn take_meta(page: &Page, query: &MetaQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let value = run_probe(
+        &page.shared,
+        &frame,
+        META_PROBE_BODY,
+        Duration::from_secs(10),
+    )?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let raw: MetaRaw = serde_json::from_value(value)
+        .map_err(|error| CommandError::probe_failed(format!("invalid meta probe: {error}")))?;
+    let context = {
+        let shared = page.shared.lock().unwrap();
+        let x_robots_tag = shared
+            .state
+            .resources
+            .records()
+            .iter()
+            .rev()
+            .find(|record| record.is_navigation && record.main_frame == Some(true))
+            .and_then(|record| record.x_robots_tag.clone());
+        MetaContext {
+            final_url: shared.state.url.clone(),
+            navigation_id: shared.state.navigation_id,
+            x_robots_tag,
+        }
+    };
+    Ok(build_meta_result(&raw, query, &context))
+}
+
 struct CrossOriginMerge {
     nodes: Vec<SnapshotNode>,
     listing: Value,
@@ -4630,7 +5085,12 @@ fn perform_act(
 fn plan_step_may_have_effects(step: &PlanStep) -> bool {
     !matches!(
         step,
-        PlanStep::Wait { .. } | PlanStep::Snapshot { .. } | PlanStep::Screenshot { .. }
+        PlanStep::Wait { .. }
+            | PlanStep::Snapshot { .. }
+            | PlanStep::Text(_)
+            | PlanStep::Html(_)
+            | PlanStep::Meta(_)
+            | PlanStep::Screenshot { .. }
     )
 }
 
@@ -5347,7 +5807,7 @@ impl Engine {
         c.validate()?;
         match c {
             Command::Capabilities => Ok(crate::recording::with_capabilities(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
+                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","text","html","meta","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
             )),
             Command::List => Ok(json!(
                 self.pages
@@ -5647,6 +6107,9 @@ impl Engine {
                     | Command::ScrollBy { space, .. }
                     | Command::Screenshot { space, .. }
                     | Command::Snapshot { space, .. }
+                    | Command::Text(TextQuery { space, .. })
+                    | Command::Html(HtmlQuery { space, .. })
+                    | Command::Meta(MetaQuery { space, .. })
                     | Command::Wait { space, .. }
                     | Command::Act { space, .. } => space.clone(),
                     _ => unreachable!(),
@@ -5847,6 +6310,9 @@ impl Engine {
                         };
                         take_snapshot(p, &query)
                     }
+                    Command::Text(query) => take_text(p, &query),
+                    Command::Html(query) => take_html(p, &query),
+                    Command::Meta(query) => take_meta(p, &query),
                     Command::Wait {
                         condition,
                         timeout_ms,
