@@ -330,17 +330,59 @@ impl ConsoleBuffer {
     }
 }
 
-fn sensitive_query_key(key: &str) -> bool {
+/// Query/fragment parameter names whose values are always redacted. Long needles match as
+/// substrings (`apitoken`, `x-auth`); short ones (`pin`, `otp`, `pwd`, `pass`, `sid`, `jwt`)
+/// only as the start of a name segment, so `shipping` or `spinner` stay readable.
+pub fn sensitive_query_key(key: &str) -> bool {
     let key = key.trim().to_ascii_lowercase();
-    [
-        "token", "key", "password", "passwd", "secret", "auth", "email", "session", "code",
+    if [
+        "token",
+        "key",
+        "password",
+        "passwd",
+        "secret",
+        "auth",
+        "email",
+        "session",
+        "code",
         "cookie",
+        "credential",
+        "signature",
     ]
     .iter()
     .any(|needle| key.contains(needle))
+    {
+        return true;
+    }
+    key.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .any(|segment| {
+            [
+                "pin", "otp", "pwd", "pass", "sid", "jwt", "cvv", "cvc", "ssn",
+            ]
+            .iter()
+            .any(|needle| segment.starts_with(needle))
+        })
 }
 
-/// Redact sensitive query values. The path, scheme and non-sensitive params are preserved.
+fn redact_pairs(raw: &str) -> String {
+    url::form_urlencoded::parse(raw.as_bytes())
+        .fold(
+            url::form_urlencoded::Serializer::new(String::new()),
+            |mut out, (key, value)| {
+                if sensitive_query_key(&key) {
+                    out.append_pair(&key, "[redacted]");
+                } else {
+                    out.append_pair(&key, &value);
+                }
+                out
+            },
+        )
+        .finish()
+}
+
+/// Redact sensitive query (and `key=value` fragment) values. The path, scheme and
+/// non-sensitive params are preserved.
 pub fn redact_url(input: &str) -> String {
     let Ok(mut parsed) = url::Url::parse(input) else {
         return redact_query_fallback(input);
@@ -364,10 +406,122 @@ pub fn redact_url(input: &str) -> String {
             }
         }
     }
+    if let Some(fragment) = parsed.fragment().map(str::to_string)
+        && fragment.contains('=')
+    {
+        let redacted = redact_pairs(&fragment);
+        parsed.set_fragment(Some(&redacted));
+    }
     if parsed.password().is_some() {
         let _ = parsed.set_password(Some("[redacted]"));
     }
     parsed.to_string()
+}
+
+/// `redact_url` for display surfaces (`status`, `space.list`, events): a URL without a
+/// query, fragment or userinfo is returned byte-identical (no normalization).
+pub fn redact_display_url(input: &str) -> String {
+    if input.contains(['?', '#', '@']) {
+        redact_url(input)
+    } else {
+        input.to_string()
+    }
+}
+
+/// Values shorter than this are not value-tracked (too likely to collide with page text);
+/// key-name redaction still applies to them.
+pub const MIN_SECRET_BYTES: usize = 4;
+/// Longest value tracked; longer input is tracked by its prefix.
+pub const MAX_SECRET_BYTES: usize = 4096;
+/// Values tracked per space; the oldest is dropped first.
+pub const MAX_SECRET_VALUES: usize = 32;
+
+/// B4: values the host knows are secret (typed/filled into sensitive fields, sensitive plan
+/// variables). They live only in memory, per space, and are scrubbed from every output by
+/// value, in raw, URL-encoded and JSON-escaped forms. `Debug` never prints them.
+#[derive(Clone, Default)]
+pub struct SecretValues {
+    /// Each secret with its encoded variants, longest first.
+    values: Vec<Vec<String>>,
+}
+impl std::fmt::Debug for SecretValues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SecretValues({} tracked)", self.values.len())
+    }
+}
+impl SecretValues {
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.values.clear();
+    }
+    pub fn remember(&mut self, value: &str) {
+        let mut end = value.len().min(MAX_SECRET_BYTES);
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        let value = &value[..end];
+        if value.trim().len() < MIN_SECRET_BYTES || self.values.iter().any(|v| v[0] == value) {
+            return;
+        }
+        let form: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+        let percent = form.replace('+', "%20");
+        let json = serde_json::to_string(value).unwrap_or_default();
+        let json = json[1..json.len() - 1].to_string();
+        let mut variants = vec![value.to_string()];
+        for variant in [form, percent, json] {
+            if !variants.contains(&variant) {
+                variants.push(variant);
+            }
+        }
+        if self.values.len() >= MAX_SECRET_VALUES {
+            self.values.remove(0);
+        }
+        self.values.push(variants);
+    }
+    pub fn scrub(&self, input: &str) -> String {
+        let mut output = input.to_string();
+        for variants in &self.values {
+            for variant in variants {
+                if output.contains(variant.as_str()) {
+                    output = output.replace(variant.as_str(), "[redacted]");
+                }
+            }
+        }
+        output
+    }
+    pub fn scrub_value(&self, value: &mut Value) {
+        if self.values.is_empty() {
+            return;
+        }
+        match value {
+            Value::String(text) => {
+                if self
+                    .values
+                    .iter()
+                    .flatten()
+                    .any(|v| text.contains(v.as_str()))
+                {
+                    *text = self.scrub(text);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.scrub_value(item)),
+            Value::Object(map) => map.values_mut().for_each(|item| self.scrub_value(item)),
+            _ => {}
+        }
+    }
+    /// Merge another space's tracked values (for multi-space outputs such as `space.list`).
+    pub fn extend_from(&mut self, other: &SecretValues) {
+        for variants in &other.values {
+            if !self.values.iter().any(|v| v[0] == variants[0]) {
+                self.values.push(variants.clone());
+            }
+        }
+    }
 }
 
 fn redact_query_fallback(input: &str) -> String {

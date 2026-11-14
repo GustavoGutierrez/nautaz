@@ -9,6 +9,8 @@ pub enum Phase {
     Loading,
     Loaded,
     Failed,
+    /// B7: the renderer process terminated; navigate/reload recovers.
+    Crashed,
     Closing,
     Closed,
 }

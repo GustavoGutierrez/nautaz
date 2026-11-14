@@ -904,3 +904,33 @@ pub fn effective_wait_timeout(requested_ms: Option<u64>, remaining_ms: u64) -> O
 pub fn should_stop_plan(step_failed: bool, stop_on_error: bool) -> bool {
     step_failed && stop_on_error
 }
+
+/// B6: input variables whose name looks secret (`password`, `apiToken`, `secret_1`, `pin`…).
+/// Their values are tracked for value-based redaction and never echoed in the result.
+pub fn plan_secret_inputs(inputs: &BTreeMap<String, String>) -> Vec<&str> {
+    inputs
+        .iter()
+        .filter(|(name, _)| sensitive_query_key(name))
+        .map(|(_, value)| value.as_str())
+        .collect()
+}
+
+/// B6: the `variables` object of a plan result. Variables produced by `as` are returned as
+/// is; input variables with a sensitive name are returned as `[redacted]`.
+pub fn plan_result_variables(
+    inputs: &BTreeMap<String, String>,
+    variables: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    variables
+        .iter()
+        .map(|(name, value)| {
+            let secret_input = inputs.get(name) == Some(value) && sensitive_query_key(name);
+            let shown = if secret_input {
+                "[redacted]".to_string()
+            } else {
+                value.clone()
+            };
+            (name.clone(), shown)
+        })
+        .collect()
+}

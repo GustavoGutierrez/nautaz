@@ -196,6 +196,50 @@ impl CommandError {
         self.details = Some(details);
         self
     }
+    /// B7: the space's renderer process died; probes fail fast until a new navigation.
+    pub fn renderer_crashed(reason: &str) -> Self {
+        Self::new(
+            "RENDERER_CRASHED",
+            format!(
+                "The renderer process of this space terminated ({reason}); navigate or reload to recover"
+            ),
+        )
+    }
+    /// B1: the hit-test at the ref's click point found another element in front of it.
+    pub fn target_obscured(reference: &str, target: &Value, hit: &Value) -> Self {
+        let by = hit
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("no element");
+        let obscured_by = if hit.is_object() {
+            serde_json::json!({
+                "ref": hit.get("ref"),
+                "tag": hit.get("tag"),
+                "role": hit.get("role"),
+                "name": hit.get("name"),
+                "path": hit.get("path"),
+            })
+        } else {
+            Value::Null
+        };
+        Self::new(
+            "TARGET_OBSCURED",
+            format!("ref {reference} is covered at its click point by {by}; no input was sent"),
+        )
+        .with_details(serde_json::json!({"target": target, "obscuredBy": obscured_by}))
+    }
+    /// B3: mark an error raised after the action was already sent to the page.
+    pub fn with_action_applied(mut self) -> Self {
+        let mut details = self
+            .details
+            .take()
+            .and_then(|details| details.as_object().cloned())
+            .unwrap_or_default();
+        details.insert("actionApplied".into(), Value::Bool(true));
+        details.insert("effectsMayHaveApplied".into(), Value::Bool(true));
+        self.details = Some(Value::Object(details));
+        self
+    }
 }
 impl From<String> for CommandError {
     fn from(message: String) -> Self {

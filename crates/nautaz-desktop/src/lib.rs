@@ -476,6 +476,7 @@ fn phase_display(phase: &Phase, palette: &theme::Theme) -> (&'static str, Color3
         Phase::Loading => ("Cargando", fill(palette.action)),
         Phase::Loaded => ("Carga completa", fill(palette.action)),
         Phase::Failed => ("Error", fill(palette.danger)),
+        Phase::Crashed => ("Renderer caído", fill(palette.danger)),
         Phase::Closing => ("Cerrando", fill(palette.text_muted)),
         Phase::Closed => ("Cerrado", fill(palette.text_muted)),
     }
@@ -528,7 +529,7 @@ fn paint_status_icon(painter: &egui::Painter, rect: egui::Rect, phase: &Phase, c
         Phase::Loaded => {
             painter.circle_filled(center, radius, color);
         }
-        Phase::Failed => {
+        Phase::Failed | Phase::Crashed => {
             painter.circle_stroke(center, radius, stroke);
             painter.line_segment(
                 [

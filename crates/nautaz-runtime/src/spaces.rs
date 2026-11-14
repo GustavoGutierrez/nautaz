@@ -8,7 +8,8 @@ use nautaz_protocol::{
     CommandError, ConsentTimeline, ConsoleBuffer, DialogEvent, DownloadLedger, EmulationState,
     EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS, MAX_REDIRECTS,
     NavigationEvent, NavigationEventType, PagePolicies, PendingDialog, Phase, PopupEvent,
-    ResourceBuffer, StatusView, Viewport, unix_time_ms, validate_reference,
+    ResourceBuffer, SecretValues, StatusView, Viewport, redact_display_url, unix_time_ms,
+    validate_reference,
 };
 use serde_json::Value;
 
@@ -30,6 +31,8 @@ pub struct SpaceState {
     pub cursor: Option<(i32, i32)>,
     pub resources: ResourceBuffer,
     pub console: ConsoleBuffer,
+    /// B4: values known to be secret in this space (memory only; cleared on close).
+    pub secrets: SecretValues,
     pub emulation: EmulationState,
     pub consent: ConsentTimeline,
     /// F36 per-space dialog/popup policies (children inherit the opener's).
@@ -84,6 +87,7 @@ impl SpaceState {
             cursor: None,
             resources: ResourceBuffer::default(),
             console: ConsoleBuffer::default(),
+            secrets: SecretValues::default(),
             emulation: EmulationState::default(),
             consent: ConsentTimeline::default(),
             policies: PagePolicies::default(),
@@ -131,43 +135,68 @@ impl SpaceState {
     /// bookkeeping) never cross this boundary.
     pub fn status_view(&self, frame_generation: u64, now_ms: u64) -> StatusView {
         let (owner, expires) = self.lease_status(now_ms);
+        // B5: every URL leaves through the same redaction as `resources`, then the
+        // value-based scrub of this space's tracked secrets.
+        let url = |raw: &str| self.secrets.scrub(&redact_display_url(raw));
+        let text = |raw: &str| self.secrets.scrub(raw);
+        let mut dialog = self.dialog.clone();
+        if let Some(dialog) = dialog.as_mut() {
+            dialog.url = url(&dialog.url);
+            dialog.message = text(&dialog.message);
+            dialog.default_prompt = dialog.default_prompt.as_deref().map(text);
+        }
+        let mut dialog_events = self.dialog_events.events().to_vec();
+        for event in &mut dialog_events {
+            event.url = url(&event.url);
+            event.message = text(&event.message);
+        }
+        let mut popup_events = self.popup_events.events().to_vec();
+        for event in &mut popup_events {
+            event.url = url(&event.url);
+        }
+        let mut navigation_events = self.navigation_events.clone();
+        for event in &mut navigation_events {
+            event.url = url(&event.url);
+            event.title = event.title.as_deref().map(text);
+            event.error = event.error.as_deref().map(text);
+        }
         StatusView {
             can_go_back: self.can_go_back,
             can_go_forward: self.can_go_forward,
             consent_events: self.consent.events().to_vec(),
             consent_events_dropped: self.consent.dropped(),
             cursor: self.cursor,
-            dialog: self.dialog.clone(),
-            dialog_events: self.dialog_events.events().to_vec(),
+            dialog,
+            dialog_events,
             dialog_events_dropped: self.dialog_events.dropped(),
             download_bytes_used: self.downloads.used_bytes(),
             downloads: self.downloads.records().to_vec(),
             downloads_dropped: self.downloads.dropped(),
             emulation: self.emulation.clone(),
-            error: self.error.clone(),
+            error: self.error.as_deref().map(text),
             file_chooser_events: self.file_chooser_events.events().to_vec(),
             file_chooser_events_dropped: self.file_chooser_events.dropped(),
             frame_generation,
             id: self.id.clone(),
             lease_expires_at: expires,
             lease_owner: owner.map(str::to_string),
-            navigation_events: self.navigation_events.clone(),
+            navigation_events,
             navigation_id: self.navigation_id,
             opener_space: self.opener_space.clone(),
             phase: self.phase.clone(),
             policies: self.policies,
-            popup_events: self.popup_events.events().to_vec(),
+            popup_events,
             popup_events_dropped: self.popup_events.dropped(),
-            redirects: self.redirects.clone(),
-            requested_url: self.requested_url.clone(),
-            title: self.title.clone(),
+            redirects: self.redirects.iter().map(|raw| url(raw)).collect(),
+            requested_url: url(&self.requested_url),
+            title: text(&self.title),
             upload_armed: self
                 .upload_armed
                 .iter()
                 .flatten()
                 .map(|path| path.display().to_string())
                 .collect(),
-            url: self.url.clone(),
+            url: url(&self.url),
             viewport: self.viewport.clone(),
         }
     }
@@ -263,6 +292,33 @@ impl SpaceState {
         self.navigation_requested = true;
         self.redirects.clear();
         self.pending_redirects.clear();
+    }
+    /// B7: CEF `on_render_process_terminated`. The page is gone: phase `crashed`, an error
+    /// and a `fail` navigation event; probes fail fast until a navigation starts.
+    pub fn observe_renderer_terminated(&mut self, reason: &str) {
+        let error = format!("RENDERER_CRASHED: {reason}");
+        self.navigation_active = false;
+        self.navigation_requested = false;
+        self.phase = Phase::Crashed;
+        self.error = Some(error.clone());
+        let title = self.optional_title();
+        self.push_navigation_event(
+            NavigationEventType::Fail,
+            self.url.clone(),
+            title,
+            Some(error),
+        );
+    }
+    /// B7: `Some(RENDERER_CRASHED)` while the renderer is dead.
+    pub fn renderer_crashed(&self) -> Option<CommandError> {
+        (self.phase == Phase::Crashed).then(|| {
+            let reason = self
+                .error
+                .as_deref()
+                .and_then(|error| error.strip_prefix("RENDERER_CRASHED: "))
+                .unwrap_or("terminated");
+            CommandError::renderer_crashed(reason)
+        })
     }
     /// Main-frame `on_before_browse` with `is_redirect = false`: a new navigation is about to
     /// start, even if another one is still active.

@@ -9,9 +9,10 @@ use nautaz_protocol::{
     Phase, PlanStep, PopupDecision, PopupEvent, PopupPolicy, ResourceBuffer, ResourceQuery,
     ResourceRecord, ResourceResponse, ScrollEdge, SnapshotNode, SnapshotQuery, Viewport,
     WaitCondition, bound_resource_entries, bounded_dialog_text, build_snapshot_page, decide_dialog,
-    decide_popup, merge_emulation, monotonic_ms, parse_click_probe, parse_focus_probe, redact_url,
-    should_stop_plan, stitch_capture, unavailable_inp, unix_time_ms, validate_capture_size,
-    validate_dialog_answer, validate_metric_scope, validate_reference,
+    decide_popup, merge_emulation, monotonic_ms, parse_click_probe, parse_focus_probe,
+    redact_display_url, redact_url, should_stop_plan, stitch_capture, unavailable_inp,
+    unix_time_ms, validate_capture_size, validate_dialog_answer, validate_metric_scope,
+    validate_reference,
 };
 use nautaz_protocol::{
     ChooserMode, DownloadPolicy, DownloadRecord, DownloadState, FileChooserEvent, check_download,
@@ -20,6 +21,10 @@ use nautaz_protocol::{
 use nautaz_protocol::{
     EVIDENCE_SCHEMA, EvidenceConfig, EvidenceRecorder, evidence_op_has_effects,
     evidence_viewer_html,
+};
+use nautaz_protocol::{
+    FRAME_MAX_SETTLE_MS, FrameSettle, SecretValues, check_ref_hit, plan_result_variables,
+    plan_secret_inputs,
 };
 use nautaz_protocol::{
     FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, frame_id, frame_origin, is_cross_origin,
@@ -336,8 +341,57 @@ const PROBE_TEMPLATE: &str = r#"
         width: Math.round(rect.width),
         height: Math.round(rect.height)
       },
-      editable: isEditable(el)
+      editable: isEditable(el),
+      ...(isSensitiveField(el) ? { sensitive: true } : {})
     };
+  };
+  // Roots reachable from `doc`: the document, open shadow roots and same-origin iframe
+  // documents, in document order (bounded), like the snapshot walk.
+  const deepRoots = (doc) => {
+    const roots = [doc];
+    const walk = (root, level) => {
+      if (level > 8 || roots.length >= 64) return;
+      for (const el of root.querySelectorAll('*')) {
+        if (roots.length >= 64) return;
+        if (el.shadowRoot) { roots.push(el.shadowRoot); walk(el.shadowRoot, level + 1); }
+        if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+          let inner = null;
+          try { inner = el.contentDocument; } catch (_) { inner = null; }
+          if (inner && inner.documentElement) { roots.push(inner); walk(inner, level + 1); }
+        }
+      }
+    };
+    walk(doc, 0);
+    return roots;
+  };
+  // Rendered text of a non-document root (shadow root): its rendered element children
+  // plus direct text nodes.
+  const rootText = (root) => {
+    if (root.body !== undefined) return root.body ? (root.body.innerText || '') : '';
+    const parts = [];
+    for (const node of root.childNodes) {
+      if (node.nodeType === 3) parts.push(node.textContent || '');
+      else if (node.nodeType === 1 && isRendered(node)) parts.push(node.innerText || '');
+    }
+    return parts.join(' ');
+  };
+  // Composed-tree containment: crosses shadow boundaries upwards.
+  const composedContains = (el, node) => {
+    for (let level = 0; node && level < 4096; level++) {
+      if (node === el) return true;
+      node = node.parentNode || node.host || null;
+    }
+    return false;
+  };
+  // Deepest element at a point of `el`'s own document, descending open shadow roots.
+  const deepHit = (doc, x, y) => {
+    let hit = doc.elementFromPoint(x, y);
+    for (let level = 0; hit && hit.shadowRoot && level < 16; level++) {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
   };
   const styleOf = (el) => {
     const view = el.ownerDocument ? el.ownerDocument.defaultView : window;
@@ -463,28 +517,37 @@ if (!root) {
 "#;
 
 const WAIT_DOM_READY_BODY: &str = "send({ matched: document.readyState === 'interactive' || document.readyState === 'complete' });";
+// B2: selector/text/role waits see open shadow roots and same-origin iframes, like the
+// snapshot. The cheap top-level check runs first; the deep walk only when it misses.
 const WAIT_SELECTOR_BODY: &str = r#"
 const selector = __SELECTOR__;
-send({ matched: document.querySelector(selector) !== null });
+let matched = document.querySelector(selector) !== null;
+if (!matched) matched = deepRoots(document).slice(1).some((root) => root.querySelector(selector) !== null);
+send({ matched });
 "#;
 const WAIT_TEXT_BODY: &str = r#"
 const text = __TEXT__.toLowerCase();
 const body = document.body ? (document.body.innerText || '') : '';
-send({ matched: body.toLowerCase().includes(text) });
+let matched = body.toLowerCase().includes(text);
+if (!matched) matched = deepRoots(document).slice(1).some((root) => rootText(root).toLowerCase().includes(text));
+send({ matched });
 "#;
 const WAIT_ROLE_BODY: &str = r#"
 const role = __ROLE__.toLowerCase();
 const name = __NAME__;
-const elements = document.querySelectorAll('[role],button,a[href],input,select,textarea,[aria-label],[contenteditable="true"],h1,h2,h3,h4,h5,h6,img');
-let matched = false;
-for (const el of elements) {
-  if (!isVisible(el)) continue;
-  const node = info(el);
-  if (!node || node.role.toLowerCase() !== role) continue;
-  if (name && !node.name.toLowerCase().includes(name.toLowerCase())) continue;
-  matched = true;
-  break;
-}
+const query = '[role],button,a[href],input,select,textarea,[aria-label],[contenteditable="true"],h1,h2,h3,h4,h5,h6,img';
+const scan = (root) => {
+  for (const el of root.querySelectorAll(query)) {
+    if (!isVisible(el)) continue;
+    const node = info(el);
+    if (!node || node.role.toLowerCase() !== role) continue;
+    if (name && !node.name.toLowerCase().includes(name.toLowerCase())) continue;
+    return true;
+  }
+  return false;
+};
+let matched = scan(document);
+if (!matched) matched = deepRoots(document).slice(1).some(scan);
 send({ matched });
 "#;
 
@@ -495,9 +558,34 @@ if (!actionable(el)) {
 } else {
   const rect = el.getBoundingClientRect();
   const offset = frameOffset(el);
+  const localX = rect.x + rect.width / 2, localY = rect.y + rect.height / 2;
+  // B1 hit-test: the element at the click point must be the target or inside it, in its
+  // own document and, for same-origin iframes, the hosting <iframe> in every ancestor.
+  let hit = null;
+  let hitOk = true;
+  const viewW = (el.ownerDocument.defaultView || window).innerWidth;
+  const viewH = (el.ownerDocument.defaultView || window).innerHeight;
+  if (localX >= 0 && localY >= 0 && localX < viewW && localY < viewH) {
+    hit = deepHit(el.ownerDocument, localX, localY);
+    hitOk = !!hit && composedContains(el, hit);
+    let view = el.ownerDocument.defaultView;
+    for (let level = 0; hitOk && level < 8 && view && view !== window; level++) {
+      let frame = null;
+      try { frame = view.frameElement; } catch (_) { frame = null; }
+      if (!frame) break;
+      const parentOffset = frameOffset(frame);
+      const px = localX + offset.x - parentOffset.x;
+      const py = localY + offset.y - parentOffset.y;
+      const outer = deepHit(frame.ownerDocument, px, py);
+      if (!outer || !composedContains(frame, outer)) { hit = outer; hitOk = false; }
+      view = frame.ownerDocument.defaultView;
+    }
+  }
   send({
     point: { x: Math.round(rect.x + offset.x + rect.width / 2), y: Math.round(rect.y + offset.y + rect.height / 2) },
     target: info(el),
+    hitOk,
+    hit: hitOk ? null : info(hit),
     focus: info(deepActive(document)),
     revision: __REVISION__
   });
@@ -871,6 +959,9 @@ fn run_probe(
     let nonce = uuid::Uuid::new_v4().to_string();
     {
         let mut surface = shared.lock().unwrap();
+        if let Some(error) = surface.state.renderer_crashed() {
+            return Err(error);
+        }
         if let Some(dialog) = &surface.state.dialog {
             return Err(CommandError::dialog_open(&dialog.kind));
         }
@@ -890,6 +981,11 @@ fn run_probe(
         do_message_loop_work();
         {
             let mut surface = shared.lock().unwrap();
+            if let Some(error) = surface.state.renderer_crashed() {
+                surface.probe.expected = None;
+                surface.probe.result = None;
+                return Err(error);
+            }
             if let Some(dialog) = &surface.state.dialog {
                 // A JS dialog blocks the renderer: fail fast instead of timing out.
                 let kind = dialog.kind.clone();
@@ -1334,6 +1430,12 @@ fn resolve_ref_point(
             format!("ref {reference} is not actionable"),
         ));
     };
+    let mut hit_probe = value.clone();
+    hit_probe["target"] = target.clone();
+    if let Some(hit) = hit_probe.get_mut("hit").filter(|hit| hit.is_object()) {
+        target_frame.qualify(hit);
+    }
+    check_ref_hit(reference, &hit_probe)?;
     let point = value
         .get("point")
         .ok_or_else(|| CommandError::probe_failed("ref probe missing point"))?;
@@ -1746,8 +1848,10 @@ wrap_display_handler! {
     return 0;
    }
    let level=if level==LogSeverity::ERROR{"error"}else if level==LogSeverity::WARNING{"warning"}else if level==LogSeverity::INFO{"info"}else if level==LogSeverity::VERBOSE{"verbose"}else if level==LogSeverity::FATAL{"fatal"}else{"log"};
-   let source=source.map(|value|value.to_string());
-   self.shared.lock().unwrap().state.console.push(level,source.as_deref(),(line>=0).then_some(line),&text,monotonic_ms());
+   let mut surface=self.shared.lock().unwrap();
+   let text=surface.state.secrets.scrub(&text);
+   let source=source.map(|value|surface.state.secrets.scrub(&value.to_string()));
+   surface.state.console.push(level,source.as_deref(),(line>=0).then_some(line),&text,monotonic_ms());
    0
   }
  }
@@ -1790,8 +1894,22 @@ wrap_request_handler! {
     is_navigation:is_navigation!=0,
     completed:false,
    };
-   self.shared.lock().unwrap().state.resources.start(record);
+   let mut record=record;
+   let mut surface=self.shared.lock().unwrap();
+   record.url=surface.state.secrets.scrub(&record.url);
+   record.initiator=record.initiator.map(|value|surface.state.secrets.scrub(&value));
+   surface.state.resources.start(record);
+   drop(surface);
    Some(ResourcePolicy::new(self.shared.clone()))
+  }
+  // B7: the renderer died (crash, kill, OOM): reflect it instead of staying `loaded`.
+  fn on_render_process_terminated(&self,_browser:Option<&mut Browser>,status:TerminationStatus,error_code:i32,_error_string:Option<&CefString>){
+   let kind=if status==TerminationStatus::PROCESS_WAS_KILLED{"PROCESS_WAS_KILLED"}else if status==TerminationStatus::PROCESS_CRASHED{"PROCESS_CRASHED"}else if status==TerminationStatus::PROCESS_OOM{"PROCESS_OOM"}else if status==TerminationStatus::ABNORMAL_TERMINATION{"ABNORMAL_TERMINATION"}else{"TERMINATED"};
+   let mut surface=self.shared.lock().unwrap();
+   surface.probe.expected=None;
+   surface.probe.result=None;
+   surface.state.observe_renderer_terminated(&format!("{kind} ({error_code})"));
+   tracing::warn!(space=%surface.state.id,status=kind,code=error_code,"renderer process terminated");
   }
   fn on_before_browse(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,_gesture:i32,redirect:i32)->i32 {
    let Some(r)=request else{return 1};let value=CefString::from(&r.url()).to_string();
@@ -1814,7 +1932,8 @@ wrap_resource_request_handler! {
    let id=request.identifier();
    let mut state=self.shared.lock().unwrap();
    if let Some(new_url)=new_url {
-    state.state.resources.redirect(id,&new_url.to_string());
+    let new_url=state.state.secrets.scrub(&new_url.to_string());
+    state.state.resources.redirect(id,&new_url);
    }
    if let Some(response)=response {
     update_resource_response(&mut state.state.resources,id,response);
@@ -2138,6 +2257,23 @@ struct Page {
     shared: Shared,
 }
 
+/// B7: input that needs no probe (keys, wheel, raw mouse) still must not be "accepted" by a
+/// dead renderer.
+fn require_live_renderer(page: &Page) -> Result<(), CommandError> {
+    match page.shared.lock().unwrap().state.renderer_crashed() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// B4: a value typed/filled into a sensitive field becomes a tracked secret of the space
+/// before any key event is sent, so page echoes (console, URLs) are scrubbed by value.
+fn remember_if_sensitive(page: &Page, target: &Value, text: &str) {
+    if target.get("sensitive") == Some(&Value::Bool(true)) {
+        page.shared.lock().unwrap().state.secrets.remember(text);
+    }
+}
+
 fn perform_navigate(page: &Page, url: &str) -> Result<Value, CommandError> {
     page.shared
         .lock()
@@ -2234,6 +2370,7 @@ fn perform_type(
     } else {
         (require_editable_focus(&page.shared, &frame)?, None)
     };
+    remember_if_sensitive(page, &target, text);
     send_text(&host, text);
     let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
     Ok(json!({
@@ -2245,6 +2382,7 @@ fn perform_type(
 
 fn perform_press(page: &Page, key: &str) -> Result<Value, CommandError> {
     let chord = KeyChord::parse(key)?;
+    require_live_renderer(page)?;
     let host = page.browser.host().ok_or("Missing host")?;
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
     let focus_before = probe_focus(&page.shared, &frame, Duration::from_secs(1))
@@ -2272,6 +2410,7 @@ fn perform_fill(
     } else {
         (require_editable_focus(&page.shared, &frame)?, None)
     };
+    remember_if_sensitive(page, &target, text);
     select_all(&host);
     send_text(&host, text);
     let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
@@ -2609,6 +2748,7 @@ fn scroll_capture_to(page: &Page, x: i32, y: i32) -> Result<CaptureMetrics, Comm
 
 fn wait_capture_frame(page: &Page, baseline: u64, timeout: Duration) -> Result<u64, CommandError> {
     wait_for_fresh_frame(page, baseline, timeout, None)
+        .map(|(generation, _)| generation)
         .map_err(|error| CommandError::new("CAPTURE_TIMEOUT", error.message))
 }
 
@@ -3186,7 +3326,10 @@ fn record_consent(
 ) {
     let (url, navigation_id) = {
         let state = page.shared.lock().unwrap();
-        (state.state.url.clone(), state.state.navigation_id)
+        (
+            redact_display_url(&state.state.url),
+            state.state.navigation_id,
+        )
     };
     page.shared
         .lock()
@@ -3803,6 +3946,9 @@ fn wait_for_condition(
         if let Some(cancel) = cancel {
             cancel.check("wait", false)?;
         }
+        if let Some(error) = page.shared.lock().unwrap().state.renderer_crashed() {
+            return Err(error);
+        }
         match condition_matches(page, condition, cancel) {
             Ok(true) => {
                 let elapsed = started.elapsed().as_millis() as u64;
@@ -3812,7 +3958,7 @@ fn wait_for_condition(
                     "kind":condition.kind_name(),
                     "elapsedMs":elapsed,
                     "navigationId":state.state.navigation_id,
-                    "url":state.state.url,
+                    "url":redact_display_url(&state.state.url),
                     "title":state.state.title
                 }));
             }
@@ -3838,37 +3984,40 @@ fn wait_for_condition(
     }
 }
 
+/// B3: bounded settle after an action without `wait`: a frame newer than `baseline` that is
+/// stable for 200 ms, or the first fresh frame once the max-settle window passed (pages that
+/// repaint continuously never become stable). Returns the generation and whether it was
+/// stable; `ACT_TIMEOUT` only when no fresh frame arrived at all.
 fn wait_for_fresh_frame(
     page: &Page,
     baseline: u64,
     timeout: Duration,
     cancel: Option<&CancelContext>,
-) -> Result<u64, CommandError> {
+) -> Result<(u64, bool), CommandError> {
     let started = Instant::now();
     let timeout_ms = timeout.as_millis() as u64;
-    let mut seen = None;
-    let mut stable_since = Instant::now();
+    let mut settle = FrameSettle::new(baseline);
     loop {
         if let Some(cancel) = cancel {
             cancel.check("wait", false)?;
         }
         do_message_loop_work();
-        let generation = page.shared.lock().unwrap().frame.generation;
-        if generation > baseline {
-            match seen {
-                Some(last) if last == generation => {
-                    if stable_since.elapsed() >= Duration::from_millis(200) {
-                        return Ok(generation);
-                    }
-                }
-                _ => {
-                    seen = Some(generation);
-                    stable_since = Instant::now();
-                }
-            }
+        let (generation, crashed) = {
+            let surface = page.shared.lock().unwrap();
+            (surface.frame.generation, surface.state.renderer_crashed())
+        };
+        if let Some(error) = crashed {
+            return Err(error);
         }
         let elapsed = started.elapsed();
+        if let Some(settled) = settle.observe(generation, elapsed.as_millis() as u64) {
+            return Ok((settled.generation, settled.stable));
+        }
         if elapsed >= timeout {
+            // A fresh frame that is still repainting is accepted at the deadline too.
+            if generation > baseline {
+                return Ok((generation, false));
+            }
             return Err(CommandError::act_timeout(
                 elapsed.as_millis() as u64,
                 timeout_ms,
@@ -3891,6 +4040,11 @@ fn cancellation_after_action(mut error: CommandError) -> CommandError {
         error.details = Some(Value::Object(details));
     }
     error
+}
+
+/// B3: any failure after the action was sent says so (`actionApplied:true`).
+fn applied_after_action(error: CommandError) -> CommandError {
+    cancellation_after_action(error).with_action_applied()
 }
 
 fn perform_act(
@@ -3949,14 +4103,15 @@ fn perform_act(
                 return Err(CommandError::act_timeout(
                     started.elapsed().as_millis() as u64,
                     timeout_ms,
-                ));
+                )
+                .with_action_applied());
             }
-            Err(error) => return Err(cancellation_after_action(error)),
+            Err(error) => return Err(applied_after_action(error)),
         }
     } else {
-        let generation = wait_for_fresh_frame(page, baseline, remaining, cancel)
-            .map_err(cancellation_after_action)?;
-        json!({"matched":true,"kind":"frameFresh","frameGeneration":generation})
+        let (generation, stable) = wait_for_fresh_frame(page, baseline, remaining, cancel)
+            .map_err(applied_after_action)?;
+        json!({"matched":true,"kind":"frameFresh","frameGeneration":generation,"stable":stable,"maxSettleMs":FRAME_MAX_SETTLE_MS})
     };
     let status = {
         let state = page.shared.lock().unwrap();
@@ -4070,7 +4225,11 @@ impl Engine {
         if p.shared.lock().unwrap().state.dialog.is_some() {
             let _ = close_dialog(&p.shared, false, None, "reset");
         }
-        p.shared.lock().unwrap().state.phase = Phase::Closing;
+        {
+            let mut surface = p.shared.lock().unwrap();
+            surface.state.phase = Phase::Closing;
+            surface.state.secrets.clear();
+        }
         p.browser
             .host()
             .ok_or("Missing browser host")?
@@ -4091,6 +4250,14 @@ impl Engine {
             let page = self.pages.get(&space).ok_or("Unknown space")?;
             let mut state = page.shared.lock().unwrap();
             state.state.check_lease(lease.as_deref(), unix_time_ms())?;
+        }
+        let inputs = variables.clone();
+        {
+            // B6: sensitive input variables are tracked secrets of the space.
+            let mut surface = self.pages[&space].shared.lock().unwrap();
+            for value in plan_secret_inputs(&inputs) {
+                surface.state.secrets.remember(value);
+            }
         }
         let started = Instant::now();
         let deadline = Duration::from_millis(deadline_ms);
@@ -4270,7 +4437,7 @@ impl Engine {
             "completed":stopped_at.is_none() && failed == 0,
             "stoppedAt":stopped_at,
             "steps":step_results,
-            "variables":variables,
+            "variables":plan_result_variables(&inputs, &variables),
             "deadlineMs":deadline_ms,
             "stopOnError":stop_on_error,
             "failedSteps":failed
@@ -4428,7 +4595,32 @@ impl Engine {
     }
     /// F38: run the command and, when its space has an active evidence session, record
     /// it (redacted), the page events it produced and an optional frame.
+    /// Every command result and error leaves through the value-based secret scrub (B4/B5/B6):
+    /// the union of all live spaces' tracked secrets, so multi-space outputs are covered.
     pub fn execute(&mut self, c: Command) -> Result<Value, CommandError> {
+        let result = self.execute_recorded(c);
+        let mut secrets = SecretValues::default();
+        for page in self.pages.values() {
+            secrets.extend_from(&page.shared.lock().unwrap().state.secrets);
+        }
+        if secrets.is_empty() {
+            return result;
+        }
+        match result {
+            Ok(mut value) => {
+                secrets.scrub_value(&mut value);
+                Ok(value)
+            }
+            Err(mut error) => {
+                error.message = secrets.scrub(&error.message);
+                if let Some(details) = error.details.as_mut() {
+                    secrets.scrub_value(details);
+                }
+                Err(error)
+            }
+        }
+    }
+    fn execute_recorded(&mut self, c: Command) -> Result<Value, CommandError> {
         if self.evidence.values().all(|r| !r.active()) || matches!(c, Command::Evidence { .. }) {
             return self.execute_inner(c);
         }
@@ -4610,7 +4802,14 @@ impl Engine {
                 let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
                 let dir = evidence_dir(&recorder.id);
                 std::fs::create_dir_all(dir.join("frames")).map_err(|error| error.to_string())?;
-                let doc = recorder.timeline_document();
+                let mut doc = recorder.timeline_document();
+                self.pages[&space]
+                    .shared
+                    .lock()
+                    .unwrap()
+                    .state
+                    .secrets
+                    .scrub_value(&mut doc);
                 let timeline = dir.join("timeline.json");
                 let viewer = dir.join("index.html");
                 let bytes = serde_json::to_vec_pretty(&doc).map_err(|error| error.to_string())?;

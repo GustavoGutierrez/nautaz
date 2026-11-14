@@ -90,6 +90,9 @@ def body(session, r):
         elapsed = time.monotonic() - t0
         r.check("probe on crashed renderer returns a typed error (no hang: <= probe timeout 5 s + 1.5 s)",
                 not probe[0] and probe[1].get("code") and elapsed < 6.5, {"reply": probe, "s": round(elapsed, 2)})
+        r.check("probe on crashed renderer fails fast (< 1 s) with RENDERER_CRASHED",
+                not probe[0] and probe[1].get("code") == "RENDERER_CRASHED" and elapsed < 1.0,
+                {"reply": probe, "s": round(elapsed, 2)})
         print(f"info: snapshot after crash ok={probe[0]} code={None if probe[0] else probe[1].get('code')} in {elapsed:.2f}s")
         w = d.try_call("wait", {"space": space, "condition": {"kind": "text", "text": "alive"}, "timeoutMs": 2000}, timeout=30)
         r.check("wait on crashed renderer does not report a false match", not (w[0] and w[1].get("matched")), w)

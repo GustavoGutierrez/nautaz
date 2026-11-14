@@ -111,3 +111,56 @@ pub(crate) fn default_drag_steps() -> u32 {
 pub fn validate_reference(reference: &str) -> Result<(), CommandError> {
     parse_reference(reference).map(|_| ())
 }
+
+/// B3: a fresh frame counts as settled after this long without a newer one.
+pub const FRAME_STABLE_MS: u64 = 200;
+/// B3: on pages that repaint continuously the first fresh frame is accepted after this
+/// long, even if it never became stable.
+pub const FRAME_MAX_SETTLE_MS: u64 = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameSettled {
+    pub generation: u64,
+    /// `false` when accepted at the max-settle bound while still repainting.
+    pub stable: bool,
+}
+
+/// B3: bounded frame settle for `act` without `wait`. Feed it the current frame generation
+/// and a monotonic time in ms; it answers once a frame newer than the baseline is stable
+/// for `FRAME_STABLE_MS`, or `FRAME_MAX_SETTLE_MS` after the first fresh frame.
+#[derive(Debug, Clone)]
+pub struct FrameSettle {
+    baseline: u64,
+    first_fresh_ms: Option<u64>,
+    last: Option<(u64, u64)>,
+}
+impl FrameSettle {
+    pub fn new(baseline: u64) -> Self {
+        Self {
+            baseline,
+            first_fresh_ms: None,
+            last: None,
+        }
+    }
+    pub fn observe(&mut self, generation: u64, now_ms: u64) -> Option<FrameSettled> {
+        if generation <= self.baseline {
+            return None;
+        }
+        let first = *self.first_fresh_ms.get_or_insert(now_ms);
+        match self.last {
+            Some((last, since)) if last == generation => {
+                if now_ms.saturating_sub(since) >= FRAME_STABLE_MS {
+                    return Some(FrameSettled {
+                        generation,
+                        stable: true,
+                    });
+                }
+            }
+            _ => self.last = Some((generation, now_ms)),
+        }
+        (now_ms.saturating_sub(first) >= FRAME_MAX_SETTLE_MS).then_some(FrameSettled {
+            generation,
+            stable: false,
+        })
+    }
+}

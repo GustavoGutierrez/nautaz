@@ -154,6 +154,11 @@ def body(session, r):
         r.check("overlay: ref click on covered button does not report success while the event lands on the overlay",
                 honest, {"reply": by_ref, "landed": landed, "reportedUnder": reported_under})
         print(f"info: overlay ref click reply ok={by_ref[0]} code={None if by_ref[0] else by_ref[1].get('code')} landed={landed}")
+        obscured_by = {} if by_ref[0] else (by_ref[1].get("obscuredBy") or (by_ref[1].get("details") or {}).get("obscuredBy") or {})
+        r.check("overlay: ref click fails with TARGET_OBSCURED naming the overlay, and no input reaches the page",
+                not by_ref[0] and by_ref[1].get("code") == "TARGET_OBSCURED"
+                and obscured_by.get("path") == "div#veil" and not landed,
+                {"reply": by_ref, "landed": landed})
         for name, node in (("display:none", hidden), ("visibility:hidden", invisible)):
             if node is None:
                 r.check(f"overlay: {name} button is not offered as a ref", True)

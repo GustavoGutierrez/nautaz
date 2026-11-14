@@ -71,3 +71,16 @@ pub fn parse_click_probe(value: &Value) -> Result<(Option<Value>, Option<Value>)
     };
     Ok((target, focus))
 }
+
+/// B1: decide from the ref probe's hit-test whether input may be sent. `hitOk:false` means
+/// `elementFromPoint` at the click point is neither the target nor inside it (composed
+/// tree); the click fails with `TARGET_OBSCURED` and no input is sent. Probes without the
+/// field (older frames) are accepted.
+pub fn check_ref_hit(reference: &str, value: &Value) -> Result<(), CommandError> {
+    if value.get("hitOk").and_then(Value::as_bool) != Some(false) {
+        return Ok(());
+    }
+    let target = value.get("target").cloned().unwrap_or(Value::Null);
+    let hit = value.get("hit").cloned().unwrap_or(Value::Null);
+    Err(CommandError::target_obscured(reference, &target, &hit))
+}

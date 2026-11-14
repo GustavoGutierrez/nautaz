@@ -3617,3 +3617,251 @@ fn f38_reexecution_plan_flags_effects_and_uses_secret_placeholders() {
     assert!(!html.contains("<script"), "{html}");
     assert!(html.contains("replayKind: visual") && html.contains("default-src 'none'"));
 }
+
+// --- Gate S2 fixes (B1, B3, B4–B7) ---
+
+const GATE_SECRET: &str = "Gx7-NAUTAZ-FAKE-SECRET-91";
+
+#[test]
+fn b4_secret_values_scrub_raw_url_encoded_and_json_forms() {
+    let mut secrets = SecretValues::default();
+    assert!(secrets.is_empty());
+    secrets.remember("p@ss word+/1");
+    secrets.remember("abc"); // too short to track
+    secrets.remember(GATE_SECRET);
+    assert_eq!(secrets.len(), 2);
+    for leak in [
+        format!("typed value {GATE_SECRET}"),
+        format!("{{\"password\":\"{GATE_SECRET}\"}}"),
+        "q=p%40ss+word%2B%2F1&x=1".to_string(),
+        "q=p%40ss%20word%2B%2F1".to_string(),
+        "raw p@ss word+/1 end".to_string(),
+    ] {
+        let scrubbed = secrets.scrub(&leak);
+        assert!(!scrubbed.contains(GATE_SECRET), "{scrubbed}");
+        assert!(!scrubbed.contains("ss word"), "{scrubbed}");
+        assert!(!scrubbed.contains("ss+word"), "{scrubbed}");
+        assert!(!scrubbed.contains("ss%20word"), "{scrubbed}");
+        assert!(scrubbed.contains("[redacted]"), "{scrubbed}");
+    }
+    assert_eq!(secrets.scrub("abc and abcd"), "abc and abcd");
+    let quoted = {
+        let mut s = SecretValues::default();
+        s.remember("a\"b\\cd");
+        s.scrub(&serde_json::to_string(&json!({"v": "a\"b\\cd"})).unwrap())
+    };
+    assert!(!quoted.contains("b\\\\cd"), "{quoted}");
+
+    let mut value = json!({"url": format!("http://h/s?pin={GATE_SECRET}"), "list": [GATE_SECRET, 3, {"deep": GATE_SECRET}], "keep": "ana"});
+    secrets.scrub_value(&mut value);
+    let text = value.to_string();
+    assert!(!text.contains(GATE_SECRET), "{text}");
+    assert_eq!(value["keep"], "ana");
+
+    assert!(!format!("{secrets:?}").contains(GATE_SECRET));
+    for index in 0..(MAX_SECRET_VALUES + 5) {
+        secrets.remember(&format!("bulk-secret-{index:04}"));
+    }
+    assert_eq!(secrets.len(), MAX_SECRET_VALUES);
+    assert!(
+        secrets
+            .scrub("bulk-secret-0000")
+            .contains("bulk-secret-0000")
+    );
+    assert!(
+        !secrets
+            .scrub("bulk-secret-0010")
+            .contains("bulk-secret-0010")
+    );
+    secrets.clear();
+    assert!(secrets.is_empty());
+}
+
+#[test]
+fn b4_sensitive_query_names_cover_pin_otp_pass_and_fragments() {
+    let url = redact_url(&format!(
+        "https://h.test/session?user=ana&pin={GATE_SECRET}&otp=1&passcode=2&pwd=3&auth_code=4&q=rust&shipping=yes&spinner=on#access_token=xyz&tab=1"
+    ));
+    for leaked in [
+        GATE_SECRET,
+        "otp=1",
+        "passcode=2",
+        "pwd=3",
+        "auth_code=4",
+        "xyz",
+    ] {
+        assert!(!url.contains(leaked), "{leaked} in {url}");
+    }
+    for kept in ["user=ana", "q=rust", "shipping=yes", "spinner=on", "tab=1"] {
+        assert!(url.contains(kept), "{kept} missing in {url}");
+    }
+    // Display redaction keeps URLs without query/fragment/userinfo byte-identical.
+    assert_eq!(redact_display_url("https://h.test"), "https://h.test");
+    assert_eq!(redact_display_url(""), "");
+    assert!(redact_display_url("http://h/?password=x").contains("password=%5Bredacted%5D"));
+}
+
+#[test]
+fn b5_status_and_navigation_events_redact_urls_and_tracked_values() {
+    let mut s = SpaceState::new(Viewport::default());
+    s.secrets.remember(GATE_SECRET);
+    let url = format!("http://127.0.0.1:9/session?user=ana&password={GATE_SECRET}&apitoken=tk-1");
+    s.begin_navigation(url.clone());
+    s.observe_redirect(&format!("http://127.0.0.1:9/r?next={GATE_SECRET}"));
+    s.observe_navigation_start(&url);
+    s.observe_load_end(&url);
+    let status = s.to_json(1);
+    let text = status.to_string();
+    assert!(!text.contains(GATE_SECRET), "{text}");
+    assert!(!text.contains("tk-1"), "{text}");
+    assert!(
+        status["url"].as_str().unwrap().contains("user=ana"),
+        "{status}"
+    );
+    assert!(
+        status["requestedUrl"]
+            .as_str()
+            .unwrap()
+            .contains("password=%5Bredacted%5D")
+    );
+    assert!(
+        status["navigationEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(
+                |event| event["url"].as_str().unwrap().contains("[redacted]")
+                    || event["url"].as_str().unwrap().contains("%5Bredacted%5D")
+            )
+    );
+    // Internal state keeps the real URL for `wait url` matching.
+    assert_eq!(s.url, url);
+}
+
+#[test]
+fn b6_plan_result_redacts_sensitive_input_variables() {
+    let inputs: BTreeMap<String, String> = [
+        ("base", "http://127.0.0.1:1"),
+        ("password", GATE_SECRET),
+        ("apiToken", "tk"),
+        ("secret_1", "s1"),
+        ("who", "nav"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let mut all = inputs.clone();
+    all.insert("snap".into(), "{\"nodes\":[]}".into());
+    let shown = plan_result_variables(&inputs, &all);
+    assert_eq!(shown["base"], "http://127.0.0.1:1");
+    assert_eq!(shown["who"], "nav");
+    assert_eq!(shown["snap"], "{\"nodes\":[]}");
+    for name in ["password", "apiToken", "secret_1"] {
+        assert_eq!(shown[name], "[redacted]", "{name}");
+    }
+    let names = plan_secret_inputs(&inputs);
+    assert_eq!(names.len(), 3);
+    assert!(names.contains(&GATE_SECRET));
+}
+
+#[test]
+fn b1_hit_test_rejects_obscured_ref_targets() {
+    let target = json!({"tag":"button","role":"button","name":"Under","ref":"r2","path":"button#under","rect":{"x":0,"y":0,"width":10,"height":10},"editable":false});
+    let veil = json!({"tag":"div","role":"","name":"veil","ref":"r9","path":"div#veil","rect":{"x":0,"y":0,"width":800,"height":600},"editable":false});
+    assert!(check_ref_hit("r2", &json!({"target": target, "hitOk": true})).is_ok());
+    // Older probes without the hit fields keep working.
+    assert!(check_ref_hit("r2", &json!({"target": target})).is_ok());
+    let error = check_ref_hit(
+        "r2",
+        &json!({"target": target, "hitOk": false, "hit": veil}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "TARGET_OBSCURED");
+    let details = error.details.unwrap();
+    assert_eq!(details["obscuredBy"]["ref"], "r9");
+    assert_eq!(details["obscuredBy"]["name"], "veil");
+    assert_eq!(details["target"]["ref"], "r2");
+    assert!(error.message.contains("div#veil"), "{}", error.message);
+    let nothing = check_ref_hit(
+        "r2",
+        &json!({"target": target, "hitOk": false, "hit": null}),
+    )
+    .unwrap_err();
+    assert_eq!(nothing.code, "TARGET_OBSCURED");
+}
+
+#[test]
+fn b3_frame_settle_is_bounded_on_continuous_repaint() {
+    let mut settle = FrameSettle::new(10);
+    assert_eq!(settle.observe(10, 0), None);
+    assert_eq!(settle.observe(11, 5), None);
+    // Stable for the window: settled.
+    assert_eq!(
+        settle.observe(11, 5 + FRAME_STABLE_MS),
+        Some(FrameSettled {
+            generation: 11,
+            stable: true
+        })
+    );
+    // Continuous repaint: never stable, accepted at the max-settle bound.
+    let mut busy = FrameSettle::new(0);
+    let mut now = 0;
+    let mut generation = 0;
+    let outcome = loop {
+        generation += 1;
+        now += 100;
+        if let Some(outcome) = busy.observe(generation, now) {
+            break outcome;
+        }
+        assert!(now < 10_000, "never settled");
+    };
+    assert!(!outcome.stable);
+    assert!(
+        now >= 100 + FRAME_MAX_SETTLE_MS && now <= 100 + FRAME_MAX_SETTLE_MS + 100,
+        "{now}"
+    );
+    let error = CommandError::act_timeout(4000, 4000).with_action_applied();
+    assert_eq!(error.details.unwrap()["actionApplied"], true);
+}
+
+#[test]
+fn b7_renderer_crash_sets_phase_and_navigate_recovers() {
+    let mut s = SpaceState::new(Viewport::default());
+    s.begin_navigation("http://127.0.0.1:9/a".into());
+    s.observe_navigation_start("http://127.0.0.1:9/a");
+    s.observe_load_end("http://127.0.0.1:9/a");
+    assert_eq!(s.phase, Phase::Loaded);
+    s.observe_renderer_terminated("PROCESS_WAS_KILLED (9)");
+    assert_eq!(s.phase, Phase::Crashed);
+    let status = s.to_json(1);
+    assert_eq!(status["phase"], "crashed");
+    assert!(
+        status["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("RENDERER_CRASHED")
+    );
+    let last = status["navigationEvents"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["type"], "fail");
+    assert!(
+        last["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("RENDERER_CRASHED")
+    );
+    assert_eq!(s.renderer_crashed().unwrap().code, "RENDERER_CRASHED");
+    // Late loading callbacks from the dead renderer do not hide the crash.
+    s.observe_loading_state(false, true, false);
+    assert_eq!(s.phase, Phase::Crashed);
+    s.begin_navigation("http://127.0.0.1:9/b".into());
+    assert!(s.renderer_crashed().is_none());
+    s.observe_navigation_start("http://127.0.0.1:9/b");
+    s.observe_load_end("http://127.0.0.1:9/b");
+    assert_eq!(s.phase, Phase::Loaded);
+    assert!(s.to_json(2)["error"].is_null());
+}
