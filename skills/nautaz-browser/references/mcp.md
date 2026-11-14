@@ -72,6 +72,9 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `list` | — | `space.list` |
 | `close` | `space`, `lease?` | `space.close` |
 | `status` | `space` | `status` |
+| `maximize` | `space`, `fitViewport?`, `lease?` | `layout` (`action:"maximize"`) |
+| `restore` | — | `layout` (`action:"restore"`) |
+| `layout` | — | `layout` (`action:"status"`) |
 
 ### `observe`
 
@@ -149,6 +152,8 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"close","space":"SP"}}}
+{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"maximize","space":"SP"}}}
+{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"restore"}}}
 ```
 
 Result of a successful call (the `text` is the daemon `result`, compact JSON):
