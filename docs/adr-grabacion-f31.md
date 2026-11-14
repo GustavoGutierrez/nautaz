@@ -1,6 +1,6 @@
 # ADR · Backend de grabación WebM para F31
 
-> **Estado: propuesta**, pendiente de aprobación del usuario. Fecha: 2026-11-14.
+> **Estado: aceptada** el 2026-11-14 (opción A; VP8 por defecto y VP9 opcional). Implementada en el Slice W de la spec 003.
 > Alcance: F31 (grabación bajo demanda) y UC10 de `specs/003-control-e2e-observabilidad.md`. Audio fuera de alcance.
 > Evidencia: PoC autónoma fuera del repo (sin tocar `Cargo.toml`/`Cargo.lock` ni `target/` del workspace). Ver «Números y comandos».
 
@@ -36,6 +36,15 @@ Decisiones que tiene que tomar el usuario antes de aceptar:
 3. **Riesgo de gobernanza del crate** (canaries frecuentes, soporte en japonés, MSRV que se mueve). La alternativa es un FFI propio mínimo sobre libvpx compilado con `cc`/cmake: más trabajo, pero control total.
 4. Que VP8 sea el codec por defecto.
 
+## Decisión del usuario (2026-11-14)
+
+Se acepta la opción A: `shiguredo_libvpx` enlazado estático detrás de la feature nueva `recording` (implica `cef-engine`), muxer `webm` (libwebm) y `yuv` para BGRA→I420. VP8 es el codec por defecto y VP9 se activa con `codec:"vp9"`. Notas aplicadas:
+
+- `shiguredo_toml` queda fijado a 2026.2.0 en `Cargo.lock` (2026.3.0 exige rustc 1.95). `--locked` sigue funcionando.
+- El modo de prebuilt descargado se acepta para desarrollo local.
+- Queda como seguimiento compilar libvpx desde fuente en CI/release (`source-build`, con nasm y libclang) o vendorizar el `.a` con hash fijado.
+- Los avisos de libvpx (LICENSE y PATENTS) y de libwebm están en `THIRD_PARTY_NOTICES.md`, junto con la nota MPL-2.0 de `webm`/`webm-sys`.
+
 ## Diseño de integración
 
 ```
@@ -55,7 +64,7 @@ on_paint (hilo UI CEF)                        worker por grabación (std::thread
 - **Stop y autostop**: el stop vacía la cola, llama a `finish()` y a `finalize`, y escribe `.webm.part` antes de renombrarlo a `.webm`. El stop responde con ruta, duración, contadores y bytes, con un timeout de 2 s. Hay autostop con `stopReason` por duración, cuota, cierre del espacio y shutdown: siempre se finaliza.
 - **Salida**: `artifacts/recordings/` (o `NAUTAZ_ARTIFACTS`), con permisos 0600. Contenido sensible igual que los PNG.
 - **Cursor**: el overlay se compone en el worker sobre la copia BGRA, con la posición del cursor propio por espacio. Nunca se dibuja en `on_paint`.
-- **Encaje en el workspace**: la lógica pura (validación, límites, máquina de estados, contabilidad de drops con reloj inyectable) va en `nautaz-protocol`/`nautaz-runtime` con TDD. El backend libvpx/libwebm, en `nautaz-cef` detrás de la feature `recording`. E2E nuevo `examples/e2e_s2_record.py` (UC10): start, plan, stop, `ffprobe` (frames, duración, decodificación sin errores), drops coherentes y latencia de `status` durante la grabación.
+- **Encaje en el workspace**: la lógica pura (validación, límites, máquina de estados, contabilidad de drops con reloj inyectable) va en `nautaz-protocol`/`nautaz-runtime` con TDD. El backend libvpx/libwebm, en `nautaz-cef` detrás de la feature `recording`. E2E nuevo `examples/e2e_s2_recording.py` (UC10): start, plan, stop, `ffprobe` (frames, duración, decodificación sin errores), drops coherentes y latencia de `status` durante la grabación.
 
 ## Riesgos y gaps
 
@@ -113,3 +122,30 @@ ffmpeg -v error -ss 5 -i vp9_30.webm -frames:v 1 -y at5s.png
 ```
 
 Nota de la PoC: `Segment::finalize(Some(d))` de `webm` espera `d` en unidades de TimecodeScale (ms), no en ns. Con ns, la primera corrida declaró 9 998 426 s de duración, y se corrigió.
+
+## Resultado de la implementación (CEF real, 2026-11-14)
+
+Lo que cambió respecto al diseño:
+
+- La lógica pura vive en `crates/nautaz-protocol/src/recording.rs`: validación, límites, pacer fps, cola con contadores, timeline del muxer y cuota. El worker vive en `crates/nautaz-cef/src/recording.rs`.
+- El frame 0 es el último frame pintado en el `start`, así que una página estática también produce un vídeo reproducible.
+- Los dev builds compilan `yuv` y `webm-sys` con `opt-level=3` (`[profile.dev.package]`). Sin eso, la conversión sin optimizar llevaba el encode medio a 37.5 ms por frame.
+
+Medición con `examples/e2e_s2_recording.py` en `target/debug`, 1280x800, VP8 a 30 fps sobre un fixture animado con acciones durante ~4 s:
+
+| Métrica | Valor |
+|---|---|
+| Paints de CEF | 15 por segundo, que es el `windowless_frame_rate` del motor |
+| Frames codificados | 61, con 0 drops de cola |
+| Encode por frame (BGRA→I420 + encode + mux) | medio 11.7 ms, máximo 20.5 ms |
+| CPU del proceso principal | 0.42 núcleos grabando, 0.09 sin grabar |
+| Latencia de `status` | p50 0.9 ms y máximo 2.9 ms grabando; p50 0.9 ms sin grabar |
+
+Validación del fichero con `ffprobe`/`ffmpeg`: WebM VP8 con `nb_read_frames` = `encoded`, duración declarada igual a la timeline real, pts estrictamente crecientes y decodificación sin errores.
+
+Sin medir:
+
+- Windows/macOS.
+- 1920x1080.
+- `source-build`.
+

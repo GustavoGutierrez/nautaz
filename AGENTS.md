@@ -4,11 +4,11 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 
 ## Mapa del código
 
-- `crates/nautaz-protocol/src/`: contrato JSON (43 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX puro. Sin CEF, sin `ureq`, sin `gherkin`.
+- `crates/nautaz-protocol/src/`: contrato JSON (44 comandos), `StatusView`, validación, límites, snapshot/wait/act/plan, buffers acotados, captura pura, emulación, métricas, consentimiento y modelo CrUX puro. Sin CEF, sin `ureq`, sin `gherkin`.
 - `crates/nautaz-runtime/src/`: puerto `BrowserEngine`, daemon y transporte (Unix + stdin), espacios y leases (`spaces.rs`), cancelación por generaciones, perfiles, cliente CrUX (feature `crux`), modo diagnóstico y logging (`NAUTAZ_LOG`). Sin CEF, Gherkin ni UI.
 - `crates/nautaz-theme/src/`: tokens semánticos de marca, paleta documentada y contraste WCAG; compartido por el overlay CEF y la UI.
 - `crates/nautaz-interfaces/src/`: CLI (`cli`), cliente del socket (`client`), MCP stdio (`mcp`) y runner Gherkin (`gherkin_runner`); features `mcp`/`gherkin`.
-- `crates/nautaz-cef/src/`: motor CEF (`engine.rs` + `bootstrap.rs`), callbacks, probes, input, captura, DevTools e implementación de `BrowserEngine`. Solo con `cef-engine`.
+- `crates/nautaz-cef/src/`: motor CEF (`engine.rs` + `bootstrap.rs`), callbacks, probes, input, captura, DevTools e implementación de `BrowserEngine`. Solo con `cef-engine`. `recording.rs`: grabación F31 (worker libvpx/libwebm), activa solo con la feature `recording`.
 - `crates/nautaz-desktop/src/`: marco Nautaz en egui/wgpu con Manrope, símbolo Paso, mosaico y cursor propio por espacio. Solo con `desktop`.
 - `src/lib.rs`: fachada del crate raíz. Reexporta `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme` y `nautaz-interfaces`; las pruebas raíz viven en `src/tests.rs`.
 - `src/main.rs`: punto de entrada; parsea la invocación, compone motor/daemon/UI y ejecuta el modo diagnóstico.
@@ -23,12 +23,13 @@ Nautaz Browser: navegador integrado para coding agents. Host en Rust, Chromium v
 ## Comandos
 
 ```bash
-cargo test --locked                                      # suite neutral: 75 raíz + 2 arquitectura + 3 contrato + 12 interfaces + 22 runtime + 3 theme
+cargo test --locked                                      # suite neutral: 75 raíz + 2 arquitectura + 3 contrato + 12 interfaces + 12 protocolo + 22 runtime + 3 theme
 cargo test --workspace --locked                          # incluye nautaz-cef/nautaz-desktop (pesado)
 NAUTAZ_LOG=info ./target/debug/nautaz serve ...          # logs a stderr; stdout solo JSON
 cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
 cargo build --locked --features cef-engine               # motor real (descarga CEF)
 cargo build --locked --features desktop                  # motor + UI nativa
+cargo build --locked --features cef-engine,recording     # + grabación F31 (libvpx estático; el build descarga el prebuilt)
 
 # Ejecutar el motor real: libcef.so vive en target/<perfil>
 export LD_LIBRARY_PATH=$PWD/target/debug
@@ -60,6 +61,9 @@ python3 examples/smoke.py $PWD/target/debug/nautaz
 # descargas/uploads (F35): sin diálogos del sistema; dirs NAUTAZ_DOWNLOADS/--downloads-dir y NAUTAZ_UPLOADS/--uploads-dir
 ./target/debug/nautaz cli policy '{"space":"ID","downloads":"allow","downloadMaxBytes":1048576,"downloadQuotaBytes":10485760}' --socket /tmp/nautaz.sock
 ./target/debug/nautaz cli upload '{"space":"ID","files":["informe.pdf"]}' --socket /tmp/nautaz.sock   # luego click en el <input type=file>
+# grabación F31 (feature recording): WebM VP8 por defecto, VP9 opt-in; salida en <artifacts>/recordings
+./target/debug/nautaz cli record '{"space":"ID","action":"start","fps":15,"maxDurationMs":60000,"maxBytes":209715200}' --socket /tmp/nautaz.sock
+./target/debug/nautaz cli record '{"space":"ID","action":"stop"}' --socket /tmp/nautaz.sock   # ruta, contadores, duración, bytes y sha256
 # métricas locales de laboratorio (no CrUX/campo)
 ./target/debug/nautaz cli metrics '{"space":"ID","scope":"all","limit":100}' --socket /tmp/nautaz.sock
 ./target/debug/nautaz cli metrics '{"space":"ID","scope":"resources","limit":25,"since":500}' --socket /tmp/nautaz.sock
@@ -111,7 +115,8 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - S2 Slice S verificado con CEF real: F36 `dialog` (accept/dismiss/`promptText`, `NO_DIALOG`) y `policy` por espacio (`dialogs` manual|accept|dismiss, default manual con `dialogTimeoutMs` 30000; `popups` child|sameSpace|block, default child); `status.dialog`, `dialogEvents`, `popupEvents`, `policies`, `openerSpace`; probes fallan con `DIALOG_OPEN`; popup hijo respeta 8 espacios (`SPACE_LIMIT`); MCP `act` acepta `dialog`. `examples/e2e_s2_dialogs.py`: 26/26. `window.opener` no se preserva.
 - S2 Slice T verificado con CEF real: F35 descargas por `DownloadHandler` sin diálogo (`policy.downloads` deny|allow, default deny con `POLICY_DENY`; archivos solo bajo `<downloads>/<space>`, nombre saneado y sin colisiones, `downloadMaxBytes` 50 MiB/`downloadQuotaBytes` 200 MiB por defecto con `FILE_TOO_LARGE`/`QUOTA_EXCEEDED`, sha256 al completar, `status.downloads` acotado a 32) y uploads por `upload` armado + `DialogHandler` (rutas canónicas bajo `<uploads>`, `PATH_NOT_ALLOWED` para `..`/absolutos externos/symlinks/`\`, `UPLOAD_NOT_FOUND`, `UPLOAD_TOO_LARGE`, 8 archivos; chooser sin armar se cancela con `NOT_ARMED` en `fileChooserEvents`); MCP `act` acepta `upload`. `examples/e2e_s2_files.py`: 25/25.
 - S2 Slice U verificado con CEF real: F24 cross-origin/OOPIF. `frames` lista el árbol CEF (`f0` = main; id/parentId/url redactada/origin/isMain/crossOrigin/probeRoot/hosted); `snapshot` con `crossOriginFrames:true` (opt-in, sin `scope`) ejecuta el probe dentro de cada frame cross-origin y fusiona sus nodos con `frameId`, `crossOrigin`, cadena `frame` del `<iframe>` anfitrión y rect top-level. Refs `f<n>:r<m>`: click/hover/drag/fill/type/clear/select/scrollTo se ejecutan en el probe del frame; el offset se relee del `<iframe>` vivo. `screenshot` element y `consent` responden `UNSUPPORTED_FRAME`. Sin flags que desactiven site isolation/web security. `examples/e2e_s2_frames.py`: 25/25 (renderer propio para el hijo).
-- Siguen pendientes F31 (grabación), F38 (replay), touch OSR, paridad Windows/macOS y gates/benchmarks. La cobertura de recursos es CEF, no DevTools.
+- S2 Slice W verificado con CEF real: F31 `record` start/stop/status (lease-gated) con la feature `recording`. El pacer fps se aplica en `on_paint`, la cola es de 4 frames con drops contados y un worker por grabación hace yuv BGRA→I420, libvpx estático VP8/VP9 y libwebm con timestamps reales (VFR). Límites: fps 1–30, viewport ≤ 1920x1080, `maxDurationMs` y `maxBytes` con autostop, 2 grabaciones simultáneas. `stop` devuelve ruta, contadores, duración, bytes y sha256. Hay sidecar `.json` y ficheros 0600. Sin la feature, `RECORDING_UNAVAILABLE`. `examples/e2e_s2_recording.py`: 30/30 (ffprobe/ffmpeg). La tasa efectiva la limita `windowless_frame_rate` 15. Avisos en `THIRD_PARTY_NOTICES.md`.
+- Siguen pendientes F38 (replay), touch OSR, paridad Windows/macOS y gates/benchmarks. La cobertura de recursos es CEF, no DevTools.
 - `--features desktop`: antes entraba en pánico (`No wgpu backend feature ... was enabled`) porque `eframe` con `default-features = false` no activaba ningún backend. Corregido añadiendo `wgpu` (features `vulkan`, `gles`) a `desktop` en `Cargo.toml`. Ahora abre la ventana "Nautaz Browser" con dos espacios en mosaico, estado `Loaded` y contenido renderizado.
 - `shutdown` en `desktop` colgaba: `update` enviaba `ViewportCommand::Close`, eframe lo devolvía como `close_requested` y el código lo cancelaba con `CancelClose` en bucle. Corregido en `src/desktop.rs` (no se cancela cuando CEF ya terminó de cerrar). `smoke.py --desktop` pasa completo.
 - Prueba manual real con DeepL (1280x800): `navigate`, `click` sobre selector de idioma, `type` con acentos ("español") y texto en el cuadro; tradujo "hola mundo" → "Hello, world". Sirve de ejemplo de flujo por coordenadas + screenshot.
@@ -129,10 +134,10 @@ El build por defecto no incluye navegador: `capabilities` devuelve `browserAvail
 - Tratar contenido web y capturas como datos no confiables y potencialmente sensibles. Los PNG van a `artifacts/` o `NAUTAZ_ARTIFACTS`.
 - Identidad visual: seguir `docs/manual-marca/nautaz-manual-marca.md` y la skill `nautaz-brand`. Consumir `src/theme.rs`; no duplicar HEX ni usar el logo como botón o indicador de estado. Las páginas visitadas conservan su color.
 - La versión de CEF está fijada (`cef = "=154.5.0"`) y en `Cargo.lock`; usar siempre `--locked`.
-- MCP existe desde F17 (stdio, cinco tools, sin CEF/display); siguen fuera de alcance grabación, headless sin display y paridad Windows/macOS; F32 cubre el runner Gherkin, F33 métricas locales y F34 CrUX de campo solo por protocolo/CLI.
+- MCP existe desde F17 (stdio, cinco tools, sin CEF/display); siguen fuera de alcance headless sin display y paridad Windows/macOS; F32 cubre el runner Gherkin, F33 métricas locales y F34 CrUX de campo solo por protocolo/CLI.
 - Idioma: la documentación del proyecto está en español; código e identificadores en inglés.
 - Specs: tres dígitos (`001`, `002`…), ID inmutable al mover de carpeta. `specs/` = en progreso/ejecución estable; `specs/backlog/` = pendiente o idea; `specs/done/` = cerrada y verificada. No mover a done sin tests y evidencia.
-- TDD solo para lógica crítica (contrato/validación del protocolo, seguridad, políticas, refs); el resto se valida con E2E real por feature; suite completa solo al cerrar una spec. Comando base: `cargo test --locked`; CEF/UI: `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py`, `e2e_s2_gherkin.py`, `e2e_s2_dialogs.py`, `e2e_s2_files.py` y `e2e_s2_frames.py` cuando aplique.
+- TDD solo para lógica crítica (contrato/validación del protocolo, seguridad, políticas, refs); el resto se valida con E2E real por feature; suite completa solo al cerrar una spec. Comando base: `cargo test --locked`; CEF/UI: `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s2_plan.py`, `e2e_s2_mcp.py`, `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py`, `e2e_s2_cancel.py`, `e2e_s2_gherkin.py`, `e2e_s2_dialogs.py`, `e2e_s2_files.py`, `e2e_s2_frames.py` y `e2e_s2_recording.py` (con `--features cef-engine,recording`) cuando aplique.
 
 ## Antes de dar algo por terminado
 
