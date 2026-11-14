@@ -77,7 +77,8 @@ binary="$root/target/release/nautaz"
 
 if [[ -z "$cef_dir" ]]; then
     # The CEF distribution cef-dll-sys linked against (printed by its build script).
-    output=$(ls -t target/release/build/cef-dll-sys-*/output 2>/dev/null | head -1 || true)
+    output=$(find target/release/build -maxdepth 2 -path '*/cef-dll-sys-*/output' -printf '%T@ %p\n' 2>/dev/null |
+        sort -n | tail -1 | cut -d' ' -f2-)
     [[ -n "$output" ]] && cef_dir=$(sed -n 's/^cargo::metadata=CEF_DIR=//p' "$output" | tail -1)
 fi
 [[ -n "$cef_dir" && -f "$cef_dir/archive.json" && -f "$cef_dir/libcef.so" ]] ||

@@ -26,5 +26,5 @@ status=0
 cargo deny "${deny_args[@]}" || status=1
 
 echo "== license metadata of the shipped closure (cef-engine,recording)" >&2
-NAUTAZ_SBOM_OFFLINE=1 python3 scripts/third_party.py check --features cef-engine,recording || status=1
+NAUTAZ_SBOM_OFFLINE=${NAUTAZ_SBOM_OFFLINE:-1} python3 scripts/third_party.py check --features cef-engine,recording || status=1
 exit $status
