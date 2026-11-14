@@ -7,10 +7,14 @@
 pub mod cancel;
 pub mod daemon;
 pub mod diagnostic;
+pub mod display;
 pub mod engine;
+pub mod host;
 pub mod logging;
 pub mod options;
 pub mod profile;
+pub mod retention;
+pub mod signals;
 pub mod spaces;
 pub mod transport;
 

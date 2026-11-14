@@ -1,5 +1,6 @@
 //! Inbound interfaces for Nautaz: CLI, MCP, Gherkin and the socket client.
 
+pub mod artifacts;
 pub mod cli;
 pub mod client;
 

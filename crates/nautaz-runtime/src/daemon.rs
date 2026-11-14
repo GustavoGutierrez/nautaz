@@ -226,6 +226,14 @@ pub fn serve<E: BrowserEngine, L: Listener>(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
+        if crate::signals::termination_requested() {
+            tracing::info!("termination signal: closing spaces");
+            closing = true;
+            engine.close_all();
+            deadline = Some(Instant::now() + Duration::from_secs(5));
+            stop.store(true, Ordering::Relaxed);
+            continue;
+        }
         match request_rx.recv_timeout(Duration::from_millis(10)) {
             Ok((request, reply_tx)) => {
                 let start = Instant::now();
@@ -277,6 +285,13 @@ pub fn service<E: BrowserEngine>(
                 std::process::exit(1)
             }
             std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        if crate::signals::termination_requested() {
+            tracing::info!("termination signal: closing spaces");
+            closing = true;
+            engine.close_all();
+            deadline = Some(Instant::now() + Duration::from_secs(5));
             continue;
         }
         match rx.recv_timeout(Duration::from_millis(10)) {
