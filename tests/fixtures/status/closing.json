@@ -4,6 +4,9 @@
   "consentEvents": [],
   "consentEventsDropped": 0,
   "cursor": null,
+  "dialog": null,
+  "dialogEvents": [],
+  "dialogEventsDropped": 0,
   "emulation": {
     "acceptLanguage": null,
     "colorScheme": null,
@@ -20,7 +23,15 @@
   "leaseOwner": null,
   "navigationEvents": [],
   "navigationId": 0,
+  "openerSpace": null,
   "phase": "closing",
+  "policies": {
+    "dialogTimeoutMs": 30000,
+    "dialogs": "manual",
+    "popups": "child"
+  },
+  "popupEvents": [],
+  "popupEventsDropped": 0,
   "redirects": [],
   "requestedUrl": "",
   "title": "",

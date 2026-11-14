@@ -4,6 +4,9 @@
   "consentEvents": [],
   "consentEventsDropped": 0,
   "cursor": null,
+  "dialog": null,
+  "dialogEvents": [],
+  "dialogEventsDropped": 0,
   "emulation": {
     "acceptLanguage": null,
     "colorScheme": null,
@@ -32,7 +35,15 @@
     }
   ],
   "navigationId": 1,
+  "openerSpace": null,
   "phase": "failed",
+  "policies": {
+    "dialogTimeoutMs": 30000,
+    "dialogs": "manual",
+    "popups": "child"
+  },
+  "popupEvents": [],
+  "popupEventsDropped": 0,
   "redirects": [],
   "requestedUrl": "https://example.test/broken",
   "title": "",

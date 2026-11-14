@@ -19,6 +19,9 @@
     120,
     280
   ],
+  "dialog": null,
+  "dialogEvents": [],
+  "dialogEventsDropped": 0,
   "emulation": {
     "acceptLanguage": null,
     "colorScheme": "dark",
@@ -54,7 +57,15 @@
     }
   ],
   "navigationId": 1,
+  "openerSpace": null,
   "phase": "loaded",
+  "policies": {
+    "dialogTimeoutMs": 30000,
+    "dialogs": "manual",
+    "popups": "child"
+  },
+  "popupEvents": [],
+  "popupEventsDropped": 0,
   "redirects": [
     "https://example.test/moved"
   ],

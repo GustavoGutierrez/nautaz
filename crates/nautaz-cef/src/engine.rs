@@ -3,14 +3,15 @@
 use cef::{rc::Rc as _, *};
 use nautaz_protocol::{
     ActAction, ActInclude, CaptureClip, CaptureImage, CaptureMode, CaptureTile, Command,
-    CommandError, ConsentEvent, DEFAULT_POLL_MS, DragPoint, EmulationState, Frame as SurfaceFrame,
-    KeyChord, KeyModifiers, MAX_METRICS_LIMIT, MAX_PLAN_VARIABLE_BYTES, MAX_SPACES, Metric,
-    MetricScope, MouseButton, NamedKey, Phase, PlanStep, ResourceBuffer, ResourceQuery,
+    CommandError, ConsentEvent, DEFAULT_POLL_MS, DialogEvent, DialogPolicy, DragPoint,
+    EmulationState, Frame as SurfaceFrame, KeyChord, KeyModifiers, MAX_METRICS_LIMIT,
+    MAX_PLAN_VARIABLE_BYTES, MAX_SPACES, Metric, MetricScope, MouseButton, NamedKey, PendingDialog,
+    Phase, PlanStep, PopupDecision, PopupEvent, PopupPolicy, ResourceBuffer, ResourceQuery,
     ResourceRecord, ResourceResponse, ScrollEdge, SnapshotNode, SnapshotQuery, Viewport,
-    WaitCondition, bound_resource_entries, build_snapshot_page, merge_emulation, monotonic_ms,
-    parse_click_probe, parse_focus_probe, redact_url, should_stop_plan, stitch_capture,
-    unavailable_inp, unix_time_ms, validate_capture_size, validate_metric_scope,
-    validate_reference,
+    WaitCondition, bound_resource_entries, bounded_dialog_text, build_snapshot_page, decide_dialog,
+    decide_popup, merge_emulation, monotonic_ms, parse_click_probe, parse_focus_probe, redact_url,
+    should_stop_plan, stitch_capture, unavailable_inp, unix_time_ms, validate_capture_size,
+    validate_dialog_answer, validate_metric_scope, validate_reference,
 };
 use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
 use nautaz_runtime::profile::ProfileInfo;
@@ -18,7 +19,8 @@ use nautaz_runtime::spaces::SpaceState;
 use nautaz_theme as theme;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -808,6 +810,9 @@ fn run_probe(
     let nonce = uuid::Uuid::new_v4().to_string();
     {
         let mut surface = shared.lock().unwrap();
+        if let Some(dialog) = &surface.state.dialog {
+            return Err(CommandError::dialog_open(&dialog.kind));
+        }
         surface.probe.expected = Some(nonce.clone());
         surface.probe.result = None;
     }
@@ -824,6 +829,13 @@ fn run_probe(
         do_message_loop_work();
         {
             let mut surface = shared.lock().unwrap();
+            if let Some(dialog) = &surface.state.dialog {
+                // A JS dialog blocks the renderer: fail fast instead of timing out.
+                let kind = dialog.kind.clone();
+                surface.probe.expected = None;
+                surface.probe.result = None;
+                return Err(CommandError::dialog_open(&kind));
+            }
             if surface.probe.expected.as_deref() == Some(nonce.as_str()) {
                 // Still waiting for the matching console message.
             } else if let Some(payload) = surface.probe.result.take() {
@@ -1058,6 +1070,185 @@ pub struct Surface {
     pub frame: SurfaceFrame,
     pub closed: bool,
     pub probe: ProbeState,
+    /// F36 popup requests queued by `on_before_popup`; `Engine::tick` applies the policy.
+    pub popups: Vec<PopupRequest>,
+}
+
+/// One cancelled native popup awaiting its policy decision.
+#[derive(Debug, Clone)]
+pub struct PopupRequest {
+    url: String,
+    disposition: &'static str,
+    target_name: Option<String>,
+    user_gesture: bool,
+}
+
+thread_local! {
+    /// Pending JS dialog callbacks by space id. CEF callbacks and `Engine` both run on the
+    /// CEF UI (main) thread, so the non-`Send` callback never crosses threads.
+    static DIALOG_CALLBACKS: RefCell<HashMap<String, JsdialogCallback>> =
+        RefCell::new(HashMap::new());
+}
+
+fn disposition_name(disposition: &WindowOpenDisposition) -> &'static str {
+    let raw = disposition.get_raw();
+    if raw == WindowOpenDisposition::CURRENT_TAB.get_raw() {
+        "currentTab"
+    } else if raw == WindowOpenDisposition::NEW_FOREGROUND_TAB.get_raw() {
+        "newForegroundTab"
+    } else if raw == WindowOpenDisposition::NEW_BACKGROUND_TAB.get_raw() {
+        "newBackgroundTab"
+    } else if raw == WindowOpenDisposition::NEW_POPUP.get_raw() {
+        "newPopup"
+    } else if raw == WindowOpenDisposition::NEW_WINDOW.get_raw() {
+        "newWindow"
+    } else {
+        "other"
+    }
+}
+
+fn dialog_closed_event(pending: &PendingDialog, policy: &str, outcome: &str) -> DialogEvent {
+    DialogEvent {
+        timestamp_ms: unix_time_ms(),
+        event: "dialog.closed".into(),
+        kind: pending.kind.clone(),
+        message: pending.message.clone(),
+        url: pending.url.clone(),
+        policy: policy.to_string(),
+        outcome: Some(outcome.to_string()),
+    }
+}
+
+/// Register a dialog: answer it now under `accept`/`dismiss`, or hold it for `dialog`.
+fn open_dialog(
+    shared: &Shared,
+    kind: &str,
+    message: &str,
+    default_prompt: Option<String>,
+    url: Option<String>,
+    callback: JsdialogCallback,
+) {
+    let previous;
+    let immediate;
+    let default_text;
+    {
+        let mut surface = shared.lock().unwrap();
+        let state = &mut surface.state;
+        let policy = state.policies;
+        let now = unix_time_ms();
+        let pending = PendingDialog {
+            kind: kind.to_string(),
+            message: bounded_dialog_text(message),
+            default_prompt: default_prompt.map(|text| bounded_dialog_text(&text)),
+            url: url.unwrap_or_else(|| state.url.clone()),
+            opened_at: now,
+            timeout_at: now.saturating_add(policy.dialog_timeout_ms),
+        };
+        previous = state.dialog.take();
+        if let Some(previous) = &previous {
+            state.dialog_events.push(dialog_closed_event(
+                previous,
+                policy.dialogs.as_str(),
+                "reset",
+            ));
+        }
+        state.dialog_events.push(DialogEvent {
+            timestamp_ms: now,
+            event: "dialog.opened".into(),
+            kind: pending.kind.clone(),
+            message: pending.message.clone(),
+            url: pending.url.clone(),
+            policy: policy.dialogs.as_str().into(),
+            outcome: None,
+        });
+        immediate = decide_dialog(policy.dialogs);
+        default_text = pending.default_prompt.clone();
+        match immediate {
+            Some(accept) => {
+                let outcome = if accept { "accepted" } else { "dismissed" };
+                state.dialog_events.push(dialog_closed_event(
+                    &pending,
+                    policy.dialogs.as_str(),
+                    outcome,
+                ));
+            }
+            None => state.dialog = Some(pending),
+        }
+    }
+    let space = shared.lock().unwrap().state.id.clone();
+    let stale = DIALOG_CALLBACKS.with(|map| {
+        let mut map = map.borrow_mut();
+        let stale = map.remove(&space);
+        if immediate.is_none() {
+            map.insert(space.clone(), callback.clone());
+        }
+        stale
+    });
+    if previous.is_some()
+        && let Some(stale) = stale
+    {
+        stale.cont(0, None);
+    }
+    if let Some(accept) = immediate {
+        let input = default_text.filter(|_| accept && kind == "prompt");
+        callback.cont(
+            accept as i32,
+            input.map(|text| CefString::from(text.as_str())).as_ref(),
+        );
+    }
+}
+
+/// Answer the pending dialog of a space. Returns the closed event.
+fn close_dialog(
+    shared: &Shared,
+    accept: bool,
+    prompt_text: Option<String>,
+    outcome: &str,
+) -> Result<DialogEvent, CommandError> {
+    let (space, pending, event) = {
+        let mut surface = shared.lock().unwrap();
+        let state = &mut surface.state;
+        let pending = state.dialog.take().ok_or_else(CommandError::no_dialog)?;
+        let event = dialog_closed_event(&pending, state.policies.dialogs.as_str(), outcome);
+        state.dialog_events.push(event.clone());
+        (state.id.clone(), pending, event)
+    };
+    if let Some(callback) = DIALOG_CALLBACKS.with(|map| map.borrow_mut().remove(&space)) {
+        let input = if accept && pending.kind == "prompt" {
+            prompt_text.or(pending.default_prompt)
+        } else {
+            None
+        };
+        callback.cont(
+            accept as i32,
+            input.map(|text| CefString::from(text.as_str())).as_ref(),
+        );
+    }
+    Ok(event)
+}
+
+wrap_jsdialog_handler! {
+ struct JsDialogPolicy {shared:Shared,}
+ impl JsdialogHandler {
+  fn on_jsdialog(&self,_browser:Option<&mut Browser>,origin_url:Option<&CefString>,dialog_type:JsdialogType,message_text:Option<&CefString>,default_prompt_text:Option<&CefString>,callback:Option<&mut JsdialogCallback>,_suppress_message:Option<&mut i32>)->i32{
+   let Some(callback)=callback else{return 0};
+   let raw=dialog_type.get_raw();
+   let kind=if raw==JsdialogType::CONFIRM.get_raw(){"confirm"}else if raw==JsdialogType::PROMPT.get_raw(){"prompt"}else{"alert"};
+   let message=message_text.map(|t|t.to_string()).unwrap_or_default();
+   let default_prompt=if kind=="prompt"{Some(default_prompt_text.map(|t|t.to_string()).unwrap_or_default())}else{None};
+   open_dialog(&self.shared,kind,&message,default_prompt,origin_url.map(|u|u.to_string()),callback.clone());
+   1
+  }
+  fn on_before_unload_dialog(&self,_browser:Option<&mut Browser>,message_text:Option<&CefString>,_is_reload:i32,callback:Option<&mut JsdialogCallback>)->i32{
+   let Some(callback)=callback else{return 0};
+   let message=message_text.map(|t|t.to_string()).unwrap_or_default();
+   open_dialog(&self.shared,"beforeunload",&message,None,None,callback.clone());
+   1
+  }
+  fn on_reset_dialog_state(&self,_browser:Option<&mut Browser>){
+   if self.shared.lock().unwrap().state.dialog.is_some(){let _=close_dialog(&self.shared,false,None,"reset");}
+  }
+ }
 }
 wrap_render_handler! {
  struct PaintHandler { shared:Shared, }
@@ -1133,7 +1324,12 @@ wrap_display_handler! {
 wrap_life_span_handler! {
  struct LifeHandler {shared:Shared,}
  impl LifeSpanHandler {
-  fn on_before_popup(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_popup_id:i32,_target_url:Option<&CefString>,_target_frame_name:Option<&CefString>,_target_disposition:WindowOpenDisposition,_user_gesture:i32,_popup_features:Option<&PopupFeatures>,_window_info:Option<&mut WindowInfo>,_client:Option<&mut Option<Client>>,_settings:Option<&mut BrowserSettings>,_extra_info:Option<&mut Option<DictionaryValue>>,_no_javascript_access:Option<&mut i32>)->i32{1}
+  // F36: the native popup is always cancelled; `Engine::tick` applies the space policy.
+  fn on_before_popup(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_popup_id:i32,target_url:Option<&CefString>,target_frame_name:Option<&CefString>,target_disposition:WindowOpenDisposition,user_gesture:i32,_popup_features:Option<&PopupFeatures>,_window_info:Option<&mut WindowInfo>,_client:Option<&mut Option<Client>>,_settings:Option<&mut BrowserSettings>,_extra_info:Option<&mut Option<DictionaryValue>>,_no_javascript_access:Option<&mut i32>)->i32{
+   let target_name=target_frame_name.map(|n|n.to_string()).filter(|n|!n.is_empty());
+   self.shared.lock().unwrap().popups.push(PopupRequest{url:target_url.map(|u|u.to_string()).unwrap_or_default(),disposition:disposition_name(&target_disposition),target_name,user_gesture:user_gesture!=0});
+   1
+  }
 
   fn on_before_close(&self,_browser:Option<&mut Browser>){let mut s=self.shared.lock().unwrap();s.closed=true;s.state.phase=Phase::Closed;}
  }
@@ -1258,6 +1454,7 @@ wrap_client! {
   fn download_handler(&self)->Option<DownloadHandler>{Some(DownloadPolicy::new())}
   fn permission_handler(&self)->Option<PermissionHandler>{Some(PermissionPolicy::new())}
   fn dialog_handler(&self)->Option<DialogHandler>{Some(FilePolicy::new())}
+  fn jsdialog_handler(&self)->Option<JsdialogHandler>{Some(JsDialogPolicy::new(self.shared.clone()))}
 
   fn render_handler(&self)->Option<RenderHandler>{Some(self.paint.clone())}
   fn load_handler(&self)->Option<LoadHandler>{Some(self.load.clone())}
@@ -2946,6 +3143,7 @@ impl Engine {
     }
     pub fn tick(&mut self) {
         do_message_loop_work();
+        self.process_page_events();
         self.closing.retain(|p| !p.shared.lock().unwrap().closed);
     }
     pub fn surfaces(&self) -> Vec<Shared> {
@@ -2962,6 +3160,9 @@ impl Engine {
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
         let p = self.pages.remove(space).ok_or("Unknown space")?;
+        if p.shared.lock().unwrap().state.dialog.is_some() {
+            let _ = close_dialog(&p.shared, false, None, "reset");
+        }
         p.shared.lock().unwrap().state.phase = Phase::Closing;
         p.browser
             .host()
@@ -3186,11 +3387,139 @@ impl Engine {
         Ok(response)
     }
 
+    /// Create one live space (shared by `space.create` and F36 child popups).
+    fn create_space(&mut self, viewport: Viewport) -> Result<String, CommandError> {
+        if self.pages.len() + self.closing.len() >= MAX_SPACES {
+            return Err("Maximum 8 live/closing spaces".into());
+        }
+        let state = SpaceState::new(viewport);
+        let id = state.id.clone();
+        let shared = Arc::new(Mutex::new(Surface {
+            state,
+            frame: SurfaceFrame::default(),
+            closed: false,
+            probe: ProbeState::default(),
+            popups: Vec::new(),
+        }));
+        let mut client = PageClient::new(
+            PaintHandler::new(shared.clone()),
+            LoadingHandler::new(shared.clone()),
+            PageDisplay::new(shared.clone()),
+            LifeHandler::new(shared.clone()),
+            shared.clone(),
+        );
+        let mut context =
+            request_context_create_context(Some(&RequestContextSettings::default()), None)
+                .ok_or("Request context creation failed")?;
+        let info = WindowInfo {
+            windowless_rendering_enabled: 1,
+            ..Default::default()
+        };
+        let settings = BrowserSettings {
+            windowless_frame_rate: 15,
+            ..Default::default()
+        };
+        let browser = browser_host_create_browser_sync(
+            Some(&info),
+            Some(&mut client),
+            Some(&"about:blank".into()),
+            Some(&settings),
+            None,
+            Some(&mut context),
+        )
+        .ok_or("Browser creation failed")?;
+        self.pages.insert(
+            id.clone(),
+            Page {
+                browser,
+                _context: context,
+                shared,
+            },
+        );
+        Ok(id)
+    }
+    /// F36: apply each queued popup request under its opener's policy, then expire
+    /// manual dialogs whose timeout elapsed.
+    fn process_page_events(&mut self) {
+        let mut requests = Vec::new();
+        for (id, page) in &self.pages {
+            let mut surface = page.shared.lock().unwrap();
+            for request in surface.popups.drain(..) {
+                requests.push((id.clone(), request));
+            }
+        }
+        for (opener, request) in requests {
+            let Some((policies, viewport)) = self.pages.get(&opener).map(|page| {
+                let surface = page.shared.lock().unwrap();
+                (surface.state.policies, surface.state.viewport.clone())
+            }) else {
+                continue;
+            };
+            let live = self.pages.len() + self.closing.len();
+            let (result, child_space, reason) =
+                match decide_popup(policies.popups, &request.url, live, MAX_SPACES) {
+                    PopupDecision::Child => match self.create_space(viewport) {
+                        Ok(child) => {
+                            let page = &self.pages[&child];
+                            {
+                                let mut surface = page.shared.lock().unwrap();
+                                surface.state.policies = policies;
+                                surface.state.opener_space = Some(opener.clone());
+                            }
+                            match perform_navigate(page, &request.url) {
+                                Ok(_) => ("child", Some(child), None),
+                                Err(error) => ("child", Some(child), Some(error.code)),
+                            }
+                        }
+                        Err(error) => (
+                            "blocked",
+                            None,
+                            Some(format!("CREATE_FAILED: {}", error.message)),
+                        ),
+                    },
+                    PopupDecision::SameSpace => {
+                        match perform_navigate(&self.pages[&opener], &request.url) {
+                            Ok(_) => ("sameSpace", None, None),
+                            Err(error) => ("blocked", None, Some(error.code)),
+                        }
+                    }
+                    PopupDecision::Blocked(reason) => ("blocked", None, Some(reason)),
+                };
+            let event = PopupEvent {
+                timestamp_ms: unix_time_ms(),
+                url: redact_url(&request.url),
+                disposition: request.disposition.to_string(),
+                target_name: request.target_name,
+                user_gesture: request.user_gesture,
+                policy: policies.popups.as_str().to_string(),
+                result: result.to_string(),
+                child_space,
+                reason,
+            };
+            if let Some(page) = self.pages.get(&opener) {
+                page.shared.lock().unwrap().state.popup_events.push(event);
+            }
+        }
+        let now = unix_time_ms();
+        for page in self.pages.values() {
+            let expired = page
+                .shared
+                .lock()
+                .unwrap()
+                .state
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| now >= dialog.timeout_at);
+            if expired {
+                let _ = close_dialog(&page.shared, false, None, "timeout");
+            }
+        }
+    }
     pub fn execute(&mut self, c: Command) -> Result<Value, CommandError> {
         c.validate()?;
         match c {
             Command::Capabilities => Ok(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","emulation","resources","console","assets","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
+                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","emulation","resources","console","assets","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
             ),
             Command::List => Ok(json!(
                 self.pages
@@ -3202,52 +3531,7 @@ impl Engine {
                     .collect::<Vec<_>>()
             )),
             Command::Create { viewport } => {
-                if self.pages.len() + self.closing.len() >= MAX_SPACES {
-                    return Err("Maximum 8 live/closing spaces".into());
-                }
-                let state = SpaceState::new(viewport);
-                let id = state.id.clone();
-                let shared = Arc::new(Mutex::new(Surface {
-                    state,
-                    frame: SurfaceFrame::default(),
-                    closed: false,
-                    probe: ProbeState::default(),
-                }));
-                let mut client = PageClient::new(
-                    PaintHandler::new(shared.clone()),
-                    LoadingHandler::new(shared.clone()),
-                    PageDisplay::new(shared.clone()),
-                    LifeHandler::new(shared.clone()),
-                    shared.clone(),
-                );
-                let mut context =
-                    request_context_create_context(Some(&RequestContextSettings::default()), None)
-                        .ok_or("Request context creation failed")?;
-                let info = WindowInfo {
-                    windowless_rendering_enabled: 1,
-                    ..Default::default()
-                };
-                let settings = BrowserSettings {
-                    windowless_frame_rate: 15,
-                    ..Default::default()
-                };
-                let browser = browser_host_create_browser_sync(
-                    Some(&info),
-                    Some(&mut client),
-                    Some(&"about:blank".into()),
-                    Some(&settings),
-                    None,
-                    Some(&mut context),
-                )
-                .ok_or("Browser creation failed")?;
-                self.pages.insert(
-                    id.clone(),
-                    Page {
-                        browser,
-                        _context: context,
-                        shared,
-                    },
-                );
+                let id = self.create_space(viewport)?;
                 Ok(json!({"space":id}))
             }
             Command::Close { space, lease } => {
@@ -3347,6 +3631,47 @@ impl Engine {
                     "consentEvents": status["consentEvents"],
                     "consentEventsDropped": status["consentEventsDropped"]
                 }))
+            }
+            Command::Dialog {
+                space,
+                action,
+                prompt_text,
+                lease,
+            } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                page.shared
+                    .lock()
+                    .unwrap()
+                    .state
+                    .check_lease(lease.as_deref(), unix_time_ms())?;
+                let accept = validate_dialog_answer(&action, prompt_text.as_deref())?;
+                let outcome = if accept { "accepted" } else { "dismissed" };
+                let event = close_dialog(&page.shared, accept, prompt_text, outcome)?;
+                Ok(json!({"accepted": true, "dialog": event}))
+            }
+            Command::Policy {
+                space,
+                dialogs,
+                dialog_timeout_ms,
+                popups,
+                lease,
+            } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                let mut surface = page.shared.lock().unwrap();
+                surface
+                    .state
+                    .check_lease(lease.as_deref(), unix_time_ms())?;
+                let policies = &mut surface.state.policies;
+                if let Some(dialogs) = dialogs {
+                    policies.dialogs = DialogPolicy::parse(&dialogs)?;
+                }
+                if let Some(timeout) = dialog_timeout_ms {
+                    policies.dialog_timeout_ms = timeout;
+                }
+                if let Some(popups) = popups {
+                    policies.popups = PopupPolicy::parse(&popups)?;
+                }
+                Ok(json!({"policies": *policies}))
             }
             Command::Plan {
                 space,

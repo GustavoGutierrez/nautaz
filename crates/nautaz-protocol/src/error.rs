@@ -183,6 +183,15 @@ impl CommandError {
             format!("metrics scope must be page, resources or all; got {scope:?}"),
         )
     }
+    pub fn no_dialog() -> Self {
+        Self::new("NO_DIALOG", "No JavaScript dialog is pending in this space")
+    }
+    pub fn dialog_open(kind: &str) -> Self {
+        Self::new(
+            "DIALOG_OPEN",
+            format!("A {kind} dialog is blocking the page; answer it with the dialog command"),
+        )
+    }
     pub fn with_details(mut self, details: Value) -> Self {
         self.details = Some(details);
         self

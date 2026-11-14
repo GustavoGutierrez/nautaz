@@ -368,8 +368,10 @@ pub fn tool_definitions() -> Value {
         json!({
             "action": {"type": "string", "enum": [
                 "click","type","fill","clear","press","select","hover","drag","mouseMove",
-                "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload"
+                "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload","dialog"
             ]},
+            "dialogAction": {"type": "string", "enum": ["accept","dismiss"]},
+            "promptText": {"type": "string"},
             "space": {"type": "string"},
             "lease": {"type": "string"},
             "x": {"type": "integer"},
@@ -741,6 +743,8 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "deltaX",
         "deltaY",
         "url",
+        "dialogAction",
+        "promptText",
     ];
     ensure_allowed(args, ALL)?;
     let action = action(args)?;
@@ -793,6 +797,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "scrollBy" => &["action", "space", "lease", "dx", "dy"],
         "navigate" => &["action", "space", "lease", "url"],
         "back" | "forward" | "reload" => &["action", "space", "lease"],
+        "dialog" => &["action", "space", "lease", "dialogAction", "promptText"],
         other => return Err(invalid(format!("unknown act action {other:?}"))),
     };
     ensure_allowed(args, allowed)?;
@@ -908,6 +913,12 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             let _ = require_str(args, "url")?;
             copy(args, &mut params, &["url", "lease"]);
             "navigate"
+        }
+        "dialog" => {
+            let _ = require_str(args, "dialogAction")?;
+            copy_as(args, &mut params, "dialogAction", "action");
+            copy(args, &mut params, &["promptText", "lease"]);
+            "dialog"
         }
         "back" => {
             copy(args, &mut params, &["lease"]);
@@ -1163,6 +1174,16 @@ mod tests {
             map_tool_call("act", &json!({"action":"scroll","space":"s","deltaY":120})).unwrap();
         assert_eq!(scroll.method, "scroll");
         assert_eq!(scroll.params.as_ref().unwrap()["delta_y"], 120);
+
+        let dialog = map_tool_call(
+            "act",
+            &json!({"action":"dialog","space":"s","dialogAction":"accept","promptText":"hola"}),
+        )
+        .unwrap();
+        assert_eq!(dialog.method, "dialog");
+        assert_eq!(dialog.params.as_ref().unwrap()["action"], "accept");
+        assert_eq!(dialog.params.as_ref().unwrap()["promptText"], "hola");
+        assert!(map_tool_call("act", &json!({"action":"dialog","space":"s"})).is_err());
 
         let plan = map_tool_call(
             "run",

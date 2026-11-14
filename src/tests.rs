@@ -2676,3 +2676,142 @@ fn f37_cancel_command_is_control_and_not_lease_gated() {
         "INVALID_ARGUMENT"
     );
 }
+
+#[test]
+fn f36_dialog_and_policy_commands_validate() {
+    let parse = |json: &str| -> Request { serde_json::from_str(json).unwrap() };
+    let ok = [
+        r#"{"id":"1","method":"dialog","params":{"space":"s","action":"accept"}}"#,
+        r#"{"id":"1","method":"dialog","params":{"space":"s","action":"accept","promptText":"hola"}}"#,
+        r#"{"id":"1","method":"dialog","params":{"space":"s","action":"dismiss"}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","dialogs":"accept"}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","popups":"sameSpace","dialogTimeoutMs":500}}"#,
+    ];
+    for json in ok {
+        let request = parse(json);
+        request
+            .command
+            .validate()
+            .unwrap_or_else(|e| panic!("{json}: {e:?}"));
+        assert!(request.command.requires_lease(), "{json}");
+    }
+    let bad = [
+        r#"{"id":"1","method":"dialog","params":{"space":"s","action":"maybe"}}"#,
+        r#"{"id":"1","method":"dialog","params":{"space":"s","action":"dismiss","promptText":"x"}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s"}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","dialogs":"auto"}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","popups":"tab"}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","dialogTimeoutMs":0}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","dialogTimeoutMs":300001}}"#,
+    ];
+    for json in bad {
+        assert_eq!(
+            parse(json).command.validate().unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{json}"
+        );
+    }
+    let long = "x".repeat(MAX_TEXT_BYTES + 1);
+    assert!(validate_dialog_answer("accept", Some(&long)).is_err());
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"id":"1","method":"dialog","params":{"space":"s","action":"accept","extra":1}}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn f36_dialog_and_popup_decisions() {
+    assert_eq!(decide_dialog(DialogPolicy::Manual), None);
+    assert_eq!(decide_dialog(DialogPolicy::Accept), Some(true));
+    assert_eq!(decide_dialog(DialogPolicy::Dismiss), Some(false));
+    let url = "https://example.test/next";
+    assert_eq!(
+        decide_popup(PopupPolicy::Child, url, 1, 8),
+        PopupDecision::Child
+    );
+    assert_eq!(
+        decide_popup(PopupPolicy::Child, url, 8, 8),
+        PopupDecision::Blocked("SPACE_LIMIT".into())
+    );
+    assert_eq!(
+        decide_popup(PopupPolicy::SameSpace, url, 8, 8),
+        PopupDecision::SameSpace
+    );
+    assert_eq!(
+        decide_popup(PopupPolicy::Block, url, 1, 8),
+        PopupDecision::Blocked("POLICY_BLOCK".into())
+    );
+    for blank in ["", "about:blank"] {
+        assert_eq!(
+            decide_popup(PopupPolicy::Child, blank, 1, 8),
+            PopupDecision::Blocked("BLANK_POPUP".into())
+        );
+    }
+    for unsupported in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://u:p@h/",
+    ] {
+        assert_eq!(
+            decide_popup(PopupPolicy::SameSpace, unsupported, 1, 8),
+            PopupDecision::Blocked("UNSUPPORTED_URL".into())
+        );
+    }
+    assert_eq!(
+        PopupPolicy::parse("sameSpace").unwrap().as_str(),
+        "sameSpace"
+    );
+    assert_eq!(DialogPolicy::parse("dismiss").unwrap().as_str(), "dismiss");
+    let defaults = PagePolicies::default();
+    assert_eq!(defaults.dialogs, DialogPolicy::Manual);
+    assert_eq!(defaults.popups, PopupPolicy::Child);
+    assert_eq!(defaults.dialog_timeout_ms, DEFAULT_DIALOG_TIMEOUT_MS);
+}
+
+#[test]
+fn f36_page_events_are_bounded_and_visible_in_status() {
+    let message = "é".repeat(MAX_DIALOG_MESSAGE_BYTES);
+    let bounded = bounded_dialog_text(&message);
+    assert!(bounded.len() <= MAX_DIALOG_MESSAGE_BYTES);
+    assert!(bounded.chars().all(|c| c == 'é'));
+    let mut state = SpaceState::new(Viewport::default());
+    for index in 0..(MAX_PAGE_EVENTS + 3) {
+        state.popup_events.push(PopupEvent {
+            timestamp_ms: index as u64,
+            url: "https://example.test/".into(),
+            disposition: "newForegroundTab".into(),
+            target_name: None,
+            user_gesture: true,
+            policy: "block".into(),
+            result: "blocked".into(),
+            child_space: None,
+            reason: Some("POLICY_BLOCK".into()),
+        });
+    }
+    state.dialog = Some(PendingDialog {
+        kind: "prompt".into(),
+        message: "Name?".into(),
+        default_prompt: Some("anon".into()),
+        url: "https://example.test/".into(),
+        opened_at: 1,
+        timeout_at: 30_001,
+    });
+    state.opener_space = Some("parent".into());
+    let json = state.to_json(0);
+    assert_eq!(
+        json["popupEvents"].as_array().unwrap().len(),
+        MAX_PAGE_EVENTS
+    );
+    assert_eq!(json["popupEventsDropped"], 3);
+    assert_eq!(json["popupEvents"][0]["reason"], "POLICY_BLOCK");
+    assert_eq!(json["dialog"]["type"], "prompt");
+    assert_eq!(json["dialog"]["defaultPrompt"], "anon");
+    assert_eq!(json["dialogEvents"], json!([]));
+    assert_eq!(json["openerSpace"], "parent");
+    assert_eq!(
+        json["policies"],
+        json!({"dialogs":"manual","dialogTimeoutMs":30000,"popups":"child"})
+    );
+}

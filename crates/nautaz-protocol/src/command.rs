@@ -313,6 +313,27 @@ pub enum Command {
         #[serde(default)]
         lease: Option<String>,
     },
+    #[serde(rename = "dialog")]
+    Dialog {
+        space: String,
+        action: String,
+        #[serde(rename = "promptText", default)]
+        prompt_text: Option<String>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    #[serde(rename = "policy")]
+    Policy {
+        space: String,
+        #[serde(default)]
+        dialogs: Option<String>,
+        #[serde(rename = "dialogTimeoutMs", default)]
+        dialog_timeout_ms: Option<u64>,
+        #[serde(default)]
+        popups: Option<String>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
     #[serde(rename = "emulation")]
     Emulation {
         space: String,
@@ -676,6 +697,19 @@ impl Command {
                 text.as_deref(),
                 *accept_marketing,
             )?,
+            Self::Dialog {
+                action,
+                prompt_text,
+                ..
+            } => {
+                validate_dialog_answer(action, prompt_text.as_deref())?;
+            }
+            Self::Policy {
+                dialogs,
+                dialog_timeout_ms,
+                popups,
+                ..
+            } => validate_policy_patch(dialogs.as_deref(), *dialog_timeout_ms, popups.as_deref())?,
             Self::Emulation {
                 dpr,
                 user_agent,
@@ -899,6 +933,8 @@ impl Command {
             | Self::Forward { lease, .. }
             | Self::Reload { lease, .. }
             | Self::Consent { lease, .. }
+            | Self::Dialog { lease, .. }
+            | Self::Policy { lease, .. }
             | Self::Emulation { lease, .. }
             | Self::Scroll { lease, .. }
             | Self::Plan { lease, .. }

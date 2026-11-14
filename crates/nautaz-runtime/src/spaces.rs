@@ -5,9 +5,10 @@
 //! owning buffers, lease tokens and navigation bookkeeping.
 
 use nautaz_protocol::{
-    CommandError, ConsentTimeline, ConsoleBuffer, EmulationState, MAX_LEASE_TTL_MS,
-    MAX_NAVIGATION_EVENTS, MAX_REDIRECTS, NavigationEvent, NavigationEventType, Phase,
-    ResourceBuffer, StatusView, Viewport, unix_time_ms, validate_reference,
+    CommandError, ConsentTimeline, ConsoleBuffer, DialogEvent, EmulationState, EventTimeline,
+    MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS, MAX_REDIRECTS, NavigationEvent, NavigationEventType,
+    PagePolicies, PendingDialog, Phase, PopupEvent, ResourceBuffer, StatusView, Viewport,
+    unix_time_ms, validate_reference,
 };
 use serde_json::Value;
 
@@ -31,6 +32,14 @@ pub struct SpaceState {
     pub console: ConsoleBuffer,
     pub emulation: EmulationState,
     pub consent: ConsentTimeline,
+    /// F36 per-space dialog/popup policies (children inherit the opener's).
+    pub policies: PagePolicies,
+    /// The JavaScript dialog currently blocking the page, if any.
+    pub dialog: Option<PendingDialog>,
+    pub dialog_events: EventTimeline<DialogEvent>,
+    pub popup_events: EventTimeline<PopupEvent>,
+    /// Space whose popup created this one (`window.opener` is not preserved).
+    pub opener_space: Option<String>,
     /// Monotonic id: allocated exactly once per top-level navigation by a CEF callback.
     pub navigation_id: u64,
     /// Last URL requested by the `navigate` command. Click/form/back/forward/reload do not
@@ -72,6 +81,11 @@ impl SpaceState {
             console: ConsoleBuffer::default(),
             emulation: EmulationState::default(),
             consent: ConsentTimeline::default(),
+            policies: PagePolicies::default(),
+            dialog: None,
+            dialog_events: EventTimeline::default(),
+            popup_events: EventTimeline::default(),
+            opener_space: None,
             navigation_id: 0,
             requested_url: String::new(),
             title: String::new(),
@@ -115,6 +129,9 @@ impl SpaceState {
             consent_events: self.consent.events().to_vec(),
             consent_events_dropped: self.consent.dropped(),
             cursor: self.cursor,
+            dialog: self.dialog.clone(),
+            dialog_events: self.dialog_events.events().to_vec(),
+            dialog_events_dropped: self.dialog_events.dropped(),
             emulation: self.emulation.clone(),
             error: self.error.clone(),
             frame_generation,
@@ -123,7 +140,11 @@ impl SpaceState {
             lease_owner: owner.map(str::to_string),
             navigation_events: self.navigation_events.clone(),
             navigation_id: self.navigation_id,
+            opener_space: self.opener_space.clone(),
             phase: self.phase.clone(),
+            policies: self.policies,
+            popup_events: self.popup_events.events().to_vec(),
+            popup_events_dropped: self.popup_events.dropped(),
             redirects: self.redirects.clone(),
             requested_url: self.requested_url.clone(),
             title: self.title.clone(),
