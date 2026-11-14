@@ -64,6 +64,7 @@ Nautaz Browser es un navegador controlable por agentes de inteligencia artificia
 - Pendientes F04/F09/F13 cerrados con `examples/e2e_s1.py` (26/26 en escritorio; en servicio el check del ratón solo es fiable sin mover el ratón real): aislamiento de sesión, bloqueo de popups/descargas/permisos/diálogos, cursor por espacio y ratón físico intacto.
 - Flujo real verificado en DeepL (cambiar idioma y traducir). Detalle, comandos y limitaciones: [Operación y evidencia](docs/operacion-y-evidencia.md).
 - Identidad Nautaz aplicada a `desktop` y verificada en Xephyr (`DISPLAY=:9`): Manrope, barra Abisal, temas claro/oscuro, estados vacío/carga/error, icono Paso y cursor `Agente`. `NAUTAZ_THEME=light|dark` fuerza el tema para revisión.
+- Ventana `desktop` (2026-11-14): la barra superior tiene un control de tema (Sistema → Claro → Oscuro, icono + tooltip, navegable con teclado) y un selector de idioma ES/EN. Solo cambia el marco de Nautaz; las páginas conservan sus colores y no se toca la emulación `colorScheme`. Precedencia del tema: `NAUTAZ_THEME` (el control queda bloqueado y muestra `Forzado`) > elección guardada > sistema. Idioma: elección guardada > `LC_ALL` > `LC_MESSAGES` > `LANG` > primera entrada de `LANGUAGE`; `es*` español, `en*` inglés, cualquier otro español (en Windows/macOS sin esas variables, español). Las preferencias se guardan en `$XDG_CONFIG_HOME/nautaz/desktop.json` (o `~/.config/nautaz/desktop.json`; `NAUTAZ_CONFIG_DIR` para pruebas), con escritura atómica, fichero 0600 y directorio 0700; un fichero corrupto o de versión desconocida da valores por defecto con aviso y se mueve a `desktop.json.bak` antes de guardar. Se retiró la etiqueta `S2 / EXPERIMENTAL` del pie.
 
 ### Actualización S2 Slice A (Linux, 2026-10-21)
 
@@ -150,7 +151,7 @@ La identidad sigue el [manual de marca v2.1](docs/manual-marca/nautaz-manual-mar
 | Borde | Borde `#CBD7DB` | `#537782` |
 | Error | `#B23C35` | `#FFAAA2` |
 
-Reglas para agentes y contribuciones: [`.agents/skills/nautaz-brand/SKILL.md`](.agents/skills/nautaz-brand/SKILL.md). Tipografía Manrope 400/600/700 y textos técnicos en monoespaciada; retícula de 4 px, radios 6/10 px y bordes de 1 px. Las páginas visitadas conservan su propio color: el tema solo afecta al marco de Nautaz. Para revisar ambos temas al desarrollar: `NAUTAZ_THEME=light` o `NAUTAZ_THEME=dark`.
+Reglas para agentes y contribuciones: [`.agents/skills/nautaz-brand/SKILL.md`](.agents/skills/nautaz-brand/SKILL.md). Tipografía Manrope 400/600/700 y textos técnicos en monoespaciada; retícula de 4 px, radios 6/10 px y bordes de 1 px. Las páginas visitadas conservan su propio color: el tema solo afecta al marco de Nautaz. Para revisar ambos temas al desarrollar: `NAUTAZ_THEME=light` o `NAUTAZ_THEME=dark` (fuerza el tema por encima del control de la barra). El eslogan en inglés de la UI (`Navigate with purpose`) es una decisión de producto: el manual v2.1 solo define el descriptor internacional.
 
 ## Probar el núcleo sin descargar Chromium
 

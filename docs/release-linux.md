@@ -27,6 +27,7 @@ cargo build --release --locked --features cef-engine,recording-source-build   # 
 - CEF está fijado (`cef = "=154.5.0"`, distribución `cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_linux64_minimal`); `cef-dll-sys` la descarga en el build. Con `CEF_PATH=<dir>` se reutiliza una copia ya descargada (CI la cachea así).
 - El perfil `release` ya usa `lto = "thin"`, `codegen-units = 1` y `strip = "debuginfo"`.
 - El paquete usa por defecto `desktop,recording` (ambas implican `cef-engine`): `nautaz` sin argumentos abre la ventana egui/wgpu (X11 o Wayland) y `serve`/`cli`/`mcp`/`gherkin`/`--service` siguen en el mismo binario. `--features cef-engine,recording` da un bundle solo headless.
+- Preferencias de la ventana (tema e idioma): `$XDG_CONFIG_HOME/nautaz/desktop.json`, o `~/.config/nautaz/desktop.json` si no está definido (`%APPDATA%\nautaz\desktop.json` si solo existe `APPDATA`). Fichero 0600 en directorio 0700, escritura atómica; el paquete no lo instala ni lo borra al desinstalar.
 
 ## Paquete (F39)
 
