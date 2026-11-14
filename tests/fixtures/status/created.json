@@ -7,6 +7,9 @@
   "dialog": null,
   "dialogEvents": [],
   "dialogEventsDropped": 0,
+  "downloadBytesUsed": 0,
+  "downloads": [],
+  "downloadsDropped": 0,
   "emulation": {
     "acceptLanguage": null,
     "colorScheme": null,
@@ -17,6 +20,8 @@
     "userAgent": null
   },
   "error": null,
+  "fileChooserEvents": [],
+  "fileChooserEventsDropped": 0,
   "frameGeneration": 7,
   "id": "00000000-0000-4000-8000-000000000001",
   "leaseExpiresAt": null,
@@ -28,6 +33,9 @@
   "policies": {
     "dialogTimeoutMs": 30000,
     "dialogs": "manual",
+    "downloadMaxBytes": 52428800,
+    "downloadQuotaBytes": 209715200,
+    "downloads": "deny",
     "popups": "child"
   },
   "popupEvents": [],
@@ -35,6 +43,7 @@
   "redirects": [],
   "requestedUrl": "",
   "title": "",
+  "uploadArmed": [],
   "url": "",
   "viewport": {
     "height": 800,

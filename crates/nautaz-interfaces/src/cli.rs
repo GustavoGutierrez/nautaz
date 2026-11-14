@@ -53,32 +53,44 @@ pub fn parse_invocation(
         Some("serve") => {
             let mut socket = None;
             let mut profile = None;
+            let mut downloads_dir = None;
+            let mut uploads_dir = None;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
-                if arg == "--socket" || arg == "--profile" {
-                    let value = args
-                        .get(index + 1)
-                        .ok_or_else(|| invalid(format!("{arg} requires a value")))?;
-                    if arg == "--socket" {
-                        socket = Some(PathBuf::from(value));
-                    } else {
-                        profile = Some(PathBuf::from(value));
+                let (name, inline) = match arg.split_once('=') {
+                    Some((name, value)) => (name, Some(value.to_string())),
+                    None => (arg.as_str(), None),
+                };
+                let slot = match name {
+                    "--socket" => &mut socket,
+                    "--profile" => &mut profile,
+                    "--downloads-dir" => &mut downloads_dir,
+                    "--uploads-dir" => &mut uploads_dir,
+                    _ => return Err(invalid(format!("unknown serve option {arg:?}"))),
+                };
+                let value = match inline {
+                    Some(value) => {
+                        index += 1;
+                        value
                     }
-                    index += 2;
-                    continue;
-                }
-                if let Some(value) = arg.strip_prefix("--socket=") {
-                    socket = Some(PathBuf::from(value));
-                } else if let Some(value) = arg.strip_prefix("--profile=") {
-                    profile = Some(PathBuf::from(value));
-                } else {
-                    return Err(invalid(format!("unknown serve option {arg:?}")));
-                }
-                index += 1;
+                    None => {
+                        let value = args
+                            .get(index + 1)
+                            .ok_or_else(|| invalid(format!("{arg} requires a value")))?;
+                        index += 2;
+                        value.clone()
+                    }
+                };
+                *slot = Some(PathBuf::from(value));
             }
             let socket = resolve_socket_path(socket.as_deref(), xdg_runtime, user)?;
-            Ok(Invocation::Serve(ServeOptions { socket, profile }))
+            Ok(Invocation::Serve(ServeOptions {
+                socket,
+                profile,
+                downloads_dir,
+                uploads_dir,
+            }))
         }
         Some("mcp") => {
             let mut socket = None;

@@ -332,6 +332,21 @@ pub enum Command {
         #[serde(default)]
         popups: Option<String>,
         #[serde(default)]
+        downloads: Option<String>,
+        #[serde(rename = "downloadMaxBytes", default)]
+        download_max_bytes: Option<u64>,
+        #[serde(rename = "downloadQuotaBytes", default)]
+        download_quota_bytes: Option<u64>,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    /// F35: arm the next file chooser with files under the uploads directory.
+    /// An empty list disarms it.
+    #[serde(rename = "upload")]
+    Upload {
+        space: String,
+        files: Vec<String>,
+        #[serde(default)]
         lease: Option<String>,
     },
     #[serde(rename = "emulation")]
@@ -708,8 +723,19 @@ impl Command {
                 dialogs,
                 dialog_timeout_ms,
                 popups,
+                downloads,
+                download_max_bytes,
+                download_quota_bytes,
                 ..
-            } => validate_policy_patch(dialogs.as_deref(), *dialog_timeout_ms, popups.as_deref())?,
+            } => validate_policy_patch(
+                dialogs.as_deref(),
+                *dialog_timeout_ms,
+                popups.as_deref(),
+                downloads.as_deref(),
+                *download_max_bytes,
+                *download_quota_bytes,
+            )?,
+            Self::Upload { files, .. } => validate_upload_request(files)?,
             Self::Emulation {
                 dpr,
                 user_agent,
@@ -935,6 +961,7 @@ impl Command {
             | Self::Consent { lease, .. }
             | Self::Dialog { lease, .. }
             | Self::Policy { lease, .. }
+            | Self::Upload { lease, .. }
             | Self::Emulation { lease, .. }
             | Self::Scroll { lease, .. }
             | Self::Plan { lease, .. }

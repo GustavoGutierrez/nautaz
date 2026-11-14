@@ -77,6 +77,10 @@ pub struct PagePolicies {
     pub dialogs: DialogPolicy,
     pub dialog_timeout_ms: u64,
     pub popups: PopupPolicy,
+    /// F35: page downloads (`deny` by default) and their byte limits.
+    pub downloads: DownloadPolicy,
+    pub download_max_bytes: u64,
+    pub download_quota_bytes: u64,
 }
 impl Default for PagePolicies {
     fn default() -> Self {
@@ -84,6 +88,9 @@ impl Default for PagePolicies {
             dialogs: DialogPolicy::Manual,
             dialog_timeout_ms: DEFAULT_DIALOG_TIMEOUT_MS,
             popups: PopupPolicy::Child,
+            downloads: DownloadPolicy::Deny,
+            download_max_bytes: DEFAULT_DOWNLOAD_MAX_BYTES,
+            download_quota_bytes: DEFAULT_DOWNLOAD_QUOTA_BYTES,
         }
     }
 }
@@ -93,12 +100,22 @@ pub fn validate_policy_patch(
     dialogs: Option<&str>,
     dialog_timeout_ms: Option<u64>,
     popups: Option<&str>,
+    downloads: Option<&str>,
+    download_max_bytes: Option<u64>,
+    download_quota_bytes: Option<u64>,
 ) -> Result<(), CommandError> {
-    if dialogs.is_none() && dialog_timeout_ms.is_none() && popups.is_none() {
+    if dialogs.is_none()
+        && dialog_timeout_ms.is_none()
+        && popups.is_none()
+        && downloads.is_none()
+        && download_max_bytes.is_none()
+        && download_quota_bytes.is_none()
+    {
         return Err(CommandError::invalid_argument(
-            "policy requires dialogs, dialogTimeoutMs or popups",
+            "policy requires dialogs, dialogTimeoutMs, popups, downloads, downloadMaxBytes or downloadQuotaBytes",
         ));
     }
+    validate_download_limits(downloads, download_max_bytes, download_quota_bytes)?;
     if let Some(dialogs) = dialogs {
         DialogPolicy::parse(dialogs)?;
     }

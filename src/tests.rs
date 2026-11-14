@@ -2812,6 +2812,277 @@ fn f36_page_events_are_bounded_and_visible_in_status() {
     assert_eq!(json["openerSpace"], "parent");
     assert_eq!(
         json["policies"],
-        json!({"dialogs":"manual","dialogTimeoutMs":30000,"popups":"child"})
+        json!({
+            "dialogs":"manual","dialogTimeoutMs":30000,"popups":"child",
+            "downloads":"deny","downloadMaxBytes":DEFAULT_DOWNLOAD_MAX_BYTES,
+            "downloadQuotaBytes":DEFAULT_DOWNLOAD_QUOTA_BYTES
+        })
+    );
+}
+
+#[test]
+fn f35_download_names_are_sanitized_to_one_component() {
+    let cases = [
+        ("report.pdf", "report.pdf"),
+        ("../../etc/passwd", "passwd"),
+        ("..\\..\\Windows\\win.ini", "win.ini"),
+        ("C:\\Users\\me\\evil.exe", "evil.exe"),
+        ("/abs/path/x.txt", "x.txt"),
+        ("..", "download"),
+        ("...", "download"),
+        ("", "download"),
+        ("dir/", "download"),
+        (".bashrc", "bashrc"),
+        ("a\u{0}b\nc\u{7f}.txt", "abc.txt"),
+        ("we<i>rd:na|me?.txt", "we_i_rd_na_me_.txt"),
+        ("trailing. . ", "trailing"),
+        ("CON.txt", "_CON.txt"),
+        ("nul", "_nul"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(sanitize_download_name(input), expected, "{input:?}");
+    }
+    let long = format!("{}.tar.gz", "x".repeat(400));
+    let bounded = sanitize_download_name(&long);
+    assert!(
+        bounded.len() <= MAX_DOWNLOAD_NAME_BYTES,
+        "{}",
+        bounded.len()
+    );
+    assert!(bounded.ends_with(".gz"));
+    let multibyte = "ñ".repeat(200);
+    assert!(sanitize_download_name(&multibyte).len() <= MAX_DOWNLOAD_NAME_BYTES);
+}
+
+#[test]
+fn f35_download_paths_avoid_collisions_inside_the_directory() {
+    let dir = std::path::Path::new("/downloads/space");
+    let taken = |existing: &'static [&'static str]| {
+        move |path: &std::path::Path| existing.iter().any(|name| dir.join(name) == path)
+    };
+    assert_eq!(
+        unique_download_path(dir, "a.txt", taken(&[])).unwrap(),
+        dir.join("a.txt")
+    );
+    assert_eq!(
+        unique_download_path(dir, "a.txt", taken(&["a.txt", "a (1).txt"])).unwrap(),
+        dir.join("a (2).txt")
+    );
+    assert_eq!(
+        unique_download_path(dir, "noext", taken(&["noext"])).unwrap(),
+        dir.join("noext (1)")
+    );
+    assert!(unique_download_path(dir, "a.txt", |_| true).is_none());
+}
+
+#[test]
+fn f35_download_policy_and_quota_decisions() {
+    let mut policies = PagePolicies::default();
+    assert_eq!(policies.downloads, DownloadPolicy::Deny);
+    assert_eq!(check_download(&policies, Some(1), 0), Err("POLICY_DENY"));
+    assert_eq!(check_download(&policies, None, 0), Err("POLICY_DENY"));
+    policies.downloads = DownloadPolicy::Allow;
+    policies.download_max_bytes = 1_000;
+    policies.download_quota_bytes = 1_500;
+    assert_eq!(check_download(&policies, None, 0), Ok(()));
+    assert_eq!(check_download(&policies, Some(1_000), 0), Ok(()));
+    assert_eq!(
+        check_download(&policies, Some(1_001), 0),
+        Err("FILE_TOO_LARGE")
+    );
+    assert_eq!(check_download(&policies, Some(500), 1_000), Ok(()));
+    assert_eq!(
+        check_download(&policies, Some(501), 1_000),
+        Err("QUOTA_EXCEEDED")
+    );
+    assert_eq!(
+        check_download(&policies, Some(1), u64::MAX),
+        Err("QUOTA_EXCEEDED")
+    );
+
+    let mut ledger = DownloadLedger::default();
+    let mut first = DownloadRecord::new("https://x.test/a?token=secret");
+    assert!(first.url.contains("redacted") && !first.url.contains("secret"));
+    first.id = Some(1);
+    first.path = Some("/d/a".into());
+    first.received_bytes = 300;
+    ledger.push(first);
+    let mut second = DownloadRecord::new("https://x.test/b");
+    second.id = Some(2);
+    second.received_bytes = 200;
+    ledger.push(second);
+    assert_eq!(ledger.used_bytes(), 500);
+    assert_eq!(ledger.used_by_others(2), 300);
+    assert!(ledger.reserved(std::path::Path::new("/d/a")));
+    ledger.complete(1, 400, "ab".into());
+    assert!(!ledger.reserved(std::path::Path::new("/d/a")));
+    assert_eq!(ledger.used_bytes(), 600);
+    ledger
+        .get_mut(2)
+        .unwrap()
+        .finish(DownloadState::Cancelled, Some("QUOTA_EXCEEDED"));
+    assert_eq!(ledger.used_bytes(), 400);
+    for _ in 0..MAX_DOWNLOAD_RECORDS {
+        ledger.push(DownloadRecord::new("https://x.test/c"));
+    }
+    assert_eq!(ledger.records().len(), MAX_DOWNLOAD_RECORDS);
+    assert_eq!(ledger.dropped(), 2);
+    // Evicting the completed record keeps its bytes in the quota.
+    assert!(ledger.records().iter().all(|r| r.id.is_none()));
+    assert_eq!(ledger.used_bytes(), 400);
+}
+
+fn f35_temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "nautaz-f35-{tag}-{}-{}",
+        std::process::id(),
+        unix_time_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn f35_upload_paths_stay_under_the_authorized_directory() {
+    let base = f35_temp_dir("uploads");
+    let root = base.join("uploads");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("a.txt"), b"hello").unwrap();
+    std::fs::write(root.join("sub/b.txt"), b"world").unwrap();
+    std::fs::write(base.join("secret.txt"), b"secret").unwrap();
+    std::os::unix::fs::symlink(base.join("secret.txt"), root.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink(root.join("a.txt"), root.join("inner-link.txt")).unwrap();
+    std::os::unix::fs::symlink(&base, root.join("escape")).unwrap();
+    let files = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let canonical_root = root.canonicalize().unwrap();
+
+    let ok = resolve_upload_files(&root, &files(&["a.txt", "sub/b.txt"])).unwrap();
+    assert_eq!(
+        ok,
+        vec![
+            canonical_root.join("a.txt"),
+            canonical_root.join("sub/b.txt")
+        ]
+    );
+    let absolute = root.join("a.txt").display().to_string();
+    assert_eq!(
+        resolve_upload_files(&root, &[absolute]).unwrap(),
+        vec![canonical_root.join("a.txt")]
+    );
+    // A symlink that stays inside resolves to its target.
+    assert_eq!(
+        resolve_upload_files(&root, &files(&["inner-link.txt"])).unwrap(),
+        vec![canonical_root.join("a.txt")]
+    );
+
+    let secret = base.join("secret.txt").display().to_string();
+    for bad in [
+        "../secret.txt",
+        "sub/../../secret.txt",
+        "sub/../a.txt",
+        "..\\secret.txt",
+        "sub\\b.txt",
+        "/etc/passwd",
+        secret.as_str(),
+        "link.txt",
+        "escape/secret.txt",
+        "/nonexistent-root/x",
+    ] {
+        assert_eq!(
+            resolve_upload_files(&root, &files(&[bad]))
+                .unwrap_err()
+                .code,
+            "PATH_NOT_ALLOWED",
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        resolve_upload_files(&root, &files(&["missing.txt"]))
+            .unwrap_err()
+            .code,
+        "UPLOAD_NOT_FOUND"
+    );
+    assert_eq!(
+        resolve_upload_files(&root, &files(&["sub"]))
+            .unwrap_err()
+            .code,
+        "UPLOAD_NOT_FOUND"
+    );
+    let too_many = vec!["a.txt".to_string(); MAX_UPLOAD_FILES + 1];
+    assert_eq!(
+        resolve_upload_files(&root, &too_many).unwrap_err().code,
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        resolve_upload_files(&base.join("absent"), &files(&["a.txt"]))
+            .unwrap_err()
+            .code,
+        "UPLOADS_UNAVAILABLE"
+    );
+    let big = std::fs::File::create(root.join("big.bin")).unwrap();
+    big.set_len(MAX_UPLOAD_FILE_BYTES + 1).unwrap();
+    assert_eq!(
+        resolve_upload_files(&root, &files(&["big.bin"]))
+            .unwrap_err()
+            .code,
+        "UPLOAD_TOO_LARGE"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn f35_file_chooser_decisions_and_command_validation() {
+    assert_eq!(
+        decide_file_chooser(ChooserMode::Open, None),
+        Err("NOT_ARMED")
+    );
+    assert_eq!(decide_file_chooser(ChooserMode::Open, Some(1)), Ok(()));
+    assert_eq!(
+        decide_file_chooser(ChooserMode::Open, Some(2)),
+        Err("MULTIPLE_NOT_ALLOWED")
+    );
+    assert_eq!(
+        decide_file_chooser(ChooserMode::OpenMultiple, Some(3)),
+        Ok(())
+    );
+    assert_eq!(
+        decide_file_chooser(ChooserMode::Save, Some(1)),
+        Err("UNSUPPORTED_MODE")
+    );
+    assert_eq!(
+        decide_file_chooser(ChooserMode::OpenFolder, Some(1)),
+        Err("UNSUPPORTED_MODE")
+    );
+
+    let parse = |json: &str| -> Request { serde_json::from_str(json).unwrap() };
+    for json in [
+        r#"{"id":"1","method":"upload","params":{"space":"s","files":["a.txt"]}}"#,
+        r#"{"id":"1","method":"upload","params":{"space":"s","files":[]}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","downloads":"allow"}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","downloadMaxBytes":1,"downloadQuotaBytes":2147483648}}"#,
+    ] {
+        let request = parse(json);
+        request
+            .command
+            .validate()
+            .unwrap_or_else(|e| panic!("{json}: {e:?}"));
+        assert!(request.command.requires_lease(), "{json}");
+    }
+    for json in [
+        r#"{"id":"1","method":"upload","params":{"space":"s","files":[""]}}"#,
+        r#"{"id":"1","method":"upload","params":{"space":"s","files":["a","b","c","d","e","f","g","h","i"]}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","downloads":"ask"}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","downloadMaxBytes":0}}"#,
+        r#"{"id":"1","method":"policy","params":{"space":"s","downloadQuotaBytes":2147483649}}"#,
+    ] {
+        assert_eq!(
+            parse(json).command.validate().unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{json}"
+        );
+    }
+    assert!(
+        serde_json::from_str::<Request>(r#"{"id":"1","method":"upload","params":{"space":"s"}}"#)
+            .is_err()
     );
 }

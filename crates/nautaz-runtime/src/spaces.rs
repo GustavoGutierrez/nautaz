@@ -5,10 +5,10 @@
 //! owning buffers, lease tokens and navigation bookkeeping.
 
 use nautaz_protocol::{
-    CommandError, ConsentTimeline, ConsoleBuffer, DialogEvent, EmulationState, EventTimeline,
-    MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS, MAX_REDIRECTS, NavigationEvent, NavigationEventType,
-    PagePolicies, PendingDialog, Phase, PopupEvent, ResourceBuffer, StatusView, Viewport,
-    unix_time_ms, validate_reference,
+    CommandError, ConsentTimeline, ConsoleBuffer, DialogEvent, DownloadLedger, EmulationState,
+    EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS, MAX_REDIRECTS,
+    NavigationEvent, NavigationEventType, PagePolicies, PendingDialog, Phase, PopupEvent,
+    ResourceBuffer, StatusView, Viewport, unix_time_ms, validate_reference,
 };
 use serde_json::Value;
 
@@ -40,6 +40,11 @@ pub struct SpaceState {
     pub popup_events: EventTimeline<PopupEvent>,
     /// Space whose popup created this one (`window.opener` is not preserved).
     pub opener_space: Option<String>,
+    /// F35 bounded download records and quota accounting.
+    pub downloads: DownloadLedger,
+    /// F35 canonical upload paths armed for the next file chooser.
+    pub upload_armed: Option<Vec<std::path::PathBuf>>,
+    pub file_chooser_events: EventTimeline<FileChooserEvent>,
     /// Monotonic id: allocated exactly once per top-level navigation by a CEF callback.
     pub navigation_id: u64,
     /// Last URL requested by the `navigate` command. Click/form/back/forward/reload do not
@@ -86,6 +91,9 @@ impl SpaceState {
             dialog_events: EventTimeline::default(),
             popup_events: EventTimeline::default(),
             opener_space: None,
+            downloads: DownloadLedger::default(),
+            upload_armed: None,
+            file_chooser_events: EventTimeline::default(),
             navigation_id: 0,
             requested_url: String::new(),
             title: String::new(),
@@ -132,8 +140,13 @@ impl SpaceState {
             dialog: self.dialog.clone(),
             dialog_events: self.dialog_events.events().to_vec(),
             dialog_events_dropped: self.dialog_events.dropped(),
+            download_bytes_used: self.downloads.used_bytes(),
+            downloads: self.downloads.records().to_vec(),
+            downloads_dropped: self.downloads.dropped(),
             emulation: self.emulation.clone(),
             error: self.error.clone(),
+            file_chooser_events: self.file_chooser_events.events().to_vec(),
+            file_chooser_events_dropped: self.file_chooser_events.dropped(),
             frame_generation,
             id: self.id.clone(),
             lease_expires_at: expires,
@@ -148,6 +161,12 @@ impl SpaceState {
             redirects: self.redirects.clone(),
             requested_url: self.requested_url.clone(),
             title: self.title.clone(),
+            upload_armed: self
+                .upload_armed
+                .iter()
+                .flatten()
+                .map(|path| path.display().to_string())
+                .collect(),
             url: self.url.clone(),
             viewport: self.viewport.clone(),
         }

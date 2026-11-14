@@ -1,6 +1,6 @@
 //! CEF bootstrap, profile selection and transport/desktop mode wiring.
 
-use crate::engine::Engine;
+use crate::engine::{Engine, FileRoots};
 use cef::{CefString, Settings, api_hash, execute_process, initialize, shutdown, sys};
 use nautaz_runtime::cancel::CancelRegistry;
 use nautaz_runtime::profile::{ENV_PROFILE, ProfileGuard, select_profile};
@@ -20,11 +20,11 @@ enum RunMode {
 pub type DesktopRunner = fn(Engine, mpsc::Receiver<Vec<u8>>) -> Result<(), String>;
 
 pub fn run() -> Result<(), String> {
-    run_with(RunMode::Stdin, None, None)
+    run_with(RunMode::Stdin, None, None, None)
 }
 
 pub fn run_with_desktop(desktop: DesktopRunner) -> Result<(), String> {
-    run_with(RunMode::Stdin, None, Some(desktop))
+    run_with(RunMode::Stdin, None, None, Some(desktop))
 }
 
 pub fn run_serve(options: ServeOptions) -> Result<(), String> {
@@ -37,13 +37,20 @@ pub fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        run_with(RunMode::Serve(options.socket), options.profile, None)
+        let files = (options.downloads_dir, options.uploads_dir);
+        run_with(
+            RunMode::Serve(options.socket),
+            options.profile,
+            Some(files),
+            None,
+        )
     }
 }
 
 fn run_with(
     mode: RunMode,
     cli_profile_override: Option<std::path::PathBuf>,
+    cli_files: Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>,
     desktop: Option<DesktopRunner>,
 ) -> Result<(), String> {
     #[cfg(target_os="windows")]
@@ -113,7 +120,15 @@ fn run_with(
             return Err("CEF initialize failed".into());
         }
         let cancel = Arc::new(CancelRegistry::new());
-        let engine = Engine::new(profile_info, cancel.clone());
+        let (downloads, uploads) = match cli_files {
+            Some(files) => files,
+            None => (path_arg("--downloads-dir")?, path_arg("--uploads-dir")?),
+        };
+        let engine = Engine::new(
+            profile_info,
+            cancel.clone(),
+            FileRoots::resolve(downloads, uploads),
+        );
         if let Some(listener) = listener {
             serve(engine, listener, cancel, shutdown);
             drop(socket_file);
@@ -174,6 +189,26 @@ fn profile_arg() -> Result<Option<std::path::PathBuf>, String> {
                 return Err("PROFILE_INVALID: --profile requires a directory".into());
             }
             return Ok(Some(value.into()));
+        }
+    }
+    Ok(None)
+}
+
+/// `--downloads-dir <dir>` / `--uploads-dir=<dir>` for stdin/desktop mode.
+fn path_arg(flag: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let mut args = std::env::args().skip(1);
+    let prefix = format!("{flag}=");
+    while let Some(arg) = args.next() {
+        let value = if arg == flag {
+            args.next()
+        } else {
+            arg.strip_prefix(&prefix).map(str::to_string)
+        };
+        if arg == flag || arg.starts_with(&prefix) {
+            return match value.filter(|v| !v.is_empty()) {
+                Some(value) => Ok(Some(value.into())),
+                None => Err(format!("INVALID_ARGUMENT: {flag} requires a directory")),
+            };
         }
     }
     Ok(None)

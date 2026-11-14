@@ -13,11 +13,16 @@ use nautaz_protocol::{
     should_stop_plan, stitch_capture, unavailable_inp, unix_time_ms, validate_capture_size,
     validate_dialog_answer, validate_metric_scope, validate_reference,
 };
+use nautaz_protocol::{
+    ChooserMode, DownloadPolicy, DownloadRecord, DownloadState, FileChooserEvent, check_download,
+    decide_file_chooser, resolve_upload_files, sanitize_download_name, unique_download_path,
+};
 use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
 use nautaz_runtime::profile::ProfileInfo;
 use nautaz_runtime::spaces::SpaceState;
 use nautaz_theme as theme;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -1072,6 +1077,57 @@ pub struct Surface {
     pub probe: ProbeState,
     /// F36 popup requests queued by `on_before_popup`; `Engine::tick` applies the policy.
     pub popups: Vec<PopupRequest>,
+    /// F35: this space's download directory (`<downloads root>/<space id>`).
+    pub downloads_dir: PathBuf,
+    /// F35: the only directory uploads may be taken from.
+    pub uploads_root: PathBuf,
+}
+
+/// F35 authorized directories, resolved once at startup and made absolute.
+#[derive(Debug, Clone)]
+pub struct FileRoots {
+    pub downloads: PathBuf,
+    pub uploads: PathBuf,
+}
+impl FileRoots {
+    /// CLI flag, then `NAUTAZ_DOWNLOADS`/`NAUTAZ_UPLOADS`, then `<artifacts>/downloads`
+    /// and `<artifacts>/uploads` (`NAUTAZ_ARTIFACTS` or `./artifacts`).
+    pub fn resolve(cli_downloads: Option<PathBuf>, cli_uploads: Option<PathBuf>) -> Self {
+        let artifacts = std::env::var_os("NAUTAZ_ARTIFACTS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("artifacts"));
+        let pick = |cli: Option<PathBuf>, env: &str, default: &str| {
+            let path = cli
+                .or_else(|| std::env::var_os(env).map(PathBuf::from))
+                .unwrap_or_else(|| artifacts.join(default));
+            std::path::absolute(&path).unwrap_or(path)
+        };
+        let roots = Self {
+            downloads: pick(cli_downloads, "NAUTAZ_DOWNLOADS", "downloads"),
+            uploads: pick(cli_uploads, "NAUTAZ_UPLOADS", "uploads"),
+        };
+        for dir in [&roots.downloads, &roots.uploads] {
+            if let Err(error) = create_private_dir(dir) {
+                tracing::warn!(dir = %dir.display(), error = %error, "cannot create F35 directory");
+            }
+        }
+        roots
+    }
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
 }
 
 /// One cancelled native popup awaiting its policy decision.
@@ -1430,9 +1486,188 @@ fn update_resource_response(buffer: &mut ResourceBuffer, id: u64, response: &Res
     );
 }
 
+// F35: downloads never show the OS save dialog. `deny` (default) refuses them in
+// `can_download`; `allow` writes them under the space's download directory with quotas
+// and a sha256 on completion.
 wrap_download_handler! {
- struct DownloadPolicy;
- impl DownloadHandler {fn can_download(&self,_browser:Option<&mut Browser>,_url:Option<&CefString>,_method:Option<&CefString>)->i32{0}}
+ struct DownloadGate {shared:Shared,}
+ impl DownloadHandler {
+  fn can_download(&self,_browser:Option<&mut Browser>,url:Option<&CefString>,_method:Option<&CefString>)->i32{
+   let mut s=self.shared.lock().unwrap();
+   if s.state.policies.downloads==DownloadPolicy::Deny {
+    let mut record=DownloadRecord::new(&url.map(|u|u.to_string()).unwrap_or_default());
+    record.finish(DownloadState::Cancelled,Some(nautaz_protocol::REASON_POLICY_DENY));
+    s.state.downloads.push(record);
+    return 0;
+   }
+   1
+  }
+  fn on_before_download(&self,_browser:Option<&mut Browser>,item:Option<&mut DownloadItem>,suggested:Option<&CefString>,callback:Option<&mut BeforeDownloadCallback>)->i32{
+   let (Some(item),Some(callback))=(item,callback) else{return 0};
+   let suggested=suggested.map(|n|n.to_string()).filter(|n|!n.is_empty()).unwrap_or_else(||CefString::from(&item.suggested_file_name()).to_string());
+   let Some(path)=begin_download(&self.shared,item,&suggested) else{return 0};
+   // Lock released: `cont` may re-enter `on_download_updated` synchronously.
+   callback.cont(Some(&CefString::from(path.to_string_lossy().as_ref())),0);
+   1
+  }
+  fn on_download_updated(&self,_browser:Option<&mut Browser>,item:Option<&mut DownloadItem>,callback:Option<&mut DownloadItemCallback>){
+   let Some(item)=item else{return};
+   if update_download(&self.shared,item)==DownloadAction::Cancel && let Some(callback)=callback {
+    callback.cancel();
+   }
+  }
+ }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DownloadAction {
+    Continue,
+    Cancel,
+}
+
+/// Register a download and pick its contained, collision-free path. `None` only when
+/// no path can be prepared; CEF's default handling then cancels it.
+fn begin_download(shared: &Shared, item: &DownloadItem, suggested: &str) -> Option<PathBuf> {
+    let mut s = shared.lock().unwrap();
+    let id = item.id();
+    let mut record = DownloadRecord::new(&CefString::from(&item.url()).to_string());
+    record.id = Some(id);
+    let mime = CefString::from(&item.mime_type()).to_string();
+    record.mime = (!mime.is_empty()).then_some(mime);
+    record.total_bytes = u64::try_from(item.total_bytes()).ok().filter(|n| *n > 0);
+    let name = sanitize_download_name(suggested);
+    record.filename = Some(name.clone());
+    let dir = s.downloads_dir.clone();
+    if let Err(error) = create_private_dir(&dir) {
+        record.finish(DownloadState::Failed, Some("DOWNLOAD_DIR_UNAVAILABLE"));
+        tracing::warn!(dir = %dir.display(), error = %error, "download directory unavailable");
+        s.state.downloads.push(record);
+        return None;
+    }
+    let path = unique_download_path(&dir, &name, |candidate| {
+        candidate.exists()
+            || partial_path(candidate).exists()
+            || s.state.downloads.reserved(candidate)
+    });
+    let Some(path) = path else {
+        record.finish(DownloadState::Failed, Some("NAME_COLLISION"));
+        s.state.downloads.push(record);
+        return None;
+    };
+    // A refusal known up front (size/quota) is applied on the first update, after CEF
+    // accepted the target path; `reason` on an in-progress record means "cancel now".
+    if let Err(reason) = check_download(
+        &s.state.policies,
+        record.total_bytes,
+        s.state.downloads.used_by_others(id),
+    ) {
+        record.reason = Some(reason.to_string());
+    }
+    record.path = Some(path.display().to_string());
+    s.state.downloads.push(record);
+    Some(path)
+}
+
+fn partial_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".crdownload");
+    PathBuf::from(name)
+}
+
+fn remove_partial(path: Option<&str>) {
+    if let Some(path) = path {
+        let path = Path::new(path);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(partial_path(path));
+    }
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<(u64, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        hasher.update(&buffer[..read]);
+    }
+    let hex = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((total, hex))
+}
+
+/// Apply progress, limits and terminal states to a download record.
+fn update_download(shared: &Shared, item: &DownloadItem) -> DownloadAction {
+    let id = item.id();
+    let mut s = shared.lock().unwrap();
+    let policies = s.state.policies;
+    let used_by_others = s.state.downloads.used_by_others(id);
+    let Some(record) = s.state.downloads.get_mut(id) else {
+        return DownloadAction::Continue;
+    };
+    if record.state != DownloadState::InProgress {
+        if record.state == DownloadState::Cancelled {
+            remove_partial(record.path.as_deref());
+        }
+        return DownloadAction::Continue;
+    }
+    record.received_bytes = u64::try_from(item.received_bytes()).unwrap_or(0);
+    if let Ok(total) = u64::try_from(item.total_bytes())
+        && total > 0
+    {
+        record.total_bytes = Some(total);
+    }
+    if item.is_complete() != 0 {
+        let path = record.path.clone().unwrap_or_default();
+        match sha256_file(Path::new(&path)) {
+            Ok((bytes, sha)) => {
+                if let Err(reason) = check_download(&policies, Some(bytes), used_by_others) {
+                    record.received_bytes = bytes;
+                    record.finish(DownloadState::Cancelled, Some(reason));
+                    remove_partial(Some(&path));
+                } else {
+                    s.state.downloads.complete(id, bytes, sha);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "download hash failed");
+                record.finish(DownloadState::Failed, Some("HASH_FAILED"));
+            }
+        }
+        return DownloadAction::Continue;
+    }
+    if item.is_canceled() != 0 {
+        let reason = record.reason.clone().unwrap_or_else(|| "CANCELLED".into());
+        record.finish(DownloadState::Cancelled, Some(&reason));
+        remove_partial(record.path.as_deref());
+        return DownloadAction::Continue;
+    }
+    if item.is_interrupted() != 0 {
+        let reason = format!("INTERRUPTED_{}", item.interrupt_reason().get_raw());
+        record.finish(DownloadState::Failed, Some(&reason));
+        remove_partial(record.path.as_deref());
+        return DownloadAction::Continue;
+    }
+    let refusal = record.reason.clone().or_else(|| {
+        let bytes = record.total_bytes.unwrap_or(0).max(record.received_bytes);
+        check_download(&policies, Some(bytes), used_by_others)
+            .err()
+            .map(str::to_string)
+    });
+    if let Some(reason) = refusal {
+        record.finish(DownloadState::Cancelled, Some(&reason));
+        return DownloadAction::Cancel;
+    }
+    DownloadAction::Continue
 }
 wrap_permission_handler! {
  struct PermissionPolicy;
@@ -1441,19 +1676,79 @@ wrap_permission_handler! {
   fn on_show_permission_prompt(&self,_browser:Option<&mut Browser>,_id:u64,_origin:Option<&CefString>,_permissions:u32,callback:Option<&mut PermissionPromptCallback>)->i32{if let Some(c)=callback{c.cont(PermissionRequestResult::DENY);}1}
  }
 }
+// F35: the OS file picker is never shown. The chooser receives the files armed by the
+// `upload` command (re-validated now) or is cancelled with a recorded reason.
 wrap_dialog_handler! {
- struct FilePolicy;
+ struct FileChooserGate {shared:Shared,}
  impl DialogHandler {
-  fn on_file_dialog(&self,_browser:Option<&mut Browser>,_mode:FileDialogMode,_title:Option<&CefString>,_path:Option<&CefString>,_filters:Option<&mut CefStringList>,_extensions:Option<&mut CefStringList>,_descriptions:Option<&mut CefStringList>,callback:Option<&mut FileDialogCallback>)->i32{if let Some(c)=callback{c.cancel();}1}
+  fn on_file_dialog(&self,_browser:Option<&mut Browser>,mode:FileDialogMode,_title:Option<&CefString>,_path:Option<&CefString>,_filters:Option<&mut CefStringList>,_extensions:Option<&mut CefStringList>,_descriptions:Option<&mut CefStringList>,callback:Option<&mut FileDialogCallback>)->i32{
+   let files=choose_files(&self.shared,chooser_mode(&mode));
+   if let Some(c)=callback{
+    match files {
+     Some(files)=>{let mut list=CefStringList::new();for f in &files{list.append(&f.to_string_lossy());}c.cont(Some(&mut list));}
+     None=>c.cancel(),
+    }
+   }
+   1
+  }
  }
+}
+
+fn chooser_mode(mode: &FileDialogMode) -> ChooserMode {
+    let raw = mode.get_raw();
+    if raw == FileDialogMode::OPEN_MULTIPLE.get_raw() {
+        ChooserMode::OpenMultiple
+    } else if raw == FileDialogMode::OPEN_FOLDER.get_raw() {
+        ChooserMode::OpenFolder
+    } else if raw == FileDialogMode::SAVE.get_raw() {
+        ChooserMode::Save
+    } else {
+        ChooserMode::Open
+    }
+}
+
+/// Decide a file chooser and record the event. Armed files are consumed only when
+/// they are provided.
+fn choose_files(shared: &Shared, mode: ChooserMode) -> Option<Vec<PathBuf>> {
+    let mut s = shared.lock().unwrap();
+    let armed = s.state.upload_armed.clone();
+    let decision = decide_file_chooser(mode, armed.as_ref().map(Vec::len))
+        .map_err(str::to_string)
+        .and_then(|()| {
+            let inputs: Vec<String> = armed
+                .iter()
+                .flatten()
+                .map(|p| p.display().to_string())
+                .collect();
+            resolve_upload_files(&s.uploads_root, &inputs).map_err(|error| error.code)
+        });
+    let (result, files, reason) = match decision {
+        Ok(files) => {
+            s.state.upload_armed = None;
+            ("provided", Some(files), None)
+        }
+        Err(reason) => ("cancelled", None, Some(reason)),
+    };
+    s.state.file_chooser_events.push(FileChooserEvent {
+        timestamp_ms: unix_time_ms(),
+        mode: mode.as_str().to_string(),
+        result: result.to_string(),
+        files: files
+            .iter()
+            .flatten()
+            .map(|p| p.display().to_string())
+            .collect(),
+        reason,
+    });
+    files
 }
 wrap_client! {
  struct PageClient {paint:RenderHandler,load:LoadHandler,display:DisplayHandler,life:LifeSpanHandler,shared:Shared,}
  impl Client {
   fn request_handler(&self)->Option<RequestHandler>{Some(NavigationPolicy::new(self.shared.clone()))}
-  fn download_handler(&self)->Option<DownloadHandler>{Some(DownloadPolicy::new())}
+  fn download_handler(&self)->Option<DownloadHandler>{Some(DownloadGate::new(self.shared.clone()))}
   fn permission_handler(&self)->Option<PermissionHandler>{Some(PermissionPolicy::new())}
-  fn dialog_handler(&self)->Option<DialogHandler>{Some(FilePolicy::new())}
+  fn dialog_handler(&self)->Option<DialogHandler>{Some(FileChooserGate::new(self.shared.clone()))}
   fn jsdialog_handler(&self)->Option<JsdialogHandler>{Some(JsDialogPolicy::new(self.shared.clone()))}
 
   fn render_handler(&self)->Option<RenderHandler>{Some(self.paint.clone())}
@@ -3131,14 +3426,16 @@ pub struct Engine {
     closing: Vec<Page>,
     profile: ProfileInfo,
     cancel: Arc<CancelRegistry>,
+    files: FileRoots,
 }
 impl Engine {
-    pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>) -> Self {
+    pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
         Self {
             pages: BTreeMap::new(),
             closing: Vec::new(),
             profile,
             cancel,
+            files,
         }
     }
     pub fn tick(&mut self) {
@@ -3400,6 +3697,8 @@ impl Engine {
             closed: false,
             probe: ProbeState::default(),
             popups: Vec::new(),
+            downloads_dir: self.files.downloads.join(&id),
+            uploads_root: self.files.uploads.clone(),
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
@@ -3519,7 +3818,7 @@ impl Engine {
         c.validate()?;
         match c {
             Command::Capabilities => Ok(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","emulation","resources","console","assets","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
+                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","shutdown"],"maxSpaces":MAX_SPACES,"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true}}),
             ),
             Command::List => Ok(json!(
                 self.pages
@@ -3654,6 +3953,9 @@ impl Engine {
                 dialogs,
                 dialog_timeout_ms,
                 popups,
+                downloads,
+                download_max_bytes,
+                download_quota_bytes,
                 lease,
             } => {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
@@ -3671,7 +3973,39 @@ impl Engine {
                 if let Some(popups) = popups {
                     policies.popups = PopupPolicy::parse(&popups)?;
                 }
+                if let Some(downloads) = downloads {
+                    policies.downloads = DownloadPolicy::parse(&downloads)?;
+                }
+                if let Some(max) = download_max_bytes {
+                    policies.download_max_bytes = max;
+                }
+                if let Some(quota) = download_quota_bytes {
+                    policies.download_quota_bytes = quota;
+                }
                 Ok(json!({"policies": *policies}))
+            }
+            Command::Upload {
+                space,
+                files,
+                lease,
+            } => {
+                let page = self.pages.get(&space).ok_or("Unknown space")?;
+                let mut surface = page.shared.lock().unwrap();
+                surface
+                    .state
+                    .check_lease(lease.as_deref(), unix_time_ms())?;
+                let armed = if files.is_empty() {
+                    None
+                } else {
+                    Some(resolve_upload_files(&surface.uploads_root, &files)?)
+                };
+                let paths: Vec<String> = armed
+                    .iter()
+                    .flatten()
+                    .map(|p| p.display().to_string())
+                    .collect();
+                surface.state.upload_armed = armed;
+                Ok(json!({"armed": paths, "count": paths.len()}))
             }
             Command::Plan {
                 space,

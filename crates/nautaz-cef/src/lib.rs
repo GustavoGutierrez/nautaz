@@ -7,4 +7,4 @@ mod bootstrap;
 mod engine;
 
 pub use bootstrap::{run, run_serve, run_with_desktop};
-pub use engine::{Engine, Shared, Surface};
+pub use engine::{Engine, FileRoots, Shared, Surface};

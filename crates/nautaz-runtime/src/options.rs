@@ -6,4 +6,7 @@ use std::path::PathBuf;
 pub struct ServeOptions {
     pub socket: PathBuf,
     pub profile: Option<PathBuf>,
+    /// F35 authorized directories (`--downloads-dir` / `--uploads-dir`).
+    pub downloads_dir: Option<PathBuf>,
+    pub uploads_dir: Option<PathBuf>,
 }

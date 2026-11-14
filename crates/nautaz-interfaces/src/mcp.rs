@@ -368,8 +368,9 @@ pub fn tool_definitions() -> Value {
         json!({
             "action": {"type": "string", "enum": [
                 "click","type","fill","clear","press","select","hover","drag","mouseMove",
-                "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload","dialog"
+                "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload","dialog","upload"
             ]},
+            "files": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
             "dialogAction": {"type": "string", "enum": ["accept","dismiss"]},
             "promptText": {"type": "string"},
             "space": {"type": "string"},
@@ -745,6 +746,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "url",
         "dialogAction",
         "promptText",
+        "files",
     ];
     ensure_allowed(args, ALL)?;
     let action = action(args)?;
@@ -798,6 +800,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "navigate" => &["action", "space", "lease", "url"],
         "back" | "forward" | "reload" => &["action", "space", "lease"],
         "dialog" => &["action", "space", "lease", "dialogAction", "promptText"],
+        "upload" => &["action", "space", "lease", "files"],
         other => return Err(invalid(format!("unknown act action {other:?}"))),
     };
     ensure_allowed(args, allowed)?;
@@ -913,6 +916,13 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             let _ = require_str(args, "url")?;
             copy(args, &mut params, &["url", "lease"]);
             "navigate"
+        }
+        "upload" => {
+            if !args.get("files").is_some_and(Value::is_array) {
+                return Err(invalid("upload requires files (array of paths)"));
+            }
+            copy(args, &mut params, &["files", "lease"]);
+            "upload"
         }
         "dialog" => {
             let _ = require_str(args, "dialogAction")?;
@@ -1184,6 +1194,15 @@ mod tests {
         assert_eq!(dialog.params.as_ref().unwrap()["action"], "accept");
         assert_eq!(dialog.params.as_ref().unwrap()["promptText"], "hola");
         assert!(map_tool_call("act", &json!({"action":"dialog","space":"s"})).is_err());
+
+        let upload = map_tool_call(
+            "act",
+            &json!({"action":"upload","space":"s","files":["a.txt"]}),
+        )
+        .unwrap();
+        assert_eq!(upload.method, "upload");
+        assert_eq!(upload.params.as_ref().unwrap()["files"], json!(["a.txt"]));
+        assert!(map_tool_call("act", &json!({"action":"upload","space":"s"})).is_err());
 
         let plan = map_tool_call(
             "run",
