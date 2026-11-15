@@ -77,7 +77,37 @@ fn main() {
         Invocation::Native => {
             #[cfg(feature = "desktop")]
             {
-                if let Err(e) = nautaz_cef::run_with_desktop(nautaz_desktop::run) {
+                // Spec 009: the window also serves the daemon socket unless opted out.
+                let no_socket_env = std::env::var(nautaz::cli::ENV_NO_SOCKET).ok();
+                let socket = match nautaz::cli::parse_window_socket(
+                    &args,
+                    no_socket_env.as_deref(),
+                    xdg.as_deref(),
+                    user.as_deref(),
+                ) {
+                    Ok(nautaz::cli::WindowSocket::Bind(path)) => Some(path),
+                    Ok(nautaz::cli::WindowSocket::Off { .. }) => None,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        std::process::exit(2)
+                    }
+                };
+                // Spec 013: a bad `--monitor`/`NAUTAZ_MONITOR` fails before CEF starts.
+                if !args.iter().any(|a| a == "--service") {
+                    let monitor_env = std::env::var(nautaz_desktop::monitor::ENV).ok();
+                    let checked = nautaz_desktop::monitor::parse_flag(&args).and_then(|flag| {
+                        nautaz_desktop::monitor::resolve_request(
+                            flag,
+                            monitor_env.as_deref(),
+                            &nautaz_desktop::monitor::MonitorPref::Cursor,
+                        )
+                    });
+                    if let Err(error) = checked {
+                        eprintln!("INVALID_ARGUMENT: {error}");
+                        std::process::exit(2)
+                    }
+                }
+                if let Err(e) = nautaz_cef::run_with_desktop(nautaz_desktop::run, socket) {
                     eprintln!("{e}");
                     std::process::exit(1)
                 };

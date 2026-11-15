@@ -8,19 +8,30 @@ use eframe::egui::{
     Margin, RichText, Stroke, TextureHandle, TextureOptions,
 };
 use i18n::{Key, Locale, tr, tr_n};
-use nautaz_cef::Engine;
+use monitor::{Backend, Launch, MonitorPref};
+use nautaz_cef::{BrowserEngine, DesktopInputs, Engine, HostEngine, SocketRequest};
 use nautaz_protocol::{Command, LayoutState, Phase, Request, respond};
 use nautaz_theme::{self as theme, Rgb};
 use settings::{LocalePref, Prefs, ThemePref};
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
 pub mod i18n;
 mod layout_ui;
+mod memory_ui;
+pub mod monitor;
+mod monitor_ui;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod monitor_x11;
+pub mod perf;
 pub mod settings;
+pub mod textures;
 
 const ICON_128: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
 const ICON_256: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-256.png");
@@ -30,14 +41,90 @@ const MANROPE_SEMIBOLD: &[u8] =
     include_bytes!("../../../docs/manual-marca/assets/Manrope-SemiBold.ttf");
 const MANROPE_BOLD: &[u8] = include_bytes!("../../../docs/manual-marca/assets/Manrope-Bold.ttf");
 
+/// Spec 010: CEF is pumped at least every 1/60 s, whatever the monitor rate. CEF 154 only
+/// asks for immediate work through `on_schedule_message_pump_work` (never a delay), so its
+/// own timers (the 15 fps OSR frame timer, JS timers) run on this pump: a 33 ms timer, as
+/// in cefclient, made page frames arrive 17 or 33+ ms late (measured, spec 010).
+const MAX_PUMP_INTERVAL: Duration = Duration::from_micros(16_667);
+/// Spec 010: frames requested by CEF are at most ~60/s. Pages paint at 15 fps each
+/// (`windowless_frame_rate`), so four spaces fit; honoring every request at once drew
+/// 110-140 frames/s for the same page frames. Input, resize and commands are not capped.
+const MIN_CEF_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+
+/// When the UI pumped CEF last and the earliest pump CEF still waits for; shared with the
+/// pump waker, which runs on any thread.
+struct FrameClock {
+    epoch: Instant,
+    last_frame_ns: AtomicU64,
+    /// Earliest requested pump (ns since `epoch`), `u64::MAX` = none. A request that lands
+    /// while egui is still drawing is taken as served by that frame, so the end of `update`
+    /// asks again for whatever is pending; the pump at the start of a frame clears it.
+    pending_ns: AtomicU64,
+}
+
+impl FrameClock {
+    fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+            last_frame_ns: AtomicU64::new(0),
+            pending_ns: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
+    /// Start of a frame, right before pumping CEF: earlier requests are served now.
+    fn mark_frame(&self) {
+        self.last_frame_ns
+            .store(self.now().as_nanos() as u64, Ordering::Relaxed);
+        self.pending_ns.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// Records a CEF request of `delay` and returns how long to wait: never sooner than
+    /// `MIN_CEF_FRAME_INTERVAL` after the last frame.
+    fn request(&self, delay: Duration) -> Duration {
+        let now = self.now();
+        let last = Duration::from_nanos(self.last_frame_ns.load(Ordering::Relaxed));
+        let wait = delay.max((last + MIN_CEF_FRAME_INTERVAL).saturating_sub(now));
+        self.pending_ns
+            .fetch_min((now + wait).as_nanos() as u64, Ordering::Relaxed);
+        wait
+    }
+
+    /// Wait until the pending CEF request, if any arrived since the frame started.
+    fn pending_wait(&self) -> Option<Duration> {
+        let pending = self.pending_ns.load(Ordering::Relaxed);
+        (pending != u64::MAX).then(|| Duration::from_nanos(pending).saturating_sub(self.now()))
+    }
+}
+
+/// `request_repaint_after` that really waits `wait`: egui subtracts the predicted frame
+/// time (`RawInput::predicted_dt`, 1/60 s unless the integration sets it; eframe does not),
+/// so a plain 16 ms request meant "repaint now" and the window redrew at the monitor rate.
+fn repaint_after(ctx: &egui::Context, wait: Duration) {
+    if wait.is_zero() {
+        ctx.request_repaint();
+        return;
+    }
+    let predicted = Duration::from_secs_f32(egui::RawInput::default().predicted_dt);
+    ctx.request_repaint_after(wait + predicted);
+}
+
 const FAMILY_REGULAR: &str = "nautaz-manrope";
 const FAMILY_SEMIBOLD: &str = "nautaz-manrope-semibold";
 const FAMILY_BOLD: &str = "nautaz-manrope-bold";
 
 struct Viewer {
-    engine: Engine,
+    /// Host decorator (quotas, `capabilities.display`/`window`) around the CEF engine; the
+    /// same path stdin and `serve` use.
+    engine: HostEngine<Engine>,
     rx: mpsc::Receiver<Vec<u8>>,
-    textures: BTreeMap<String, (u64, TextureHandle)>,
+    /// Spec 009: requests from the daemon socket (`nautaz cli`/`mcp`); `None` = stdin only.
+    socket: Option<mpsc::Receiver<SocketRequest>>,
+    /// Spec 010: one texture per drawn space (GPU BGRA upload, CPU fallback).
+    textures: textures::Textures,
     logo: TextureHandle,
     logo_large: TextureHandle,
     closing: bool,
@@ -47,6 +134,14 @@ struct Viewer {
     layout: Arc<Mutex<LayoutState>>,
     /// UI layout action, run through the engine after drawing (no surface lock held).
     pending_layout: Option<Command>,
+    /// Spec 010: opt-in render instrumentation (`NAUTAZ_PERF=1`).
+    perf: perf::Perf,
+    /// Spec 010: last frame start, read by the CEF pump waker to cap CEF-driven frames.
+    clock: Arc<FrameClock>,
+    /// Spec 013: monitors detected at launch, the choice and its source.
+    launch: Launch,
+    /// Spec 013: X11 scale (`Xft.dpi` / 96) used to convert pixels to egui points.
+    scale: f64,
 }
 
 impl Viewer {
@@ -60,6 +155,88 @@ impl Viewer {
     fn set_locale(&mut self, locale: LocalePref) {
         if let Err(e) = self.prefs.set_locale(locale) {
             eprintln!("nautaz desktop: warning: cannot save preferences: {e}");
+        }
+    }
+
+    /// Spec 013: saves the monitor preference (next launch) and, for a connected
+    /// monitor, moves the window there now. Returns the monitor it moved to.
+    fn set_monitor(
+        &mut self,
+        ctx: &egui::Context,
+        pref: MonitorPref,
+        move_now: bool,
+    ) -> Option<String> {
+        if let Err(e) = self.prefs.set_monitor(pref.clone()) {
+            eprintln!("nautaz desktop: warning: cannot save preferences: {e}");
+        }
+        self.launch.saved = self.prefs.settings().monitor.clone();
+        let (_, fact) = self.launch.facts();
+        self.engine
+            .merge_fact("window", serde_json::json!({ "monitor": fact }));
+        if !move_now {
+            return None;
+        }
+        let monitor = monitor::choose(&pref, self.launch.backend, &self.launch.monitors).monitor?;
+        let rect = monitor::place(&monitor, self.scale);
+        let points = |v: i32| (v as f64 / self.scale) as f32;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+            points(rect.width as i32),
+            points(rect.height as i32),
+        )));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+            points(rect.x),
+            points(rect.y),
+        )));
+        Some(monitor.name)
+    }
+
+    /// Spec 013: "Abrir en monitor" selector; only on X11 with detected monitors.
+    fn monitor_control(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, locale: Locale) {
+        if self.launch.backend != Backend::X11 || self.launch.monitors.is_empty() {
+            return;
+        }
+        let saved = self.prefs.settings().monitor.clone();
+        let tooltip = monitor_ui::tooltip(locale, &self.launch);
+        let text = format!(
+            "{}: {}",
+            tr(locale, Key::MonitorMenuTitle),
+            monitor_ui::short_label(locale, &saved)
+        );
+        let response = bar_segment(ui, &text, false, &tooltip);
+        let mut chosen = None;
+        egui::Popup::menu(&response).show(|ui| {
+            ui.label(
+                RichText::new(tr(locale, Key::MonitorMenuTitle))
+                    .size(12.0)
+                    .family(family(FAMILY_SEMIBOLD)),
+            );
+            ui.separator();
+            let mut options = vec![(
+                MonitorPref::Cursor,
+                tr(locale, Key::MonitorCursor).to_owned(),
+            )];
+            for m in &self.launch.monitors {
+                options.push((
+                    MonitorPref::Named(m.name.clone()),
+                    monitor_ui::option_label(locale, m),
+                ));
+            }
+            if !options.iter().any(|(pref, _)| *pref == saved) {
+                let name = monitor_ui::pref_name(locale, &saved, &self.launch.monitors);
+                options.push((saved.clone(), name));
+            }
+            for (pref, label) in options {
+                if ui.selectable_label(pref == saved, label).clicked() {
+                    chosen = Some(pref);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(pref) = chosen
+            && pref != saved
+        {
+            self.set_monitor(ctx, pref, true);
         }
     }
 
@@ -106,11 +283,15 @@ impl Viewer {
                     .color(fill(theme::SIGNATURE_BAR.text)),
             );
         }
+        ui.add_space(12.0);
+        self.monitor_control(ctx, ui, locale);
     }
 
     /// Desktop-only stdin hook for tests: `{"id":"1","method":"ui.settings",
     /// "params":{"theme":"dark","locale":"en"}}` applies the same path as the
-    /// top-bar controls; without params it only reports. Not part of the protocol.
+    /// top-bar controls; without params it only reports. Spec 013 adds
+    /// `"monitor":"<name>|primary|cursor"` (saved) and `"moveNow":true` (move the
+    /// window like the menu does). Not part of the protocol.
     fn ui_command(
         &mut self,
         ctx: &egui::Context,
@@ -142,6 +323,21 @@ impl Viewer {
                 None => return Some(respond(id, start, Err(format!("invalid locale {v:?}")))),
             },
         };
+        let monitor = match field("monitor") {
+            None => None,
+            Some(v) => match MonitorPref::parse(v) {
+                Ok(m) => Some(m),
+                Err(e) => return Some(respond(id, start, Err(e))),
+            },
+        };
+        let move_now = params
+            .get("moveNow")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mut moved = None;
+        if let Some(monitor) = monitor {
+            moved = self.set_monitor(ctx, monitor, move_now);
+        }
         if let Some(theme) = theme {
             self.set_theme(ctx, theme);
         }
@@ -158,6 +354,8 @@ impl Viewer {
                 "effectiveTheme": self.prefs.theme().as_str(),
                 "themeForced": self.prefs.theme_forced(),
                 "effectiveLocale": self.prefs.locale().code(),
+                "monitor": saved.monitor.as_str(),
+                "movedTo": moved,
                 "path": self.prefs.path().map(|p| p.display().to_string()),
             })),
         ))
@@ -285,9 +483,50 @@ fn theme_button(
     response
 }
 
+impl Viewer {
+    /// Spec 009: answers socket requests on the UI thread, through the same host engine as
+    /// stdin. `cancel` never gets here (the listener thread answers it). Once closing, the
+    /// queue is left alone: those clients get an error when the listener stops.
+    fn drain_socket(&mut self) {
+        let Some(socket) = &self.socket else { return };
+        for _ in 0..8 {
+            if self.closing {
+                return;
+            }
+            match socket.try_recv() {
+                Ok((request, reply)) => {
+                    if nautaz_cef::answer_socket_request(&mut self.engine, request, reply) {
+                        self.closing = true;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    }
+}
+
 impl eframe::App for Viewer {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.perf.frame_begin();
+        self.clock.mark_frame();
+        if self.perf.enabled()
+            && let Some(state) = frame.wgpu_render_state()
+        {
+            let info = state.adapter.get_info();
+            self.perf.adapter(&format!(
+                "{} ({:?}, {:?}, driver {} {}); upload {}",
+                info.name,
+                info.backend,
+                info.device_type,
+                info.driver,
+                info.driver_info,
+                self.textures.path().as_str()
+            ));
+        }
+        let pump = Instant::now();
         self.engine.tick();
+        self.perf.pump(pump.elapsed());
+        self.drain_socket();
         // At most eight requests/frame so an agent cannot starve the native UI.
         for _ in 0..8 {
             match self.rx.try_recv() {
@@ -344,12 +583,14 @@ impl eframe::App for Viewer {
 
         let palette = active_palette(ctx);
         let locale = self.prefs.locale();
-        let surfaces = self.engine.surfaces();
+        let surfaces = self.engine.inner().surfaces();
+        let now_ms = nautaz_protocol::unix_time_ms();
+        let app_memory = self.engine.inner().app_memory().view(now_ms);
         let ids: Vec<String> = surfaces
             .iter()
             .map(|s| s.lock().unwrap().state.id.clone())
             .collect();
-        self.textures.retain(|id, _| ids.contains(id));
+        self.textures.retain(&ids);
         let maximized = self
             .layout
             .lock()
@@ -392,6 +633,13 @@ impl eframe::App for Viewer {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.bar_controls(ctx, ui, locale);
+                        ui.add_space(16.0);
+                        // Spec 011: app total, measured separately from the spaces.
+                        memory_ui::bar_badge(
+                            ui,
+                            &memory_ui::app_label(locale, &app_memory),
+                            &memory_ui::app_tooltip(locale, &app_memory),
+                        );
                         ui.add_space(16.0);
                         ui.label(
                             RichText::new(tr(locale, Key::Tagline))
@@ -473,7 +721,7 @@ impl eframe::App for Viewer {
                                 .color(fill(palette.text_muted)),
                         );
                     });
-                    ctx.request_repaint_after(Duration::from_millis(16));
+                    repaint_after(ctx, MAX_PUMP_INTERVAL);
                     return;
                 }
 
@@ -570,53 +818,43 @@ impl eframe::App for Viewer {
                                                             status_color,
                                                             &palette,
                                                         );
+                                                        ui.add_space(4.0);
+                                                        let memory = s.state.memory.view(now_ms);
+                                                        memory_ui::badge(
+                                                            ui,
+                                                            &memory_ui::space_label(
+                                                                locale, &memory,
+                                                            ),
+                                                            &memory_ui::space_tooltip(
+                                                                locale, &memory,
+                                                            ),
+                                                            &palette,
+                                                        );
                                                     },
                                                 );
                                             });
                                             ui.add_space(8.0);
                                             if s.frame.generation > 0 {
-                                                let entry = self
-                                                    .textures
-                                                    .entry(s.state.id.clone())
-                                                    .or_insert_with(|| {
-                                                        (
-                                                            0,
-                                                            ctx.load_texture(
-                                                                s.state.id.clone(),
-                                                                egui::ColorImage::new(
-                                                                    [1, 1],
-                                                                    vec![Color32::WHITE],
-                                                                ),
-                                                                TextureOptions::LINEAR,
-                                                            ),
-                                                        )
-                                                    });
-                                                if entry.0 != s.frame.generation {
-                                                    entry.1.set(
-                                                        egui::ColorImage::from_rgba_unmultiplied(
-                                                            [
-                                                                s.frame.width as usize,
-                                                                s.frame.height as usize,
-                                                            ],
-                                                            &s.frame.rgba(),
-                                                        ),
-                                                        TextureOptions::LINEAR,
-                                                    );
-                                                    entry.0 = s.frame.generation;
-                                                }
                                                 let image_size = egui::vec2(
                                                     content_width,
                                                     content_width * s.state.viewport.height as f32
                                                         / s.state.viewport.width as f32,
                                                 );
-                                                let response = ui.add(egui::Image::new((
-                                                    entry.1.id(),
+                                                let (rect, _) = ui.allocate_exact_size(
                                                     image_size,
-                                                )));
+                                                    egui::Sense::hover(),
+                                                );
+                                                // Spec 010: a tile scrolled out of view is
+                                                // neither uploaded nor painted.
+                                                if ui.is_rect_visible(rect) {
+                                                    let texture = self.sync_texture(ctx, &s);
+                                                    egui::Image::new((texture, image_size))
+                                                        .paint_at(ui, rect);
+                                                }
                                                 if let Some((x, y)) = s.state.cursor {
                                                     paint_agent_cursor(
                                                         ui,
-                                                        response.rect,
+                                                        rect,
                                                         (x, y),
                                                         s.state.viewport.width,
                                                         s.state.viewport.height,
@@ -697,7 +935,12 @@ impl eframe::App for Viewer {
                 }
             });
         self.run_pending_layout();
-        ctx.request_repaint_after(Duration::from_millis(16));
+        let size = ctx.content_rect().size();
+        self.perf.frame_end(ctx, (size.x, size.y));
+        repaint_after(ctx, MAX_PUMP_INTERVAL);
+        if let Some(wait) = self.clock.pending_wait() {
+            repaint_after(ctx, wait);
+        }
     }
 }
 
@@ -1045,31 +1288,176 @@ fn theme_preference(theme: ThemePref) -> egui::ThemePreference {
     }
 }
 
-pub fn run(engine: Engine, rx: mpsc::Receiver<Vec<u8>>) -> Result<(), String> {
+/// Spec 010: draw the window on the low-power (integrated) GPU unless `WGPU_POWER_PREF`
+/// says otherwise. On hybrid laptops the X screen is usually scanned out by the iGPU and
+/// Chromium composites there too; egui's default (high performance) woke the discrete GPU
+/// and added a cross-GPU (PRIME) copy to every present. A machine with a single GPU gets
+/// that GPU either way.
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, wgpu};
+    let power_preference =
+        wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
+            power_preference,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Relays a command channel and wakes the UI for each item, so a command never waits for
+/// the next timed frame. The relay ends when the source closes (stdin EOF keeps meaning
+/// "stop reading").
+fn forward_waking<T: Send + 'static>(
+    source: mpsc::Receiver<T>,
+    ctx: egui::Context,
+) -> mpsc::Receiver<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("nautaz-ui-wake".into())
+        .spawn(move || {
+            for item in source {
+                if tx.send(item).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        })
+        .expect("spawn the desktop command relay");
+    rx
+}
+
+/// Spec 013: detects the monitors and resolves `--monitor` > `NAUTAZ_MONITOR` > saved >
+/// cursor. `main` already rejected bad flag/env values; here they only warn.
+fn resolve_launch(saved: &MonitorPref) -> (Launch, f64) {
+    let warn = |m: &str| eprintln!("nautaz desktop: warning: {m}");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = monitor::parse_flag(&args).unwrap_or_else(|e| {
+        warn(&e);
+        None
+    });
+    let env = std::env::var(monitor::ENV).ok();
+    let (requested, source) =
+        monitor::resolve_request(flag, env.as_deref(), saved).unwrap_or_else(|e| {
+            warn(&e);
+            (MonitorPref::Cursor, monitor::Source::Default)
+        });
+    let backend = Backend::detect(|name| std::env::var(name).ok());
+    let (detected, scale) = detect_monitors(backend);
+    let launch = Launch::new(backend, detected, requested, source, saved.clone(), scale);
+    if let Some(reason) = &launch.choice.fallback {
+        warn(reason);
+    }
+    (launch, scale)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn detect_monitors(backend: Backend) -> (Result<Vec<monitor::MonitorInfo>, String>, f64) {
+    if backend != Backend::X11 {
+        return (Ok(Vec::new()), 1.0);
+    }
+    match monitor_x11::detect() {
+        Ok((monitors, scale)) => (Ok(monitors), scale),
+        Err(error) => (Err(error), 1.0),
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn detect_monitors(_: Backend) -> (Result<Vec<monitor::MonitorInfo>, String>, f64) {
+    (Ok(Vec::new()), 1.0)
+}
+
+/// Spec 013: tell the window manager not to activate the (still hidden) window.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn suppress_activation(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window = match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Xlib(handle)) => handle.window as u32,
+        Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
+        _ => return,
+    };
+    if let Err(error) = monitor_x11::suppress_activation(window) {
+        eprintln!("nautaz desktop: warning: cannot set _NET_WM_USER_TIME: {error}");
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn suppress_activation(_: &eframe::CreationContext<'_>) {}
+
+pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), String> {
+    let DesktopInputs { stdin: rx, socket } = inputs;
+    let prefs = Prefs::load(|name| std::env::var(name).ok());
+    let (launch, scale) = resolve_launch(&prefs.settings().monitor);
+    let (monitors_fact, monitor_fact) = launch.facts();
+    engine.merge_fact(
+        "window",
+        serde_json::json!({ "monitors": monitors_fact, "monitor": monitor_fact }),
+    );
+    let points = |v: f64| (v / scale) as f32;
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([
+            monitor::DEFAULT_INNER.0 as f32,
+            monitor::DEFAULT_INNER.1 as f32,
+        ])
+        .with_min_inner_size([monitor::MIN_INNER.0 as f32, monitor::MIN_INNER.1 as f32])
+        .with_title("Nautaz Browser")
+        .with_app_id("nautaz")
+        .with_icon(app_icon());
+    let placed = launch.placement.is_some();
+    if let Some(rect) = launch.placement {
+        tracing_info(&format!(
+            "opening on monitor {} at {}x{}+{}+{}",
+            launch
+                .choice
+                .monitor
+                .as_ref()
+                .map_or("?", |m| m.name.as_str()),
+            rect.width,
+            rect.height,
+            rect.x,
+            rect.y
+        ));
+        viewport = viewport
+            .with_inner_size([points(rect.width as f64), points(rect.height as f64)])
+            .with_position([points(rect.x as f64), points(rect.y as f64)])
+            .with_active(false);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1400., 900.])
-            .with_min_inner_size([720., 480.])
-            .with_title("Nautaz Browser")
-            .with_app_id("nautaz")
-            .with_icon(app_icon()),
+        viewport,
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
     let result = eframe::run_native(
         "Nautaz Browser",
         options,
         Box::new(move |cc| {
+            // Spec 010: frames are requested when CEF schedules pump work and when a stdin
+            // or socket command arrives, instead of repainting at the monitor rate.
+            let waker = cc.egui_ctx.clone();
+            let clock = Arc::new(FrameClock::new());
+            let waker_clock = clock.clone();
+            nautaz_cef::set_pump_waker(move |delay| {
+                perf::pump_requested(delay);
+                repaint_after(&waker, waker_clock.request(delay));
+            });
+            let rx = forward_waking(rx, cc.egui_ctx.clone());
+            let socket = socket.map(|socket| forward_waking(socket, cc.egui_ctx.clone()));
             let mut engine = engine;
-            let layout = engine.attach_layout();
+            let layout = engine.inner_mut().attach_layout();
             configure_context(&cc.egui_ctx);
-            let prefs = Prefs::load(|name| std::env::var(name).ok());
+            // Spec 013: a configured monitor opens without taking the focus.
+            if placed {
+                suppress_activation(cc);
+            }
             cc.egui_ctx.set_theme(theme_preference(prefs.theme()));
             let logo = load_texture(&cc.egui_ctx, "nautaz-logo", ICON_128);
             let logo_large = load_texture(&cc.egui_ctx, "nautaz-logo-large", ICON_256);
             Ok(Box::new(Viewer {
                 engine,
                 rx,
-                textures: BTreeMap::new(),
+                socket,
+                textures: textures::Textures::new(cc.wgpu_render_state.clone()),
                 logo,
                 logo_large,
                 closing: false,
@@ -1077,9 +1465,47 @@ pub fn run(engine: Engine, rx: mpsc::Receiver<Vec<u8>>) -> Result<(), String> {
                 prefs,
                 layout,
                 pending_layout: None,
+                perf: perf::Perf::from_env(),
+                clock,
+                launch,
+                scale,
             }))
         }),
     );
     // The CEF host calls shutdown after this function returns.
     result.map_err(|e| e.to_string())
+}
+
+/// Launch notes go to stderr only when `NAUTAZ_LOG` asks for info or more.
+fn tracing_info(message: &str) {
+    let level = std::env::var("NAUTAZ_LOG")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ["info", "debug", "trace"].iter().any(|l| level.contains(l)) {
+        eprintln!("nautaz desktop: {message}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spec010_cef_requests_are_capped_after_the_last_frame() {
+        let clock = FrameClock::new();
+        clock.mark_frame();
+        assert_eq!(clock.pending_wait(), None);
+        // "Now" right after a frame waits for the cap; a later delay is kept as is.
+        let wait = clock.request(Duration::ZERO);
+        assert!(wait > Duration::from_millis(10) && wait <= MIN_CEF_FRAME_INTERVAL);
+        assert_eq!(
+            clock.request(Duration::from_millis(100)),
+            Duration::from_millis(100)
+        );
+        // The earliest request stays pending until the next frame pumps CEF.
+        let pending = clock.pending_wait().expect("pending request");
+        assert!(pending <= wait);
+        clock.mark_frame();
+        assert_eq!(clock.pending_wait(), None);
+    }
 }

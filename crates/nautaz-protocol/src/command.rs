@@ -282,6 +282,12 @@ pub enum Command {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// Spec 011: memory of the app process tree and of each space (read-only).
+    #[serde(rename = "memory")]
+    Memory {
+        #[serde(default)]
+        space: Option<String>,
+    },
     #[serde(rename = "crux")]
     Crux {
         #[serde(default)]
@@ -461,6 +467,9 @@ pub enum Command {
     /// Structured page metadata (SEO, head, robots, JSON-LD) with factual issue codes.
     #[serde(rename = "meta")]
     Meta(MetaQuery),
+    /// Spec 008: print the whole document to `<artifacts>/pdf/<uuid>.pdf` (print pipeline).
+    #[serde(rename = "pdf")]
+    Pdf(PdfQuery),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -703,6 +712,10 @@ impl Command {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
+            Self::Pdf(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
             Self::Wait {
                 condition,
                 timeout_ms,
@@ -747,6 +760,11 @@ impl Command {
                         "lease token cannot be empty",
                     ));
                 }
+            }
+            Self::Memory { space: Some(space) } if space.is_empty() || space.len() > 128 => {
+                return Err(CommandError::invalid_argument(
+                    "memory space must be 1-128 characters",
+                ));
             }
             Self::Cancel { space, reason } => {
                 if let Some(space) = space
@@ -1054,6 +1072,7 @@ impl Command {
                 | Self::Screenshot { .. }
                 | Self::Cancel { .. }
                 | Self::Crux { .. }
+                | Self::Memory { .. }
                 | Self::Metrics { .. }
                 | Self::Resources { .. }
                 | Self::Console { .. }
@@ -1103,6 +1122,7 @@ impl Command {
             | Self::Plan { lease, .. }
             | Self::Act { lease, .. }
             | Self::Layout { lease, .. } => lease.as_deref(),
+            Self::Pdf(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1153,6 +1173,7 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Text(query) => Some(&query.space),
         Command::Html(query) => Some(&query.space),
         Command::Meta(query) => Some(&query.space),
+        Command::Pdf(query) => Some(&query.space),
         _ => None,
     }
 }

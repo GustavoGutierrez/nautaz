@@ -5,10 +5,16 @@
 
 mod bootstrap;
 mod engine;
+mod memory;
+mod pump;
 mod recording;
 
-pub use bootstrap::{run, run_serve, run_with_desktop};
+pub use bootstrap::{DesktopInputs, DesktopRunner, run, run_serve, run_with_desktop};
 pub use engine::{Engine, FileRoots, Shared, Surface};
+/// Desktop shell building blocks (spec 009): the host decorator and the socket bridge.
+pub use nautaz_runtime::host::HostEngine;
+pub use nautaz_runtime::{BrowserEngine, SocketRequest, answer_socket_request};
+pub use pump::set_pump_waker;
 
 /// SIGTERM/SIGINT/SIGHUP arrived (handlers installed after CEF initialize); the desktop shell
 /// polls it to close in order, like `serve`.

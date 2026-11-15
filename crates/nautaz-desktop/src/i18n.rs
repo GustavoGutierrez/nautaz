@@ -108,10 +108,42 @@ pub enum Key {
     Maximized,
     BackgroundRunning,
     Recording,
+    MemoryNotAvailable,
+    MemoryShared,
+    MemoryStale,
+    MemoryScope,
+    MemorySharedWith,
+    MemoryMetricPss,
+    MemoryMetricRss,
+    MemoryMetricMixed,
+    MemoryMeasuredAgo,
+    MemoryStaleNote,
+    MemoryLastMeasured,
+    MemoryReasonNotMeasured,
+    MemoryReasonUnsupported,
+    MemoryReasonNoProcess,
+    AppMemory,
+    AppMemoryNotAvailable,
+    AppMemoryTooltip,
+    AppMemoryUnattributed,
+    MemoryTypeBrowser,
+    MemoryTypeRenderer,
+    MemoryTypeGpu,
+    MemoryTypeUtility,
+    MemoryTypeZygote,
+    MemoryTypeOther,
+    MonitorMenuTitle,
+    MonitorCursor,
+    MonitorCursorShort,
+    MonitorPrimary,
+    MonitorPrimaryChoice,
+    MonitorTooltip,
+    MonitorOverride,
+    MonitorMissing,
 }
 
 impl Key {
-    pub const ALL: [Key; 40] = [
+    pub const ALL: [Key; 72] = [
         Key::Tagline,
         Key::Descriptor,
         Key::Workspaces,
@@ -152,6 +184,38 @@ impl Key {
         Key::Maximized,
         Key::BackgroundRunning,
         Key::Recording,
+        Key::MemoryNotAvailable,
+        Key::MemoryShared,
+        Key::MemoryStale,
+        Key::MemoryScope,
+        Key::MemorySharedWith,
+        Key::MemoryMetricPss,
+        Key::MemoryMetricRss,
+        Key::MemoryMetricMixed,
+        Key::MemoryMeasuredAgo,
+        Key::MemoryStaleNote,
+        Key::MemoryLastMeasured,
+        Key::MemoryReasonNotMeasured,
+        Key::MemoryReasonUnsupported,
+        Key::MemoryReasonNoProcess,
+        Key::AppMemory,
+        Key::AppMemoryNotAvailable,
+        Key::AppMemoryTooltip,
+        Key::AppMemoryUnattributed,
+        Key::MemoryTypeBrowser,
+        Key::MemoryTypeRenderer,
+        Key::MemoryTypeGpu,
+        Key::MemoryTypeUtility,
+        Key::MemoryTypeZygote,
+        Key::MemoryTypeOther,
+        Key::MonitorMenuTitle,
+        Key::MonitorCursor,
+        Key::MonitorCursorShort,
+        Key::MonitorPrimary,
+        Key::MonitorPrimaryChoice,
+        Key::MonitorTooltip,
+        Key::MonitorOverride,
+        Key::MonitorMissing,
     ];
 }
 
@@ -223,6 +287,52 @@ fn es(key: Key) -> &'static str {
         Key::Maximized => "Maximizado",
         Key::BackgroundRunning => "{n} en segundo plano, sin pausa",
         Key::Recording => "Grabando",
+        Key::MemoryNotAvailable => "RAM no disponible",
+        Key::MemoryShared => "RAM proceso {n}",
+        Key::MemoryStale => "{n} · desactualizada",
+        Key::MemoryScope => {
+            "Alcance: procesos de este espacio (página principal e iframes de otro origen). No es el heap de JavaScript."
+        }
+        Key::MemorySharedWith => {
+            "Proceso compartido con {n} espacio(s) más: la cifra es la RAM de todo el proceso y el total no la suma dos veces."
+        }
+        Key::MemoryMetricPss => {
+            "Métrica: PSS (las páginas compartidas se reparten entre procesos)."
+        }
+        Key::MemoryMetricRss => "Métrica: RSS (las páginas compartidas cuentan en cada proceso).",
+        Key::MemoryMetricMixed => "Métrica: PSS y RSS mezcladas.",
+        Key::MemoryMeasuredAgo => "Medida hace {n} s.",
+        Key::MemoryStaleNote => "Dato desactualizado: el muestreo no se ha renovado.",
+        Key::MemoryLastMeasured => "Última medición hace {n} s:",
+        Key::MemoryReasonNotMeasured => "Aún sin medir.",
+        Key::MemoryReasonUnsupported => "Esta plataforma no mide la memoria.",
+        Key::MemoryReasonNoProcess => {
+            "Ningún proceso medido aloja este espacio (renderer terminado o aún sin crear)."
+        }
+        Key::AppMemory => "RAM total {n}",
+        Key::AppMemoryNotAvailable => "RAM total no disponible",
+        Key::AppMemoryTooltip => {
+            "Todos los procesos de Nautaz medidos una vez cada uno: navegador, GPU, red/utilidades y renderers (procesos: {n})."
+        }
+        Key::AppMemoryUnattributed => "Renderers sin espacio (reserva de Chromium): {n}.",
+        Key::MemoryTypeBrowser => "navegador",
+        Key::MemoryTypeRenderer => "renderer",
+        Key::MemoryTypeGpu => "GPU",
+        Key::MemoryTypeUtility => "utilidad",
+        Key::MemoryTypeZygote => "zygote",
+        Key::MemoryTypeOther => "otro",
+        Key::MonitorMenuTitle => "Abrir en monitor",
+        Key::MonitorCursor => "Donde está el cursor",
+        Key::MonitorCursorShort => "Cursor",
+        Key::MonitorPrimary => "principal",
+        Key::MonitorPrimaryChoice => "Monitor principal",
+        Key::MonitorTooltip => {
+            "Abrir en monitor: {n}. Se guarda para el próximo arranque; elegir un monitor también mueve la ventana ahora."
+        }
+        Key::MonitorOverride => {
+            "Este arranque lo fija {n}; tu elección se aplica cuando no se use."
+        }
+        Key::MonitorMissing => "{n} (no conectado)",
     }
 }
 
@@ -270,6 +380,50 @@ fn en(key: Key) -> &'static str {
         Key::Maximized => "Maximized",
         Key::BackgroundRunning => "{n} in the background, not paused",
         Key::Recording => "Recording",
+        Key::MemoryNotAvailable => "RAM not available",
+        Key::MemoryShared => "Process RAM {n}",
+        Key::MemoryStale => "{n} · stale",
+        Key::MemoryScope => {
+            "Scope: the processes of this space (main page and cross-origin iframes). Not the JavaScript heap."
+        }
+        Key::MemorySharedWith => {
+            "Process shared with {n} other space(s): the figure is the whole process RAM and the total does not count it twice."
+        }
+        Key::MemoryMetricPss => "Metric: PSS (shared pages are split between processes).",
+        Key::MemoryMetricRss => "Metric: RSS (shared pages count in every process).",
+        Key::MemoryMetricMixed => "Metric: mixed PSS and RSS.",
+        Key::MemoryMeasuredAgo => "Measured {n} s ago.",
+        Key::MemoryStaleNote => "Stale: sampling has not been refreshed.",
+        Key::MemoryLastMeasured => "Last measured {n} s ago:",
+        Key::MemoryReasonNotMeasured => "Not measured yet.",
+        Key::MemoryReasonUnsupported => "This platform does not measure memory.",
+        Key::MemoryReasonNoProcess => {
+            "No measured process hosts this space (renderer gone or not created yet)."
+        }
+        Key::AppMemory => "Total RAM {n}",
+        Key::AppMemoryNotAvailable => "Total RAM not available",
+        Key::AppMemoryTooltip => {
+            "Every Nautaz process measured once: browser, GPU, network/utility and renderers (processes: {n})."
+        }
+        Key::AppMemoryUnattributed => "Renderers without a space (Chromium spare): {n}.",
+        Key::MemoryTypeBrowser => "browser",
+        Key::MemoryTypeRenderer => "renderer",
+        Key::MemoryTypeGpu => "GPU",
+        Key::MemoryTypeUtility => "utility",
+        Key::MemoryTypeZygote => "zygote",
+        Key::MemoryTypeOther => "other",
+        Key::MonitorMenuTitle => "Open on monitor",
+        Key::MonitorCursor => "Where the cursor is",
+        Key::MonitorCursorShort => "Cursor",
+        Key::MonitorPrimary => "primary",
+        Key::MonitorPrimaryChoice => "Primary monitor",
+        Key::MonitorTooltip => {
+            "Open on monitor: {n}. Saved for the next launch; choosing a monitor also moves the window now."
+        }
+        Key::MonitorOverride => {
+            "This launch is set by {n}; your choice applies when it is not used."
+        }
+        Key::MonitorMissing => "{n} (not connected)",
     }
 }
 

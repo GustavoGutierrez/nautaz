@@ -2,8 +2,10 @@
 
 use crate::engine::{Engine, FileRoots};
 use cef::{
-    App, CefString, CommandLine, ImplApp, ImplCommandLine, Settings, WrapApp, api_hash,
+    App, BrowserProcessHandler, CefString, CommandLine, ImplApp, ImplBrowserProcessHandler,
+    ImplCommandLine, RenderProcessHandler, Settings, WrapApp, WrapBrowserProcessHandler, api_hash,
     execute_process, initialize, rc::Rc as _, shutdown, sys, wrap_app,
+    wrap_browser_process_handler,
 };
 use nautaz_runtime::cancel::CancelRegistry;
 use nautaz_runtime::display::{
@@ -12,7 +14,10 @@ use nautaz_runtime::display::{
 use nautaz_runtime::host::HostEngine;
 use nautaz_runtime::profile::{ENV_PROFILE, ProfileGuard, select_profile};
 use nautaz_runtime::retention::{QuotaPolicy, artifacts_dir, create_private_dir};
-use nautaz_runtime::{ServeOptions, bind_socket, read_request, serve, service};
+use nautaz_runtime::{
+    ServeOptions, SocketRequest, bind_socket, bind_socket_recovering_stale, read_request, serve,
+    service, spawn_listener,
+};
 use serde::Serialize;
 use std::{
     io::{self, Write},
@@ -25,13 +30,27 @@ enum RunMode {
     Serve(std::path::PathBuf),
 }
 
+wrap_browser_process_handler! {
+    // Spec 010: CEF tells the host when to pump next (external message pump).
+    struct PumpHandler;
+    impl BrowserProcessHandler {
+        fn on_schedule_message_pump_work(&self, delay_ms: i64) {
+            crate::pump::schedule(delay_ms);
+        }
+    }
+}
+
 wrap_app! {
     // F43: appends the display-mode switches to the browser process command line;
     // Chromium propagates them to the GPU/renderer/zygote helpers.
     struct HostApp {
         switches: Vec<(String, String)>,
+        pump: BrowserProcessHandler,
     }
     impl App {
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(self.pump.clone())
+        }
         fn on_before_command_line_processing(
             &self,
             process_type: Option<&CefString>,
@@ -44,6 +63,11 @@ wrap_app! {
             if !browser {
                 return;
             }
+            // Spec 008: Nautaz's own `--headless` flag is in argv, but Chromium reads it as
+            // its headless mode (`headless::IsHeadlessMode()`), which swaps the
+            // PrintViewManager used by `PrintToPDF` for HeadlessPrintManager ("PrintToPDF was
+            // not handled"). Nautaz headless is the ozone switches below, not that mode.
+            command_line.remove_switch(Some(&CefString::from("headless")));
             for (name, value) in &self.switches {
                 command_line.append_switch_with_value(
                     Some(&CefString::from(name.as_str())),
@@ -54,18 +78,42 @@ wrap_app! {
     }
 }
 
-pub type DesktopRunner = fn(Engine, mpsc::Receiver<Vec<u8>>) -> Result<(), String>;
+wrap_app! {
+    // Spec 011: App of the Chromium subprocesses (zygote, renderers, utilities). Only the
+    // renderer handler is set: it publishes the renderer's child id for memory attribution.
+    struct SubprocessApp {
+        renderer: RenderProcessHandler,
+    }
+    impl App {
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(self.renderer.clone())
+        }
+    }
+}
+
+/// Command sources of the desktop window: stdin lines (always) and, since spec 009, the
+/// daemon socket (`nautaz cli`/`mcp`/`gherkin`) unless it is disabled or busy.
+pub struct DesktopInputs {
+    pub stdin: mpsc::Receiver<Vec<u8>>,
+    pub socket: Option<mpsc::Receiver<SocketRequest>>,
+}
+
+pub type DesktopRunner = fn(HostEngine<Engine>, DesktopInputs) -> Result<(), String>;
 
 pub fn run() -> Result<(), String> {
     run_with(RunMode::Stdin, None, None, None, flag("--headless"))
 }
 
-pub fn run_with_desktop(desktop: DesktopRunner) -> Result<(), String> {
+/// Desktop window. `socket` is the endpoint it also serves (spec 009); `None` = stdin only.
+pub fn run_with_desktop(
+    desktop: DesktopRunner,
+    socket: Option<std::path::PathBuf>,
+) -> Result<(), String> {
     run_with(
         RunMode::Stdin,
         None,
         None,
-        Some(desktop),
+        Some((desktop, socket)),
         flag("--headless"),
     )
 }
@@ -112,7 +160,7 @@ fn run_with(
     mode: RunMode,
     cli_profile_override: Option<std::path::PathBuf>,
     cli_files: Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>,
-    desktop: Option<DesktopRunner>,
+    desktop: Option<(DesktopRunner, Option<std::path::PathBuf>)>,
     headless_flag: bool,
 ) -> Result<(), String> {
     #[cfg(target_os="windows")]
@@ -128,7 +176,12 @@ fn run_with(
         }
         let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
         let args = cef::args::Args::new();
-        let exit = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+        let mut subprocess = SubprocessApp::new(crate::memory::RendererMarker::new());
+        let exit = execute_process(
+            Some(args.as_main_args()),
+            Some(&mut subprocess),
+            std::ptr::null_mut(),
+        );
         if exit >= 0 {
             std::process::exit(exit)
         }
@@ -172,6 +225,13 @@ fn run_with(
         } else {
             (None, None)
         };
+        // Spec 009: the window also serves the daemon socket. Never fatal: a busy or
+        // invalid endpoint leaves the window stdin-only with a warning.
+        let window_socket = match &desktop {
+            Some((_, Some(path))) if desktop_ui => Some(bind_window_socket(path)),
+            Some((_, None)) if desktop_ui => Some(WindowSocketState::disabled()),
+            _ => None,
+        };
         let root_cache_path =
             CefString::from(profile.path().to_string_lossy().to_string().as_str());
         let settings = Settings {
@@ -187,7 +247,7 @@ fn run_with(
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
-        let mut app = HostApp::new(switches);
+        let mut app = HostApp::new(switches, PumpHandler::new());
         if initialize(
             Some(args.as_main_args()),
             Some(&settings),
@@ -220,8 +280,9 @@ fn run_with(
             cancel.clone(),
             FileRoots::resolve(downloads, uploads),
         );
-        let host = |engine| {
+        let host = |engine, window: serde_json::Value| {
             HostEngine::new(engine, quotas, artifacts.clone())
+                .with_fact("window", window)
                 .with_fact("display", resolution.to_json())
                 .with_fact(
                     "headlessNativeValidated",
@@ -229,7 +290,8 @@ fn run_with(
                 )
         };
         if let Some(listener) = listener {
-            serve(host(engine), listener, cancel, shutdown);
+            let window = serde_json::json!({"present": false, "control": "socket"});
+            serve(host(engine, window), listener, cancel, shutdown);
             drop(socket_file);
             if let Err(error) = profile.finish() {
                 tracing::warn!(error = %error, "profile shutdown failed");
@@ -255,11 +317,30 @@ fn run_with(
                 }
             }
         });
-        if let Some(run_desktop) = desktop
-            && !std::env::args().any(|a| a == "--service")
+        if let Some((run_desktop, _)) = desktop
+            && desktop_ui
         {
             tracing::info!("desktop mode");
-            let result = run_desktop(engine, rx);
+            let window_socket = window_socket.unwrap_or_else(WindowSocketState::disabled);
+            let window = window_socket.fact();
+            let (listener, socket_rx) = match window_socket.listener {
+                Some(listener) => {
+                    let (handle, requests) = spawn_listener(listener, cancel.clone());
+                    (Some(handle), Some(requests))
+                }
+                None => (None, None),
+            };
+            let inputs = DesktopInputs {
+                stdin: rx,
+                socket: socket_rx,
+            };
+            let result = run_desktop(host(engine, window), inputs);
+            // Window closed (button, `shutdown` from stdin/socket, SIGTERM): stop accepting
+            // and remove the socket file before tearing CEF down.
+            if let Some(listener) = listener {
+                listener.stop();
+            }
+            drop(window_socket.file);
             shutdown();
             if let Err(error) = profile.finish() {
                 tracing::warn!(error = %error, "profile shutdown failed");
@@ -267,13 +348,84 @@ fn run_with(
             return result;
         }
         tracing::info!("stdin service mode");
-        service(host(engine), rx, output, shutdown);
+        let window = serde_json::json!({"present": false, "control": "stdin"});
+        service(host(engine, window), rx, output, shutdown);
         if let Err(error) = profile.finish() {
             tracing::warn!(error = %error, "profile shutdown failed");
         }
         Ok(())
     }
 }
+/// Socket of the desktop window (spec 009) and the `capabilities.window` fact.
+struct WindowSocketState {
+    path: Option<std::path::PathBuf>,
+    status: &'static str,
+    error: Option<String>,
+    listener: Option<nautaz_runtime::transport::PlatformListener>,
+    file: Option<nautaz_runtime::SocketFile>,
+}
+
+impl WindowSocketState {
+    fn disabled() -> Self {
+        Self {
+            path: None,
+            status: "disabled",
+            error: None,
+            listener: None,
+            file: None,
+        }
+    }
+
+    fn fact(&self) -> serde_json::Value {
+        serde_json::json!({
+            "present": true,
+            "control": if self.listener.is_some() { "socket+stdin" } else { "stdin" },
+            "socket": {
+                "path": self.path.as_ref().map(|p| p.display().to_string()),
+                "status": self.status,
+                "error": self.error,
+            },
+        })
+    }
+}
+
+fn bind_window_socket(path: &std::path::Path) -> WindowSocketState {
+    match bind_socket_recovering_stale(path) {
+        Ok((listener, file, recovered)) => {
+            if recovered {
+                tracing::warn!(socket = %path.display(), "removed a stale socket left by a previous process");
+            }
+            tracing::info!(socket = %path.display(), "desktop window serving over the socket");
+            WindowSocketState {
+                path: Some(path.to_path_buf()),
+                status: "listening",
+                error: None,
+                listener: Some(listener),
+                file: Some(file),
+            }
+        }
+        Err(error) => {
+            let status = if error.starts_with("SOCKET_BUSY") {
+                "busy"
+            } else {
+                "error"
+            };
+            tracing::warn!(
+                socket = %path.display(),
+                error = %error,
+                "desktop window socket unavailable; the window stays stdin-only (another `nautaz serve` or window owns it? use --socket <path> or --no-socket)"
+            );
+            WindowSocketState {
+                path: Some(path.to_path_buf()),
+                status,
+                error: Some(error),
+                listener: None,
+                file: None,
+            }
+        }
+    }
+}
+
 fn profile_arg() -> Result<Option<std::path::PathBuf>, String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

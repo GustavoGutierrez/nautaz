@@ -312,6 +312,86 @@ pub fn parse_invocation(
     }
 }
 
+/// Spec 009: `NAUTAZ_NO_SOCKET=1` keeps the desktop window stdin-only.
+pub const ENV_NO_SOCKET: &str = "NAUTAZ_NO_SOCKET";
+
+/// Whether the desktop window also serves the daemon socket (spec 009).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowSocket {
+    /// Bind this endpoint (same resolution as `serve`).
+    Bind(PathBuf),
+    /// Stdin only; `reason` says why (opt-out flag/env or `--service`).
+    Off { reason: &'static str },
+}
+
+/// Socket of the desktop window from the native (no subcommand) arguments.
+/// `--no-socket` > `--socket <path>` > `NAUTAZ_NO_SOCKET` > default endpoint.
+pub fn parse_window_socket(
+    args: &[String],
+    no_socket_env: Option<&str>,
+    xdg_runtime: Option<&Path>,
+    user: Option<&str>,
+) -> Result<WindowSocket, CommandError> {
+    let mut explicit = None;
+    let mut no_socket = false;
+    let mut service = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--no-socket" {
+            no_socket = true;
+        } else if arg == "--service" {
+            service = true;
+        } else if arg == "--socket" {
+            let value = args
+                .get(index + 1)
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                .ok_or_else(|| invalid("--socket requires a path"))?;
+            explicit = Some(PathBuf::from(value));
+            index += 1;
+        } else if let Some(value) = arg.strip_prefix("--socket=") {
+            if value.is_empty() {
+                return Err(invalid("--socket requires a path"));
+            }
+            explicit = Some(PathBuf::from(value));
+        }
+        index += 1;
+    }
+    if no_socket && explicit.is_some() {
+        return Err(invalid("--socket and --no-socket are mutually exclusive"));
+    }
+    if no_socket {
+        return Ok(WindowSocket::Off {
+            reason: "--no-socket",
+        });
+    }
+    if service {
+        return Ok(WindowSocket::Off {
+            reason: "--service has no window",
+        });
+    }
+    if explicit.is_none() {
+        let disabled = match no_socket_env.map(|v| v.trim().to_ascii_lowercase()) {
+            None => false,
+            Some(value) => match value.as_str() {
+                "" | "0" | "false" | "off" | "no" => false,
+                "1" | "true" | "on" | "yes" => true,
+                other => {
+                    return Err(invalid(format!(
+                        "{ENV_NO_SOCKET}={other:?}; expected 1 or 0"
+                    )));
+                }
+            },
+        };
+        if disabled {
+            return Ok(WindowSocket::Off {
+                reason: ENV_NO_SOCKET,
+            });
+        }
+    }
+    resolve_socket_path(explicit.as_deref(), xdg_runtime, user).map(WindowSocket::Bind)
+}
+
 pub fn run_client(options: &CliOptions) -> Result<i32, String> {
     let id = format!("cli-{}", std::process::id());
     let request = build_request(&options.method, options.params.as_deref(), &id)
@@ -563,6 +643,80 @@ mod tests {
             parse_invocation(&args(&[]), None, None).unwrap(),
             Invocation::Native
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn w1_window_socket_defaults_overrides_and_opt_out() {
+        let xdg = Some(Path::new("/run/user/1000"));
+        // Default: the same endpoint `serve`/`cli`/`mcp` resolve.
+        assert_eq!(
+            parse_window_socket(&args(&[]), None, xdg, Some("alice")).unwrap(),
+            WindowSocket::Bind(PathBuf::from("/run/user/1000/nautaz/nautaz.sock"))
+        );
+        // `--socket <path>` and `--socket=<path>` override it, mixed with other native flags.
+        for argv in [
+            &["--profile", "/tmp/p", "--socket", "/tmp/w.sock"][..],
+            &["--socket=/tmp/w.sock", "--headless"][..],
+        ] {
+            assert_eq!(
+                parse_window_socket(&args(argv), None, xdg, None).unwrap(),
+                WindowSocket::Bind(PathBuf::from("/tmp/w.sock"))
+            );
+        }
+        // Opt-out: flag or env; the flag wins over env and an explicit --socket over env.
+        assert!(matches!(
+            parse_window_socket(&args(&["--no-socket"]), None, xdg, None).unwrap(),
+            WindowSocket::Off { .. }
+        ));
+        for value in ["1", "true", "ON", "yes"] {
+            assert!(matches!(
+                parse_window_socket(&args(&[]), Some(value), xdg, None).unwrap(),
+                WindowSocket::Off { .. }
+            ));
+        }
+        for value in ["", "0", "false", "off", "no"] {
+            assert!(matches!(
+                parse_window_socket(&args(&[]), Some(value), xdg, None).unwrap(),
+                WindowSocket::Bind(_)
+            ));
+        }
+        assert_eq!(
+            parse_window_socket(&args(&["--socket", "/tmp/w.sock"]), Some("1"), xdg, None).unwrap(),
+            WindowSocket::Bind(PathBuf::from("/tmp/w.sock"))
+        );
+        // `--service` never opens the window, so it never binds the default socket.
+        assert!(matches!(
+            parse_window_socket(&args(&["--service"]), None, xdg, None).unwrap(),
+            WindowSocket::Off { .. }
+        ));
+        // Errors are explicit, never a silent fallback.
+        for argv in [
+            &["--socket"][..],
+            &["--socket="][..],
+            &["--socket", "/tmp/w.sock", "--no-socket"][..],
+        ] {
+            assert_eq!(
+                parse_window_socket(&args(argv), None, xdg, None)
+                    .unwrap_err()
+                    .code,
+                "INVALID_ARGUMENT",
+                "{argv:?}"
+            );
+        }
+        assert_eq!(
+            parse_window_socket(&args(&[]), Some("maybe"), xdg, None)
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        let long = format!("--socket=/tmp/{}", "x".repeat(200));
+        assert_eq!(
+            parse_window_socket(&args(&[&long]), None, xdg, None)
+                .unwrap_err()
+                .code,
+            "SOCKET_PATH_TOO_LONG"
+        );
     }
 
     #[test]

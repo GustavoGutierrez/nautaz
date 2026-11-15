@@ -157,6 +157,8 @@ pub enum PlanStep {
     Text(TextQuery),
     Html(HtmlQuery),
     Meta(MetaQuery),
+    /// Spec 008: print to PDF with the plan's space and lease.
+    Pdf(PdfQuery),
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -205,6 +207,7 @@ impl PlanStep {
             Self::Text(_) => "text",
             Self::Html(_) => "html",
             Self::Meta(_) => "meta",
+            Self::Pdf(_) => "pdf",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -230,6 +233,7 @@ impl PlanStep {
             Self::Text(query) => query.as_var.as_deref(),
             Self::Html(query) => query.as_var.as_deref(),
             Self::Meta(query) => query.as_var.as_deref(),
+            Self::Pdf(query) => query.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -240,11 +244,17 @@ impl PlanStep {
             Self::Text(query) => Some(&query.space),
             Self::Html(query) => Some(&query.space),
             Self::Meta(query) => Some(&query.space),
+            Self::Pdf(query) => Some(&query.space),
             _ => None,
         };
         if step_space.is_some_and(|space| !space.is_empty()) {
             return Err(CommandError::invalid_argument(
                 "plan steps use the plan's space; remove `space` from the step",
+            ));
+        }
+        if matches!(self, Self::Pdf(query) if query.lease.is_some()) {
+            return Err(CommandError::invalid_argument(
+                "plan steps use the plan's lease; remove `lease` from the step",
             ));
         }
         // URLs, key names and refs may be placeholders; validate them with neutral values
@@ -284,6 +294,7 @@ impl PlanStep {
                 ..query.clone()
             }),
             Self::Meta(query) => Self::Meta(query.clone()),
+            Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: if url.contains("${") {
                     "http://placeholder".into()
@@ -501,6 +512,12 @@ impl PlanStep {
             }),
             Self::Meta(query) => Command::Meta(MetaQuery {
                 space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
+            Self::Pdf(query) => Command::Pdf(PdfQuery {
+                space: space.to_string(),
+                lease: lease(),
                 as_var: None,
                 ..query.clone()
             }),
@@ -726,6 +743,7 @@ impl PlanStep {
                 ..query.clone()
             }),
             Self::Meta(query) => Self::Meta(query.clone()),
+            Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: text(url)?,
                 as_var: as_var.clone(),

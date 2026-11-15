@@ -37,9 +37,12 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
 | Inspect a specific HTML block | `html` with `selector` + `strip` |
 | SEO / head / metadata | `meta` (issues + sections), recipe in `references/recipes.md` |
+| Save the page as a document (print CSS, every page) | `pdf` (`paper`, `landscape`, `margins`, `pageRanges`, `media:"screen"`; lease-gated); MCP `observe` `action:"pdf"`; plan step `{"op":"pdf"}` |
 | Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
+| How much RAM a space or the whole app uses | `memory` (`space?`; also `status.memory`); MCP `inspect` `action:"memory"`. Process scope, PSS; never add spaces up for a total |
 | Show one space big in the desktop window without pausing the others | `layout` `maximize`/`restore` (no lease; `fitViewport` resizes and needs the lease; no-op without desktop) |
+| The Nautaz window is already open (user wants to watch) | do **not** start `serve`: `nautaz cli`/`nautaz mcp` on the default socket drive that window; confirm `capabilities.window.present:true` |
 
 Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`): **plan** (fewest round trips) >
 **snapshot + refs** (filtered by `role`/`text`/`scope`/`limit`) > **act** (heavy responses) >
@@ -59,6 +62,8 @@ Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`):
    SP=$(nautaz cli space.create '{}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["space"])')
    ```
    Without `--headless` and with `DISPLAY` set it uses X11 but still opens no window.
+   If the user has the Nautaz window open, skip `serve`: the window owns the default socket
+   (`nautaz cli capabilities` shows `window.present:true`) and every command is visible there.
 2. Loop **observe → act → verify**:
    ```bash
    nautaz cli navigate '{"space":"'"$SP"'","url":"http://127.0.0.1:8765/search"}'
@@ -83,7 +88,7 @@ Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`):
 | `DIALOG_OPEN` | read `status.dialog`, answer with `dialog` |
 | `WAIT_TIMEOUT`, `ACT_TIMEOUT` | snapshot the real state; `act` may have applied |
 | `LEASE_REQUIRED`/`LEASE_BUSY` | send your lease / use another space |
-| `SOCKET_CONNECT` | start `nautaz serve` or fix `--socket` |
+| `SOCKET_CONNECT` | start `nautaz serve` (or open the Nautaz window) or fix `--socket` |
 | `SOCKET_IO` | call exceeded 20 s; shorten it |
 | `COMMAND_ERROR ENGINE_UNAVAILABLE` | rebuild with `--features cef-engine` |
 
@@ -94,7 +99,7 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 
 ## References
 
-- `references/commands.md` — all 46 methods: params, defaults, limits, examples, results
+- `references/commands.md` — all 52 methods: params, defaults, limits, examples, results
 - `references/mcp.md` — MCP tools, mapping, client config (Claude Code and generic)
 - `references/cli-and-daemon.md` — serve/cli, sockets, headless, env vars, profiles, artifacts, update
 - `references/gherkin.md` — ES/EN step vocabulary, tags, secrets, reports, worked feature

@@ -1985,8 +1985,10 @@ dependencies = [
  "nautaz-protocol",
  "nautaz-theme",
  "png",
+ "raw-window-handle",
  "serde_json",
  "wgpu",
+ "x11rb",
 ]
 
 [[package]]

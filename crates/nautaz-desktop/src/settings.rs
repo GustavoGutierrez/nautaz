@@ -3,12 +3,15 @@
 //! File: `$NAUTAZ_CONFIG_DIR/desktop.json` (tests), else
 //! `$XDG_CONFIG_HOME/nautaz/desktop.json`, else `~/.config/nautaz/desktop.json`
 //! (`%APPDATA%\nautaz\desktop.json` when only `APPDATA` exists).
-//! Format: `{"version":1,"theme":"system|light|dark","locale":"system|es|en"}`.
+//! Format: `{"version":1,"theme":"system|light|dark","locale":"system|es|en"}`,
+//! plus `"monitor":"<connector>|primary"` (spec 013) only when it is not the
+//! default `cursor`, so files written before 013 stay unchanged.
 //! Writes are atomic (temp + rename), the file is 0600 and its directory 0700.
 //! An unreadable, corrupt or unknown-version file yields defaults with a
 //! warning; before the next save it is moved aside to `desktop.json.bak`, never
 //! silently overwritten. Unknown fields of a v1 file are preserved.
 use crate::i18n::{self, Locale};
+pub use crate::monitor::MonitorPref;
 use serde_json::{Map, Value};
 use std::{
     fs, io,
@@ -128,6 +131,8 @@ impl From<Locale> for LocalePref {
 pub struct Settings {
     pub theme: ThemePref,
     pub locale: LocalePref,
+    /// Spec 013: monitor the window opens on; `Cursor` = window manager default.
+    pub monitor: MonitorPref,
     /// Fields this version does not know, kept verbatim on save.
     extra: Map<String, Value>,
 }
@@ -137,6 +142,7 @@ impl Settings {
         Settings {
             theme,
             locale,
+            monitor: MonitorPref::Cursor,
             extra: Map::new(),
         }
     }
@@ -175,10 +181,21 @@ impl Settings {
                 LocalePref::default()
             }
         };
+        let monitor = match object.remove("monitor") {
+            None => MonitorPref::Cursor,
+            Some(Value::String(s)) if MonitorPref::parse(&s).is_ok() => {
+                MonitorPref::parse(&s).unwrap_or_default()
+            }
+            Some(other) => {
+                warnings.push(format!("unknown monitor {other}; using the cursor monitor"));
+                MonitorPref::Cursor
+            }
+        };
         Ok((
             Settings {
                 theme,
                 locale,
+                monitor,
                 extra: object,
             },
             warnings,
@@ -190,6 +207,9 @@ impl Settings {
         object.insert("version".into(), Value::from(VERSION));
         object.insert("theme".into(), Value::from(self.theme.as_str()));
         object.insert("locale".into(), Value::from(self.locale.as_str()));
+        if self.monitor != MonitorPref::Cursor {
+            object.insert("monitor".into(), Value::from(self.monitor.as_str()));
+        }
         for (key, value) in &self.extra {
             object.entry(key.clone()).or_insert_with(|| value.clone());
         }
@@ -422,6 +442,15 @@ impl Prefs {
             return Ok(());
         }
         self.settings.locale = locale;
+        self.persist()
+    }
+
+    /// Spec 013: saved monitor; applies on the next launch (flag/env still win).
+    pub fn set_monitor(&mut self, monitor: MonitorPref) -> io::Result<()> {
+        if self.settings.monitor == monitor && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.monitor = monitor;
         self.persist()
     }
 
@@ -768,5 +797,60 @@ mod tests {
             seen.push(theme);
         }
         assert_eq!(seen, [ThemePref::Light, ThemePref::Dark, ThemePref::System]);
+    }
+
+    #[test]
+    fn spec013_monitor_preference_round_trips_and_is_omitted_for_cursor() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join(FILE_NAME);
+        let mut settings = Settings::new(ThemePref::Dark, LocalePref::En);
+        settings.monitor = MonitorPref::Named("HDMI-1-0".into());
+        save(&path, &settings).unwrap();
+        let (loaded, state, warnings) = load(&path);
+        assert_eq!(state, LoadState::Loaded);
+        assert!(warnings.is_empty());
+        assert_eq!(loaded.monitor, MonitorPref::Named("HDMI-1-0".into()));
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["monitor"], "HDMI-1-0");
+        // The default (cursor) is not written: pre-013 files stay byte-identical.
+        let value: Value =
+            serde_json::from_str(&Settings::new(ThemePref::Dark, LocalePref::En).to_json())
+                .unwrap();
+        assert_eq!(value.get("monitor"), None);
+        let (primary, _) = Settings::parse(br#"{"version":1,"monitor":"primary"}"#).unwrap();
+        assert_eq!(primary.monitor, MonitorPref::Primary);
+    }
+
+    #[test]
+    fn spec013_bad_monitor_value_resets_only_that_field() {
+        for doc in [
+            &br#"{"version":1,"theme":"dark","monitor":"a b"}"#[..],
+            br#"{"version":1,"theme":"dark","monitor":3}"#,
+        ] {
+            let (settings, warnings) = Settings::parse(doc).unwrap();
+            assert_eq!(settings.monitor, MonitorPref::Cursor);
+            assert_eq!(settings.theme, ThemePref::Dark);
+            assert_eq!(warnings.len(), 1);
+        }
+    }
+
+    #[test]
+    fn spec013_prefs_persist_the_monitor_choice() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.to_string_lossy().into_owned();
+        let mut prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
+        assert_eq!(prefs.settings().monitor, MonitorPref::Cursor);
+        prefs
+            .set_monitor(MonitorPref::Named("DP-1-0".into()))
+            .unwrap();
+        let prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
+        assert_eq!(
+            prefs.settings().monitor,
+            MonitorPref::Named("DP-1-0".into())
+        );
+        let mut prefs = prefs;
+        prefs.set_monitor(MonitorPref::Cursor).unwrap();
+        let text = fs::read_to_string(prefs.path().unwrap()).unwrap();
+        assert!(!text.contains("monitor"), "{text}");
     }
 }

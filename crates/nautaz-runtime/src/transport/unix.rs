@@ -112,6 +112,33 @@ pub fn bind(path: &Path) -> Result<(UnixSocketListener, SocketFile), String> {
     Ok((UnixSocketListener(listener), guard))
 }
 
+/// Like [`bind`], but a stale endpoint (a socket file nobody listens on, left by a killed
+/// process) is removed and bound again; returns whether that happened. Used by the desktop
+/// window (spec 009). A live endpoint stays `SOCKET_BUSY`; anything that is not a socket
+/// owned by this user stays `SOCKET_STALE` and is never deleted.
+pub fn bind_recovering_stale(
+    path: &Path,
+) -> Result<(UnixSocketListener, SocketFile, bool), String> {
+    use std::os::unix::fs::FileTypeExt;
+    match bind(path) {
+        Ok((listener, guard)) => Ok((listener, guard, false)),
+        Err(error) if error.starts_with("SOCKET_STALE") => {
+            let metadata = std::fs::symlink_metadata(path)
+                .map_err(|e| format!("SOCKET_ERROR: {}: {e}", path.display()))?;
+            if !metadata.file_type().is_socket() || metadata.uid() != effective_uid() {
+                return Err(format!(
+                    "SOCKET_STALE: {} is not a socket owned by this user; remove it explicitly",
+                    path.display()
+                ));
+            }
+            std::fs::remove_file(path)
+                .map_err(|e| format!("SOCKET_ERROR: {}: {e}", path.display()))?;
+            bind(path).map(|(listener, guard)| (listener, guard, true))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Dial the daemon socket. `UnixStream::connect` does not block on a live
 /// listener, so the timeout only applies to the subsequent I/O.
 pub fn connect(path: &Path, _timeout: Duration) -> io::Result<UnixStream> {
@@ -142,6 +169,37 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         drop(guard);
         assert!(!socket.exists());
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn w4_window_bind_recovers_a_stale_socket_but_never_a_live_one_or_a_file() {
+        let dir = std::env::temp_dir().join(format!("nautaz-stale-{}", short_id()));
+        let socket = dir.join("nautaz.sock");
+        // A daemon killed with SIGKILL leaves its socket file behind.
+        {
+            let (_listener, guard) = bind(&socket).unwrap();
+            std::mem::forget(guard);
+        }
+        assert!(socket.exists());
+        assert!(bind(&socket).err().unwrap().starts_with("SOCKET_STALE"));
+        let (_listener, guard, recovered) = bind_recovering_stale(&socket).unwrap();
+        assert!(recovered);
+        // A live endpoint stays busy: the second window never steals it.
+        let error = bind_recovering_stale(&socket).err().unwrap();
+        assert!(error.starts_with("SOCKET_BUSY"), "{error}");
+        drop(guard);
+        assert!(!socket.exists());
+        // A fresh path binds without recovery.
+        let (_listener, guard, recovered) = bind_recovering_stale(&socket).unwrap();
+        assert!(!recovered);
+        drop(guard);
+        // A regular file at the path is not ours to delete.
+        std::fs::write(&socket, b"data").unwrap();
+        let error = bind_recovering_stale(&socket).err().unwrap();
+        assert!(error.starts_with("SOCKET_STALE"), "{error}");
+        assert_eq!(std::fs::read(&socket).unwrap(), b"data");
+        std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }
 

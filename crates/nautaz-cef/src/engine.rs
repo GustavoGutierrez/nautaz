@@ -37,6 +37,10 @@ use nautaz_protocol::{
     build_text_result,
 };
 use nautaz_protocol::{
+    PDF_TIMEOUT_MS, PdfLayout, PdfMarginKind, PdfMedia, PdfOutput, PdfQuery, build_pdf_result,
+    count_pdf_pages, pdf_capability,
+};
+use nautaz_protocol::{
     ResolvedTouch, TouchFrame, TouchGesture, TouchPhase, TouchSignal, TouchTracker, touch_frames,
 };
 use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
@@ -3904,6 +3908,248 @@ fn take_screenshot(
     }
 }
 
+/// Spec 008: result slot filled by `PdfPrintCallback` on the UI thread.
+type PdfDone = Arc<Mutex<Option<bool>>>;
+
+wrap_pdf_print_callback! {
+    struct PdfPrintDone {
+        done: PdfDone,
+    }
+    impl PdfPrintCallback {
+        fn on_pdf_print_finished(&self, _path: Option<&CefString>, ok: ::std::os::raw::c_int) {
+            *self.done.lock().unwrap() = Some(ok != 0);
+        }
+    }
+}
+
+fn pdf_print_settings(layout: &PdfLayout) -> PdfPrintSettings {
+    let flag = |value: bool| i32::from(value);
+    let mut settings = PdfPrintSettings {
+        landscape: flag(layout.landscape),
+        print_background: flag(layout.print_background),
+        scale: layout.scale,
+        paper_width: layout.paper_width,
+        paper_height: layout.paper_height,
+        prefer_css_page_size: flag(layout.prefer_css_page_size),
+        display_header_footer: flag(layout.header_footer),
+        generate_tagged_pdf: flag(layout.tagged),
+        generate_document_outline: flag(layout.outline),
+        page_ranges: CefString::from(layout.page_ranges.as_str()),
+        ..Default::default()
+    };
+    settings.margin_type = match layout.margins.kind {
+        PdfMarginKind::Default => PdfPrintMarginType::DEFAULT,
+        PdfMarginKind::None => PdfPrintMarginType::NONE,
+        PdfMarginKind::Custom => {
+            let inches = layout.margins.inches;
+            settings.margin_top = inches.top;
+            settings.margin_right = inches.right;
+            settings.margin_bottom = inches.bottom;
+            settings.margin_left = inches.left;
+            PdfPrintMarginType::CUSTOM
+        }
+    };
+    settings
+}
+
+/// Spec 008: print the whole document through `BrowserHost::PrintToPDF` (Chromium's print
+/// pipeline: `@media print` and `@page` apply). `media:"screen"` emulates screen media for
+/// the print only and restores the space emulation afterwards.
+fn take_pdf(
+    page: &Page,
+    host: &BrowserHost,
+    query: &PdfQuery,
+    cancel: &CancelContext,
+) -> Result<Value, CommandError> {
+    let layout = query.layout()?;
+    {
+        let surface = page.shared.lock().unwrap();
+        if let Some(error) = surface.state.renderer_crashed() {
+            return Err(error);
+        }
+        if let Some(dialog) = &surface.state.dialog {
+            return Err(CommandError::dialog_open(&dialog.kind));
+        }
+    }
+    let dir = artifacts_dir().join("pdf");
+    nautaz_runtime::retention::create_private_dir(&dir).map_err(|error| {
+        CommandError::new(
+            "PDF_FAILED",
+            format!("cannot create {}: {error}", dir.display()),
+        )
+    })?;
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    let path = dir.join(format!("{}.pdf", uuid::Uuid::new_v4()));
+    let emulation = page.shared.lock().unwrap().state.emulation.clone();
+    if layout.media == PdfMedia::Screen {
+        set_emulated_media(host, "screen", &emulation)?;
+        settle_devtools();
+    }
+    let outcome = print_pdf_and_wait(page, host, &path, &layout, cancel);
+    if layout.media == PdfMedia::Screen {
+        // Always restore, even after a failure: the space keeps its own emulation.
+        let restored = set_emulated_media(host, "", &emulation);
+        settle_devtools();
+        if outcome.is_ok() {
+            restored?;
+        }
+    }
+    if let Err(error) = outcome {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    let bytes = std::fs::read(&path).map_err(|error| {
+        CommandError::new("PDF_FAILED", format!("PDF was not written: {error}"))
+    })?;
+    if !bytes.starts_with(b"%PDF-") {
+        let _ = std::fs::remove_file(&path);
+        return Err(CommandError::new(
+            "PDF_FAILED",
+            "print pipeline produced a file that is not a PDF",
+        ));
+    }
+    let sha256 = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let (url, title) = {
+        let surface = page.shared.lock().unwrap();
+        (
+            redact_display_url(&surface.state.url),
+            surface.state.title.clone(),
+        )
+    };
+    let path_text = path.display().to_string();
+    Ok(build_pdf_result(
+        &layout,
+        &PdfOutput {
+            path: &path_text,
+            bytes: bytes.len() as u64,
+            sha256: &sha256,
+            pages: count_pdf_pages(&bytes),
+            url: &url,
+            title: &title,
+        },
+    ))
+}
+
+/// Start the print and pump the UI loop until the callback, a crash, a dialog, a cancel or
+/// `PDF_TIMEOUT`. The callback arrives on this (UI) thread through `do_message_loop_work`.
+fn print_pdf_and_wait(
+    page: &Page,
+    host: &BrowserHost,
+    path: &Path,
+    layout: &PdfLayout,
+    cancel: &CancelContext,
+) -> Result<(), CommandError> {
+    let done: PdfDone = Arc::new(Mutex::new(None));
+    let mut callback = PdfPrintDone::new(done.clone());
+    let settings = pdf_print_settings(layout);
+    let target = CefString::from(path.display().to_string().as_str());
+    host.print_to_pdf(Some(&target), Some(&settings), Some(&mut callback));
+    let started = Instant::now();
+    let timeout = Duration::from_millis(PDF_TIMEOUT_MS);
+    loop {
+        do_message_loop_work();
+        if let Some(ok) = *done.lock().unwrap() {
+            return if ok {
+                Ok(())
+            } else {
+                Err(CommandError::new(
+                    "PDF_FAILED",
+                    "Chromium reported a print failure (for example a pageRanges beyond the last page)",
+                ))
+            };
+        }
+        {
+            let surface = page.shared.lock().unwrap();
+            if let Some(error) = surface.state.renderer_crashed() {
+                return Err(error);
+            }
+            if let Some(dialog) = &surface.state.dialog {
+                return Err(CommandError::dialog_open(&dialog.kind));
+            }
+        }
+        cancel.check("pdf", false)?;
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            return Err(CommandError::new(
+                "PDF_TIMEOUT",
+                format!("PDF print did not finish within {PDF_TIMEOUT_MS} ms"),
+            )
+            .with_details(
+                json!({"elapsedMs": elapsed.as_millis() as u64, "timeoutMs": PDF_TIMEOUT_MS}),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `Emulation.setEmulatedMedia` with a media type ("" = no override) that keeps the space's
+/// emulated media features (`colorScheme`, `reducedMotion`).
+fn set_emulated_media(
+    host: &BrowserHost,
+    media: &str,
+    state: &EmulationState,
+) -> Result<(), CommandError> {
+    let mut features = media_features(state)?;
+    let params = devtools_dict()?;
+    set_string(&params, "media", media);
+    params.set_list(Some(&CefString::from("features")), Some(&mut features));
+    devtools_execute(host, "Emulation.setEmulatedMedia", Some(params))
+}
+
+fn media_features(state: &EmulationState) -> Result<ListValue, CommandError> {
+    let features = list_value_create().ok_or_else(|| {
+        CommandError::new(
+            "UNSUPPORTED_EMULATION",
+            "CEF could not create media features",
+        )
+    })?;
+    let mut index = 0;
+    for (name, value) in [
+        ("prefers-color-scheme", state.color_scheme.as_deref()),
+        ("prefers-reduced-motion", state.reduced_motion.as_deref()),
+    ] {
+        if let Some(value) = value {
+            let mut feature = devtools_dict()?;
+            set_string(&feature, "name", name);
+            set_string(&feature, "value", value);
+            features.set_dictionary(index, Some(&mut feature));
+            index += 1;
+        }
+    }
+    Ok(features)
+}
+
+/// Spec 008: list `pdf` in `capabilities.commands` and describe it in `capabilities.pdf`.
+impl Engine {
+    /// Spec 011: the `memory` command and `capabilities.memory`.
+    fn with_memory_capabilities(&self, mut capabilities: Value) -> Value {
+        if let Some(commands) = capabilities["commands"].as_array_mut() {
+            commands.push(json!("memory"));
+        }
+        capabilities["memory"] = self.memory.capability();
+        capabilities
+    }
+}
+
+fn with_pdf_capabilities(mut capabilities: Value) -> Value {
+    if let Some(commands) = capabilities["commands"].as_array_mut() {
+        commands.push(json!("pdf"));
+    }
+    capabilities["pdf"] = pdf_capability();
+    capabilities
+}
+
 fn devtools_dict() -> Result<DictionaryValue, CommandError> {
     dictionary_value_create().ok_or_else(|| {
         CommandError::new(
@@ -5135,6 +5381,7 @@ fn plan_step_may_have_effects(step: &PlanStep) -> bool {
             | PlanStep::Text(_)
             | PlanStep::Html(_)
             | PlanStep::Meta(_)
+            | PlanStep::Pdf(_)
             | PlanStep::Screenshot { .. }
     )
 }
@@ -5194,6 +5441,8 @@ pub struct Engine {
     /// Desktop mosaic layout; `None` without the desktop UI (`layout` is then a no-op).
     layout: Option<Arc<Mutex<nautaz_protocol::LayoutState>>>,
     layout_source: nautaz_protocol::LayoutSource,
+    /// Spec 011: `/proc` sampler and the latest app memory total.
+    memory: crate::memory::MemoryState,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -5206,11 +5455,13 @@ impl Engine {
             evidence: BTreeMap::new(),
             layout: None,
             layout_source: nautaz_protocol::LayoutSource::Agent,
+            memory: crate::memory::MemoryState::start(),
         }
     }
     pub fn tick(&mut self) {
         do_message_loop_work();
         self.process_page_events();
+        self.refresh_memory();
         for page in self.pages.values() {
             // A dead renderer paints nothing more: finalize instead of recording a frozen tail.
             let crashed = page.shared.lock().unwrap().state.phase == Phase::Crashed;
@@ -5223,6 +5474,44 @@ impl Engine {
             crate::recording::refresh(&page.shared);
         }
         self.closing.retain(|p| !p.shared.lock().unwrap().closed);
+    }
+    /// Spec 011: latest app memory total (every process of the tree once).
+    pub fn app_memory(&self) -> &nautaz_protocol::AppMemory {
+        self.memory.app()
+    }
+    /// Spec 011: attribute a new memory sample to the spaces (UI thread, cheap: only frame
+    /// identifiers are read; the `/proc` work runs on the sampler thread).
+    fn refresh_memory(&mut self) {
+        let mark = self
+            .pages
+            .values()
+            .map(|p| p.shared.lock().unwrap().state.navigation_id)
+            .sum::<u64>()
+            .wrapping_add(self.pages.len() as u64);
+        self.memory.observe_navigations(mark);
+        let Some(sample) = self.memory.take_new_sample() else {
+            return;
+        };
+        let spaces: Vec<nautaz_protocol::SpaceRenderers> = self
+            .pages
+            .iter()
+            .map(|(id, page)| {
+                let frames = crate::memory::frame_identifiers(&page.browser);
+                tracing::debug!(space = %id, frames = ?frames, "memory: frame identifiers");
+                nautaz_protocol::SpaceRenderers::from_frames(id, frames.iter().map(String::as_str))
+            })
+            .collect();
+        let previous = self
+            .pages
+            .iter()
+            .map(|(id, page)| (id.clone(), page.shared.lock().unwrap().state.memory.clone()))
+            .collect();
+        let memory = self.memory.attribute(&sample, &spaces, &previous);
+        for (id, value) in memory {
+            if let Some(page) = self.pages.get(&id) {
+                page.shared.lock().unwrap().state.memory = value;
+            }
+        }
     }
     pub fn surfaces(&self) -> Vec<Shared> {
         self.pages.values().map(|p| p.shared.clone()).collect()
@@ -5257,6 +5546,7 @@ impl Engine {
             .ok_or("Missing browser host")?
             .close_browser(1);
         self.closing.push(p);
+        self.memory.request_now();
         Ok(json!({"closing":true}))
     }
     fn run_plan(
@@ -5488,7 +5778,8 @@ impl Engine {
         if self.pages.len() + self.closing.len() >= MAX_SPACES {
             return Err("Maximum 8 live/closing spaces".into());
         }
-        let state = SpaceState::new(viewport);
+        let mut state = SpaceState::new(viewport);
+        state.memory = self.memory.initial_space_memory();
         let id = state.id.clone();
         let shared = Arc::new(Mutex::new(Surface {
             state,
@@ -5537,6 +5828,7 @@ impl Engine {
                 shared,
             },
         );
+        self.memory.request_now();
         Ok(id)
     }
     /// F36: apply each queued popup request under its opener's policy, then expire
@@ -5864,9 +6156,30 @@ impl Engine {
     fn execute_inner(&mut self, c: Command) -> Result<Value, CommandError> {
         c.validate()?;
         match c {
-            Command::Capabilities => Ok(crate::recording::with_capabilities(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","text","html","meta","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
-            )),
+            Command::Capabilities => {
+                Ok(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
+                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","text","html","meta","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
+                ))))
+            }
+            Command::Memory { space } => {
+                if let Some(space) = &space
+                    && !self.pages.contains_key(space)
+                {
+                    return Err("Unknown space".into());
+                }
+                let guards: Vec<(String, std::sync::MutexGuard<'_, Surface>)> = self
+                    .pages
+                    .iter()
+                    .filter(|(id, _)| space.as_ref().is_none_or(|s| s == *id))
+                    .map(|(id, page)| (id.clone(), page.shared.lock().unwrap()))
+                    .collect();
+                Ok(self.memory.report(
+                    guards
+                        .iter()
+                        .map(|(id, surface)| (id.clone(), &surface.state.memory))
+                        .collect(),
+                ))
+            }
             Command::List => Ok(json!(
                 self.pages
                     .values()
@@ -6177,6 +6490,7 @@ impl Engine {
                     | Command::Text(TextQuery { space, .. })
                     | Command::Html(HtmlQuery { space, .. })
                     | Command::Meta(MetaQuery { space, .. })
+                    | Command::Pdf(PdfQuery { space, .. })
                     | Command::Wait { space, .. }
                     | Command::Act { space, .. } => space.clone(),
                     _ => unreachable!(),
@@ -6380,6 +6694,10 @@ impl Engine {
                     Command::Text(query) => take_text(p, &query),
                     Command::Html(query) => take_html(p, &query),
                     Command::Meta(query) => take_meta(p, &query),
+                    Command::Pdf(query) => {
+                        let context = CancelContext::new(cancel.clone(), &space);
+                        take_pdf(p, &host, &query, &context)
+                    }
                     Command::Wait {
                         condition,
                         timeout_ms,

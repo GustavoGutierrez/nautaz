@@ -11,6 +11,7 @@ pub mod display;
 pub mod engine;
 pub mod host;
 pub mod logging;
+pub mod memory;
 pub mod options;
 pub mod profile;
 pub mod retention;
@@ -21,10 +22,13 @@ pub mod transport;
 #[cfg(feature = "crux")]
 pub mod crux;
 
-pub use daemon::{read_request, serve, service};
+pub use daemon::{
+    ListenerHandle, SocketRequest, answer_socket_request, read_request, serve, service,
+    spawn_listener,
+};
 pub use engine::BrowserEngine;
 pub use logging::init_logging;
 pub use options::ServeOptions;
 pub use spaces::SpaceState;
 #[cfg(any(unix, windows))]
-pub use transport::{SocketFile, bind_socket};
+pub use transport::{SocketFile, bind_socket, bind_socket_recovering_stale};

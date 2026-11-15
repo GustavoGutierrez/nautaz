@@ -6,7 +6,7 @@
 
 use crate::BrowserEngine;
 use crate::retention::{Category, QuotaPolicy, Usage, check_quota, scan};
-use nautaz_protocol::{Command, CommandError, DEFAULT_RECORD_MAX_BYTES};
+use nautaz_protocol::{Command, CommandError, DEFAULT_RECORD_MAX_BYTES, PlanStep};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -28,10 +28,20 @@ pub fn artifact_write(command: &Command) -> Option<(Category, u64)> {
         } if action == "export" || (action == "start" && *capture_frames) => {
             Some((Category::Evidence, 0))
         }
-        Command::Plan { .. } => serde_json::to_string(command)
-            .ok()
-            .filter(|text| text.contains("\"screenshot\""))
-            .map(|_| (Category::Screenshots, 0)),
+        Command::Pdf(_) => Some((Category::Pdf, 0)),
+        Command::Plan { steps, .. } => {
+            // Every artifact category counts towards the global quota; report the first.
+            if steps
+                .iter()
+                .any(|step| matches!(step, PlanStep::Screenshot { .. }))
+            {
+                Some((Category::Screenshots, 0))
+            } else if steps.iter().any(|step| matches!(step, PlanStep::Pdf(_))) {
+                Some((Category::Pdf, 0))
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -59,8 +69,31 @@ impl<E: BrowserEngine> HostEngine<E> {
         self
     }
 
+    /// Merges the fields of `fields` (an object) into the object fact `key`, creating it
+    /// when missing or not an object. Spec 013: the desktop adds the monitor facts to
+    /// `window` once it knows them.
+    pub fn merge_fact(&mut self, key: &str, fields: Value) {
+        let Value::Object(fields) = fields else {
+            return;
+        };
+        let entry = self
+            .facts
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(serde_json::Map::new());
+        }
+        if let Some(object) = entry.as_object_mut() {
+            object.extend(fields);
+        }
+    }
+
     pub fn inner(&self) -> &E {
         &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut E {
+        &mut self.inner
     }
 
     pub fn into_inner(self) -> E {
@@ -144,6 +177,11 @@ mod tests {
         assert_eq!(artifact_write(&frames), Some((Category::Evidence, 0)));
         let status = command(json!({"method":"status","params":{"space":"s"}}));
         assert_eq!(artifact_write(&status), None);
+        let pdf = command(json!({"method":"pdf","params":{"space":"s"}}));
+        assert_eq!(artifact_write(&pdf), Some((Category::Pdf, 0)));
+        let plan_pdf =
+            command(json!({"method":"plan","params":{"space":"s","steps":[{"op":"pdf"}]}}));
+        assert_eq!(artifact_write(&plan_pdf), Some((Category::Pdf, 0)));
     }
 
     #[test]
@@ -187,6 +225,13 @@ mod tests {
         assert_eq!(caps["headlessNativeValidated"], true);
         assert_eq!(caps["artifacts"]["usage"]["screenshots"], 64);
         assert_eq!(caps["artifacts"]["quotas"]["artifactsBytes"], 64);
+        // Spec 013: the desktop adds fields to an existing fact after launch.
+        host.merge_fact("display", json!({"monitor": {"placed": "DP-1"}}));
+        host.merge_fact("window", json!({"present": true}));
+        let caps = host.execute(Command::Capabilities).unwrap();
+        assert_eq!(caps["display"]["mode"], "headless");
+        assert_eq!(caps["display"]["monitor"]["placed"], "DP-1");
+        assert_eq!(caps["window"]["present"], true);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

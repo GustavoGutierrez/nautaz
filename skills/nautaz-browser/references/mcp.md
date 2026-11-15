@@ -1,13 +1,15 @@
 # MCP stdio server
 
 `nautaz mcp [--socket PATH]` is a JSON-RPC 2.0 server over newline-delimited stdin/stdout. It
-forwards every tool call to a running `nautaz serve` daemon on the same socket; it never starts
+forwards every tool call to a running daemon on the same socket (`nautaz serve`, or the open
+Nautaz desktop window, which serves the same socket); it never starts
 CEF and never needs a display. stdout carries only JSON-RPC; logs go to stderr. Source:
 `crates/nautaz-interfaces/src/mcp.rs`.
 
 ## Client configuration
 
-The daemon must already run (`nautaz serve --headless`, see `cli-and-daemon.md`). With a source
+The daemon must already run (`nautaz serve --headless`, or the Nautaz window when the user
+wants to watch: then the tools act on the visible window; see `cli-and-daemon.md`). With a source
 build every `nautaz` process, including `mcp`, needs `LD_LIBRARY_PATH` pointing at the directory
 with `libcef.so`; the packaged launcher (`bin/nautaz`) sets it itself.
 
@@ -87,6 +89,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `text` | `space`, `scope`, `ref`, `revision`, `cursor`, `maxChars`, `format` (`plain`/`markdown`), `links`, `exclude`, `includeHidden`, `frames` | `text` |
 | `html` | `space`, `selector`, `ref`, `revision`, `all`, `index`, `mode` (`outer`/`inner`), `cursor`, `maxChars`, `pretty`, `strip`, `maxDepth`, `frames` | `html` |
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
+| `pdf` | `space`, `media`, `paper`, `paperWidth`, `paperHeight`, `landscape`, `preferCssPageSize`, `margins`, `scale`, `printBackground`, `pageRanges`, `headerFooter`, `tagged`, `outline`, `lease` | `pdf` |
 
 ### `act` (direct commands, not the F54 `act` command)
 
@@ -125,6 +128,7 @@ only) → `plan`. Same step ops as `commands.md` § plan.
 | `console` | `space`, `since`, `limit`, `level`, `clear` | `console` |
 | `assets`, `frames` | `space` | `assets`, `frames` |
 | `metrics` | `space`, `scope` (default `all`), `since`, `limit` | `metrics` |
+| `memory` | `space?` | `memory` (app total + per-space process RAM) |
 | `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
 
 ### Not exposed over MCP
@@ -152,11 +156,13 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"act","arguments":{"action":"touch","space":"SP","gesture":{"kind":"tap","x":100,"y":150}}}}
 {"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"console","space":"SP","level":"error"}}}
 {"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
+{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"memory"}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}
 {"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"observe","arguments":{"action":"html","space":"SP","selector":"form","strip":["scripts","styles"]}}}
 {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"observe","arguments":{"action":"meta","space":"SP","sections":["basic","robots"]}}}
+{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"observe","arguments":{"action":"pdf","space":"SP","paper":"Letter","margins":"none"}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"close","space":"SP"}}}
 {"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"maximize","space":"SP"}}}
 {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"restore"}}}

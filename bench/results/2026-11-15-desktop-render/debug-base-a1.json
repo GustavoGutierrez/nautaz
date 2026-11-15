@@ -1,0 +1,118 @@
+{
+ "label": "debug-base-a1",
+ "binary": "target/debug/nautaz",
+ "pages": [
+  "/anim",
+  "/doc",
+  "/grid",
+  "/doc"
+ ],
+ "env": [],
+ "phases": [
+  {
+   "phase": "idle",
+   "windows": 5,
+   "fps": 20.2,
+   "intervalMs": {
+    "p50": 64.62,
+    "p95": 78.7,
+    "max": 78.7
+   },
+   "updateMs": {
+    "p50": 62.01,
+    "p95": 75.83,
+    "max": 75.83
+   },
+   "pumpMs": {
+    "p50": 0.64,
+    "max": 1.06
+   },
+   "uploadMsPerFrame": {
+    "p50": 60.76,
+    "p95": 74.1,
+    "max": 74.1
+   },
+   "uploadsPerSec": 15.1,
+   "uploadMBPerSec": 61.7,
+   "pumpGapMaxMs": 78.73,
+   "browserCpuPct": 100.4,
+   "treeCpuPct": 103.1,
+   "rttMs": {
+    "n": 45,
+    "p50": 31.27,
+    "p95": 41.66,
+    "max": 46.29
+   }
+  },
+  {
+   "phase": "resize",
+   "windows": 9,
+   "fps": 19.4,
+   "intervalMs": {
+    "p50": 65.04,
+    "p95": 78.59,
+    "max": 85.38
+   },
+   "updateMs": {
+    "p50": 62.2,
+    "p95": 75.63,
+    "max": 82.15
+   },
+   "pumpMs": {
+    "p50": 0.65,
+    "max": 1.04
+   },
+   "uploadMsPerFrame": {
+    "p50": 60.85,
+    "p95": 73.18,
+    "max": 80.23
+   },
+   "uploadsPerSec": 15.0,
+   "uploadMBPerSec": 61.3,
+   "pumpGapMaxMs": 85.51,
+   "browserCpuPct": 100.4,
+   "treeCpuPct": 103.3,
+   "rttMs": {
+    "n": 75,
+    "p50": 32.05,
+    "p95": 42.17,
+    "max": 55.16
+   }
+  },
+  {
+   "phase": "after",
+   "windows": 3,
+   "fps": 18.7,
+   "intervalMs": {
+    "p50": 65.53,
+    "p95": 74.27,
+    "max": 74.27
+   },
+   "updateMs": {
+    "p50": 62.81,
+    "p95": 71.9,
+    "max": 71.9
+   },
+   "pumpMs": {
+    "p50": 0.64,
+    "max": 0.95
+   },
+   "uploadMsPerFrame": {
+    "p50": 61.48,
+    "p95": 69.5,
+    "max": 69.5
+   },
+   "uploadsPerSec": 15.0,
+   "uploadMBPerSec": 61.6,
+   "pumpGapMaxMs": 74.03,
+   "browserCpuPct": 100.3,
+   "treeCpuPct": 103.5,
+   "rttMs": {
+    "n": 30,
+    "p50": 31.68,
+    "p95": 40.73,
+    "max": 41.1
+   }
+  }
+ ]
+}

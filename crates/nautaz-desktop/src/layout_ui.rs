@@ -238,49 +238,41 @@ impl super::Viewer {
             .get("space")
             .and_then(|v| v.as_str())
             .map(str::to_owned);
-        let result = self.engine.execute_user(layout_command(action, space));
+        let result = self
+            .engine
+            .inner_mut()
+            .execute_user(layout_command(action, space));
         Some(nautaz_protocol::respond(id, start, result))
     }
 
     /// Runs the queued UI layout action through the engine (same path as an agent).
     pub(super) fn run_pending_layout(&mut self) {
         if let Some(command) = self.pending_layout.take()
-            && let Err(error) = self.engine.execute_user(command)
+            && let Err(error) = self.engine.inner_mut().execute_user(command)
         {
             eprintln!("nautaz desktop: layout: {}", error.message);
         }
     }
 
     /// Uploads the latest OSR frame of `surface` when it changed and returns its texture.
-    fn sync_texture(
+    /// Call it only for a space that is drawn this frame (spec 010).
+    pub(super) fn sync_texture(
         &mut self,
         ctx: &egui::Context,
         surface: &nautaz_cef::Surface,
     ) -> egui::TextureId {
-        let entry = self
-            .textures
-            .entry(surface.state.id.clone())
-            .or_insert_with(|| {
-                (
-                    0,
-                    ctx.load_texture(
-                        surface.state.id.clone(),
-                        egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
-                        egui::TextureOptions::LINEAR,
-                    ),
-                )
-            });
-        if entry.0 != surface.frame.generation {
-            entry.1.set(
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [surface.frame.width as usize, surface.frame.height as usize],
-                    &surface.frame.rgba(),
-                ),
-                egui::TextureOptions::LINEAR,
-            );
-            entry.0 = surface.frame.generation;
+        let started = std::time::Instant::now();
+        let frame = crate::textures::FrameRef {
+            width: surface.frame.width,
+            height: surface.frame.height,
+            generation: surface.frame.generation,
+            bgra: &surface.frame.bgra,
+        };
+        let (texture, uploaded) = self.textures.sync(ctx, &surface.state.id, frame);
+        if let Some(bytes) = uploaded {
+            self.perf.upload(started.elapsed(), bytes);
         }
-        entry.1.id()
+        texture
     }
 
     /// Maximized mode: strip of the other spaces + one tile filling the workspace.
@@ -325,7 +317,12 @@ impl super::Viewer {
                 let (label, color) = phase_display(&phase, palette, locale);
                 let title = tr_n(locale, Key::SpaceTitle, index + 1);
                 let recording = s.recording.is_active().then(|| tr(locale, Key::Recording));
-                let tooltip = tr_n(locale, Key::SwitchTooltip, index + 1);
+                let memory = s.state.memory.view(nautaz_protocol::unix_time_ms());
+                let tooltip = format!(
+                    "{}\n{}",
+                    tr_n(locale, Key::SwitchTooltip, index + 1),
+                    super::memory_ui::space_label(locale, &memory)
+                );
                 if strip_chip(
                     ui, &title, &phase, label, color, recording, &tooltip, palette,
                 )
@@ -411,6 +408,14 @@ impl super::Viewer {
                                 request = Some(layout_command("restore", None));
                             }
                             status_chip(ui, &phase, label, status_color, palette);
+                            ui.add_space(4.0);
+                            let memory = s.state.memory.view(nautaz_protocol::unix_time_ms());
+                            super::memory_ui::badge(
+                                ui,
+                                &super::memory_ui::space_label(locale, &memory),
+                                &super::memory_ui::space_tooltip(locale, &memory),
+                                palette,
+                            );
                         });
                     });
                     ui.add_space(8.0);

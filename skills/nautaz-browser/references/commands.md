@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 50 methods)
+# Command reference (protocol 1, 52 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -58,7 +58,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `maxSpaces`, `protocol` |
+| `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `window` (`present`, `control`, `socket.{path,status,error}`; status `listening`/`busy`/`disabled`/`error` in the desktop window; desktop also `monitors[]` `{name,x,y,width,height,primary}` and `monitor` `{requested,source:flag\|env\|saved\|cursor,saved,placed,placement,fallback,backend,detectError,focus}`), `maxSpaces`, `protocol` |
 | `space.create` | `viewport` {width,height} (default 1280×800) | no | `{space}` |
 | `space.list` | none | no | array of status objects |
 | `space.close` | `space`, `lease?` | yes | `{closing:true}` |
@@ -67,7 +67,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 | `space.claim` | `space`, `owner` (1–200 bytes), `ttlMs` (1–300000, default 30000) | no | `{lease, owner, expiresAt}`; the only copy of the token |
 | `space.release` | `space`, `lease` | no | `{released:true}` |
 | `cancel` | `space?` (≤128 bytes), `reason?` (≤1024 bytes) | no | `{cancelled:true, generation, globalGeneration, space?, reason?}` |
-| `shutdown` | none | no | `{shuttingDown:true}`; daemon closes spaces, removes the socket and exits |
+| `shutdown` | none | no | `{shuttingDown:true}`; daemon (or desktop window) closes spaces, removes the socket and exits |
 
 ```json
 {"method":"capabilities"}
@@ -90,7 +90,8 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 `canGoForward`, `frameGeneration`, `viewport`, `cursor`, `error`, `emulation`, `policies`,
 `dialog` (pending dialog or null), `dialogEvents`, `popupEvents`, `openerSpace`, `consentEvents`,
 `downloads` (≤ 32), `downloadBytesUsed`, `uploadArmed`, `fileChooserEvents`, `recording`,
-`layout`, `leaseOwner`, `leaseExpiresAt` (never the token), each event list with a `*Dropped` counter.
+`layout`, `memory` (see `memory` below), `leaseOwner`, `leaseExpiresAt` (never the token), each event list
+with a `*Dropped` counter.
 URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
 
 `cancel` bumps a generation: with `space` only that space, without it every space. Running
@@ -315,6 +316,50 @@ else `~/.local/share/nautaz/artifacts`; `./artifacts` for source builds in `targ
 content may be missing. `NO_FRAME` = nothing painted yet. `QUOTA_EXCEEDED` when the artifacts
 quota is full.
 
+### `pdf` (lease) — print the whole document to PDF
+
+Chromium's print pipeline (`PrintToPDF`): every page of the document, not the viewport;
+the page's `@media print` and `@page` CSS apply. Lease-gated because printing fires the page's
+`beforeprint`/`afterprint` handlers.
+
+| Param | Default | Notes |
+| --- | --- | --- |
+| `media` | `print` | `screen` emulates screen media for this print only, then restores it (`colorScheme`/`reducedMotion` emulation is kept) |
+| `paper` | `A4` | `A4`, `Letter`, `Legal`, `A3`, `A5`, `Tabloid`; exclusive with `paperWidth`/`paperHeight` |
+| `paperWidth`, `paperHeight` | | inches 1–100, both together |
+| `landscape` | false | rotates the paper |
+| `preferCssPageSize` | false | honor `@page { size }` instead of the paper |
+| `margins` | `default` | `default`, `none`, `minimum` (0.1 in), or inches `{top,right,bottom,left}` 0–10 (missing sides 0); must leave ≥ 0.5 in printable |
+| `scale` | 1.0 | 0.1–2.0 |
+| `printBackground` | true | background colors/images |
+| `pageRanges` | all | one-based `1-3,5`, `4-`, `-2` (≤ 256 bytes); past the last page → `PDF_FAILED` |
+| `headerFooter` | false | Chromium's default header/footer (date, title, URL, page x/y); custom HTML templates are not accepted |
+| `tagged` | true | tagged (accessible) PDF |
+| `outline` | false | document outline from headings |
+
+```json
+{"method":"pdf","params":{"space":"SP"}}
+{"method":"pdf","params":{"space":"SP","paper":"Letter","landscape":true,"margins":"none"}}
+{"method":"pdf","params":{"space":"SP","media":"screen","pageRanges":"1-2","headerFooter":true}}
+{"method":"pdf","params":{"space":"SP","paperWidth":4,"paperHeight":6,"margins":{"top":0.4,"bottom":0.4}}}
+{"method":"pdf","params":{"space":"SP","preferCssPageSize":true,"lease":"LEASE"}}
+```
+
+```jsonc
+{"path":"/…/artifacts/pdf/0c1e….pdf","format":"pdf","bytes":54536,"sha256":"…","pages":6,
+ "media":"print","paper":"A4","size":{"widthIn":8.27,"heightIn":11.69},"landscape":false,
+ "scale":1.0,"margins":"default","preferCssPageSize":false,"printBackground":true,
+ "headerFooter":false,"tagged":true,"outline":false,"url":"http://…","title":"…"}
+```
+
+`path` is absolute, under `<artifacts>/pdf/` (file mode 0600; counts towards the artifacts
+quota, `QUOTA_EXCEEDED` when full; pruned by `nautaz artifacts prune`). `size` is the oriented
+page size requested (with `preferCssPageSize` the CSS size may win); `pages` is omitted when it
+cannot be counted; `pageRanges` is echoed normalized. Errors: `INVALID_ARGUMENT`, `PDF_FAILED`
+(Chromium reported failure), `PDF_TIMEOUT` (30 s), `DIALOG_OPEN`, `RENDERER_CRASHED`,
+`CANCELLED`, lease errors. With `headerFooter` the footer prints the page URL as the page sees
+it (not redacted). Plan step: `{"op":"pdf",…}` with the same params (no `space`/`lease`).
+
 ## Input
 
 All input commands are lease-gated. Ref actions hit-test first: covered → `TARGET_OBSCURED`
@@ -439,6 +484,7 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `snapshot` | `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `cursor` (no `valueMaxChars`/`crossOriginFrames`) |
 | `text` / `html` / `meta` | same params as the commands (no `space`); `scope`/`selector`/`ref` accept `${name}` |
 | `screenshot` | `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` |
+| `pdf` | same params as the command (no `space`/`lease`: the plan's are used) |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
 names and select values/labels. No `act` step, no branches, loops or retries.
@@ -510,6 +556,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 | `console` | `level?` (`debug`/`log`/`info`/`warning`/`error`/`verbose`/`fatal`), `since?`, `limit` 1–500 (100), `clear` (false) | `{records:[{level,source,line,message,timestampMs,truncated}], count, total, dropped, truncated, cleared?}` |
 | `assets` | `space` | `{inlineScripts{count,bytes,types}, inlineStyles, stylesheetLinks, inlineCssImports, totalInlineBytes, derivation}` |
 | `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?}` |
+| `memory` | `space?` (1–128; unknown space → error) | `{app, spaces:[{space, memory}], intervalMs, staleAfterMs}` |
 | `crux` | exactly one of `url`/`origin`; `formFactor` `PHONE`/`DESKTOP`/`TABLET` (PHONE); `metrics` (≤ 20 snake_case names); `allowInternal` (false) | `{fieldData:true, source:"crux", cached, collectionPeriod, record:{metrics}}` |
 
 ```json
@@ -521,6 +568,8 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 {"method":"assets","params":{"space":"SP"}}
 {"method":"metrics","params":{"space":"SP","scope":"page"}}
 {"method":"metrics","params":{"space":"SP","scope":"resources","limit":25,"since":500}}
+{"method":"memory","params":{}}
+{"method":"memory","params":{"space":"SP"}}
 {"method":"crux","params":{"url":"https://example.com/page","formFactor":"PHONE","metrics":["largest_contentful_paint"]}}
 {"method":"crux","params":{"origin":"https://example.com","formFactor":"DESKTOP"}}
 ```
@@ -532,6 +581,18 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 - `metrics` is **local lab data**: TTFB, DCL, load, sizes, protocol, first paint, FCP, LCP, CLS,
   heap (Chrome-only), environment, bounded resource timings. `inp` is always
   `available:false, reason:"no interaction"`. Unobserved metrics are `valid:false` with a reason.
+- `memory` is **process RAM** like Chrome's task manager (Linux; other platforms
+  `available:false, reason:"unsupported-platform"`). Source `/proc/<pid>/smaps_rollup` PSS
+  (RSS fallback: `metric:"rss"`, sums with both are `"mixed"`), sampled every 2 s off the UI
+  thread. Per space (also `status.memory`, `space.list[].memory`): `{available, bytes, metric,
+  scope:"process"|"shared-process", processes:[{pid,type,rendererId,bytes,metric,frames,sharedWith?}],
+  measuredAt, ageMs, stale}`; a space sums its distinct renderers (cross-origin iframes run in
+  their own). `shared-process` means another space's frames run in that process too: the bytes
+  are the whole process. `app` = every Nautaz process once (`byType` browser/renderer/gpu/
+  utility/zygote/other, `unattributedRendererBytes` for Chromium's spare renderer), measured
+  separately: never add spaces up to get it. No data = `available:false` + `reason`
+  (`not-measured`, `no-process` with `lastBytes`/`lastMeasuredAt`), never `0`. `stale:true`
+  after 10 s without a new sample. It is not the JS heap (that is `metrics`).
 - `crux` is **field data** from Google CrUX, not per space, key only from `NAUTAZ_CRUX_API_KEY`.
   Local/internal targets → `CRUX_INTERNAL_URL` unless `allowInternal:true` (the URL is sent to
   Google). Errors `CRUX_NO_API_KEY`, `CRUX_NO_DATA`, `CRUX_QUOTA`, `CRUX_UNAVAILABLE`,

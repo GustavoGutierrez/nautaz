@@ -65,6 +65,8 @@ pub struct StatusView {
     pub id: String,
     pub lease_expires_at: Option<u64>,
     pub lease_owner: Option<String>,
+    /// Spec 011: memory of the processes of this space (`available:false` until measured).
+    pub memory: SpaceMemoryView,
     pub navigation_events: Vec<NavigationEvent>,
     pub navigation_id: u64,
     pub opener_space: Option<String>,
