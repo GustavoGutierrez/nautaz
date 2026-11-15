@@ -78,10 +78,11 @@ impl super::Viewer {
     ) -> Result<serde_json::Value, nautaz_protocol::CommandError> {
         let (method, space) = command_target(&command);
         let start = std::time::Instant::now();
-        let result = self.engine.inner_mut().execute_user(command);
+        let mut engine = self.engine.borrow_mut();
+        let result = engine.inner_mut().execute_user(command);
         if let Some(space) = space.or_else(|| self.view.last_maximized.clone()) {
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
-            self.engine.record_external(
+            engine.record_external(
                 &space,
                 &method,
                 nautaz_protocol::ActivitySource::Ui,
@@ -92,14 +93,14 @@ impl super::Viewer {
         result
     }
 
-    /// Runs the queued UI layout action through the engine (same path as an agent).
+    /// Queues the UI layout action for the engine (same path as an agent; spec 016: it runs
+    /// as a task in queue order, so a command that waits never freezes the click).
     pub(super) fn run_pending_layout(&mut self) {
         let Some(command) = self.pending_layout.take() else {
             return;
         };
-        if let Err(error) = self.user_layout(command) {
-            eprintln!("nautaz desktop: layout: {}", error.message);
-        }
+        let fallback = self.view.last_maximized.clone();
+        self.submit_ui(crate::commands::UiJob::Layout { command, fallback });
     }
 
     /// Uploads the latest OSR frame of `surface` when it changed and returns its texture.
@@ -116,6 +117,9 @@ impl super::Viewer {
             generation: surface.frame.generation,
             bgra: &surface.frame.bgra,
         };
+        // Spec 016: drawn spaces paint at the window rate.
+        self.drawn
+            .insert(surface.state.id.clone(), std::time::Instant::now());
         let (texture, uploaded) = self.textures.sync(ctx, &surface.state.id, frame);
         if let Some(bytes) = uploaded {
             self.perf.upload(started.elapsed(), bytes);
@@ -125,7 +129,7 @@ impl super::Viewer {
 }
 
 /// Wire method and target space of a command (`layout` + `params.space`).
-fn command_target(command: &nautaz_protocol::Command) -> (String, Option<String>) {
+pub(crate) fn command_target(command: &nautaz_protocol::Command) -> (String, Option<String>) {
     let value = serde_json::to_value(command).unwrap_or_default();
     let method = value["method"].as_str().unwrap_or("unknown").to_owned();
     let space = value["params"]["space"].as_str().map(str::to_owned);

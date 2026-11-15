@@ -111,6 +111,7 @@ Native port of [Canopy Ruler](https://chromewebstore.google.com/detail/dgohjbfgf
 - Opening monitor selection (`--monitor`, `NAUTAZ_MONITOR` or Preferences) without stealing focus; light/dark theme and Spanish/English UI.
 - Canopy layers per panel (chip and "…" menu) and an About dialog with the Canopy Ruler credit.
 - Smooth rendering: native BGRA texture upload to wgpu, CEF pumped at 60 Hz, low-power GPU by default (no freeze on resize).
+- Agent commands never freeze the window: each runs as a cooperative task that yields the UI thread while it waits on the page; visible spaces paint at 30 fps (`NAUTAZ_WINDOW_FPS`, 1–60), hidden ones at 15.
 
 ### Runtime and distribution
 
@@ -137,6 +138,8 @@ sudo apt install ./dist/nautaz_0.1.3_amd64.deb        # /opt/nautaz, /usr/bin/na
 `nautaz-healthcheck` checks a headless start, the sandbox and a capture. Sandbox details, packaging and update flow: [`docs/release-linux.md`](docs/release-linux.md).
 
 ## Quick start
+
+Demo: [a guided tour of the window](docs/demos/demo-paseo-nautaz.md) (five spaces in parallel, Canopy, inspector, PDF, recording and evidence; Spanish guide plus a reference script).
 
 Open the window and drive it from another terminal (the window serves the default socket, `$XDG_RUNTIME_DIR/nautaz/nautaz.sock`):
 

@@ -22,3 +22,20 @@ pub(crate) fn schedule(delay_ms: i64) {
         waker(Duration::from_millis(delay_ms.clamp(0, 60_000) as u64));
     }
 }
+
+/// Spec 016: one CEF pump inside a wait loop. In the desktop window the command runs as a
+/// cooperative task and this yields to the UI driver (which pumps on its own stack and
+/// keeps painting); in `serve`/stdin/headless it is `do_message_loop_work` as before.
+pub(crate) fn wait_pump() {
+    nautaz_runtime::cooperative::pump(cef::do_message_loop_work);
+}
+
+/// Spec 016: the sleep of a wait loop (cooperative inside a task, `thread::sleep` outside).
+pub(crate) fn pause(duration: Duration) {
+    nautaz_runtime::cooperative::sleep(duration);
+}
+
+/// Spec 016: one direct pump for the desktop driver while a task holds the engine.
+pub fn pump_once() {
+    cef::do_message_loop_work();
+}

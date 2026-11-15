@@ -5,6 +5,7 @@
 //! host services can be tested with a fake engine.
 
 pub mod cancel;
+pub mod cooperative;
 pub mod daemon;
 pub mod diagnostic;
 pub mod display;
@@ -15,6 +16,7 @@ pub mod memory;
 pub mod options;
 pub mod profile;
 pub mod retention;
+pub mod scheduler;
 pub mod signals;
 pub mod spaces;
 pub mod transport;

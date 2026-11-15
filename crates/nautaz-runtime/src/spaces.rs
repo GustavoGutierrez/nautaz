@@ -29,6 +29,10 @@ pub struct SpaceState {
     pub url: String,
     pub error: Option<String>,
     pub cursor: Option<(i32, i32)>,
+    /// Spec 016: last point of any agent pointer input (click, mouseMove, hover, wheel,
+    /// drag). Only the window draws it (the agent cursor follows the agent's moves);
+    /// `status.cursor` keeps its contract (last click) and this is never serialized.
+    pub pointer: Option<(i32, i32)>,
     pub resources: ResourceBuffer,
     /// B05 pending requests and last activity for `wait networkQuiet`.
     pub network: NetworkActivity,
@@ -93,6 +97,7 @@ impl SpaceState {
             url: String::new(),
             error: None,
             cursor: None,
+            pointer: None,
             resources: ResourceBuffer::default(),
             network: NetworkActivity::default(),
             console: ConsoleBuffer::default(),
@@ -314,6 +319,7 @@ impl SpaceState {
         self.phase = Phase::Loading;
         self.error = None;
         self.cursor = None;
+        self.pointer = None;
         self.navigation_requested = true;
         self.redirects.clear();
         self.pending_redirects.clear();
@@ -557,6 +563,7 @@ impl SpaceState {
         self.phase = Phase::Loading;
         self.error = None;
         self.cursor = None;
+        self.pointer = None;
         if !url.is_empty() {
             self.url = url.to_string();
         }

@@ -20,7 +20,6 @@ use nautaz_protocol::{Command, CommandError, MetaQuery, Rating, Vital, VitalRead
 use nautaz_theme as theme;
 use serde_json::Value;
 use std::sync::mpsc;
-use std::time::Instant;
 
 /// Lab metrics are re-read at this cadence while the Rendimiento tab is visible.
 pub const PERF_REFRESH_MS: u64 = 5_000;
@@ -67,6 +66,8 @@ pub(crate) struct InsightsData {
     pub perf_refresh: bool,
     /// Automatic re-reads of the current page's metrics (bounded by `MAX_AUTO_READS`).
     pub perf_auto_reads: u32,
+    /// Spec 016: a read is queued or running (its result arrives in a later frame).
+    pub observing: bool,
 }
 
 fn rating_key(rating: Rating) -> Key {
@@ -238,6 +239,9 @@ impl Viewer {
         }) else {
             return;
         };
+        if self.insights.observing {
+            return;
+        }
         let now = nautaz_protocol::unix_time_ms();
         let space = space.to_owned();
         if tab == InspectorTab::Seo {
@@ -245,19 +249,14 @@ impl Viewer {
             let refresh = std::mem::take(&mut self.insights.seo_refresh);
             if fetch_due(last, navigation_id, ready, now, refresh, None, 0) {
                 let command = Command::Meta(MetaQuery {
-                    space,
+                    space: space.clone(),
                     ..Default::default()
                 });
-                let (took_ms, result) = self.observe(command);
-                self.view.inspector.seo_fetches += 1;
-                self.insights.seo = Some(Fetched {
-                    stamp: FetchStamp {
-                        navigation_id,
-                        at_ms: now,
-                    },
-                    took_ms,
-                    result: result.map(|v| insights::seo_summary(&v)),
-                });
+                let stamp = FetchStamp {
+                    navigation_id,
+                    at_ms: now,
+                };
+                self.observe(true, space, command, stamp);
             }
         } else {
             let last = self.insights.perf.as_ref().map(|f| f.stamp);
@@ -275,34 +274,61 @@ impl Viewer {
                 let same_page = last.is_some_and(|l| l.navigation_id == navigation_id);
                 self.insights.perf_auto_reads = if same_page && !refresh { auto + 1 } else { 0 };
                 let command = Command::Metrics {
-                    space,
+                    space: space.clone(),
                     scope: "all".into(),
                     limit: 1,
                     since: None,
                 };
-                let (took_ms, result) = self.observe(command);
-                self.view.inspector.perf_fetches += 1;
-                self.insights.perf = Some(Fetched {
-                    stamp: FetchStamp {
-                        navigation_id,
-                        at_ms: now,
-                    },
-                    took_ms,
-                    result: result.map(|v| insights::perf_summary(&v)),
-                });
+                let stamp = FetchStamp {
+                    navigation_id,
+                    at_ms: now,
+                };
+                self.observe(false, space, command, stamp);
             }
         }
     }
 
-    /// A read-only engine command for the inspector, timed.
-    fn observe(&mut self, command: Command) -> (f64, Result<Value, (String, String)>) {
-        let started = Instant::now();
-        let result = self
-            .engine
-            .inner_mut()
-            .execute_observe(command)
-            .map_err(|e| (e.code, e.message));
-        (started.elapsed().as_secs_f64() * 1000.0, result)
+    /// Queues a read-only engine command for the inspector (spec 016: a task; the result
+    /// arrives in [`Viewer::finish_observe`]).
+    fn observe(&mut self, seo: bool, space: String, command: Command, stamp: FetchStamp) {
+        self.insights.observing = true;
+        self.submit_ui(crate::commands::UiJob::Observe {
+            seo,
+            space,
+            command,
+            stamp,
+        });
+    }
+
+    /// Stores a finished inspector read, unless the inspected space changed meanwhile.
+    pub(crate) fn finish_observe(
+        &mut self,
+        seo: bool,
+        space: &str,
+        stamp: FetchStamp,
+        took_ms: f64,
+        result: Result<Value, CommandError>,
+    ) {
+        if self.insights.space.as_deref() != Some(space) {
+            return;
+        }
+        self.insights.observing = false;
+        let result = result.map_err(|e| (e.code, e.message));
+        if seo {
+            self.view.inspector.seo_fetches += 1;
+            self.insights.seo = Some(Fetched {
+                stamp,
+                took_ms,
+                result: result.map(|v| insights::seo_summary(&v)),
+            });
+        } else {
+            self.view.inspector.perf_fetches += 1;
+            self.insights.perf = Some(Fetched {
+                stamp,
+                took_ms,
+                result: result.map(|v| insights::perf_summary(&v)),
+            });
+        }
     }
 
     /// Toolbar of both tabs: «Actualizar», the source label and the age of the data.

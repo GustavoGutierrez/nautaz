@@ -11,8 +11,7 @@ use super::{
 };
 use cef::{
     Browser, DevToolsMessageObserver, ImplBrowser, ImplBrowserHost, ImplDevToolsMessageObserver,
-    WrapDevToolsMessageObserver, do_message_loop_work, rc::Rc as _,
-    wrap_dev_tools_message_observer,
+    WrapDevToolsMessageObserver, rc::Rc as _, wrap_dev_tools_message_observer,
 };
 use nautaz_protocol::{
     CanopyEffect, CanopyPalette, CanopyQuery, CanopyRect, CanopyRequest, CanopyRgba, CanopyState,
@@ -199,7 +198,7 @@ impl DevTools {
         }
         let deadline = Instant::now() + DEVTOOLS_TIMEOUT;
         loop {
-            do_message_loop_work();
+            crate::pump::wait_pump();
             if let Some((success, bytes)) = self.results.lock().unwrap().remove(&id) {
                 let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 return if success {
@@ -214,7 +213,7 @@ impl DevTools {
             if Instant::now() >= deadline {
                 return Err(format!("{method} timed out"));
             }
-            std::thread::sleep(Duration::from_millis(2));
+            crate::pump::pause(Duration::from_millis(2));
         }
     }
 }
@@ -310,6 +309,9 @@ impl Engine {
 
     /// After an overlay change, wait (bounded) for a frame painted with it, so the next
     /// `screenshot`/`record` frame shows what the result describes. Best effort.
+    /// Spec 016: `baseline` is the generation before the change; `FrameSettle` already wants
+    /// a newer one (passing `baseline + 1` waited for two paints, and a static page repaints
+    /// once, so `screenshot hideOverlays` timed out after 3 s and draws waited 1 s).
     fn settle_overlay_frame(&self, space: &str, baseline: u64) {
         let Some(page) = self.pages.get(space) else {
             return;
@@ -317,7 +319,7 @@ impl Engine {
         if let Some(host) = page.browser.host() {
             host.invalidate(cef::PaintElementType::VIEW);
         }
-        let _ = wait_capture_frame(page, baseline + 1, Duration::from_millis(1000));
+        let _ = wait_capture_frame(page, baseline, Duration::from_millis(1000));
     }
 
     /// A probe that changes what the page shows (marks, laser), then a settled frame.
@@ -413,7 +415,7 @@ impl Engine {
         let baseline = self.hide_overlays(&space)?;
         let result = (|| {
             let page = self.pages.get(&space).ok_or("Unknown space")?;
-            wait_capture_frame(page, baseline + 1, Duration::from_millis(3000))?;
+            wait_capture_frame(page, baseline, Duration::from_millis(3000))?;
             self.execute_inner(without_hide(command))
         })();
         let _ = self.canopy_draw_probe(&space, json!({"op":"show"}));
@@ -712,7 +714,7 @@ impl Engine {
         if hide {
             let baseline = self.hide_overlays(space)?;
             let page = self.pages.get(space).ok_or("Unknown space")?;
-            let waited = wait_capture_frame(page, baseline + 1, Duration::from_millis(3000));
+            let waited = wait_capture_frame(page, baseline, Duration::from_millis(3000));
             if let Err(error) = waited {
                 let _ = self.canopy_draw_probe(space, json!({"op":"show"}));
                 return Err(error);

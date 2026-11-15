@@ -296,7 +296,18 @@ impl Viewer {
         use nautaz_cef::BrowserEngine;
         let result = self
             .engine
+            .borrow_mut()
             .execute_from(command(space, action), ActivitySource::Ui);
+        self.canopy_outcome(space, locale, result)
+    }
+
+    /// Shows (or clears) the menu error of `space` for a finished Canopy action.
+    pub(crate) fn canopy_outcome(
+        &mut self,
+        space: &str,
+        locale: Locale,
+        result: Result<serde_json::Value, CommandError>,
+    ) -> Result<serde_json::Value, CommandError> {
         match &result {
             Ok(_) => {
                 if self
@@ -319,12 +330,11 @@ impl Viewer {
         result
     }
 
-    /// Runs the action queued by the menu this frame (after drawing: no UI borrow held).
-    pub(crate) fn run_pending_canopy(&mut self, locale: Locale) {
-        if let Some((space, action)) = self.pending_canopy.take()
-            && let Err(error) = self.run_canopy_action(&space, action, locale)
-        {
-            eprintln!("nautaz desktop: canopy: {}", error.message);
+    /// Queues the action of the menu this frame (spec 016: a task in queue order; its
+    /// result reaches the menu through [`Viewer::canopy_outcome`]).
+    pub(crate) fn run_pending_canopy(&mut self, _locale: Locale) {
+        if let Some((space, action)) = self.pending_canopy.take() {
+            self.submit_ui(crate::commands::UiJob::Canopy { space, action });
         }
     }
 

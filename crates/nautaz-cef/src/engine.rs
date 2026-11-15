@@ -1406,7 +1406,7 @@ fn run_probe(
     );
     let deadline = Instant::now() + timeout;
     loop {
-        do_message_loop_work();
+        crate::pump::wait_pump();
         {
             let mut surface = shared.lock().unwrap();
             if let Some(error) = surface.state.renderer_crashed() {
@@ -1452,7 +1452,7 @@ fn run_probe(
                 timeout.as_millis()
             )));
         }
-        std::thread::sleep(Duration::from_millis(2));
+        crate::pump::pause(Duration::from_millis(2));
     }
 }
 
@@ -2815,6 +2815,7 @@ wrap_client! {
   fn life_span_handler(&self)->Option<LifeSpanHandler>{Some(self.life.clone())}
  }
 }
+#[derive(Clone)]
 struct Page {
     browser: Browser,
     _context: RequestContext,
@@ -2907,7 +2908,11 @@ fn perform_click(
     host.set_focus(1);
     host.send_mouse_move_event(Some(&event), 0);
     send_click_sequence(&host, &event, button, click_count);
-    page.shared.lock().unwrap().state.cursor = Some((point_x, point_y));
+    {
+        let mut s = page.shared.lock().unwrap();
+        s.state.cursor = Some((point_x, point_y));
+        s.state.pointer = Some((point_x, point_y));
+    }
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
     let focus_after = focus_after_in(&page.shared, click_frame.as_ref(), &frame);
     Ok(json!({
@@ -3071,11 +3076,17 @@ fn perform_hover(
         Some(&mouse_event(point_x, point_y, KeyModifiers::default())),
         0,
     );
+    note_pointer(page, point_x, point_y);
     Ok(json!({
         "accepted":true,
         "point":{"x":point_x,"y":point_y},
         "target":target
     }))
+}
+
+/// Spec 016: the window's agent cursor follows every pointer input (not only clicks).
+fn note_pointer(page: &Page, x: i32, y: i32) {
+    page.shared.lock().unwrap().state.pointer = Some((x, y));
 }
 
 fn perform_mouse_move(
@@ -3090,6 +3101,7 @@ fn perform_mouse_move(
     }
     let host = page.browser.host().ok_or("Missing host")?;
     host.send_mouse_move_event(Some(&mouse_event(x, y, modifiers)), 0);
+    note_pointer(page, x, y);
     Ok(json!({"accepted":true,"point":{"x":x,"y":y}}))
 }
 
@@ -3107,6 +3119,7 @@ fn perform_wheel(
     }
     let host = page.browser.host().ok_or("Missing host")?;
     host.send_mouse_wheel_event(Some(&mouse_event(x, y, modifiers)), delta_x, delta_y);
+    note_pointer(page, x, y);
     Ok(json!({
         "accepted":true,
         "point":{"x":x,"y":y},
@@ -3159,8 +3172,9 @@ fn perform_drag(
         let x = (from_x as f64 + (to_x - from_x) as f64 * numerator).round() as i32;
         let y = (from_y as f64 + (to_y - from_y) as f64 * numerator).round() as i32;
         host.send_mouse_move_event(Some(&mouse_event(x, y, modifiers)), 0);
-        do_message_loop_work();
-        std::thread::sleep(Duration::from_millis(25));
+        note_pointer(page, x, y);
+        crate::pump::wait_pump();
+        crate::pump::pause(Duration::from_millis(25));
     }
     host.send_mouse_click_event(Some(&mouse_event(to_x, to_y, modifiers)), button, 1, 1);
     Ok(json!({
@@ -3203,12 +3217,12 @@ fn pump_touch_wait(ms: u64, cancel: Option<&CancelContext>) -> Result<(), ()> {
         if cancel.is_some_and(CancelContext::is_cancelled) {
             return Err(());
         }
-        do_message_loop_work();
+        crate::pump::wait_pump();
         let elapsed = started.elapsed();
         if elapsed >= total {
             return Ok(());
         }
-        std::thread::sleep((total - elapsed).min(Duration::from_millis(10)));
+        crate::pump::pause((total - elapsed).min(Duration::from_millis(10)));
     }
 }
 
@@ -3243,7 +3257,7 @@ fn play_touch_frames(
             sent += 1;
         }
     }
-    do_message_loop_work();
+    crate::pump::wait_pump();
     Ok(sent)
 }
 
@@ -3599,8 +3613,8 @@ fn wait_capture_frame(page: &Page, baseline: u64, timeout: Duration) -> Result<u
 fn wait_first_frame(page: &Page, timeout: Duration) {
     let started = Instant::now();
     while page.shared.lock().unwrap().frame.generation == 0 && started.elapsed() < timeout {
-        do_message_loop_work();
-        std::thread::sleep(Duration::from_millis(10));
+        crate::pump::wait_pump();
+        crate::pump::pause(Duration::from_millis(10));
     }
 }
 
@@ -3650,7 +3664,12 @@ fn artifacts_dir() -> PathBuf {
     nautaz_runtime::retention::artifacts_dir()
 }
 
+/// Spec 016: the encoding runs off the UI thread when the command is a desktop task.
 fn write_png(image: &CaptureImage, path: &Path) -> Result<(), CommandError> {
+    nautaz_runtime::cooperative::offload(|| encode_png(image, path))
+}
+
+fn encode_png(image: &CaptureImage, path: &Path) -> Result<(), CommandError> {
     let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
     let mut encoder = png::Encoder::new(file, image.width, image.height);
     encoder.set_color(png::ColorType::Rgba);
@@ -4166,7 +4185,7 @@ fn print_pdf_and_wait(
     let started = Instant::now();
     let timeout = Duration::from_millis(PDF_TIMEOUT_MS);
     loop {
-        do_message_loop_work();
+        crate::pump::wait_pump();
         if let Some(ok) = *done.lock().unwrap() {
             return if ok {
                 Ok(())
@@ -4197,7 +4216,7 @@ fn print_pdf_and_wait(
                 json!({"elapsedMs": elapsed.as_millis() as u64, "timeoutMs": PDF_TIMEOUT_MS}),
             ));
         }
-        std::thread::sleep(Duration::from_millis(5));
+        crate::pump::pause(Duration::from_millis(5));
     }
 }
 
@@ -4275,8 +4294,8 @@ fn settle_devtools() {
     // ExecuteDevToolsMethod is asynchronous. Pump the UI loop briefly so a following
     // navigate sees the override instead of racing the DevTools agent.
     for _ in 0..5 {
-        do_message_loop_work();
-        std::thread::sleep(Duration::from_millis(20));
+        crate::pump::wait_pump();
+        crate::pump::pause(Duration::from_millis(20));
     }
 }
 
@@ -5326,8 +5345,8 @@ fn wait_for_condition(
             }
             return Err(error);
         }
-        do_message_loop_work();
-        std::thread::sleep(poll.min(timeout.saturating_sub(elapsed)));
+        crate::pump::wait_pump();
+        crate::pump::pause(poll.min(timeout.saturating_sub(elapsed)));
     }
 }
 
@@ -5348,7 +5367,7 @@ fn wait_for_fresh_frame(
         if let Some(cancel) = cancel {
             cancel.check("wait", false)?;
         }
-        do_message_loop_work();
+        crate::pump::wait_pump();
         let (generation, crashed) = {
             let surface = page.shared.lock().unwrap();
             (surface.frame.generation, surface.state.renderer_crashed())
@@ -5370,7 +5389,7 @@ fn wait_for_fresh_frame(
                 timeout_ms,
             ));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        crate::pump::pause(Duration::from_millis(10));
     }
 }
 
@@ -5539,6 +5558,136 @@ impl CancelContext {
 mod canopy;
 mod layout;
 
+/// Spec 016 D1b: input that only needs its own page (`mouseMove`, `hover`, `click`,
+/// `wheel`, `scrollBy`, `touch`), run with cloned handles so the window can interleave it with another space's
+/// waiting command. Same validation, lease check, input code and secret scrub as
+/// `Engine::execute`; the window keeps per-space order (`scheduler::Planner`).
+#[derive(Clone)]
+pub struct InputLane {
+    space: String,
+    page: Page,
+    /// Every space's surface, for the secret scrub (secrets of any space are redacted).
+    all: Vec<Shared>,
+    cancel: Arc<CancelRegistry>,
+}
+
+impl InputLane {
+    /// Commands the side lane accepts.
+    pub fn accepts(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::MouseMove { .. }
+                | Command::Hover { .. }
+                | Command::Click { .. }
+                | Command::Wheel { .. }
+                | Command::ScrollBy { .. }
+                | Command::Touch { .. }
+        )
+    }
+
+    pub fn space(&self) -> &str {
+        &self.space
+    }
+
+    pub fn execute(&self, command: Command) -> Result<Value, CommandError> {
+        command.validate()?;
+        let p = &self.page;
+        if p.shared.lock().unwrap().closed {
+            return Err("Unknown space".into());
+        }
+        if command.requires_lease() {
+            p.shared
+                .lock()
+                .unwrap()
+                .state
+                .check_lease(command.lease_token(), unix_time_ms())?;
+        }
+        let result = match command {
+            Command::MouseMove {
+                space,
+                x,
+                y,
+                modifiers,
+                ..
+            } if space == self.space => perform_mouse_move(p, x, y, modifiers),
+            Command::Hover {
+                space,
+                x,
+                y,
+                reference,
+                revision,
+                ..
+            } if space == self.space => perform_hover(p, x, y, reference.as_deref(), revision),
+            Command::Click {
+                space,
+                x,
+                y,
+                reference,
+                revision,
+                button,
+                click_count,
+                modifiers,
+                ..
+            } if space == self.space => perform_click(
+                p,
+                x,
+                y,
+                reference.as_deref(),
+                revision,
+                ClickOptions {
+                    button,
+                    click_count,
+                    modifiers,
+                },
+            ),
+            Command::Wheel {
+                space,
+                x,
+                y,
+                delta_x,
+                delta_y,
+                modifiers,
+                ..
+            } if space == self.space => perform_wheel(p, x, y, delta_x, delta_y, modifiers),
+            Command::ScrollBy { space, dx, dy, .. } if space == self.space => {
+                perform_scroll_by(p, dx, dy)
+            }
+            Command::Touch { space, gesture, .. } if space == self.space => {
+                let context = CancelContext::new(self.cancel.clone(), &space);
+                perform_touch(p, &gesture, Some(&context))
+            }
+            _ => Err(CommandError::new(
+                "UNSUPPORTED_ACTION",
+                "not a side-lane input command for this space",
+            )),
+        };
+        let mut secrets = SecretValues::default();
+        for shared in &self.all {
+            secrets.extend_from(&shared.lock().unwrap().state.secrets);
+        }
+        if secrets.is_empty() {
+            return result;
+        }
+        match result {
+            Ok(mut value) => {
+                secrets.scrub_value(&mut value);
+                Ok(value)
+            }
+            Err(mut error) => {
+                error.message = secrets.scrub(&error.message);
+                if let Some(details) = error.details.as_mut() {
+                    secrets.scrub_value(details);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+/// OSR paint rate of a new space (`serve`, stdin, headless and spaces the window does not
+/// draw). Spec 016 raises it only for spaces drawn in the desktop window.
+pub const DEFAULT_FRAME_RATE: i32 = 15;
+
 pub struct Engine {
     pages: BTreeMap<String, Page>,
     closing: Vec<Page>,
@@ -5624,6 +5773,42 @@ impl Engine {
             if let Some(page) = self.pages.get(&id) {
                 page.shared.lock().unwrap().state.memory = value;
             }
+        }
+    }
+    /// Spec 016 D1b: a page-local input lane for `space` (cloned page handles, no engine
+    /// borrow), or `None` when the space is unknown or records evidence (evidence entries
+    /// and frames belong to the engine).
+    pub fn input_lane(&self, space: &str) -> Option<InputLane> {
+        if self
+            .evidence
+            .get(space)
+            .is_some_and(EvidenceRecorder::active)
+        {
+            return None;
+        }
+        let page = self.pages.get(space)?.clone();
+        Some(InputLane {
+            space: space.to_owned(),
+            page,
+            all: self.pages.values().map(|p| p.shared.clone()).collect(),
+            cancel: self.cancel.clone(),
+        })
+    }
+    /// Spec 016: the cancellation registry, so the desktop answers a stdin `cancel` at once
+    /// while a cooperative task holds the engine (the socket listener already does).
+    pub fn cancel_registry(&self) -> Arc<CancelRegistry> {
+        self.cancel.clone()
+    }
+    /// Spec 016: OSR paint rate of a space (CEF clamps it to 1..=60). The desktop raises it
+    /// for the spaces it draws and keeps [`DEFAULT_FRAME_RATE`] for the others; `serve`,
+    /// stdin and headless never change it. Returns `false` for an unknown space.
+    pub fn set_frame_rate(&self, space: &str, fps: i32) -> bool {
+        match self.pages.get(space).and_then(|page| page.browser.host()) {
+            Some(host) => {
+                host.set_windowless_frame_rate(fps.clamp(1, 60));
+                true
+            }
+            None => false,
         }
     }
     pub fn surfaces(&self) -> Vec<Shared> {
@@ -5924,7 +6109,7 @@ impl Engine {
             ..Default::default()
         };
         let settings = BrowserSettings {
-            windowless_frame_rate: 15,
+            windowless_frame_rate: DEFAULT_FRAME_RATE,
             ..Default::default()
         };
         let browser = browser_host_create_browser_sync(

@@ -200,3 +200,104 @@ composición GPU en la Intel y su política de rasterización GPU por defecto. S
 - En portátiles donde la pantalla la escanea la GPU discreta, `LowPower` dibujaría en la
   integrada y copiaría; `WGPU_POWER_PREF=high` lo revierte.
 
+
+## Spec 016: órdenes sin bloquear la ventana
+
+Evidencia de la [spec 016](../specs/done/016-comandos-sin-bloquear-la-ventana.md). Mismo
+entorno que arriba (i7-12700H, Intel Alder Lake-P, X11/GNOME), 2026-11-15. «Antes» = paquete
+0.1.4 instalado (`/opt/nautaz/lib/nautaz/nautaz`, el binario del vídeo del paseo); «después» =
+`cargo build --release --locked --features desktop,recording` de este cambio.
+
+### Cómo reproducir
+
+```bash
+export DISPLAY=${DISPLAY:-:0}
+python3 bench/desktop_commands.py target/release/nautaz --rounds 3 --json /tmp/after.json --video /tmp/after.mp4
+python3 bench/desktop_commands.py /opt/nautaz/lib/nautaz/nautaz --rounds 3 --label 0.1.4   # antes
+python3 bench/desktop_render.py target/release/nautaz --animated 4 --idle 10 --resize 0.5 --after 0.5 --env NAUTAZ_WINDOW_FPS=30
+```
+
+`bench/desktop_commands.py`: ventana real con 4 espacios (página animada CSS + canvas,
+landing con botones, documento largo, rejilla), la mezcla de órdenes del paseo por el socket
+(deslizamientos del cursor, `snapshot`, `hover`/`click`/`act` por ref, Canopy find/inspect/
+measure/color/font/xray/highlight/draw/laser, capturas viewport/`hideOverlays`/`fullPage`,
+`metrics`, `text`, `wait`, `scrollBy`, `pdf`) y un segundo cliente moviendo el cursor del espacio
+animado en paralelo. Graba la ventana por su id (`x11grab -window_id`, 30 fps; su propio
+contenido aunque otra ventana la tape) y pasa `freezedetect` (n=0,001, d=0,1 s): con un espacio
+animado siempre visible, una congelación de la ventana entera es un bloqueo de la UI.
+
+### Mezcla del paseo (3 rondas)
+
+| Métrica | 0.1.4 (2 corridas) | 016 un carril (2 corridas) | 016 dos carriles |
+| --- | --- | --- | --- |
+| Hueco máx. entre frames (`intervalMs` máx.) | 3380 / 3371 ms | 35,5 / 32,1 ms | 29,2 ms |
+| `update` máx. | 3376 / 3368 ms | 18,4 / 11,1 ms | 15,8 ms |
+| Racha más larga de una orden en el hilo de UI (`commandBlockMs`) | (= `update`) | 6,6 / 7,2 ms | 7,6 ms |
+| Frames > 50 ms | — | 0 / 0 | 0 |
+| Congelaciones del vídeo ≥ 100 ms | 57 / 58 (máx. 3,40 / 2,43 s; 23,6 / 22,1 s en total) | 0 / 0 | 0 |
+| `screenshot hideOverlays` | `CAPTURE_TIMEOUT` 3/3 y 2/3 | 0 fallos | 0 fallos |
+| RTT `mouseMove` del cursor paralelo p50 / máx. | 19 / 3375 ms | 20 / 749–820 ms | 19 / 321 ms (p95 27) |
+| RTT `space.list` p50 / máx. | 13–14 / 18–22 ms | 10–16 / 20–35 ms | 13 / 26 ms |
+| CPU proceso navegador / árbol | 11 % / 22–25 % | 21 % / 40 % | 22 % / 39 % |
+
+- Antes, `screenshot` (codificar PNG) y las esperas de Canopy/métricas/capturas congelaban la
+  ventana entera hasta 3,4 s. Después ninguna orden ocupa el hilo de UI más de ~8 ms seguidos en
+  release; la peor es `screenshot` (copia del frame) y la codificación PNG va en un hilo aparte.
+- «Un carril» = primera versión (todas las órdenes de una en una). «Dos carriles» = versión
+  final: la entrada local a la página de otro espacio no espera a la orden que ocupa el motor.
+- `hideOverlays` fallaba por un error de la spec 015 (esperaba dos pinturas nuevas; una página
+  estática solo repinta una vez): corregido aquí.
+- El CPU sube porque la ventana sigue pintando a 60 Hz mientras las órdenes esperan (antes
+  estaba parada) y porque los espacios visibles pintan a 30 fps en vez de 15 (abajo).
+- El tiempo de respuesta de Canopy (≈0,3 s draw, ≈0,6 s color) es la espera del frame con el
+  overlay (`FrameSettle`: 200 ms estable); ya no bloquea la UI.
+
+### Tasa OSR de los espacios visibles (`NAUTAZ_WINDOW_FPS`)
+
+`bench/desktop_render.py`, fase `idle` de 10 s, dos corridas intercaladas (CPU sobre un núcleo):
+
+| fps | 1 animado: árbol / navegador | subidas/s, MB/s | 4 animados: árbol / navegador | subidas/s, MB/s |
+| --- | --- | --- | --- | --- |
+| 15 | 27 – 31 % / 20 – 24 % | 15, 61 | 51 – 60 % / 27 – 31 % | 60, 246 |
+| 30 | 42 % / 28 – 29 % | 30, 123 | 84 – 90 % / 39 – 41 % | 120, 492 |
+| 60 | 59 – 62 % / 33 – 35 % | 54, 221 | 121 – 128 % / 49 – 50 % | 191 – 211, 783 – 863 |
+
+Cada espacio animado visible cuesta ≈ +15 puntos de un núcleo a 30 fps y ≈ +30 a 60 fps (las
+páginas estáticas no repintan y no cuestan nada). A 60 fps un espacio solo llega a ~54 fps. Por
+defecto **30**: dobla la fluidez de las animaciones con un coste moderado; 60 sigue disponible
+con `NAUTAZ_WINDOW_FPS=60`. Los espacios no dibujados y `serve`/headless siguen a 15. Con 15,
+la ventana sigue sin congelarse, pero `freezedetect` (d=0,1 s) ve 40 «congelaciones» de 0,1 s
+justas: es la propia cadencia de 15 fps (66 ms) sobre un vídeo a 30 fps.
+
+### Paseo real (`docs/demos/demo_paseo_nautaz.py`, ritmo normal, 5 espacios, sitios reales)
+
+Antes = el vídeo del usuario con el 0.1.4 (x11grab de la región de la ventana, 142,6 s, sin
+cursores concurrentes). Después = release de este cambio con los **tres cursores
+concurrentes** del paseo (Lab animado, Lab errores, Alisio 390×844, ~25 movimientos/s cada uno,
+5 400 órdenes de cursor + la secuencia narrada), grabado por id de ventana (130,5 s). Dos
+medidas del vídeo: `freezedetect` (n=0,001, d=0,1 s; promedia la diferencia sobre todo el
+frame, así que un cursor pequeño moviéndose sobre fondo quieto cuenta como «congelado») y
+**quietud exacta** (ningún píxel cambia más de 24 niveles entre frames, escala de grises a media
+resolución; absorbe el ruido de x264).
+
+| Métrica | Antes (0.1.4) | Después (016) |
+| --- | --- | --- |
+| Hueco máx. entre frames de la UI (`NAUTAZ_PERF`) | — (bloqueos de hasta ~3,4 s medidos en el bench) | 41 ms (0 frames > 50 ms en 132 ventanas de 1 s) |
+| Racha máx. de una orden en el hilo de UI | — | 11,3 ms (`record`; `screenshot` 10,6) |
+| Quietud exacta ≥ 100 ms: número / total / máx. | 200 / 91,7 s / 2,73 s (28 > 1 s) | 47 / 12,2 s / 1,0 s (0 > 1 s) |
+| `freezedetect` ≥ 100 ms: número / total / máx. | 239 / 105,4 s / 3,33 s (35 > 1 s) | 130 / 42,7 s / 1,57 s (7 > 1 s) |
+| RTT `mouseMove` de los cursores concurrentes p50 / p95 / máx. | — | 11 / 27 / 412 ms |
+| Órdenes atendidas | ~830 | 5 827 |
+
+- Toda la quietud exacta que queda está en la escena 5 (44–60 s): Alisio maximizado, página
+  estática y pausas deliberadas de 1,2 s entre los pasos numerados; con el mosaico a la vista no
+  hay ninguna quietud ≥ 0,4 s.
+- Tres hallazgos de esta medición, corregidos aquí: (1) el cursor de agente dibujado solo se
+  movía con `click`: `mouseMove`/`hover`/`wheel`/`drag` no lo actualizaban (ahora la ventana
+  dibuja el último punto de cualquier entrada; `status.cursor` sigue siendo el último clic);
+  (2) con un solo carril los cursores esperaban a cualquier orden que ocupara el motor
+  (≈0,7 s por movimiento del espacio con evidencia, 450 ms por swipe): carril lateral D1b;
+  (3) guardar las preferencias (`desktop.json`, `sync_all`) paraba la UI hasta ~0,4 s al cambiar
+  de pestaña del inspector: ahora lo hace un hilo escritor.
+- Las grabaciones por región de pantalla capturan lo que tape la ventana; el bench, el paseo y
+  `--screen-record` graban ahora por id de ventana (`x11grab -window_id -draw_mouse 0`).

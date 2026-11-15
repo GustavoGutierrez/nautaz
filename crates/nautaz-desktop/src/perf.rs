@@ -94,6 +94,14 @@ struct Window {
     uploads: u64,
     upload_bytes: u64,
     pump_gap_max: f64,
+    /// Spec 016: UI-thread time spent on command work, per frame that had some.
+    command_slices: Vec<f64>,
+    /// Spec 016: per finished command, its longest single run on the UI thread.
+    command_blocks: Vec<f64>,
+    /// Spec 016: per finished command, start to response.
+    command_totals: Vec<f64>,
+    /// Spec 016: the longest UI-thread run of each method in the window.
+    command_worst: std::collections::BTreeMap<String, f64>,
     /// Why egui repainted (`file:line` of the request), counted per frame.
     causes: std::collections::BTreeMap<String, u64>,
 }
@@ -180,6 +188,28 @@ impl Perf {
         self.window.upload_bytes += bytes as u64;
     }
 
+    /// Spec 016: one frame spent `took` on command work (polling tasks, starting jobs).
+    pub fn command_slice(&mut self, took: Duration) {
+        if self.enabled {
+            self.window.command_slices.push(ms(took));
+        }
+    }
+
+    /// Spec 016: a command finished; `longest` is its longest UI-thread run between yields.
+    pub fn command(&mut self, method: &str, longest: Duration, total: Duration) {
+        if self.enabled {
+            let longest = ms(longest);
+            self.window.command_blocks.push(longest);
+            self.window.command_totals.push(ms(total));
+            let worst = self
+                .window
+                .command_worst
+                .entry(method.to_owned())
+                .or_default();
+            *worst = worst.max((longest * 100.0).round() / 100.0);
+        }
+    }
+
     /// Prints the wgpu adapter once (which GPU and backend draw the window).
     pub fn adapter(&mut self, info: &str) {
         if self.enabled && !self.adapter_reported {
@@ -220,6 +250,7 @@ impl Perf {
         };
         let mut w = std::mem::take(&mut self.window);
         let frames = w.updates.len();
+        let over_50 = w.intervals.iter().filter(|v| **v > 50.0).count();
         let requests = take_pump_requests();
         let line = serde_json::json!({
             "perf": "desktop",
@@ -238,6 +269,12 @@ impl Perf {
             "cpuPct": cpu_pct.map(|v| v.round()),
             "repaintCauses": w.causes,
             "pumpRequests": {"now": requests[0], "under16ms": requests[1], "later": requests[2]},
+            "framesOver50ms": over_50,
+            "commands": w.command_totals.len(),
+            "commandSliceMs": json(summarize(&mut w.command_slices)),
+            "commandBlockMs": json(summarize(&mut w.command_blocks)),
+            "commandTotalMs": json(summarize(&mut w.command_totals)),
+            "commandBlockByMethodMs": w.command_worst,
         });
         eprintln!("{line}");
         self.started = Instant::now();

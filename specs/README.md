@@ -36,6 +36,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 013 | [Monitor de apertura de la ventana](done/013-monitor-de-apertura.md) | Spec | `--monitor`/`NAUTAZ_MONITOR`/preferencia guardada (selector «Abrir en monitor») > cursor; RandR por `x11rb` antes de crear la ventana, centrada y acotada al 85 %, `_NET_WM_USER_TIME=0` para no robar el foco; `capabilities.window.monitors`/`monitor`; `e2e_s3_monitor.py` 70/0 en 4 monitores (dos GPU, uno vertical), 311 tests + 51 `nautaz-desktop` |
 | 014 | [Inspector SEO y Rendimiento, actividad para agentes y preferencias](done/014-inspector-seo-rendimiento-actividad.md) | Spec | Pestañas SEO (`meta` bajo demanda, todas las incidencias heurísticas) y Rendimiento (`metrics`, umbrales web.dev con TDD, «No disponible» con motivo, CrUX con botón); comando `activity` en el host para ventana/`serve`/headless + MCP `inspect`; panel de preferencias nuevo; `e2e_s3_activity.py` 29/0 headless y 31/0 ventana, `e2e_s3_redesign.py --real` 83/0, 339 tests + 101 `nautaz-desktop`, bench sin cambios; [capturas](../docs/screenshots/) |
 | 015 | [Herramientas de diseño Canopy y «Acerca de»](done/015-herramientas-de-diseno-canopy.md) | Spec | Port nativo de Canopy Ruler: comando `canopy` (inspect, measure, ruler, pageRulers, color real del frame OSR, fuente renderizada por DevTools, X-Ray, find, grid/cssGrid, breakpoints, viewport, page, draw/highlight/laser) con runtime en shadow root cerrado y estado en el host; visible en capturas/grabación, excluido de snapshot/text/html/meta/wait/refs/clics; funciona con CSP estricta + Trusted Types; chip y menú por panel y modal «Acerca de»; 365 tests + 111 `nautaz-desktop`, `e2e_s3_canopy.py` 60/0 headless, 17/0 sitios reales, 14/0 ventana; [capturas](../docs/screenshots/) |
+| 016 | [Órdenes sin bloquear la ventana de escritorio](done/016-comandos-sin-bloquear-la-ventana.md) | Spec | Órdenes como tareas cooperativas (corrutinas en el hilo de UI, ≤8 ms por frame) con carril lateral para la entrada local a otra página; cursor de agente dibujado sigue toda la entrada; espacios visibles a 30 fps (`NAUTAZ_WINDOW_FPS`); paseo real: hueco máx. de frame 41 ms (antes hasta 3,4 s), quietud del vídeo 91,7 → 12,2 s; bench: 57–58 congelaciones → 0; 390 tests + 116 `nautaz-desktop`, regresión headless y de ventana en verde; [benchmarks](../docs/benchmarks-desktop-render.md) |
 
 > La documentación operativa vive en [Operación y evidencia](../docs/operacion-y-evidencia.md) y no consume ID de spec.
 
@@ -45,4 +46,4 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | --- | --- | --- |
 | — | (vacío) | — |
 
-Siguiente ID libre: **016**.
+Siguiente ID libre: **017**.

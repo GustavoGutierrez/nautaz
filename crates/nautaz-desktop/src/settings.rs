@@ -618,6 +618,15 @@ pub struct Prefs {
     state: LoadState,
     forced_theme: Option<ThemePref>,
     system_locale: Locale,
+    /// Spec 016: saves go to this writer thread (the window's UI thread never waits for
+    /// the disk; `sync_all` took up to ~0.4 s). `None` = synchronous saves.
+    writer: Option<Writer>,
+}
+
+#[derive(Debug)]
+struct Writer {
+    tx: Option<std::sync::mpsc::Sender<(PathBuf, Settings)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Prefs {
@@ -645,7 +654,36 @@ impl Prefs {
             state,
             forced_theme,
             system_locale,
+            writer: None,
         }
+    }
+
+    /// Spec 016: from now on saves run on a writer thread that keeps only the latest
+    /// settings; dropping the `Prefs` flushes it. Write errors are logged to stderr.
+    pub fn write_in_background(mut self) -> Prefs {
+        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, Settings)>();
+        let thread = std::thread::Builder::new()
+            .name("nautaz-prefs".into())
+            .spawn(move || {
+                while let Ok(mut latest) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        latest = newer;
+                    }
+                    if let Err(e) = save(&latest.0, &latest.1) {
+                        warn(&format!("cannot save preferences: {e}"));
+                    }
+                }
+            });
+        match thread {
+            Ok(thread) => {
+                self.writer = Some(Writer {
+                    tx: Some(tx),
+                    thread: Some(thread),
+                });
+            }
+            Err(e) => warn(&format!("preferences are saved synchronously: {e}")),
+        }
+        self
     }
 
     pub fn settings(&self) -> &Settings {
@@ -740,9 +778,24 @@ impl Prefs {
                 backup.display()
             ));
         }
-        save(path, &self.settings)?;
+        match self.writer.as_ref().and_then(|w| w.tx.as_ref()) {
+            Some(tx) => {
+                let _ = tx.send((path.clone(), self.settings.clone()));
+            }
+            None => save(path, &self.settings)?,
+        }
         self.state = LoadState::Loaded;
         Ok(())
+    }
+}
+
+impl Drop for Writer {
+    /// Flushes the pending save before the window exits.
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -785,6 +838,26 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn s016_background_writes_keep_the_latest_settings_and_flush_on_drop() {
+        let dir = TempDir::new();
+        let config = dir.0.join("cfg");
+        let get = env(&[("NAUTAZ_CONFIG_DIR", config.to_str().unwrap())]);
+        let mut prefs = Prefs::load(&get).write_in_background();
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            prefs.set_theme(ThemePref::Dark).unwrap();
+            prefs.set_theme(ThemePref::Light).unwrap();
+        }
+        prefs.set_theme(ThemePref::Dark).unwrap();
+        // The caller never waits for 41 fsyncs.
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        drop(prefs);
+        let reloaded = Prefs::load(&get);
+        assert_eq!(reloaded.settings().theme, ThemePref::Dark);
+        assert_eq!(reloaded.load_state(), &LoadState::Loaded);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use eframe::egui::{
 use i18n::{Key, Locale, tr};
 use monitor::{Backend, Launch, MonitorPref};
 use nautaz_cef::{BrowserEngine, DesktopInputs, Engine, HostEngine, SocketRequest};
-use nautaz_protocol::{Command, LayoutState, Phase, Request, respond};
+use nautaz_protocol::{Command, LayoutState, Phase, respond};
 use nautaz_theme::{self as theme, Rgb, density};
 use settings::{LocalePref, Prefs, ThemePref};
 use shell::{Control, SpaceView};
@@ -26,7 +26,9 @@ use std::{
 
 pub mod about_ui;
 pub mod canopy_ui;
+mod commands;
 mod favicon_ui;
+pub mod frame_rate;
 pub mod i18n;
 pub mod insights;
 mod insights_ui;
@@ -135,7 +137,19 @@ const FAMILY_BOLD: &str = "nautaz-manrope-bold";
 struct Viewer {
     /// Host decorator (quotas, `capabilities.display`/`window`) around the CEF engine; the
     /// same path stdin and `serve` use.
-    engine: HostEngine<Engine>,
+    /// Spec 016: shared with the running command task (cooperative, same thread).
+    engine: commands::SharedEngine,
+    /// Spec 016: command queue and the running task.
+    runner: commands::Runner,
+    /// Spec 016: what the UI draws from, copied while the engine is free.
+    engine_view: commands::EngineView,
+    /// Spec 016: `capabilities.window` facts to merge once the engine is free.
+    pending_facts: Vec<serde_json::Value>,
+    /// Spec 016: when each space was last drawn, and the OSR rate applied to it.
+    drawn: HashMap<String, Instant>,
+    frame_rates: HashMap<String, i32>,
+    /// Spec 016: OSR rate of drawn spaces (`NAUTAZ_WINDOW_FPS`).
+    window_fps: i32,
     rx: mpsc::Receiver<Vec<u8>>,
     /// Spec 009: requests from the daemon socket (`nautaz cli`/`mcp`); `None` = stdin only.
     socket: Option<mpsc::Receiver<SocketRequest>>,
@@ -265,8 +279,7 @@ impl Viewer {
         }
         self.launch.saved = self.prefs.settings().monitor.clone();
         let (_, fact) = self.launch.facts();
-        self.engine
-            .merge_fact("window", serde_json::json!({ "monitor": fact }));
+        self.merge_window_fact(serde_json::json!({ "monitor": fact }));
         if !move_now {
             return None;
         }
@@ -583,7 +596,7 @@ impl Viewer {
             .placed
             .iter()
             .map(|(space, _)| {
-                let active = self.engine.inner().canopy_active(space);
+                let active = self.engine_view.canopy_active(space);
                 let names: Vec<&str> = active.iter().map(|t| t.as_str()).collect();
                 (space.clone(), serde_json::json!(names))
             })
@@ -838,26 +851,11 @@ impl Viewer {
         entry.1.as_ref().map(|(t, l)| (t.id(), *l))
     }
 
-    /// Spec 009: answers socket requests on the UI thread, through the same host engine as
-    /// stdin. `cancel` never gets here (the listener thread answers it). Once closing, the
-    /// queue is left alone: those clients get an error when the listener stops.
-    fn drain_socket(&mut self) {
-        let Some(socket) = &self.socket else { return };
-        for _ in 0..8 {
-            if self.closing {
-                return;
-            }
-            match socket.try_recv() {
-                Ok((request, reply)) => {
-                    // Spec 014: the host records it (source socket) for `activity`.
-                    let shutdown =
-                        nautaz_cef::answer_socket_request(&mut self.engine, request, reply);
-                    if shutdown {
-                        self.closing = true;
-                    }
-                }
-                Err(_) => return,
-            }
+    /// Merges `capabilities.window` facts now, or once the running task frees the engine.
+    fn merge_window_fact(&mut self, fields: serde_json::Value) {
+        match self.engine.try_borrow_mut() {
+            Ok(mut engine) => engine.merge_fact("window", fields),
+            Err(_) => self.pending_facts.push(fields),
         }
     }
 }
@@ -888,82 +886,58 @@ impl eframe::App for Viewer {
             ));
         }
         let pump = Instant::now();
-        self.engine.tick();
-        self.perf.pump(pump.elapsed());
-        self.drain_socket();
-        // At most eight requests/frame so an agent cannot starve the native UI.
-        for _ in 0..8 {
-            match self.rx.try_recv() {
-                Ok(line) => {
-                    let start = Instant::now();
-                    let reply = self
-                        .ui_layout_command(&line, start)
-                        .or_else(|| self.ui_canopy_command(&line, start))
-                        .or_else(|| self.ui_view_command(&line, start));
-                    if let Some(reply) = reply.or_else(|| self.ui_command(ctx, &line, start)) {
-                        if let Ok(line) = serde_json::to_string(&reply) {
-                            println!("{line}");
-                        }
-                        continue;
-                    }
-                    let reply = match serde_json::from_slice::<Request>(&line) {
-                        Ok(r) => {
-                            if matches!(r.command, Command::Shutdown) {
-                                self.closing = true;
-                            }
-                            // Spec 014: recorded by the host with source stdin.
-                            respond(
-                                r.id,
-                                start,
-                                self.engine.execute_from(
-                                    r.command,
-                                    nautaz_protocol::ActivitySource::Stdin,
-                                ),
-                            )
-                        }
-                        Err(e) => respond("invalid".into(), start, Err(e.to_string())),
-                    };
-                    if let Ok(line) = serde_json::to_string(&reply) {
-                        println!("{line}");
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                // stdin EOF (desktop launcher, `< /dev/null`, controller gone): stop reading
-                // and keep the window; it closes from the window or with `shutdown`.
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.stdin_open = false;
-                    break;
-                }
-            }
+        if self.runner.busy() {
+            // Spec 016: a task holds the engine; keep Chromium (and the pages) moving.
+            nautaz_cef::pump_once();
+        } else {
+            self.engine.borrow_mut().tick();
         }
+        self.perf.pump(pump.elapsed());
+        self.accept_inputs();
+        self.run_jobs(ctx);
         // SIGTERM/SIGINT/SIGHUP: close spaces and the window in order, like `serve`.
         if nautaz_cef::termination_requested() {
             self.closing = true;
         }
+        let free = !self.runner.running();
         // Once CEF has drained, our own Close comes back as close_requested: let it through.
-        let drained = self.closing && self.engine.closing_done();
+        let drained = self.closing && free && self.engine.borrow().closing_done();
         if ctx.input(|i| i.viewport().close_requested()) && !drained {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = true;
         }
         if self.closing {
-            if self.close_deadline.is_none() {
-                self.engine.close_all();
-                self.close_deadline = Some(Instant::now() + Duration::from_secs(5));
-            }
-            if self.engine.closing_done() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if Instant::now() > self.close_deadline.unwrap() {
-                eprintln!("CEF close timeout");
-                std::process::exit(1)
+            self.close_when_free();
+            if !self.runner.running() {
+                if self.close_deadline.is_none() {
+                    self.engine.borrow_mut().close_all();
+                    self.close_deadline = Some(Instant::now() + Duration::from_secs(5));
+                }
+                if self.engine.borrow().closing_done() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if Instant::now() > self.close_deadline.unwrap() {
+                    eprintln!("CEF close timeout");
+                    std::process::exit(1)
+                }
             }
         }
+        if let Ok(mut engine) = self.engine.try_borrow_mut() {
+            for fields in self.pending_facts.drain(..) {
+                engine.merge_fact("window", fields);
+            }
+        }
+        self.flush_free();
 
         let palette = active_palette(ctx);
         let locale = self.prefs.locale();
-        let surfaces = self.engine.inner().surfaces();
+        let surfaces = self.engine_view.surfaces.clone();
         let now_ms = nautaz_protocol::unix_time_ms();
-        let app_memory = self.engine.inner().app_memory().view(now_ms);
+        let app_memory = self
+            .engine_view
+            .app_memory
+            .as_ref()
+            .map(|memory| memory.view(now_ms))
+            .unwrap_or_else(|| nautaz_protocol::AppMemory::unsupported().view(now_ms));
         let spaces: Vec<SpaceView> = surfaces
             .iter()
             .map(|shared| {
@@ -971,7 +945,7 @@ impl eframe::App for Viewer {
                 let mut view = space_view(&surface, now_ms, locale);
                 view.favicon = self.sync_favicon(ctx, &surface);
                 // Spec 015: host state only (no probe), read on frames drawn anyway.
-                view.canopy = self.engine.inner().canopy_active(&view.id);
+                view.canopy = self.engine_view.canopy_active(&view.id);
                 view
             })
             .collect();
@@ -1189,6 +1163,7 @@ impl eframe::App for Viewer {
         self.run_pending_layout();
         self.run_pending_canopy(locale);
         self.save_touched_splits(ctx);
+        self.apply_frame_rates();
         let size = ctx.content_rect().size();
         self.perf.frame_end(ctx, (size.x, size.y));
         repaint_after(ctx, MAX_PUMP_INTERVAL);
@@ -1238,7 +1213,8 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
             state.emulation.touch == Some(true),
         ),
         has_frame: surface.frame.generation > 0,
-        cursor: state.cursor,
+        // Spec 016: the drawn agent cursor follows the agent's last pointer input.
+        cursor: state.pointer.or(state.cursor),
         favicon: None,
         security: nautaz_protocol::url_security(&state.url, surface.security.as_ref()),
         canopy: Vec::new(),
@@ -1651,7 +1627,8 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
             c.get("profileName")?.as_str()?.to_owned(),
         ))
     });
-    let prefs = Prefs::load(|name| std::env::var(name).ok());
+    // Spec 016: preference saves never wait for the disk on the UI thread.
+    let prefs = Prefs::load(|name| std::env::var(name).ok()).write_in_background();
     let (launch, scale) = resolve_launch(&prefs.settings().monitor);
     let (monitors_fact, monitor_fact) = launch.facts();
     engine.merge_fact(
@@ -1727,8 +1704,20 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
+            let cancel = engine.inner().cancel_registry();
+            let engine_view = {
+                let mut view = commands::EngineView::default();
+                view.refresh(&engine);
+                view
+            };
             Ok(Box::new(Viewer {
-                engine,
+                engine: std::rc::Rc::new(std::cell::RefCell::new(engine)),
+                runner: commands::Runner::new(cancel),
+                engine_view,
+                pending_facts: Vec::new(),
+                drawn: HashMap::new(),
+                frame_rates: HashMap::new(),
+                window_fps: frame_rate::window_fps_from_env(),
                 rx,
                 socket,
                 textures: textures::Textures::new(cc.wgpu_render_state.clone()),

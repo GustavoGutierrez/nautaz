@@ -10,13 +10,15 @@ mod pump;
 mod recording;
 
 pub use bootstrap::{DesktopInputs, DesktopRunner, run, run_serve, run_with_desktop};
-pub use engine::{Engine, FileRoots, Shared, Surface};
+pub use engine::{DEFAULT_FRAME_RATE, Engine, FileRoots, InputLane, Shared, Surface};
 /// Spec 014: the desktop asks CrUX (field data) on a worker thread, on request only.
 pub use nautaz_runtime::crux::{CRUX_API_KEY_ENV, query_cached as crux_query};
 /// Desktop shell building blocks (spec 009): the host decorator and the socket bridge.
 pub use nautaz_runtime::host::HostEngine;
 pub use nautaz_runtime::{BrowserEngine, SocketRequest, answer_socket_request};
-pub use pump::set_pump_waker;
+/// Spec 016: cooperative command tasks for the desktop window (and their pure model).
+pub use nautaz_runtime::{cancel, cooperative, scheduler};
+pub use pump::{pump_once, set_pump_waker};
 
 /// SIGTERM/SIGINT/SIGHUP arrived (handlers installed after CEF initialize); the desktop shell
 /// polls it to close in order, like `serve`.

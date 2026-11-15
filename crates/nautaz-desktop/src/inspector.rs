@@ -527,13 +527,17 @@ impl Viewer {
             return;
         };
         // Spec 014: the host's log (harvesting locks the surface: before our own lock).
-        let activity = (tab == InspectorTab::Activity).then(|| {
+        let activity = if tab == InspectorTab::Activity {
+            // Spec 016: the host log is read when no task holds the engine (next frame).
+            let Ok(mut engine) = self.engine.try_borrow_mut() else {
+                return;
+            };
             let query = ActivityQuery::new(Some(nautaz_protocol::MAX_ACTIVITY_LIMIT), None, None)
                 .expect("valid query");
-            self.engine
-                .activity_entries(space, &query)
-                .unwrap_or_default()
-        });
+            Some(engine.activity_entries(space, &query).unwrap_or_default())
+        } else {
+            None
+        };
         let clock = (
             nautaz_protocol::monotonic_ms(),
             nautaz_protocol::unix_time_ms(),
