@@ -27,6 +27,36 @@ pub const AGENT_CURSOR: CursorPalette = CursorPalette {
     outline: SAL,
 };
 
+/// Spec 015: Canopy overlay roles drawn inside pages (rulers, measurements, box model,
+/// annotations). Pages keep their own colors; these only paint Nautaz's own overlay, which
+/// must stay legible on any page, so measurement and guides use the strongest brand inks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanopyOverlay {
+    /// Grids, page rulers, element outlines.
+    pub guide: Rgb,
+    /// Distances, rulers and measurement lines.
+    pub measure: Rgb,
+    /// Box model fills (drawn translucent).
+    pub margin: Rgb,
+    pub padding: Rgb,
+    pub content: Rgb,
+    /// Default ink of highlights, markers and notes.
+    pub annotation: Rgb,
+    /// Label chips: Tinta surface with Sal text (13.96:1).
+    pub label_background: Rgb,
+    pub label_text: Rgb,
+}
+pub const CANOPY_OVERLAY: CanopyOverlay = CanopyOverlay {
+    guide: INFO,
+    measure: ERROR,
+    margin: ARENA,
+    padding: CANAL,
+    content: INFO,
+    annotation: CANAL,
+    label_background: TINTA,
+    label_text: SAL,
+};
+
 /// Base 4 px grid and the documented spacing steps.
 pub const SPACING: [u8; 6] = [4, 8, 12, 16, 24, 32];
 /// Controls use 6 px; panels use 10 px.
@@ -287,5 +317,23 @@ mod tests {
         assert!(MIN_PANEL.0 >= 200.0 && MIN_PANEL.1 >= 160.0);
         // Interactive targets are at least 24 px.
         const { assert!(ICON_TARGET >= 24.0) };
+    }
+
+    #[test]
+    fn s015_canopy_overlay_inks_are_legible_on_white_pages() {
+        let white = Rgb::new(255, 255, 255);
+        for ink in [
+            CANOPY_OVERLAY.guide,
+            CANOPY_OVERLAY.measure,
+            CANOPY_OVERLAY.annotation,
+        ] {
+            assert!(ink.contrast(white) >= 4.5, "{ink:?}");
+        }
+        assert!(
+            CANOPY_OVERLAY
+                .label_text
+                .contrast(CANOPY_OVERLAY.label_background)
+                >= 7.0
+        );
     }
 }

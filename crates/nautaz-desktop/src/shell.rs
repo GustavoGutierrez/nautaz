@@ -38,6 +38,8 @@ pub(crate) struct SpaceView {
     pub favicon: Option<(egui::TextureId, Option<f32>)>,
     /// Connection security of the URL (real SSL facts; unknown = URL only).
     pub security: nautaz_protocol::UrlSecurity,
+    /// Spec 015: Canopy layers drawing something (`Engine::canopy_active`).
+    pub canopy: Vec<nautaz_protocol::CanopyTool>,
 }
 
 /// Control channel the window really has (spec §6.1 "estado de conexión").
@@ -76,6 +78,8 @@ pub(crate) struct ShellActions {
     pub console: Option<String>,
     /// Show (`true`) or hide the inspector.
     pub inspector: Option<bool>,
+    /// Spec 015: Canopy menu action on a space.
+    pub canopy: Option<(String, crate::canopy_ui::CanopyAction)>,
 }
 
 // ---------------------------------------------------------------------------------------

@@ -23,6 +23,16 @@ pub const MAX_EVIDENCE_FRAME_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_EVIDENCE_ARGS_BYTES: usize = 4_096;
 pub const REDACTED: &str = "[redacted]";
 
+/// Spec 015: like [`evidence_op_has_effects`], but a `canopy` command only has effects when
+/// it changes the overlay (reads such as `inspect` or `find` do not).
+pub fn evidence_command_has_effects(op: &str, params: &Value) -> bool {
+    if op == "canopy" {
+        return serde_json::from_value::<CanopyQuery>(params.clone())
+            .is_ok_and(|query| query.requires_lease());
+    }
+    evidence_op_has_effects(op)
+}
+
 /// Ops whose execution may change page or space state. They get `effects:true` and, with
 /// `captureFrames`, a frame afterwards.
 pub fn evidence_op_has_effects(op: &str) -> bool {
@@ -345,7 +355,7 @@ impl EvidenceRecorder {
         started_mono_ms: u64,
         started_unix_ms: u64,
     ) -> Option<u64> {
-        let effects = evidence_op_has_effects(op);
+        let effects = evidence_command_has_effects(op, params);
         let entry = EvidenceEntry {
             seq: 0,
             t_ms: 0,
@@ -602,6 +612,45 @@ fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
         "touch" => &["gesture"],
         "scrollTo" => &["x", "y", "ref", "edge"],
         "scrollBy" => &["dx", "dy"],
+        "canopy" => &[
+            "action",
+            "verb",
+            "on",
+            "tools",
+            "ref",
+            "selector",
+            "x",
+            "y",
+            "width",
+            "height",
+            "from",
+            "to",
+            "points",
+            "anchor",
+            "shape",
+            "id",
+            "color",
+            "fill",
+            "strokeWidth",
+            "opacity",
+            "label",
+            "step",
+            "text",
+            "role",
+            "name",
+            "limit",
+            "highlight",
+            "draw",
+            "persist",
+            "frames",
+            "size",
+            "columns",
+            "gutter",
+            "maxWidth",
+            "margin",
+            "maxElements",
+            "durationMs",
+        ],
         _ => return None,
     })
 }
@@ -755,6 +804,8 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
             "status" | "snapshot" | "text" | "html" | "meta" | "screenshot" | "pdf"
             | "resources" | "console" | "assets" | "frames" | "metrics" | "space.claim"
             | "space.release" => {}
+            // Spec 015: overlay changes replay; Canopy reads do not.
+            "canopy" if !evidence_command_has_effects(op, &Value::Object(args.clone())) => {}
             _ => builder.add(entry.seq, op, args),
         }
     }

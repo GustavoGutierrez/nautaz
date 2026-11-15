@@ -36,32 +36,40 @@ Nautaz is a Rust host that embeds Chromium through [CEF](https://bitbucket.org/c
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/rediseno-capturas/12-sitios-reales-consola.png" alt="Five real sites in the observation workspace with the console inspector open"></td>
-    <td width="50%"><img src="docs/rediseno-capturas/13-sitios-reales-red.png" alt="Network tab of the inspector listing requests with status, size and timing"></td>
+    <td width="50%"><img src="docs/screenshots/overview-console-en.png" alt="Five real sites, one in a mobile viewport, in the observation workspace with the console inspector open"></td>
+    <td width="50%"><img src="docs/screenshots/inspector-seo-en.png" alt="SEO tab showing title, description, canonical, indexing and heuristic issues of a real site"></td>
   </tr>
   <tr>
-    <td><b>Workspace.</b> Five isolated spaces on real sites, each with favicon, security state, RAM and viewport; console inspector below.</td>
-    <td><b>Network.</b> Engine request inventory with method, status, type, size and time; failures can be filtered.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/rediseno-capturas/s014-05-sitios-reales-seo.png" alt="SEO tab showing title, description, canonical, indexing and heuristic issues"></td>
-    <td><img src="docs/rediseno-capturas/s014-06-sitios-reales-rendimiento.png" alt="Performance tab with LCP, CLS, INP, FCP and TTFB cards rated against web.dev thresholds"></td>
-  </tr>
-  <tr>
+    <td><b>Workspace.</b> Five isolated spaces on real sites (one in a 390 × 844 mobile viewport), each with favicon, security state, RAM, viewport and active Canopy layers; console inspector below.</td>
     <td><b>SEO.</b> Head metadata, indexing and every heuristic issue, read on demand.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/inspector-performance-en.png" alt="Performance tab with LCP, CLS, INP, FCP and TTFB cards rated against web.dev thresholds"></td>
+    <td><img src="docs/screenshots/preferences-en.png" alt="Preferences panel with theme, language, opening monitor, layout and keyboard shortcuts"></td>
+  </tr>
+  <tr>
     <td><b>Performance.</b> Lab Core Web Vitals rated with web.dev thresholds; INP shows "Not available" until a real interaction.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/rediseno-capturas/14-sitios-reales-oscuro-detalles.png" alt="Dark theme with the Details tab: URL, security, memory, policies and profile of a space"></td>
-    <td><img src="docs/rediseno-capturas/s014-12-preferencias-despues-claro-en.png" alt="Preferences panel with theme, language, opening monitor, layout and keyboard shortcuts"></td>
-  </tr>
-  <tr>
-    <td><b>Dark theme and Details.</b> Security, memory, policies, lease and profile of the selected space; a mobile viewport on the right.</td>
     <td><b>Preferences.</b> Theme, language (ES/EN), opening monitor, layout and keyboard shortcuts.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/canopy-measure-en.png" alt="Canopy overlays on rust-lang.org: 12-column grid, page rulers, breakpoints, a measured distance between links and a box model"></td>
+    <td><img src="docs/screenshots/canopy-annotations-en.png" alt="Numbered step highlights on the calls to action of a real site, with an arrow and a note"></td>
+  </tr>
+  <tr>
+    <td><b>Canopy: measure.</b> Column grid, page rulers, breakpoints, distances and box model drawn by an agent; never in the DOM the agent reads.</td>
+    <td><b>Canopy: annotate.</b> Numbered highlights, arrows and notes for guided explanations and recordings.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/canopy-xray-en.png" alt="X-Ray outlines of every element and numbered find results on a real site"></td>
+    <td><img src="docs/screenshots/about-en.png" alt="About dialog with Nautaz Browser, its version, and the Canopy Ruler section with an Install in Chrome button"></td>
+  </tr>
+  <tr>
+    <td><b>Canopy: X-Ray and find.</b> Every element outlined in one canvas, plus numbered matches of a selector, text or role.</td>
+    <td><b>About.</b> Nautaz version and the Canopy Ruler credit, with a link that opens the Chrome Web Store in your system browser.</td>
   </tr>
 </table>
 
-More captures: [`docs/rediseno-capturas/`](docs/rediseno-capturas/).
+More captures: [`docs/screenshots/`](docs/screenshots/).
 
 ## Features
 
@@ -84,6 +92,16 @@ More captures: [`docs/rediseno-capturas/`](docs/rediseno-capturas/).
 - **Evidence and recording.** `evidence` timeline with redacted arguments and optional frames, exported as a static bundle plus a re-execution plan; `record` WebM video (VP8/VP9) with the `recording` feature.
 - **Secrets stay out.** Values typed into sensitive fields and sensitive plan variables are redacted from every output.
 
+### Canopy design tools
+
+Native port of [Canopy Ruler](https://chromewebstore.google.com/detail/dgohjbfgfkocmjkmmjjbahgfphflidnn) (MIT, same author) as one `canopy` command, for agents and for the window:
+
+- **Inspect and measure.** Box model, computed styles, unique selector, colors and WCAG contrast of any element; gaps, edges and centers between two elements or points; rulers and page rulers.
+- **What was really rendered.** `color` reads the pixel Chromium painted (overlays hidden for it); `font` reports the declared stack and the font actually used (DevTools), with the webfont file.
+- **Layout bugs.** X-Ray summary (overflowing elements, elements wider than the page), `find` by selector, text or role, CSS grid tracks, active breakpoint, viewport, technologies and color palette.
+- **Annotate.** Rectangles, arrows, notes, markers, numbered highlights and a laser pointer, kept per space and optionally across navigation; ideal with `record` for guided walkthroughs.
+- **Safe overlays.** One closed shadow root with `pointer-events: none`: visible in screenshots, recordings and evidence, absent from `snapshot`/`text`/`html`/`wait`/refs, never intercepting a click, and working under strict CSP and Trusted Types. `screenshot` `hideOverlays` captures without them.
+
 ### Desktop window
 
 - Compact observation workspace: collapsible space list, overview/focus, automatic, grid or mixed layout, resizable dividers.
@@ -91,6 +109,7 @@ More captures: [`docs/rediseno-capturas/`](docs/rediseno-capturas/).
 - Docked inspector (Ctrl+J): Console, Network, Activity, SEO, Performance and Details.
 - Agents drive the visible window: `nautaz cli` and `nautaz mcp` talk to the window's socket (`--no-socket` for stdin only).
 - Opening monitor selection (`--monitor`, `NAUTAZ_MONITOR` or Preferences) without stealing focus; light/dark theme and Spanish/English UI.
+- Canopy layers per panel (chip and "…" menu) and an About dialog with the Canopy Ruler credit.
 - Smooth rendering: native BGRA texture upload to wgpu, CEF pumped at 60 Hz, low-power GPU by default (no freeze on resize).
 
 ### Runtime and distribution
@@ -191,7 +210,7 @@ cargo test --locked                # neutral suite: protocol, runtime, interface
 cargo test --workspace --locked    # also nautaz-cef and nautaz-desktop (heavy)
 ```
 
-End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py` and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
+End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_canopy.py` and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
 
 ## Documentation
 

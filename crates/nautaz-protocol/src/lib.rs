@@ -1,5 +1,7 @@
 mod act;
 mod activity;
+mod canopy;
+mod canopy_math;
 mod capture;
 mod color;
 mod command;
@@ -36,6 +38,8 @@ mod wait;
 
 pub use act::*;
 pub use activity::*;
+pub use canopy::*;
+pub use canopy_math::*;
 pub use capture::*;
 pub use color::*;
 pub use command::*;

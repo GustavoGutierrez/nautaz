@@ -55,4 +55,9 @@ Full license and patent texts: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md
 
 The Canopy measurement and inspection tools (spec 015) are ported from **Canopy Ruler**, a Chrome extension by Gustavo Gutiérrez released under the MIT License (Copyright (c) 2025 Gustavo Gutiérrez). The same author holds the copyright of both projects; the original extension keeps its MIT License.
 
-Canopy Ruler uses [Phosphor Icons](https://phosphoricons.com) (MIT License). Where those icons are reused in Nautaz, they remain under the MIT License of Phosphor Icons.
+What Nautaz reuses from it:
+
+- The tool logic, rewritten as a native runtime (`crates/nautaz-cef/src/canopy_runtime.js`) and pure Rust (`crates/nautaz-protocol/src/canopy*.rs`), including the technology-detection rules.
+- The Canopy Ruler logo (`images/icon128.png` of the extension), copied as [`crates/nautaz-desktop/assets/canopy-ruler-128.png`](crates/nautaz-desktop/assets/canopy-ruler-128.png) and shown only in the window's About dialog, under the extension's MIT License.
+
+Canopy Ruler's own panel uses [Phosphor Icons](https://phosphoricons.com) (MIT License). Nautaz does not reuse them: the Canopy glyph in the window is drawn natively. The MIT notice is reproduced in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

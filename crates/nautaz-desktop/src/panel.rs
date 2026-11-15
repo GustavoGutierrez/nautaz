@@ -728,7 +728,7 @@ impl Viewer {
             actions.console = Some(space.id.clone());
         }
         let menu_tip = tr_n(locale, Key::SpaceMenu, &space.title);
-        let menu = icon_button(
+        let menu_button = icon_button(
             ui,
             menu_rect,
             base.with("menu"),
@@ -738,9 +738,35 @@ impl Viewer {
             hover,
             focus_color,
         );
-        egui::Popup::menu(&menu)
+        // Spec 015: the `ui.view` `menu` test hook opens/closes it like a click would. The
+        // menu stays open after a Canopy toggle so its result or error shows in place.
+        let set = if menu_button.clicked() {
+            Some(egui::SetOpenCommand::Toggle)
+        } else if self
+            .view
+            .menu_request
+            .as_ref()
+            .is_some_and(|(id, _)| *id == space.id)
+        {
+            self.view
+                .menu_request
+                .take()
+                .map(|(_, open)| egui::SetOpenCommand::Bool(open))
+        } else {
+            None
+        };
+        let canopy_error = self.canopy_error_for(&space.id);
+        let shown = egui::Popup::menu(&menu_button)
+            .open_memory(set)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(300.0)
-            .show(|ui| space_menu(ui, space, locale, palette));
+            .show(|ui| space_menu(ui, space, canopy_error.as_deref(), locale, palette));
+        if let Some(shown) = shown {
+            self.view.menu_open = Some((space.id.clone(), shown.response.rect));
+            if let Some(action) = shown.inner {
+                actions.canopy = Some((space.id.clone(), action));
+            }
+        }
 
         let color = state_color(&space.phase, palette);
         crate::shell::paint_favicon(
@@ -762,7 +788,30 @@ impl Viewer {
                 fill(palette.danger),
             )
         });
-        let right_limit = console_rect.left() - 8.0;
+        let mut right_limit = console_rect.left() - 8.0;
+        // Spec 015: Canopy chip before the buttons, only while a layer draws something.
+        // A narrow panel keeps the glyph; the layer list stays in the tooltip/name.
+        if let Some(indicator) = crate::canopy_ui::indicator(locale, &space.canopy) {
+            let full = crate::canopy_ui::chip_width(ui, &indicator.label);
+            let compact = right_limit - (row.left() + 34.0) - full < 120.0;
+            let shown = if compact {
+                crate::canopy_ui::CanopyIndicator {
+                    label: String::new(),
+                    tooltip: indicator.tooltip.clone(),
+                }
+            } else {
+                indicator
+            };
+            let chip = crate::canopy_ui::paint_chip(
+                ui,
+                base.with("canopy-chip"),
+                right_limit,
+                mid,
+                &shown,
+                palette,
+            );
+            right_limit = chip.left() - 8.0;
+        }
         // State = icon + label, after the title.
         let mut extra = 16.0 + state.size().x + 10.0;
         if let Some(r) = &recording {
@@ -1004,7 +1053,13 @@ fn footer_line(
 
 /// Panel menu: full identity, copy actions, browser viewport (separate from "Vista") and
 /// memory details. Nothing here acts on the browser.
-fn space_menu(ui: &mut Ui, space: &SpaceView, locale: Locale, palette: &theme::Theme) {
+fn space_menu(
+    ui: &mut Ui,
+    space: &SpaceView,
+    canopy_error: Option<&str>,
+    locale: Locale,
+    palette: &theme::Theme,
+) -> Option<crate::canopy_ui::CanopyAction> {
     let muted = fill(palette.text_muted);
     ui.label(RichText::new(&space.title).family(family(FAMILY_SEMIBOLD)));
     ui.label(
@@ -1054,6 +1109,9 @@ fn space_menu(ui: &mut Ui, space: &SpaceView, locale: Locale, palette: &theme::T
         .family(family(FAMILY_SEMIBOLD)),
     );
     ui.label(RichText::new(&space.memory_tooltip).size(12.0).color(muted));
+    // Spec 015: Canopy layers of this space (through the engine, `source:"ui"`).
+    ui.separator();
+    crate::canopy_ui::menu_section(ui, &space.canopy, canopy_error, locale, palette)
 }
 
 /// Security icons of the URL row, 12 × 12, stroked in the given brand role.

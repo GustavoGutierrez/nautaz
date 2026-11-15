@@ -364,6 +364,7 @@ pub fn tool_definitions() -> Value {
             "ref": {"type": "string"},
             "revision": {"type": "integer", "minimum": 0},
             "clip": clip_schema(),
+            "hideOverlays": {"type": "boolean", "description": "screenshot: hide Canopy overlays for this capture (they are visible by default)"},
             "cursor": {"type": ["integer","boolean"], "description": "snapshot/text/html: integer offset; screenshot: boolean (draw the cursor)"},
             "format": {"type": "string", "enum": ["png","jpeg","webp","plain","markdown"], "description": "screenshot: png; text: plain|markdown"}
         }),
@@ -377,12 +378,13 @@ pub fn tool_definitions() -> Value {
     }
     let act = tool(
         "act",
-        "Mutate the page (navigation, keyboard, mouse, touch, scroll). Lease-gated when a lease is active.",
+        "Mutate the page (navigation, keyboard, mouse, touch, scroll) or the Canopy overlay (action canopy: grid, rulers, drawings, highlights, X-Ray; overlays never intercept input and are excluded from snapshot/text). Lease-gated when a lease is active.",
         json!({
             "action": {"type": "string", "enum": [
                 "click","type","fill","clear","press","select","hover","drag","touch","mouseMove",
-                "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload","dialog","upload"
+                "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload","dialog","upload","canopy"
             ]},
+            "canopy": canopy_schema(),
             "files": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
             "gesture": gesture_schema(),
             "dialogAction": {"type": "string", "enum": ["accept","dismiss"]},
@@ -441,9 +443,10 @@ pub fn tool_definitions() -> Value {
     );
     let inspect = tool(
         "inspect",
-        "Inspect capabilities, status, navigation events, observability, local lab metrics, the space activity log (commands answered with method/outcome/source/duration and page events; never parameters), process memory (app total once per process + per space; PSS, process scope, shared processes labelled) or the evidence timeline (start/stop/status/export; export is a visual replay plus a re-execution plan that never runs automatically).",
+        "Inspect capabilities, status, navigation events, observability, local lab metrics, the space activity log (commands answered with method/outcome/source/duration and page events; never parameters), process memory (app total once per process + per space; PSS, process scope, shared processes labelled) or the evidence timeline (start/stop/status/export; export is a visual replay plus a re-execution plan that never runs automatically), or Canopy reads (action canopy: inspect an element's box model/styles/contrast, measure distances, real rendered color, rendered font, find, X-Ray-free summaries, breakpoints, viewport, technologies and palette).",
         json!({
-            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames","evidence","memory","activity"]},
+            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames","evidence","memory","activity","canopy"]},
+            "canopy": canopy_schema(),
             "kinds": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": nautaz_protocol::ACTIVITY_KINDS}},
             "evidenceAction": {"type": "string", "enum": ["start","stop","status","export"]},
             "captureFrames": {"type": "boolean"},
@@ -519,9 +522,75 @@ fn gesture_schema() -> Value {
 /// Plan `layout` step arguments (kept outside `step_schema` to stay under the `json!`
 /// recursion limit).
 fn with_layout_step(mut schema: Value) -> Value {
-    schema["properties"]["action"] =
-        json!({"type": "string", "enum": ["maximize","restore","status"]});
+    schema["properties"]["action"] = json!({
+        "type": "string",
+        "description": "layout: maximize|restore|status; canopy: the Canopy action"
+    });
     schema["properties"]["fitViewport"] = json!({"type": "boolean"});
+    // Spec 015: `canopy` steps are flat (`op:"canopy"` + the Canopy parameters).
+    if let Some(properties) = schema["properties"].as_object_mut() {
+        for (key, value) in [
+            (
+                "verb",
+                json!({"type": "string", "enum": ["add","list","remove","undo","clear"]}),
+            ),
+            ("on", json!({"type": "boolean"})),
+            (
+                "tools",
+                json!({"type": "array", "items": {"type": "string"}}),
+            ),
+            ("selector", json!({"type": "string"})),
+            ("width", json!({"type": "number"})),
+            ("height", json!({"type": "number"})),
+            (
+                "points",
+                json!({"type": "array", "items": {"type": "array", "items": {"type": "number"}}}),
+            ),
+            (
+                "anchor",
+                json!({"type": "string", "enum": ["document","viewport"]}),
+            ),
+            (
+                "shape",
+                json!({"type": "string", "enum": ["rect","ellipse","line","arrow","text","marker","highlight"]}),
+            ),
+            ("id", json!({"type": "string"})),
+            ("color", json!({"type": "string"})),
+            ("fill", json!({"type": "string"})),
+            ("strokeWidth", json!({"type": "number"})),
+            ("opacity", json!({"type": "number"})),
+            (
+                "step",
+                json!({"type": "integer", "minimum": 1, "maximum": 999}),
+            ),
+            ("name", json!({"type": "string"})),
+            ("persist", json!({"type": "boolean"})),
+            ("highlight", json!({"type": "boolean"})),
+            ("draw", json!({"type": "boolean"})),
+            ("size", json!({"type": "number"})),
+            ("columns", json!({"type": "integer"})),
+            ("gutter", json!({"type": "number"})),
+            ("maxWidth", json!({"type": "number"})),
+            ("margin", json!({"type": "number"})),
+            ("maxElements", json!({"type": "integer"})),
+            ("palette", json!({"type": "boolean"})),
+            ("durationMs", json!({"type": "integer"})),
+            ("includeOverlays", json!({"type": "boolean"})),
+            ("hideOverlays", json!({"type": "boolean"})),
+        ] {
+            properties.entry(key.to_string()).or_insert(value);
+        }
+        // `from`/`to` of a canopy step may also be a selector point.
+        for key in ["from", "to"] {
+            if let Some(point) = properties.get_mut(key)
+                && let Some(point_props) = point["properties"].as_object_mut()
+            {
+                point_props
+                    .entry("selector".to_string())
+                    .or_insert(json!({"type": "string"}));
+            }
+        }
+    }
     schema
 }
 
@@ -544,7 +613,7 @@ fn step_schema_base() -> Value {
         "properties": {
             "op": {"type": "string", "enum": [
                 "navigate","wait","click","type","fill","clear","press","select","hover","drag","touch",
-                "scrollTo","scrollBy","snapshot","screenshot","layout","pdf"
+                "scrollTo","scrollBy","snapshot","screenshot","layout","pdf","canopy"
             ]},
             "as": {"type": "string"},
             "url": {"type": "string"},
@@ -781,6 +850,7 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "clip",
                     "cursor",
                     "format",
+                    "hideOverlays",
                 ],
             )?;
             params.insert("space".into(), json!(require_str(args, "space")?));
@@ -788,6 +858,7 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                 args,
                 &mut params,
                 &[
+                    "hideOverlays",
                     "minGeneration",
                     "mode",
                     "ref",
@@ -862,7 +933,61 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     })
 }
 
+/// Spec 015: `canopy` through `act` (overlay changes) or `inspect` (reads). The Canopy
+/// parameters travel in one `canopy` object; `space`/`lease` stay top-level.
+fn map_canopy(args: &Map<String, Value>, mutating: bool) -> Result<DaemonCall, CommandError> {
+    let allowed: &[&str] = if mutating {
+        &["action", "space", "lease", "canopy"]
+    } else {
+        &["action", "space", "canopy"]
+    };
+    ensure_allowed(args, allowed)?;
+    let mut params = args
+        .get("canopy")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| {
+            invalid("canopy (object with the Canopy action and its parameters) is required")
+        })?;
+    if params.contains_key("space") || params.contains_key("lease") {
+        return Err(invalid(
+            "put space and lease at the top level, not inside canopy",
+        ));
+    }
+    params.insert("space".into(), json!(require_str(args, "space")?));
+    copy(args, &mut params, &["lease"]);
+    let query: nautaz_protocol::CanopyQuery = serde_json::from_value(Value::Object(params.clone()))
+        .map_err(|error| invalid(format!("canopy: {error}")))?;
+    let request = query.parse()?;
+    if request.is_mutating() != mutating {
+        return Err(invalid(if mutating {
+            "this Canopy action only reads; call it through inspect"
+        } else {
+            "this Canopy action changes the overlay; call it through act"
+        }));
+    }
+    Ok(DaemonCall {
+        method: "canopy",
+        params: Some(Value::Object(params)),
+    })
+}
+
+fn canopy_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Canopy design tools (spec 015). `action` + its parameters, as the canopy command takes them (see references/commands.md): status, enable/disable/reset {tools}, inspect {ref|selector|x,y, highlight}, measure {from,to,draw}, ruler {verb:add|list|remove|clear, from,to,anchor}, pageRulers {on}, color {ref|selector|x,y}, font {ref|selector}, xray {on,maxElements}, find {selector|text|role,name,limit,highlight}, grid {on,size,columns,gutter,maxWidth,margin,color}, cssGrid, breakpoints {draw}, viewport, page {palette,limit}, draw {verb:add|list|remove|undo|clear, shape,...}, highlight {ref|selector,label,step}, laser {x,y}. Reads go through inspect; overlay changes through act.",
+        "properties": {
+            "action": {"type": "string", "enum": nautaz_protocol::CANOPY_ACTIONS}
+        },
+        "required": ["action"],
+        "additionalProperties": true
+    })
+}
+
 fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
+    if args.get("action").and_then(Value::as_str) == Some("canopy") {
+        return map_canopy(args, true);
+    }
     const ALL: &[&str] = &[
         "action",
         "space",
@@ -1140,6 +1265,9 @@ fn map_run(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
 
 fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     let action = action(args)?;
+    if action == "canopy" {
+        return map_canopy(args, false);
+    }
     let mut params = Map::new();
     let method = match action {
         "capabilities" | "profile" => {
@@ -1639,5 +1767,66 @@ mod tests {
         let text: Value =
             serde_json::from_str(error["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(text["error"]["code"], "NO_TARGET");
+    }
+
+    #[test]
+    fn s015_canopy_reads_go_through_inspect_and_changes_through_act() {
+        let read = map_tool_call(
+            "inspect",
+            &json!({"action":"canopy","space":"s","canopy":{"action":"measure","from":{"ref":"r1"},"to":{"ref":"r2"}}}),
+        )
+        .unwrap();
+        assert_eq!(read.method, "canopy");
+        assert_eq!(
+            read.params.unwrap(),
+            json!({"space":"s","action":"measure","from":{"ref":"r1"},"to":{"ref":"r2"}})
+        );
+        let change = map_tool_call(
+            "act",
+            &json!({"action":"canopy","space":"s","lease":"t","canopy":{"action":"highlight","ref":"r3","step":1}}),
+        )
+        .unwrap();
+        assert_eq!(change.params.unwrap()["lease"], "t");
+        // A read sent to act (or a change sent to inspect) is a schema mistake, not silent.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"canopy","space":"s","canopy":{"action":"inspect","ref":"r1"}})
+            )
+            .is_err()
+        );
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"canopy","space":"s","canopy":{"action":"grid"}})
+            )
+            .is_err()
+        );
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"canopy","space":"s","canopy":{"action":"status","space":"x"}})
+            )
+            .is_err()
+        );
+        assert!(map_tool_call("inspect", &json!({"action":"canopy","space":"s"})).is_err());
+        let tools = tool_definitions();
+        let names: Vec<&str> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 5, "no new tool");
+        let run = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "run")
+            .unwrap();
+        let ops = run["inputSchema"]["properties"]["steps"]["items"]["properties"]["op"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(ops.iter().any(|op| op == "canopy"));
     }
 }

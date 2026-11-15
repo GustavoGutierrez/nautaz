@@ -176,6 +176,8 @@ def main():
     parser.add_argument("--label", default="")
     parser.add_argument("--json")
     parser.add_argument("--env", action="append", default=[], help="extra KEY=VALUE for the window")
+    parser.add_argument("--canopy", action="store_true",
+                        help="spec 015: grid + page rulers + a ruler + drawings on every space")
     options = parser.parse_args()
     binary = os.path.abspath(options.binary)
     if not os.environ.get("DISPLAY"):
@@ -201,7 +203,8 @@ def main():
     log = open(work / "window.err", "wb")
     process = subprocess.Popen([binary, "--socket", str(sock)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                stderr=log, env=env)
-    result = {"label": options.label, "binary": binary, "pages": pages, "env": options.env}
+    result = {"label": options.label, "binary": binary, "pages": pages, "env": options.env,
+              "canopy": options.canopy}
     try:
         end = time.monotonic() + 30
         while time.monotonic() < end:
@@ -215,6 +218,14 @@ def main():
             space = created["result"]["space"] if isinstance(created.get("result"), dict) and "space" in created["result"] else created["result"]["id"]
             raw_request(sock, "navigate", {"space": space, "url": base + page})
             raw_request(sock, "wait", {"space": space, "condition": {"kind": "load"}, "timeoutMs": 20000})
+            if options.canopy:
+                for params in ({"action": "grid", "size": 8}, {"action": "pageRulers"},
+                               {"action": "ruler", "from": {"x": 40, "y": 200}, "to": {"x": 640, "y": 200}},
+                               {"action": "draw", "shape": "rect", "x": 60, "y": 260, "width": 400, "height": 160},
+                               {"action": "draw", "shape": "arrow", "from": {"x": 700, "y": 120}, "to": {"x": 470, "y": 300}},
+                               {"action": "draw", "shape": "text", "x": 700, "y": 80, "text": "Canopy"}):
+                    reply = raw_request(sock, "canopy", {"space": space, **params})
+                    assert reply.get("ok"), reply
         d, w = find_window()
         x, y = (int(v) for v in options.position.split(","))
         unmaximize(d, w)

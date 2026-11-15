@@ -396,10 +396,39 @@ pub enum Key {
     ShortcutTab,
     ShortcutArrows,
     ShortcutPages,
+    // Spec 015: Canopy design tools and the About modal.
+    CanopyGrid,
+    CanopyPageRulers,
+    CanopyXray,
+    CanopyBreakpoints,
+    CanopyRulers,
+    CanopyDrawings,
+    CanopyMarks,
+    CanopyIndicator,
+    CanopyIndicatorTooltip,
+    CanopyMenuHeading,
+    CanopyContentHeading,
+    CanopyContentEmpty,
+    CanopyClear,
+    CanopyClearTooltip,
+    CanopyErrorLease,
+    CanopyErrorUnavailable,
+    CanopyErrorGeneric,
+    AboutTitle,
+    AboutOpen,
+    AboutClose,
+    AboutVersion,
+    AboutIncludes,
+    AboutAuthor,
+    CanopyTagline,
+    MitLicense,
+    InstallInChrome,
+    InstallInChromeTooltip,
+    OpenLinkFailed,
 }
 
 impl Key {
-    pub const ALL: [Key; 329] = [
+    pub const ALL: [Key; 357] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -729,6 +758,34 @@ impl Key {
         Key::ShortcutTab,
         Key::ShortcutArrows,
         Key::ShortcutPages,
+        Key::CanopyGrid,
+        Key::CanopyPageRulers,
+        Key::CanopyXray,
+        Key::CanopyBreakpoints,
+        Key::CanopyRulers,
+        Key::CanopyDrawings,
+        Key::CanopyMarks,
+        Key::CanopyIndicator,
+        Key::CanopyIndicatorTooltip,
+        Key::CanopyMenuHeading,
+        Key::CanopyContentHeading,
+        Key::CanopyContentEmpty,
+        Key::CanopyClear,
+        Key::CanopyClearTooltip,
+        Key::CanopyErrorLease,
+        Key::CanopyErrorUnavailable,
+        Key::CanopyErrorGeneric,
+        Key::AboutTitle,
+        Key::AboutOpen,
+        Key::AboutClose,
+        Key::AboutVersion,
+        Key::AboutIncludes,
+        Key::AboutAuthor,
+        Key::CanopyTagline,
+        Key::MitLicense,
+        Key::InstallInChrome,
+        Key::InstallInChromeTooltip,
+        Key::OpenLinkFailed,
     ];
 }
 
@@ -1187,6 +1244,38 @@ fn es(key: Key) -> &'static str {
         Key::ShortcutTab => "Recorrer los controles",
         Key::ShortcutArrows => "Cambiar la opción o mover el divisor enfocado",
         Key::ShortcutPages => "El teclado nunca llega a las páginas observadas.",
+        Key::CanopyGrid => "Cuadrícula",
+        Key::CanopyPageRulers => "Reglas de página",
+        Key::CanopyXray => "Rayos X",
+        Key::CanopyBreakpoints => "Puntos de quiebre",
+        Key::CanopyRulers => "Reglas (medidas)",
+        Key::CanopyDrawings => "Dibujos",
+        Key::CanopyMarks => "Marcas (resaltados)",
+        Key::CanopyIndicator => "Canopy · {n}",
+        Key::CanopyIndicatorTooltip => "Capas activas de Canopy: {n}",
+        Key::CanopyMenuHeading => "Herramientas de diseño · Canopy",
+        Key::CanopyContentHeading => "Contenido de agentes",
+        Key::CanopyContentEmpty => "Sin marcar = vacía u oculta; márcala para mostrarla.",
+        Key::CanopyClear => "Limpiar Canopy",
+        Key::CanopyClearTooltip => {
+            "Apaga las herramientas y borra reglas, dibujos y marcas de este espacio"
+        }
+        Key::CanopyErrorLease => {
+            "Un agente tiene la concesión de este espacio; Canopy no se puede cambiar desde la ventana."
+        }
+        Key::CanopyErrorUnavailable => "Navegador no disponible.",
+        Key::CanopyErrorGeneric => "No se pudo cambiar Canopy: {n}",
+        Key::AboutTitle => "Acerca de",
+        Key::AboutOpen => "Acerca de Nautaz Browser",
+        Key::AboutClose => "Cerrar (Esc)",
+        Key::AboutVersion => "Versión {n}",
+        Key::AboutIncludes => "Incluye",
+        Key::AboutAuthor => "Autor: {n}",
+        Key::CanopyTagline => "Inspector web para diseñadores y desarrolladores.",
+        Key::MitLicense => "Licencia MIT",
+        Key::InstallInChrome => "Instalar en Chrome",
+        Key::InstallInChromeTooltip => "Abre Chrome Web Store en tu navegador predeterminado",
+        Key::OpenLinkFailed => "No se pudo abrir el navegador del sistema: {n}",
     }
 }
 
@@ -1581,6 +1670,38 @@ fn en(key: Key) -> &'static str {
         Key::ShortcutTab => "Move through the controls",
         Key::ShortcutArrows => "Change the option or move the focused divider",
         Key::ShortcutPages => "The keyboard never reaches the observed pages.",
+        Key::CanopyGrid => "Grid",
+        Key::CanopyPageRulers => "Page rulers",
+        Key::CanopyXray => "X-Ray",
+        Key::CanopyBreakpoints => "Breakpoints",
+        Key::CanopyRulers => "Rulers (measurements)",
+        Key::CanopyDrawings => "Drawings",
+        Key::CanopyMarks => "Marks (highlights)",
+        Key::CanopyIndicator => "Canopy · {n}",
+        Key::CanopyIndicatorTooltip => "Active Canopy layers: {n}",
+        Key::CanopyMenuHeading => "Design tools · Canopy",
+        Key::CanopyContentHeading => "Agent content",
+        Key::CanopyContentEmpty => "Unchecked = empty or hidden; check it to show it.",
+        Key::CanopyClear => "Clear Canopy",
+        Key::CanopyClearTooltip => {
+            "Turns the tools off and removes rulers, drawings and marks in this space"
+        }
+        Key::CanopyErrorLease => {
+            "An agent holds this space's lease; Canopy cannot be changed from the window."
+        }
+        Key::CanopyErrorUnavailable => "Browser unavailable.",
+        Key::CanopyErrorGeneric => "Could not change Canopy: {n}",
+        Key::AboutTitle => "About",
+        Key::AboutOpen => "About Nautaz Browser",
+        Key::AboutClose => "Close (Esc)",
+        Key::AboutVersion => "Version {n}",
+        Key::AboutIncludes => "Includes",
+        Key::AboutAuthor => "Author: {n}",
+        Key::CanopyTagline => "Web inspector for designers and developers.",
+        Key::MitLicense => "MIT License",
+        Key::InstallInChrome => "Install in Chrome",
+        Key::InstallInChromeTooltip => "Opens the Chrome Web Store in your default browser",
+        Key::OpenLinkFailed => "Could not open the system browser: {n}",
     }
 }
 

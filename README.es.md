@@ -36,32 +36,40 @@ Nautaz es un host en Rust que integra Chromium mediante [CEF](https://bitbucket.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/rediseno-capturas/12-sitios-reales-consola.png" alt="Cinco sitios reales en el entorno de observación con el inspector de consola abierto"></td>
-    <td width="50%"><img src="docs/rediseno-capturas/13-sitios-reales-red.png" alt="Pestaña Red del inspector con peticiones, estado, tamaño y tiempo"></td>
+    <td width="50%"><img src="docs/screenshots/overview-console-es.png" alt="Cinco sitios reales, uno en viewport móvil, en el entorno de observación con el inspector de consola abierto"></td>
+    <td width="50%"><img src="docs/screenshots/inspector-seo-es.png" alt="Pestaña SEO con título, descripción, canonical, indexación e incidencias heurísticas de un sitio real"></td>
   </tr>
   <tr>
-    <td><b>Entorno de trabajo.</b> Cinco espacios aislados con sitios reales, cada uno con favicon, estado de seguridad, RAM y viewport; inspector de consola abajo.</td>
-    <td><b>Red.</b> Inventario de peticiones del motor con método, estado, tipo, tamaño y tiempo; se pueden filtrar los fallos.</td>
+    <td><b>Entorno.</b> Cinco espacios aislados en sitios reales (uno en viewport móvil de 390 × 844), cada uno con favicon, seguridad, RAM, viewport y capas Canopy activas; inspector de consola abajo.</td>
+    <td><b>SEO.</b> Metadatos del head, indexación y todas las incidencias heurísticas, bajo demanda.</td>
   </tr>
   <tr>
-    <td><img src="docs/rediseno-capturas/s014-05-sitios-reales-seo.png" alt="Pestaña SEO con título, descripción, canonical, indexación e incidencias heurísticas"></td>
-    <td><img src="docs/rediseno-capturas/s014-06-sitios-reales-rendimiento.png" alt="Pestaña Rendimiento con tarjetas LCP, CLS, INP, FCP y TTFB clasificadas con los umbrales de web.dev"></td>
+    <td><img src="docs/screenshots/inspector-performance-es.png" alt="Pestaña Rendimiento con tarjetas LCP, CLS, INP, FCP y TTFB clasificadas con los umbrales de web.dev"></td>
+    <td><img src="docs/screenshots/preferences-es.png" alt="Panel de preferencias con tema, idioma, monitor de apertura, distribución y atajos de teclado"></td>
   </tr>
   <tr>
-    <td><b>SEO.</b> Metadatos del head, indexación y todas las incidencias heurísticas, leídos bajo demanda.</td>
-    <td><b>Rendimiento.</b> Core Web Vitals de laboratorio con los umbrales de web.dev; INP queda «No disponible» hasta una interacción real.</td>
+    <td><b>Rendimiento.</b> Core Web Vitals de laboratorio con los umbrales de web.dev; INP «No disponible» hasta una interacción real.</td>
+    <td><b>Preferencias.</b> Tema, idioma (ES/EN), monitor de apertura, distribución y atajos de teclado.</td>
   </tr>
   <tr>
-    <td><img src="docs/rediseno-capturas/14-sitios-reales-oscuro-detalles.png" alt="Tema oscuro con la pestaña Detalles: URL, seguridad, memoria, políticas y perfil de un espacio"></td>
-    <td><img src="docs/rediseno-capturas/s014-10-preferencias-despues-claro-es.png" alt="Panel de preferencias con tema, idioma, monitor de apertura, vista y atajos de teclado"></td>
+    <td><img src="docs/screenshots/canopy-measure-es.png" alt="Superposiciones Canopy en rust-lang.org: rejilla de 12 columnas, reglas de página, breakpoints, distancia medida entre enlaces y modelo de caja"></td>
+    <td><img src="docs/screenshots/canopy-annotations-es.png" alt="Resaltados numerados por pasos sobre las llamadas a la acción de un sitio real, con flecha y nota"></td>
   </tr>
   <tr>
-    <td><b>Tema oscuro y Detalles.</b> Seguridad, memoria, políticas, lease y perfil del espacio seleccionado; a la derecha, un viewport móvil.</td>
-    <td><b>Preferencias.</b> Tema, idioma (ES/EN), monitor de apertura, vista y atajos de teclado.</td>
+    <td><b>Canopy: medir.</b> Rejilla de columnas, reglas de página, breakpoints, distancias y modelo de caja dibujados por un agente; nunca en el DOM que lee el agente.</td>
+    <td><b>Canopy: anotar.</b> Resaltados numerados, flechas y notas para explicaciones guiadas y grabaciones.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/canopy-xray-es.png" alt="Contornos de Rayos X de todos los elementos y resultados numerados de una búsqueda en un sitio real"></td>
+    <td><img src="docs/screenshots/about-es.png" alt="Modal Acerca de con Nautaz Browser, su versión y la sección Canopy Ruler con el botón Instalar en Chrome"></td>
+  </tr>
+  <tr>
+    <td><b>Canopy: Rayos X y búsqueda.</b> Todos los elementos en un solo canvas y coincidencias numeradas por selector, texto o rol.</td>
+    <td><b>Acerca de.</b> Versión de Nautaz y el crédito de Canopy Ruler, con un enlace que abre la Chrome Web Store en el navegador del sistema.</td>
   </tr>
 </table>
 
-Más capturas: [`docs/rediseno-capturas/`](docs/rediseno-capturas/).
+Más capturas: [`docs/screenshots/`](docs/screenshots/).
 
 ## Funciones
 
@@ -84,6 +92,16 @@ Más capturas: [`docs/rediseno-capturas/`](docs/rediseno-capturas/).
 - **Evidencia y grabación.** Línea de tiempo `evidence` con argumentos redactados y frames opcionales, exportada como bundle estático más un plan de reejecución; vídeo WebM (VP8/VP9) con `record` y la feature `recording`.
 - **Los secretos no salen.** Lo escrito en campos sensibles y las variables de plan sensibles se redactan de toda salida.
 
+### Herramientas de diseño Canopy
+
+Port nativo de [Canopy Ruler](https://chromewebstore.google.com/detail/dgohjbfgfkocmjkmmjjbahgfphflidnn) (MIT, mismo autor) en un único comando `canopy`, para agentes y para la ventana:
+
+- **Inspeccionar y medir.** Modelo de caja, estilos calculados, selector único, colores y contraste WCAG de cualquier elemento; huecos, bordes y centros entre dos elementos o puntos; reglas y reglas de página.
+- **Lo que de verdad se pintó.** `color` lee el píxel que pintó Chromium (sin las superposiciones); `font` da la pila declarada y la fuente realmente usada (DevTools), con el archivo de la webfont.
+- **Errores de layout.** Resumen de Rayos X (elementos que desbordan o más anchos que la página), `find` por selector, texto o rol, pistas de CSS grid, breakpoint activo, viewport, tecnologías y paleta de colores.
+- **Anotar.** Rectángulos, flechas, notas, marcador, resaltados numerados y puntero láser, guardados por espacio y, si se pide, a través de la navegación; ideales con `record` para recorridos guiados.
+- **Superposiciones seguras.** Un shadow root cerrado con `pointer-events: none`: visibles en capturas, grabaciones y evidencia, ausentes de `snapshot`/`text`/`html`/`wait`/refs, nunca interceptan un clic y funcionan con CSP estricta y Trusted Types. `screenshot` `hideOverlays` captura sin ellas.
+
 ### Ventana de escritorio
 
 - Entorno de observación compacto: lista de espacios plegable, vista general/enfocar, distribución automática, mosaico o mixta, divisores redimensionables.
@@ -91,6 +109,7 @@ Más capturas: [`docs/rediseno-capturas/`](docs/rediseno-capturas/).
 - Inspector acoplado (Ctrl+J): Consola, Red, Actividad, SEO, Rendimiento y Detalles.
 - Los agentes manejan la ventana visible: `nautaz cli` y `nautaz mcp` hablan con el socket de la ventana (`--no-socket` para usar solo stdin).
 - Elección del monitor de apertura (`--monitor`, `NAUTAZ_MONITOR` o Preferencias) sin robar el foco; tema claro/oscuro e interfaz en español/inglés.
+- Capas Canopy por panel (chip y menú «…») y modal «Acerca de» con el crédito de Canopy Ruler.
 - Pintado fluido: subida de texturas BGRA nativa a wgpu, CEF bombeado a 60 Hz y GPU de bajo consumo por defecto (sin congelaciones al redimensionar).
 
 ### Ejecución y distribución
@@ -191,7 +210,7 @@ cargo test --locked                # suite neutral: protocolo, runtime, interfac
 cargo test --workspace --locked    # incluye nautaz-cef y nautaz-desktop (pesado)
 ```
 
-Los scripts E2E de [`examples/`](examples/) se ejecutan contra Chromium real con `--service` (sin ventana), por ejemplo `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py` y `e2e_s3_redesign.py`. La lista completa, las features necesarias y los últimos resultados están en [`AGENTS.md`](AGENTS.md).
+Los scripts E2E de [`examples/`](examples/) se ejecutan contra Chromium real con `--service` (sin ventana), por ejemplo `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_canopy.py` y `e2e_s3_redesign.py`. La lista completa, las features necesarias y los últimos resultados están en [`AGENTS.md`](AGENTS.md).
 
 ## Documentación
 

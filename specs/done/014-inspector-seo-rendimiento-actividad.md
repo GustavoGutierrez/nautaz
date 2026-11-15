@@ -1,6 +1,6 @@
 # 014 — Inspector SEO y Rendimiento, actividad legible por agentes y nuevas preferencias
 
-> **Estado:** done — 2026-11-15 — pestañas SEO y Rendimiento (umbrales web.dev con TDD, CrUX con botón), comando `activity` en el host para todos los modos (+ MCP), panel de preferencias nuevo; 339 tests + 101 `nautaz-desktop`, `e2e_s3_activity.py` 29/0 headless y 31/0 ventana, `e2e_s3_redesign.py --real` 83/0, `e2e_s2.py --headless` 171/171, regresiones de ventana en verde, bench sin cambios; [capturas](../../docs/rediseno-capturas/).
+> **Estado:** done — 2026-11-15 — pestañas SEO y Rendimiento (umbrales web.dev con TDD, CrUX con botón), comando `activity` en el host para todos los modos (+ MCP), panel de preferencias nuevo; 339 tests + 101 `nautaz-desktop`, `e2e_s3_activity.py` 29/0 headless y 31/0 ventana, `e2e_s3_redesign.py --real` 83/0, `e2e_s2.py --headless` 171/171, regresiones de ventana en verde, bench sin cambios; [capturas](../../docs/screenshots/).
 
 ## Problema y resultado esperado
 
@@ -69,7 +69,7 @@ Resultado: dos pestañas nuevas alimentadas por comandos existentes, un comando 
 
 ## Evidencia esperada para done
 
-Pruebas unitarias en verde, `cargo build --locked --features cef-engine` y `desktop,recording`, `e2e_s3_activity.py` headless y ventana, `e2e_s2.py --headless`, `smoke.py`, regresiones de ventana, `e2e_s3_redesign.py --real` ampliado, `check_examples.py`, capturas en `docs/rediseno-capturas/` y bench antes/después.
+Pruebas unitarias en verde, `cargo build --locked --features cef-engine` y `desktop,recording`, `e2e_s3_activity.py` headless y ventana, `e2e_s2.py --headless`, `smoke.py`, regresiones de ventana, `e2e_s3_redesign.py --real` ampliado, `check_examples.py`, capturas en `docs/screenshots/` y bench antes/después.
 
 ## Riesgos y decisiones
 
@@ -79,15 +79,15 @@ Pruebas unitarias en verde, `cargo build --locked --features cef-engine` y `desk
 
 ## Evidencia (2026-11-15, Linux)
 
-Capturas reales (ventana `desktop,recording` debug, monitor sin el puntero del usuario, sin robar el foco), cuantizadas a PNG de 8 bits en [`docs/rediseno-capturas/`](../../docs/rediseno-capturas/) (≈1,2 MB):
+Capturas reales (ventana `desktop,recording` debug, monitor sin el puntero del usuario, sin robar el foco), cuantizadas a PNG de 8 bits en [`docs/screenshots/`](../../docs/screenshots/) (≈1,2 MB):
 
 | Captura | Qué muestra |
 | --- | --- |
-| `s014-01-seo-fixture.png` | SEO de una página con 12 incidencias (título largo, sin descripción, canonical de otro origen, `noindex`, `X-Robots-Tag`, 2 H1, salto de nivel, JSON-LD inválido, imágenes sin `alt`, sin `lang`/viewport, hreflang sin x-default) |
-| `s014-02-rendimiento-fixture.png` | LCP 4,3 s y CLS 0,29 «Deficiente», INP «No disponible · Sin interacción todavía», FCP/TTFB «Bueno» |
-| `s014-03-rendimiento-oscuro-en.png`, `s014-04-seo-oscuro-en.png` | Tema oscuro e inglés |
-| `s014-05-sitios-reales-seo.png`, `s014-06-sitios-reales-rendimiento.png` | MDN (es) junto a rust-lang.org, alisioair.com (escritorio y 390 × 844) y tracewright: 1 incidencia real (`DESCRIPTION_TOO_LONG`), LCP 1,3 s, CLS 0,04 |
-| `s014-07-actividad-host.png` | Actividad leída del host: comandos por socket con duración y navegaciones con la hora del motor |
+| `spec014-seo-fixture.png` | SEO de una página con 12 incidencias (título largo, sin descripción, canonical de otro origen, `noindex`, `X-Robots-Tag`, 2 H1, salto de nivel, JSON-LD inválido, imágenes sin `alt`, sin `lang`/viewport, hreflang sin x-default) |
+| `spec014-performance-fixture.png` | LCP 4,3 s y CLS 0,29 «Deficiente», INP «No disponible · Sin interacción todavía», FCP/TTFB «Bueno» |
+| `spec014-performance-dark-en.png`, `spec014-seo-dark-en.png` | Tema oscuro e inglés |
+| `spec014-real-sites-seo.png`, `spec014-real-sites-performance.png` | MDN (es) junto a rust-lang.org, alisioair.com (escritorio y 390 × 844) y tracewright: 1 incidencia real (`DESCRIPTION_TOO_LONG`), LCP 1,3 s, CLS 0,04 |
+| `spec014-activity-host.png` | Actividad leída del host: comandos por socket con duración y navegaciones con la hora del motor |
 | `s014-08`/`09-preferencias-antes-*` | Menú anterior (claro ES, oscuro EN) |
 | `s014-10`…`13-preferencias-despues-*` | Panel nuevo en claro/oscuro y ES/EN |
 

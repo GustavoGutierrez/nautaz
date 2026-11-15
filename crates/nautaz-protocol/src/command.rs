@@ -274,6 +274,9 @@ pub enum Command {
         /// Viewport-only freshness gate; the latest painted frame must be at least this generation.
         #[serde(rename = "minGeneration", alias = "min_generation", default)]
         min_generation: Option<u64>,
+        /// Spec 015: hide Canopy overlays for this capture (they are visible by default).
+        #[serde(rename = "hideOverlays", default)]
+        hide_overlays: bool,
     },
     #[serde(rename = "cancel")]
     Cancel {
@@ -481,6 +484,9 @@ pub enum Command {
     /// Spec 008: print the whole document to `<artifacts>/pdf/<uuid>.pdf` (print pipeline).
     #[serde(rename = "pdf")]
     Pdf(PdfQuery),
+    /// Spec 015: Canopy design tools (inspect, measure, rulers, grid, X-Ray, drawings…).
+    #[serde(rename = "canopy")]
+    Canopy(Box<CanopyQuery>),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -724,6 +730,10 @@ impl Command {
                 query.validate()?;
             }
             Self::Pdf(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Canopy(query) => {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
@@ -1114,6 +1124,7 @@ impl Command {
         ) && !matches!(self, Self::Evidence { action, .. } if action == "status")
             && !matches!(self, Self::Layout { action, fit_viewport, .. }
                 if !layout_requires_lease(action, *fit_viewport))
+            && !matches!(self, Self::Canopy(query) if !query.requires_lease())
     }
     pub fn lease_token(&self) -> Option<&str> {
         match self {
@@ -1148,6 +1159,7 @@ impl Command {
             | Self::Act { lease, .. }
             | Self::Layout { lease, .. } => lease.as_deref(),
             Self::Pdf(query) => query.lease.as_deref(),
+            Self::Canopy(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1199,6 +1211,7 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Html(query) => Some(&query.space),
         Command::Meta(query) => Some(&query.space),
         Command::Pdf(query) => Some(&query.space),
+        Command::Canopy(query) => Some(&query.space),
         _ => None,
     }
 }

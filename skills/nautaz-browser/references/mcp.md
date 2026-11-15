@@ -85,7 +85,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `snapshot` | `space`, `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `valueMaxChars`, `cursor`, `crossOriginFrames` | `snapshot` |
 | `wait` | `space`, `condition` (required), `timeoutMs`, `pollMs` | `wait` |
 | `status` | `space` | `status` |
-| `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` | `screenshot` |
+| `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration`, `hideOverlays` | `screenshot` |
 | `text` | `space`, `scope`, `ref`, `revision`, `cursor`, `maxChars`, `format` (`plain`/`markdown`), `links`, `exclude`, `includeHidden`, `frames` | `text` |
 | `html` | `space`, `selector`, `ref`, `revision`, `all`, `index`, `mode` (`outer`/`inner`), `cursor`, `maxChars`, `pretty`, `strip`, `maxDepth`, `frames` | `html` |
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
@@ -112,6 +112,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `back`, `forward`, `reload` | — | same |
 | `dialog` | `dialogAction` (`accept`/`dismiss`, sent as `action`), `promptText` | `dialog` |
 | `upload` | `files` (array, ≤ 8) | `upload` |
+| `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, and `inspect`/`find`/`measure`/`breakpoints` with `highlight`/`draw`) | `canopy` |
 
 ### `run`
 
@@ -131,6 +132,12 @@ only) → `plan`. Same step ops as `commands.md` § plan.
 | `memory` | `space?` | `memory` (app total + per-space process RAM) |
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
 | `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
+| `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `ruler list`, `draw list`) | `canopy` (no lease) |
+
+A Canopy read sent to `act`, or an overlay change sent to `inspect`, is rejected with `-32602`
+before the daemon is called; `space`/`lease` inside the `canopy` object are rejected too. In a
+`run` plan, Canopy steps are flat: `{"op":"canopy","action":"highlight","selector":"h1","step":1}`
+(sub-operation key `verb`, never `op`).
 
 ### Not exposed over MCP
 
@@ -159,6 +166,9 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
 {"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"memory"}}}
 {"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"activity","space":"SP","kinds":["command","navigation"],"limit":20}}}
+{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"}}}}}
+{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"act","arguments":{"action":"canopy","space":"SP","canopy":{"action":"highlight","selector":"h1","step":1,"label":"Title"}}}}
+{"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","steps":[{"op":"canopy","action":"grid","size":8},{"op":"canopy","action":"inspect","selector":"h1","as":"title"}]}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}

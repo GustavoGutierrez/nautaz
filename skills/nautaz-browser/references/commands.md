@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 52 methods)
+# Command reference (protocol 1, 54 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -300,6 +300,7 @@ Result `{matched:true, kind, elapsedMs, navigationId, url, title}` (+ `network` 
 | `cursor` | false | composite the agent cursor; result `cursorIncluded` |
 | `format` | `png` | anything else → `UNSUPPORTED_FORMAT` |
 | `minGeneration` (alias `min_generation`) | | `viewport` only; frame older → `STALE_FRAME` |
+| `hideOverlays` | false | hide Canopy overlays for this capture (waits for a frame without them); result `overlaysHidden:true` |
 
 ```json
 {"method":"screenshot","params":{"space":"SP"}}
@@ -690,3 +691,84 @@ double-click, strip, Esc) or from an agent; `source` says which.
   `{applied:false, reason:"NO_DESKTOP", mode:"grid"}`, never an error, so plans keep running.
 - `status.layout` (per space, with `maximized`) and `capabilities.layout` report the same state.
   With F38 evidence active, the commands are logged on the maximized space.
+
+## Canopy design tools
+
+### `canopy` (reads: no lease; overlay changes: lease)
+
+Native port of the Canopy Ruler tools (MIT, Gustavo Gutiérrez). One method, `action` selects the
+tool. Reads return compact JSON; overlay changes draw in the page inside one closed shadow root
+with `pointer-events:none`.
+
+- Overlays **are** in `screenshot`, `record` and evidence frames (`screenshot` `hideOverlays:true`
+  removes them for one capture). They are **never** in `snapshot`, `text`, `html`, `meta`, `wait`
+  text/selector matching or refs, and they never intercept a click (hit-tests go through them).
+  A `revision` (strict) ref stays valid when Canopy draws.
+- State lives in the host, per space: layers coexist; `disable` hides one layer without deleting
+  anything. After a navigation the tool layers (grid, page rulers, X-Ray, breakpoints) come back
+  by themselves; rulers and shapes only with `persist:true` (a `ref` belongs to one document and
+  cannot persist: anchor with `selector`). Transient marks (inspect/find/measure highlights) die
+  with the document.
+- Targets: `ref` (+`revision`), `selector` (also searches open shadow roots and same-origin
+  iframes) or `x`/`y` (CSS px, viewport). Cross-origin frame refs `f<n>:r<m>` → `UNSUPPORTED_FRAME`.
+- Result coordinates: `rect` / `document` = document CSS px (scroll-independent); `viewport` =
+  viewport CSS px. Every result carries `action` and `active` (layers drawing now).
+- Errors: `INVALID_ARGUMENT` (unknown field or out-of-range value), `INVALID_SELECTOR`,
+  `NO_MATCH`, `NO_TARGET`, `STALE_REFERENCE`, `OUT_OF_VIEWPORT` (`color` of an element outside the
+  viewport), `CANOPY_NOT_FOUND` (unknown ruler/shape id, nothing to undo), `CANOPY_LIMIT`.
+
+| `action` | Params | Result |
+| --- | --- | --- |
+| `status` | | `{active, layers:{grid,pageRulers,xray,breakpoints,rulers,drawings,marks}, persisted}` |
+| `enable` / `disable` | `tools` (`grid`,`pageRulers`,`xray`,`breakpoints`,`rulers`,`drawings`,`marks`) | status |
+| `reset` | `tools?` (all when omitted) | status; deletes the content of those layers |
+| `inspect` | target, `highlight?` | `{element:{tag,selector,ref,id,classes,name,rect:{viewport,document},box:{margin,padding,border,content},styles,css,colors:{text,background,effectiveBackground,border},contrast:{ratio,large,aa,aaa},parent,children}}` |
+| `measure` | `from`, `to` (targets), `draw?` | `{measure:{from,to,relation,gap:{horizontal,vertical},edges,centers:{dx,dy,distance},overlap,insets?,segments}}` |
+| `ruler` | `verb` `add` (default): `from`/`to` points, `anchor?` (`document`\|`viewport`), `color?`, `label?`, `persist?`; `list`; `remove` `id`; `clear` | `{ruler:{id,from,to,length,dx,dy,angle,…}}` / `{rulers}` |
+| `pageRulers` | `on?` (true) | `{pageRulers}` |
+| `color` | target, `includeOverlays?` | `{color:{rendered:{hex,rgb,hsl},source,point,devicePixel,frameGeneration,overlaysHidden,element,css,cssColors,contrast}}` |
+| `font` | `ref` or `selector` | `{font:{declared,families,size,weight,style,lineHeight,…,fontFaces:[{family,urls}],documentFonts,preloads,rendered:[{familyName,postScriptName,isCustomFont,glyphCount}],renderedFrom?}}` |
+| `xray` | `on?` (true), `maxElements?` (1500, ≤5000) | `{summary:{elements,totalElements,byTag,hidden,fixedOrSticky,zeroSizeWithChildren,overflowing,outsideDocumentWidth,documentOverflowX,truncated}}` |
+| `find` | one of `selector`/`text`/`role` (+`name`), `limit?` (50, ≤200), `highlight?`, `frames?` | `{matches:[{index,ref,tag,selector,name,rect,viewport,visible,inViewport}],total,truncated}` |
+| `grid` | `on?`, `size?` (8; 2–512), `color?`, `columns?` (1–24), `gutter?`, `maxWidth?`, `margin?` | `{grid:{on,config}}` |
+| `cssGrid` | `ref` or `selector` | `{cssGrid:{grid,columns,rows,areas,columnGap,rowGap,autoFlow,items}}` |
+| `breakpoints` | `draw?` | `{breakpoints:{breakpoints:[{px,kinds,rules}],current:{width,above,below},unreadableStylesheets}}` |
+| `viewport` | | `{viewport:{viewport,layoutViewport,visualViewport,devicePixelRatio,document,scroll,orientation,colorScheme,reducedMotion,pointer,hover,breakpoint,breakpointCount}}` |
+| `page` | `palette?` (true), `limit?` (16, ≤64) | `{title,lang,technologies:[{category,name,version?}],palette:{colors:[{hex,rgb,share,uses}],distinct,truncated}}` |
+| `draw` | `verb` `add` (default) + `shape` (below); `list`; `remove` `id`; `undo`; `clear` | `{shape}` / `{shapes,count}` / `{removed,count}` |
+| `highlight` | `ref` or `selector` (or `x`,`y`,`width`,`height`), `label?`, `step?` (1–999), `color?`, `persist?` | `{shape}` (kind `highlight`, follows its element) |
+| `laser` | `x`, `y`, `durationMs?` (1500, 100–10000) | transient pointer, not kept in state |
+
+Shapes for `draw add`: `rect`/`ellipse`/`highlight` take `x,y,width,height` or `ref`/`selector`;
+`line`/`arrow` take `from`/`to` points; `text` takes `x,y,text` (≤500 chars, `\n` for lines);
+`marker` takes `points` `[[x,y],…]` (2–512). Style: `color` `#rgb|#rrggbb|#rrggbbaa` (default
+from the Nautaz overlay tokens), `strokeWidth` (0.5–32), `fill` (color or `none`; not for
+lines/markers), `opacity` (0.05–1), `label`, `step`; `anchor` `document` (follows the page) or
+`viewport`. Limits per space: 200 shapes, 50 rulers. `undo` removes the newest shape still present.
+
+```json
+{"method":"canopy","params":{"space":"SP","action":"inspect","selector":"#buy","highlight":true}}
+{"method":"canopy","params":{"space":"SP","action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"},"draw":true}}
+{"method":"canopy","params":{"space":"SP","action":"color","x":420,"y":230}}
+{"method":"canopy","params":{"space":"SP","action":"font","selector":"h1"}}
+{"method":"canopy","params":{"space":"SP","action":"find","selector":"button","limit":20,"frames":true}}
+{"method":"canopy","params":{"space":"SP","action":"xray","maxElements":2000}}
+{"method":"canopy","params":{"space":"SP","action":"grid","columns":12,"gutter":24,"maxWidth":1200,"lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"ruler","from":{"x":0,"y":120},"to":{"x":320,"y":120},"persist":true}}
+{"method":"canopy","params":{"space":"SP","action":"draw","shape":"arrow","from":{"x":600,"y":120},"to":{"x":320,"y":120},"label":"Here"}}
+{"method":"canopy","params":{"space":"SP","action":"highlight","selector":"h1","step":1,"label":"Title","persist":true}}
+{"method":"canopy","params":{"space":"SP","action":"draw","verb":"undo"}}
+{"method":"canopy","params":{"space":"SP","action":"disable","tools":["grid"]}}
+{"method":"canopy","params":{"space":"SP","action":"reset"}}
+```
+
+Notes: `color` samples the pixel Chromium actually painted in the OSR frame (device pixels, DPR
+aware) and hides the overlays for that frame; `css`/`cssColors` are the declared values and
+`contrast` is WCAG 2.2 of the text color over the effective background (`uncertain` when a
+background image is behind). `font.rendered` comes from DevTools `CSS.getPlatformFontsForNode`
+(the fonts of the element's own text; `renderedFrom` names the descendant used when the element
+has none); `rendered:null` + `renderedError` when DevTools cannot answer. `breakpoints` reads
+media queries of readable stylesheets (cross-origin sheets without CORS are counted in
+`unreadableStylesheets`). `page.technologies` is heuristic (script/link URLs, head markup,
+globals, meta generator); for SEO use `meta`. In a plan use `{"op":"canopy","action":…}` (the
+plan's space and lease apply; the sub-operation key is `verb`, never `op`).

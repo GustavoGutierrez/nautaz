@@ -18,10 +18,7 @@ use nautaz_protocol::{
     ChooserMode, DownloadPolicy, DownloadRecord, DownloadState, FileChooserEvent, check_download,
     decide_file_chooser, resolve_upload_files, sanitize_download_name, unique_download_path,
 };
-use nautaz_protocol::{
-    EVIDENCE_SCHEMA, EvidenceConfig, EvidenceRecorder, evidence_op_has_effects,
-    evidence_viewer_html,
-};
+use nautaz_protocol::{EVIDENCE_SCHEMA, EvidenceConfig, EvidenceRecorder, evidence_viewer_html};
 use nautaz_protocol::{
     FRAME_MAX_SETTLE_MS, FrameSettle, SecretValues, check_ref_hit, plan_result_variables,
     plan_secret_inputs,
@@ -261,7 +258,15 @@ const PROBE_TEMPLATE: &str = r#"
         observer: null,
         observed: new WeakSet()
       };
-      registry.observer = new MutationObserver(() => { registry.revision += 1; });
+      // Spec 015: inserting/restyling the Canopy overlay host is not a page mutation.
+      const own = (node) => !!node && node.nodeType === 1 && node.localName === 'nautaz-canopy';
+      const ownRecord = (record) => record.type === 'childList'
+        ? record.addedNodes.length + record.removedNodes.length > 0
+          && Array.from(record.addedNodes).every(own) && Array.from(record.removedNodes).every(own)
+        : own(record.target);
+      registry.observer = new MutationObserver((records) => {
+        if (records.some((record) => !ownRecord(record))) registry.revision += 1;
+      });
       window.__nautazRefRegistryV2 = registry;
     }
     return registry;
@@ -450,6 +455,8 @@ const PROBE_TEMPLATE: &str = r#"
     }
     return hit;
   };
+  // Spec 015: the Canopy overlay host (closed shadow root) is never page content.
+  const isCanopyHost = (el) => !!el && el.nodeType === 1 && el.localName === 'nautaz-canopy';
   const styleOf = (el) => {
     const view = el.ownerDocument ? el.ownerDocument.defaultView : window;
     return (view || window).getComputedStyle(el);
@@ -528,6 +535,7 @@ if (!root) {
     // A cut is reported (depthTruncated), never silent: real sites nest content deeply.
     if (depth > options.maxDepth) { if (isRendered(el)) depthTruncated = true; return; }
     if (visited >= 5000) { scanTruncated = true; return; }
+    if (isCanopyHost(el)) return;
     visited += 1;
     if (!isRendered(el)) return;
     const node = isVisible(el) ? info(el) : null;
@@ -663,7 +671,7 @@ if (!root) {
     if (node.nodeType !== 1) return;
     const el = node;
     const tag = el.localName;
-    if (SKIP.has(tag) || excluded(el)) return;
+    if (SKIP.has(tag) || excluded(el) || isCanopyHost(el)) return;
     const style = styleOf(el);
     const display = style.display;
     if (display === 'none' && !options.includeHidden) return;
@@ -758,7 +766,7 @@ if (matches.length === 0) {
     if (count >= options.maxNodes || chars >= options.maxSource) { truncated = true; return null; }
     if (node.nodeType === 3) { count += 1; chars += node.data.length; return { t: 'x', v: node.data }; }
     if (node.nodeType === 8) { count += 1; chars += node.data.length; return { t: 'c', v: node.data }; }
-    if (node.nodeType !== 1) return null;
+    if (node.nodeType !== 1 || isCanopyHost(node)) return null;
     count += 1;
     const el = node;
     const tag = el.localName;
@@ -845,7 +853,9 @@ const WAIT_DOM_READY_BODY: &str = "send({ matched: document.readyState === 'inte
 // snapshot. The cheap top-level check runs first; the deep walk only when it misses.
 const WAIT_SELECTOR_BODY: &str = r#"
 const selector = __SELECTOR__;
-let matched = document.querySelector(selector) !== null;
+const first = document.querySelector(selector);
+let matched = first !== null && (!isCanopyHost(first)
+  || Array.from(document.querySelectorAll(selector)).some((el) => !isCanopyHost(el)));
 if (!matched) matched = deepRoots(document).slice(1).some((root) => root.querySelector(selector) !== null);
 send({ matched });
 "#;
@@ -5481,7 +5491,7 @@ fn plan_step_may_have_effects(step: &PlanStep) -> bool {
             | PlanStep::Meta(_)
             | PlanStep::Pdf(_)
             | PlanStep::Screenshot { .. }
-    )
+    ) && !matches!(step, PlanStep::Canopy(query) if !query.requires_lease())
 }
 
 fn completed_plan_steps(step_results: &[Value]) -> usize {
@@ -5526,6 +5536,7 @@ impl CancelContext {
     }
 }
 
+mod canopy;
 mod layout;
 
 pub struct Engine {
@@ -5541,6 +5552,8 @@ pub struct Engine {
     layout_source: nautaz_protocol::LayoutSource,
     /// Spec 011: `/proc` sampler and the latest app memory total.
     memory: crate::memory::MemoryState,
+    /// Spec 015: Canopy overlay state per space (host-owned; the page only renders it).
+    canopy: BTreeMap<String, canopy::CanopySpace>,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -5554,11 +5567,13 @@ impl Engine {
             layout: None,
             layout_source: nautaz_protocol::LayoutSource::Agent,
             memory: crate::memory::MemoryState::start(),
+            canopy: BTreeMap::new(),
         }
     }
     pub fn tick(&mut self) {
         do_message_loop_work();
         self.process_page_events();
+        self.canopy_tick();
         self.refresh_memory();
         for page in self.pages.values() {
             // A dead renderer paints nothing more: finalize instead of recording a frozen tail.
@@ -5629,6 +5644,7 @@ impl Engine {
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
+        self.canopy.remove(space);
         self.layout_space_closed(space);
         crate::recording::stop_for_close(&p.shared, nautaz_protocol::StopReason::SpaceClosed);
         if p.shared.lock().unwrap().state.dialog.is_some() {
@@ -6103,7 +6119,7 @@ impl Engine {
         );
         if let Some(seq) = seq
             && result.is_ok()
-            && evidence_op_has_effects(&op)
+            && nautaz_protocol::evidence_command_has_effects(&op, &wire["params"])
             && recorder.config.capture_frames
         {
             self.capture_evidence_frame(&space, seq, baseline);
@@ -6276,9 +6292,9 @@ impl Engine {
         c.validate()?;
         match c {
             Command::Capabilities => {
-                Ok(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
+                Ok(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
                     json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","text","html","meta","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
-                ))))
+                )))))
             }
             Command::Memory { space } => {
                 if let Some(space) = &space
@@ -6559,6 +6575,11 @@ impl Engine {
                 lease,
             ),
             command @ Command::Layout { .. } => self.execute_layout(command),
+            Command::Canopy(query) => self.execute_canopy(*query),
+            command @ Command::Screenshot {
+                hide_overlays: true,
+                ..
+            } => self.screenshot_without_overlays(command),
             command @ Command::Record { .. } => {
                 // E4 for recording: a fresh space can be loaded before its first OSR paint;
                 // wait for it (bounded) instead of failing `start` with NO_FRAME.

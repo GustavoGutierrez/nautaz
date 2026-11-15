@@ -30,7 +30,7 @@ pub fn set_version(version: &'static str) {
     let _ = VERSION.set(version);
 }
 
-fn version() -> &'static str {
+pub(crate) fn version() -> &'static str {
     VERSION.get().copied().unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
@@ -794,6 +794,10 @@ impl Viewer {
                     .family(family(FAMILY_SEMIBOLD))
                     .color(fill(palette.text)),
             );
+            // Spec 015: the About modal (Nautaz and the bundled Canopy Ruler credits).
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.about_button(ui, locale, palette);
+            });
         });
         note(ui, tr(locale, Key::Descriptor), palette);
     }

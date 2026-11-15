@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod about_ui;
+pub mod canopy_ui;
 mod favicon_ui;
 pub mod i18n;
 pub mod insights;
@@ -141,6 +143,8 @@ struct Viewer {
     textures: textures::Textures,
     logo: TextureHandle,
     logo_large: TextureHandle,
+    /// Spec 015: Canopy Ruler icon of the About modal.
+    canopy_logo: TextureHandle,
     closing: bool,
     close_deadline: Option<Instant>,
     prefs: Prefs,
@@ -148,6 +152,8 @@ struct Viewer {
     layout: Arc<Mutex<LayoutState>>,
     /// UI layout action, run through the engine after drawing (no surface lock held).
     pending_layout: Option<Command>,
+    /// Spec 015: Canopy menu action (space, action), run after drawing like layout.
+    pending_canopy: Option<(String, canopy_ui::CanopyAction)>,
     /// Spec 010: opt-in render instrumentation (`NAUTAZ_PERF=1`).
     perf: perf::Perf,
     /// Spec 010: last frame start, read by the CEF pump waker to cap CEF-driven frames.
@@ -217,6 +223,19 @@ struct Presentation {
     prefs_keyboard: bool,
     /// Spec 014: a control of the panel has the keyboard focus (reported to `ui.view`).
     prefs_focus_in_panel: bool,
+    /// Spec 015: last failed Canopy menu action (shown in that space's menu).
+    canopy_error: Option<canopy_ui::CanopyError>,
+    /// Spec 015: the About modal is open, its rect last frame and whether it opened by
+    /// keyboard (focus goes to its close button).
+    about_open: bool,
+    about_rect: Option<egui::Rect>,
+    about_take_focus: bool,
+    /// Spec 015: the system opener failed for the store link (shown in the modal).
+    about_link_error: Option<String>,
+    /// Spec 015 test hook: open (`true`) or close the "…" menu of a space next frame.
+    menu_request: Option<(String, bool)>,
+    /// Spec 015: space whose "…" menu was drawn last frame and the menu rect.
+    menu_open: Option<(String, egui::Rect)>,
 }
 
 impl Viewer {
@@ -405,6 +424,13 @@ impl Viewer {
     /// the splitters, the filter and the inspector controls do; without params it only
     /// reports (panel rects, scales, inspector state and counts of the last frame). Never
     /// touches a browser. Not part of the protocol.
+    ///
+    /// Spec 015 adds `"about":{"open":bool,"keyboard":bool}` (opens the About modal as the
+    /// preferences footer button does; `keyboard` = focus on its close button) and
+    /// `"menu":{"space":"ID","open":bool}` (opens/closes that panel's "…" menu with its
+    /// Canopy section, as a click on "…"). The report adds `about` (`open`, `rect`),
+    /// `menu` (`space`, `rect` of the open menu or `null`) and `canopy` (active layers
+    /// per drawn panel). Toggling a layer is `ui.canopy` (same function as the menu).
     fn ui_view_command(
         &mut self,
         line: &[u8],
@@ -502,6 +528,40 @@ impl Viewer {
                 }
             }
         }
+        if let Some(about) = params.get("about") {
+            match about.get("open").and_then(|v| v.as_bool()) {
+                Some(true) => {
+                    let keyboard = about.get("keyboard").and_then(|v| v.as_bool()) == Some(true);
+                    self.open_about(keyboard);
+                }
+                Some(false) => self.view.about_open = false,
+                None => {
+                    return Some(respond(
+                        id,
+                        start,
+                        Err::<serde_json::Value, String>("about.open must be a boolean".into()),
+                    ));
+                }
+            }
+        }
+        if let Some(menu) = params.get("menu") {
+            let space = menu.get("space").and_then(|v| v.as_str());
+            let open = menu.get("open").map_or(Some(true), |v| v.as_bool());
+            match (space, open) {
+                (Some(space), Some(open)) => {
+                    self.view.menu_request = Some((space.to_owned(), open));
+                }
+                _ => {
+                    return Some(respond(
+                        id,
+                        start,
+                        Err::<serde_json::Value, String>(
+                            "menu needs a space string and an optional boolean open".into(),
+                        ),
+                    ));
+                }
+            }
+        }
         if let Some(inspector) = params.get("inspector")
             && let Err(e) = self.ui_inspector_params(inspector)
         {
@@ -518,6 +578,16 @@ impl Viewer {
             .unwrap_or(0);
         let counts = inspector_model::console_counts(&data.console, cleared);
         let network = inspector_model::network_counts(&data.network);
+        let canopy: serde_json::Map<String, serde_json::Value> = self
+            .view
+            .placed
+            .iter()
+            .map(|(space, _)| {
+                let active = self.engine.inner().canopy_active(space);
+                let names: Vec<&str> = active.iter().map(|t| t.as_str()).collect();
+                (space.clone(), serde_json::json!(names))
+            })
+            .collect();
         Some(respond(
             id,
             start,
@@ -529,6 +599,9 @@ impl Viewer {
                 "scrolls": self.view.scrolls,
                 "panels": self.view.placed.iter().map(|(id, r)| serde_json::json!({"id": id, "rect": rect(*r)})).collect::<Vec<_>>(),
                 "scales": self.view.scales,
+                "about": {"open": self.view.about_open, "rect": self.view.about_rect.filter(|_| self.view.about_open).map(rect)},
+                "menu": self.view.menu_open.as_ref().map(|(space, r)| serde_json::json!({"space": space, "rect": rect(*r)})),
+                "canopy": canopy,
                 "prefs": {"open": self.view.prefs_open, "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect), "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel},
                 "inspector": {
                     "open": v.open,
@@ -825,6 +898,7 @@ impl eframe::App for Viewer {
                     let start = Instant::now();
                     let reply = self
                         .ui_layout_command(&line, start)
+                        .or_else(|| self.ui_canopy_command(&line, start))
                         .or_else(|| self.ui_view_command(&line, start));
                     if let Some(reply) = reply.or_else(|| self.ui_command(ctx, &line, start)) {
                         if let Ok(line) = serde_json::to_string(&reply) {
@@ -896,6 +970,8 @@ impl eframe::App for Viewer {
                 let surface = shared.lock().unwrap();
                 let mut view = space_view(&surface, now_ms, locale);
                 view.favicon = self.sync_favicon(ctx, &surface);
+                // Spec 015: host state only (no probe), read on frames drawn anyway.
+                view.canopy = self.engine.inner().canopy_active(&view.id);
                 view
             })
             .collect();
@@ -911,6 +987,7 @@ impl eframe::App for Viewer {
             .scales
             .retain(|id, _| id_set.contains(id.as_str()));
         self.view.placed.clear();
+        self.view.menu_open = None;
         // A selection survives only while its space exists (spec §14).
         if self
             .view
@@ -934,7 +1011,10 @@ impl eframe::App for Viewer {
             self.view.last_maximized = maximized.clone();
         }
         // Spec 014: Esc closes the preferences panel first (focus back to the gear).
+        // Spec 015: while the About modal is open, Esc belongs to it (it closes the modal).
+        let modal = self.view.about_open;
         if self.view.prefs_open
+            && !modal
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.view.prefs_open = false;
@@ -943,6 +1023,7 @@ impl eframe::App for Viewer {
         // Esc restores the grid. The window never forwards keyboard input to pages, so
         // the key cannot reach a page; it is ignored while an egui text field has focus.
         if maximized.is_some()
+            && !modal
             && !ctx.wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
@@ -959,7 +1040,9 @@ impl eframe::App for Viewer {
             })
             .map(|(i, _)| i)
             .collect();
-        self.shortcuts(ctx, &spaces, &visible, maximized.as_deref());
+        if !modal {
+            self.shortcuts(ctx, &spaces, &visible, maximized.as_deref());
+        }
         // The inspector follows the selection; a single space is inspected directly.
         let inspected: Option<String> = self
             .view
@@ -1092,6 +1175,9 @@ impl eframe::App for Viewer {
             if let Some(open) = action.inspector {
                 self.set_inspector(open, None);
             }
+            if let Some(canopy) = action.canopy {
+                self.pending_canopy = Some(canopy);
+            }
             if let Some(id) = action.focus {
                 self.view.selected = Some(id.clone());
                 self.pending_layout = Some(layout_ui::layout_command("maximize", Some(id)));
@@ -1099,7 +1185,9 @@ impl eframe::App for Viewer {
                 self.pending_layout = Some(layout_ui::layout_command("restore", None));
             }
         }
+        self.about_modal(ctx, locale);
         self.run_pending_layout();
+        self.run_pending_canopy(locale);
         self.save_touched_splits(ctx);
         let size = ctx.content_rect().size();
         self.perf.frame_end(ctx, (size.x, size.y));
@@ -1153,6 +1241,7 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
         cursor: state.cursor,
         favicon: None,
         security: nautaz_protocol::url_security(&state.url, surface.security.as_ref()),
+        canopy: Vec::new(),
     }
 }
 
@@ -1628,6 +1717,8 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
             cc.egui_ctx.set_theme(theme_preference(prefs.theme()));
             let logo = load_texture(&cc.egui_ctx, "nautaz-logo", ICON_128);
             let logo_large = load_texture(&cc.egui_ctx, "nautaz-logo-large", ICON_256);
+            let canopy_logo =
+                load_texture(&cc.egui_ctx, "canopy-ruler-logo", about_ui::CANOPY_ICON_128);
             let prefs_width = prefs.settings().workspace.sidebar_width;
             let saved_inspector = prefs.settings().inspector;
             let fractions: HashMap<String, Vec<f32>> = prefs
@@ -1643,11 +1734,13 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 textures: textures::Textures::new(cc.wgpu_render_state.clone()),
                 logo,
                 logo_large,
+                canopy_logo,
                 closing: false,
                 close_deadline: None,
                 prefs,
                 layout,
                 pending_layout: None,
+                pending_canopy: None,
                 perf: perf::Perf::from_env(),
                 clock,
                 view: Presentation {

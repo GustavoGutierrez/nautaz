@@ -159,6 +159,8 @@ pub enum PlanStep {
     Meta(MetaQuery),
     /// Spec 008: print to PDF with the plan's space and lease.
     Pdf(PdfQuery),
+    /// Spec 015: Canopy tools with the plan's space and lease.
+    Canopy(Box<CanopyQuery>),
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -174,6 +176,8 @@ pub enum PlanStep {
         format: String,
         #[serde(rename = "minGeneration", alias = "min_generation", default)]
         min_generation: Option<u64>,
+        #[serde(rename = "hideOverlays", default)]
+        hide_overlays: bool,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
@@ -208,6 +212,7 @@ impl PlanStep {
             Self::Html(_) => "html",
             Self::Meta(_) => "meta",
             Self::Pdf(_) => "pdf",
+            Self::Canopy(_) => "canopy",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -234,6 +239,7 @@ impl PlanStep {
             Self::Html(query) => query.as_var.as_deref(),
             Self::Meta(query) => query.as_var.as_deref(),
             Self::Pdf(query) => query.as_var.as_deref(),
+            Self::Canopy(query) => query.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -245,6 +251,7 @@ impl PlanStep {
             Self::Html(query) => Some(&query.space),
             Self::Meta(query) => Some(&query.space),
             Self::Pdf(query) => Some(&query.space),
+            Self::Canopy(query) => Some(&query.space),
             _ => None,
         };
         if step_space.is_some_and(|space| !space.is_empty()) {
@@ -252,7 +259,9 @@ impl PlanStep {
                 "plan steps use the plan's space; remove `space` from the step",
             ));
         }
-        if matches!(self, Self::Pdf(query) if query.lease.is_some()) {
+        if matches!(self, Self::Pdf(query) if query.lease.is_some())
+            || matches!(self, Self::Canopy(query) if query.lease.is_some())
+        {
             return Err(CommandError::invalid_argument(
                 "plan steps use the plan's lease; remove `lease` from the step",
             ));
@@ -295,6 +304,7 @@ impl PlanStep {
             }),
             Self::Meta(query) => Self::Meta(query.clone()),
             Self::Pdf(query) => Self::Pdf(query.clone()),
+            Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: if url.contains("${") {
                     "http://placeholder".into()
@@ -467,6 +477,7 @@ impl PlanStep {
                 cursor,
                 format,
                 min_generation,
+                hide_overlays,
                 as_var,
             } => Self::Screenshot {
                 mode: *mode,
@@ -476,6 +487,7 @@ impl PlanStep {
                 cursor: *cursor,
                 format: format.clone(),
                 min_generation: *min_generation,
+                hide_overlays: *hide_overlays,
                 as_var: as_var.clone(),
             },
             Self::Wait {
@@ -515,6 +527,12 @@ impl PlanStep {
                 as_var: None,
                 ..query.clone()
             }),
+            Self::Canopy(query) => Command::Canopy(Box::new(CanopyQuery {
+                space: space.to_string(),
+                lease: lease(),
+                as_var: None,
+                ..(**query).clone()
+            })),
             Self::Pdf(query) => Command::Pdf(PdfQuery {
                 space: space.to_string(),
                 lease: lease(),
@@ -702,6 +720,7 @@ impl PlanStep {
                 cursor,
                 format,
                 min_generation,
+                hide_overlays,
                 ..
             } => Command::Screenshot {
                 space: space.to_string(),
@@ -712,6 +731,7 @@ impl PlanStep {
                 cursor: *cursor,
                 format: format.clone(),
                 min_generation: *min_generation,
+                hide_overlays: *hide_overlays,
             },
             Self::Layout {
                 action,
@@ -744,6 +764,7 @@ impl PlanStep {
             }),
             Self::Meta(query) => Self::Meta(query.clone()),
             Self::Pdf(query) => Self::Pdf(query.clone()),
+            Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: text(url)?,
                 as_var: as_var.clone(),
@@ -907,6 +928,7 @@ impl PlanStep {
                 cursor,
                 format,
                 min_generation,
+                hide_overlays,
                 as_var,
             } => Self::Screenshot {
                 mode: *mode,
@@ -916,6 +938,7 @@ impl PlanStep {
                 cursor: *cursor,
                 format: format.clone(),
                 min_generation: *min_generation,
+                hide_overlays: *hide_overlays,
                 as_var: as_var.clone(),
             },
             Self::Layout { .. } => self.clone(),

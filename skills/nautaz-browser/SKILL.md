@@ -109,6 +109,34 @@ When a page "does not work", read before acting, cheapest first (all read-only, 
 
 Report the codes and values as returned; a missing metric is "not available", never 0.
 
+## Canopy Recipes (design tools)
+
+`canopy` reads are cheap, token-efficient and need no lease; overlay changes need the lease when
+one is held. Overlays show in screenshots/recordings but never in snapshot/text/html/meta/wait and
+never block a click. Full reference: `references/commands.md` § Canopy.
+
+- **Spacing between two buttons**: `snapshot` → refs, then
+  `{"space":SP,"action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"}}` → `gap.horizontal`
+  (px between edges; negative = overlap), `relation`, `edges`, `centers`. Add `"draw":true` to
+  show it in the next screenshot.
+- **Real color of an element**: `{"space":SP,"action":"color","selector":"#cta"}` →
+  `rendered.hex` is the pixel Chromium painted (overlays hidden for it); `cssColors` and
+  `contrast` (`ratio`, `aa`, `aaa`, `large`) are the declared colors. Use `x`/`y` for a point.
+- **Rendered font**: `{"space":SP,"action":"font","selector":"h1"}` → `declared` stack vs
+  `rendered[].familyName`/`postScriptName`/`isCustomFont` (a fallback shows as a system font);
+  `fontFaces[].urls` gives the webfont files when the stylesheet is readable.
+- **Find all matches cheaply**: `{"space":SP,"action":"find","selector":".card","limit":20}`
+  (or `text`, or `role`+`name`; `frames:true` for same-origin iframes) → `total`, refs and
+  rects, `inViewport`; much smaller than a snapshot.
+- **Layout bugs**: `{"space":SP,"action":"xray"}` → `overflowing`, `outsideDocumentWidth`,
+  `documentOverflowX`, `zeroSizeWithChildren`, counts by tag; `{"action":"breakpoints"}` and
+  `{"action":"viewport"}` explain which media range is active.
+- **Guided, annotated recording**: `record` `{"space":SP,"action":"start"}` → for each step
+  `canopy` `{"action":"highlight","ref":"r7","step":1,"label":"Abre el menú"}` (+ `laser`,
+  `draw` arrows/notes) → act → `canopy` `{"action":"draw","verb":"clear"}` → `record`
+  `{"action":"stop"}`. Use `persist:true` + `selector` for marks that must survive navigation.
+- Clean up with `{"action":"reset"}`; `{"action":"status"}` lists what is active.
+
 ## Output Contract
 
 Report what you verified (wait/snapshot evidence), artifact paths (screenshots, evidence,
@@ -116,7 +144,7 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 
 ## References
 
-- `references/commands.md` — all 53 methods: params, defaults, limits, examples, results
+- `references/commands.md` — all 54 methods: params, defaults, limits, examples, results
 - `references/mcp.md` — MCP tools, mapping, client config (Claude Code and generic)
 - `references/cli-and-daemon.md` — serve/cli, sockets, headless, env vars, profiles, artifacts, update
 - `references/gherkin.md` — ES/EN step vocabulary, tags, secrets, reports, worked feature
