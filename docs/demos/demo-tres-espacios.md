@@ -4,6 +4,8 @@
 > `skills/nautaz-browser`. Objetivo: una demostración **visible**, fluida y verificable de Nautaz con
 > sitios reconocidos, lista para grabar en vídeo. Implementación de referencia:
 > [`demo_tres_espacios.py`](demo_tres_espacios.py) (verificada el 2026-11-14: 237 comandos, 0 errores).
+> Ver también: [«Paseo por Nautaz»](demo-paseo-nautaz.md), recorrido visual por la ventana con
+> cinco espacios, Canopy, inspector, PDF, grabación y evidencia, manejado por el socket.
 
 ---
 
