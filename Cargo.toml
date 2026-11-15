@@ -25,6 +25,7 @@ name = "nautaz"
 version = "0.1.3"
 edition = "2024"
 publish = false
+license = "LicenseRef-Proprietary"
 description = "Nautaz Browser: Rust agent workspace with embedded Chromium via CEF"
 
 [features]

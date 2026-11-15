@@ -119,6 +119,8 @@ install -m 0755 packaging/linux/nautaz "$stage/bin/nautaz"
 install -m 0755 packaging/linux/nautaz-healthcheck "$stage/bin/nautaz-healthcheck"
 install -m 0755 packaging/linux/install-sandbox.sh "$stage/install-sandbox.sh"
 install -m 0644 packaging/linux/LEEME.md "$stage/share/doc/nautaz/LEEME.md"
+install -m 0644 LICENSE "$stage/share/doc/nautaz/LICENSE"
+install -m 0644 ATTRIBUTION.md "$stage/share/doc/nautaz/ATTRIBUTION.md"
 install -m 0644 THIRD_PARTY_NOTICES.md "$stage/share/doc/nautaz/THIRD_PARTY_NOTICES.md"
 install -m 0644 "$cef_dir/CREDITS.html" "$stage/share/doc/nautaz/CREDITS.html"
 install -m 0644 "$cef_dir/archive.json" "$stage/share/nautaz/cef-archive.json"
@@ -220,7 +222,7 @@ if [[ $make_deb == 1 ]] && command -v dpkg-deb >/dev/null 2>&1; then
     ln -s /opt/nautaz/bin/nautaz-healthcheck "$debroot/usr/bin/nautaz-healthcheck"
     install -m 0644 "$stage/share/applications/nautaz.desktop" "$debroot/usr/share/applications/nautaz.desktop"
     cp -a "$stage/share/icons" "$debroot/usr/share/icons"
-    printf 'Nautaz %s. Avisos y licencias: /opt/nautaz/share/doc/nautaz/\n' "$version" \
+    printf 'Nautaz %s. Copyright (c) 2026 Ing. Gustavo Gutierrez. Software propietario, todos los derechos reservados (LICENSE). Avisos y licencias de terceros: /opt/nautaz/share/doc/nautaz/\n' "$version" \
         > "$debroot/usr/share/doc/nautaz/copyright"
     installed_kb=$(du -sk --apparent-size "$debroot/opt" "$debroot/usr" | awk '{s+=$1} END {print s}')
     cef_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cef"]["version"])' "$stage/BUNDLE-MANIFEST.json")
