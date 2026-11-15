@@ -282,6 +282,17 @@ pub enum Command {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// Spec 014: bounded, redacted activity of a space (commands answered + page events).
+    #[serde(rename = "activity")]
+    Activity {
+        space: String,
+        #[serde(default)]
+        limit: Option<u32>,
+        #[serde(default)]
+        since: Option<u64>,
+        #[serde(default)]
+        kinds: Option<Vec<String>>,
+    },
     /// Spec 011: memory of the app process tree and of each space (read-only).
     #[serde(rename = "memory")]
     Memory {
@@ -761,6 +772,19 @@ impl Command {
                     ));
                 }
             }
+            Self::Activity {
+                space,
+                limit,
+                since,
+                kinds,
+            } => {
+                if space.is_empty() || space.len() > 128 {
+                    return Err(CommandError::invalid_argument(
+                        "activity space must be 1-128 characters",
+                    ));
+                }
+                ActivityQuery::new(*limit, *since, kinds.clone())?;
+            }
             Self::Memory { space: Some(space) } if space.is_empty() || space.len() > 128 => {
                 return Err(CommandError::invalid_argument(
                     "memory space must be 1-128 characters",
@@ -1073,6 +1097,7 @@ impl Command {
                 | Self::Cancel { .. }
                 | Self::Crux { .. }
                 | Self::Memory { .. }
+                | Self::Activity { .. }
                 | Self::Metrics { .. }
                 | Self::Resources { .. }
                 | Self::Console { .. }

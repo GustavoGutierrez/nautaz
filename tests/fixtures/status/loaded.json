@@ -47,18 +47,21 @@
   },
   "navigationEvents": [
     {
+      "atMs": 1700000000500,
       "navigationId": 1,
       "title": "Loaded page",
       "type": "start",
       "url": "https://example.test/start"
     },
     {
+      "atMs": 1700000000500,
       "navigationId": 1,
       "title": "Loaded page",
       "type": "commit",
       "url": "https://example.test/start"
     },
     {
+      "atMs": 1700000000500,
       "navigationId": 1,
       "title": "Loaded page",
       "type": "finish",

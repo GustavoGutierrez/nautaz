@@ -32,11 +32,13 @@
   },
   "navigationEvents": [
     {
+      "atMs": 1700000000500,
       "navigationId": 1,
       "type": "start",
       "url": "https://example.test/broken"
     },
     {
+      "atMs": 1700000000500,
       "error": "net::ERR_CONNECTION_REFUSED",
       "navigationId": 1,
       "type": "fail",

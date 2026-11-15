@@ -557,6 +557,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 | `assets` | `space` | `{inlineScripts{count,bytes,types}, inlineStyles, stylesheetLinks, inlineCssImports, totalInlineBytes, derivation}` |
 | `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?}` |
 | `memory` | `space?` (1–128; unknown space → error) | `{app, spaces:[{space, memory}], intervalMs, staleAfterMs}` |
+| `activity` | `space`, `limit` 1–500 (100), `since?` (cursor = `seq`), `kinds?` (`command`, `navigation`, `dialog`, `popup`, `download`, `fileChooser`, `consent`) | `{space, entries:[{seq, atMs, kind, …}], nextCursor, more, total, commandsDropped, eventsDropped, eventsMissed, capacity, kinds, redaction}` |
 | `crux` | exactly one of `url`/`origin`; `formFactor` `PHONE`/`DESKTOP`/`TABLET` (PHONE); `metrics` (≤ 20 snake_case names); `allowInternal` (false) | `{fieldData:true, source:"crux", cached, collectionPeriod, record:{metrics}}` |
 
 ```json
@@ -570,6 +571,8 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 {"method":"metrics","params":{"space":"SP","scope":"resources","limit":25,"since":500}}
 {"method":"memory","params":{}}
 {"method":"memory","params":{"space":"SP"}}
+{"method":"activity","params":{"space":"SP","limit":50}}
+{"method":"activity","params":{"space":"SP","since":42,"kinds":["command","navigation"]}}
 {"method":"crux","params":{"url":"https://example.com/page","formFactor":"PHONE","metrics":["largest_contentful_paint"]}}
 {"method":"crux","params":{"origin":"https://example.com","formFactor":"DESKTOP"}}
 ```
@@ -593,6 +596,20 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
   separately: never add spaces up to get it. No data = `available:false` + `reason`
   (`not-measured`, `no-process` with `lastBytes`/`lastMeasuredAt`), never `0`. `stale:true`
   after 10 s without a new sample. It is not the JS heap (that is `metrics`).
+- `activity` is the space's log kept by the host in every mode (window, `serve`, headless):
+  each command answered for the space (`kind:"command"`: `method`, `ok`, `code` (no message),
+  `durationMs`, `source` `socket`/`stdin`/`ui`) and its page events (`navigation` with
+  `navigationId`/`type`/`url`/`error`; `dialog` `event`/`type`/`policy`/`outcome`; `popup`
+  `result`/`disposition`/`url`/`policy`/`childSpace`/`reason`; `download` once finished:
+  `state`/`url`/`mime`/`receivedBytes`/`reason`; `fileChooser` `mode`/`result`/`files` (a count)/
+  `reason`; `consent` `action`/`target` (`ref`/`selector`/`text`)/`result`). Never parameters,
+  typed text, error messages, dialog texts, file names or consent texts; URLs redacted like
+  `status`. `atMs` is when it happened (Unix ms); `seq` is the order it was recorded. Without
+  `since`: the latest `limit` entries (`more:true` = older ones left out). With `since`: the
+  entries after that `seq`, oldest first (`more:true` = page again with `nextCursor`). Bounded:
+  300 commands + 200 events per space (`commandsDropped`/`eventsDropped`; `eventsMissed` =
+  rotated out of the engine before being read). Reading `activity` is not recorded; `cancel`
+  never reaches it (answered by the listener). A closed space has no log (error).
 - `crux` is **field data** from Google CrUX, not per space, key only from `NAUTAZ_CRUX_API_KEY`.
   Local/internal targets → `CRUX_INTERNAL_URL` unless `allowInternal:true` (the URL is sent to
   Google). Errors `CRUX_NO_API_KEY`, `CRUX_NO_DATA`, `CRUX_QUOTA`, `CRUX_UNAVAILABLE`,

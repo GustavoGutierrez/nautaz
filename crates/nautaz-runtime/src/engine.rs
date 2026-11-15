@@ -4,7 +4,7 @@
 //! The trait is synchronous on purpose: CEF owns its message loop, so an async
 //! facade would misrepresent the execution model.
 
-use nautaz_protocol::{Command, CommandError};
+use nautaz_protocol::{ActivitySource, Command, CommandError};
 use serde_json::Value;
 
 pub trait BrowserEngine {
@@ -13,6 +13,25 @@ pub trait BrowserEngine {
 
     /// Executes an already validated command.
     fn execute(&mut self, command: Command) -> Result<Value, CommandError>;
+
+    /// Spec 014: executes a command that arrived through `source` (the host records it in
+    /// the space's activity). Engines without a log just execute it.
+    fn execute_from(
+        &mut self,
+        command: Command,
+        source: ActivitySource,
+    ) -> Result<Value, CommandError> {
+        let _ = source;
+        self.execute(command)
+    }
+
+    /// Spec 014: redacted `status` view of a space, read without side effects (no evidence
+    /// entry, no activity entry). Unknown space = error.
+    fn observe_status(&mut self, space: &str) -> Result<Value, CommandError> {
+        self.execute(Command::Status {
+            space: space.to_owned(),
+        })
+    }
 
     /// Starts an orderly close of every open space.
     fn close_all(&mut self);

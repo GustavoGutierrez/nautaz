@@ -4,16 +4,18 @@
 //! Sal/Bruma surfaces, Canal action, Manrope type and the Paso app icon.
 //! The pages keep their own colors; this theme owns only the Nautaz frame.
 use eframe::egui::{
-    self, Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Layout,
-    Margin, RichText, Stroke, TextureHandle, TextureOptions,
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Stroke,
+    TextureHandle, TextureOptions,
 };
-use i18n::{Key, Locale, tr, tr_n};
+use i18n::{Key, Locale, tr};
 use monitor::{Backend, Launch, MonitorPref};
 use nautaz_cef::{BrowserEngine, DesktopInputs, Engine, HostEngine, SocketRequest};
 use nautaz_protocol::{Command, LayoutState, Phase, Request, respond};
-use nautaz_theme::{self as theme, Rgb};
+use nautaz_theme::{self as theme, Rgb, density};
 use settings::{LocalePref, Prefs, ThemePref};
+use shell::{Control, SpaceView};
 use std::{
+    collections::HashMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -22,16 +24,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod favicon_ui;
 pub mod i18n;
+pub mod insights;
+mod insights_ui;
+mod inspector;
+pub mod inspector_model;
 mod layout_ui;
 mod memory_ui;
 pub mod monitor;
 mod monitor_ui;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod monitor_x11;
+pub mod observe;
+mod panel;
 pub mod perf;
+mod prefs_ui;
 pub mod settings;
+mod shell;
 pub mod textures;
+pub mod workspace;
+
+pub use prefs_ui::set_version;
 
 const ICON_128: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
 const ICON_256: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-256.png");
@@ -142,6 +156,67 @@ struct Viewer {
     launch: Launch,
     /// Spec 013: X11 scale (`Xft.dpi` / 96) used to convert pixels to egui points.
     scale: f64,
+    /// Spec 012: presentation state (selection, filter, scale mode, splitters).
+    view: Presentation,
+    /// stdin still delivers commands (EOF = the controller is gone).
+    stdin_open: bool,
+    /// Spec 012: favicon texture per space and the favicon generation it shows.
+    /// The icon's luminance is computed once, at upload, for its contrast chip.
+    favicons: HashMap<String, FaviconSlot>,
+    /// Spec 012 phase B: copies of the inspected space's buffers.
+    inspector: inspector::InspectorData,
+    /// Spec 014: SEO and lab metrics of the inspected space, read on demand.
+    insights: insights_ui::InsightsData,
+    /// Local time zone offset (seconds east of UTC) for inspector timestamps.
+    clock_offset: i64,
+    /// `capabilities.profileMode` / `profileName` (application-wide).
+    profile: Option<(String, String)>,
+}
+
+/// Spec 012: favicon generation shown and its texture with the icon luminance.
+type FaviconSlot = (u64, Option<(TextureHandle, Option<f32>)>);
+
+/// Spec 012 presentation state. Local only: it never reaches a browser and selecting or
+/// resizing never recreates one.
+#[derive(Debug, Default)]
+struct Presentation {
+    selected: Option<String>,
+    filter: String,
+    zoom: shell::Zoom,
+    /// Live width of the expanded list (persisted when a drag ends).
+    sidebar_width: f32,
+    /// Splitter fractions per layout shape (`grid:2x2:c`, `mixed`, …).
+    fractions: HashMap<String, Vec<f32>>,
+    /// Focused space seen last frame: a new focus (user or agent) becomes the selection.
+    last_maximized: Option<String>,
+    /// Spec 012 phase B: shared inspector state.
+    inspector: inspector::InspectorView,
+    /// Visual scale each space was drawn at last frame (shown in Details).
+    scales: HashMap<String, f32>,
+    /// Panel rects drawn last frame (reported to the `ui.view` test hook).
+    placed: Vec<(String, egui::Rect)>,
+    /// Workspace (mosaic) rect drawn last frame.
+    workspace_rect: Option<egui::Rect>,
+    /// The balanced grid scrolls locally (rows would fall under the minimum height).
+    scrolls: bool,
+    /// Splitter shapes the user moved since the last save.
+    touched_splits: std::collections::BTreeSet<String>,
+    /// Spec 014: `ui.view` `prefs.open` request, applied when the header is drawn.
+    prefs_request: Option<bool>,
+    /// Spec 014: the preferences panel is open (reported to `ui.view`).
+    prefs_open: bool,
+    /// Spec 014: give the focus back to the gear (the panel closed with Esc or ✕).
+    prefs_focus_gear: bool,
+    /// Spec 014: the panel's rect last frame (reported to `ui.view`).
+    prefs_rect: Option<egui::Rect>,
+    /// Spec 014 test hook: raw input (`ui.view` `prefs.key` / `prefs.clickAt`) fed to the
+    /// next frame through `raw_input_hook`, so egui handles it like real input. Only the
+    /// window's own input state changes: the OS pointer never moves.
+    inject: Vec<egui::Event>,
+    /// Spec 014 test hook: open the panel as the keyboard does (focus on the first control).
+    prefs_keyboard: bool,
+    /// Spec 014: a control of the panel has the keyboard focus (reported to `ui.view`).
+    prefs_focus_in_panel: bool,
 }
 
 impl Viewer {
@@ -191,107 +266,16 @@ impl Viewer {
         Some(monitor.name)
     }
 
-    /// Spec 013: "Abrir en monitor" selector; only on X11 with detected monitors.
-    fn monitor_control(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, locale: Locale) {
-        if self.launch.backend != Backend::X11 || self.launch.monitors.is_empty() {
-            return;
-        }
-        let saved = self.prefs.settings().monitor.clone();
-        let tooltip = monitor_ui::tooltip(locale, &self.launch);
-        let text = format!(
-            "{}: {}",
-            tr(locale, Key::MonitorMenuTitle),
-            monitor_ui::short_label(locale, &saved)
-        );
-        let response = bar_segment(ui, &text, false, &tooltip);
-        let mut chosen = None;
-        egui::Popup::menu(&response).show(|ui| {
-            ui.label(
-                RichText::new(tr(locale, Key::MonitorMenuTitle))
-                    .size(12.0)
-                    .family(family(FAMILY_SEMIBOLD)),
-            );
-            ui.separator();
-            let mut options = vec![(
-                MonitorPref::Cursor,
-                tr(locale, Key::MonitorCursor).to_owned(),
-            )];
-            for m in &self.launch.monitors {
-                options.push((
-                    MonitorPref::Named(m.name.clone()),
-                    monitor_ui::option_label(locale, m),
-                ));
-            }
-            if !options.iter().any(|(pref, _)| *pref == saved) {
-                let name = monitor_ui::pref_name(locale, &saved, &self.launch.monitors);
-                options.push((saved.clone(), name));
-            }
-            for (pref, label) in options {
-                if ui.selectable_label(pref == saved, label).clicked() {
-                    chosen = Some(pref);
-                    ui.close();
-                }
-            }
-        });
-        if let Some(pref) = chosen
-            && pref != saved
-        {
-            self.set_monitor(ctx, pref, true);
-        }
+    /// Spec 013: the monitor selector exists only on X11 with detected monitors.
+    fn monitor_available(&self) -> bool {
+        self.launch.backend == Backend::X11 && !self.launch.monitors.is_empty()
     }
-
-    /// Theme and language controls of the signature bar, laid out right to left.
-    fn bar_controls(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, locale: Locale) {
-        // The highlighted choice is the saved preference, so "System" stays
-        // selected even though the UI shows the detected language.
-        let saved = self.prefs.settings().locale;
-        let system = self.prefs.system_locale();
-        let mut chosen_locale = None;
-        for option in LocalePref::OPTIONS.iter().rev() {
-            let tooltip = option.tooltip(locale, system);
-            let selected = *option == saved;
-            let response = bar_segment(ui, &option.short_label(locale), selected, &tooltip);
-            if response.clicked() && !selected {
-                chosen_locale = Some(*option);
-            }
-            ui.add_space(-4.0);
-        }
-        if let Some(option) = chosen_locale {
-            self.set_locale(option);
-        }
-        ui.add_space(12.0);
-
-        let current = self.prefs.theme();
-        let forced = self.prefs.theme_forced();
-        let name = tr(locale, current.label_key());
-        let tooltip = if forced {
-            tr_n(locale, Key::ThemeForcedTooltip, name)
-        } else {
-            tr_n(locale, Key::ThemeTooltip, name)
-                .replace("{next}", tr(locale, current.next().label_key()))
-        };
-        let response = theme_button(ui, current, forced, &format!("{name}. {tooltip}"));
-        let response = response.on_hover_text(tooltip);
-        if response.clicked() && !forced {
-            self.set_theme(ctx, current.next());
-        }
-        if forced {
-            ui.label(
-                RichText::new(tr(locale, Key::ThemeForced))
-                    .size(12.0)
-                    .family(family(FAMILY_SEMIBOLD))
-                    .color(fill(theme::SIGNATURE_BAR.text)),
-            );
-        }
-        ui.add_space(12.0);
-        self.monitor_control(ctx, ui, locale);
-    }
-
     /// Desktop-only stdin hook for tests: `{"id":"1","method":"ui.settings",
     /// "params":{"theme":"dark","locale":"en"}}` applies the same path as the
     /// top-bar controls; without params it only reports. Spec 013 adds
     /// `"monitor":"<name>|primary|cursor"` (saved) and `"moveNow":true` (move the
-    /// window like the menu does). Not part of the protocol.
+    /// window like the menu does). Spec 012 adds `"distribution":"auto|grid|mixed"` and
+    /// `"sidebarCollapsed":bool` (saved workspace prefs). Not part of the protocol.
     fn ui_command(
         &mut self,
         ctx: &egui::Context,
@@ -330,6 +314,42 @@ impl Viewer {
                 Err(e) => return Some(respond(id, start, Err(e))),
             },
         };
+        let distribution = match field("distribution") {
+            None => None,
+            Some(v) => match settings::DistributionPref::parse(v) {
+                Some(d) => Some(d),
+                None => {
+                    return Some(respond(
+                        id,
+                        start,
+                        Err(format!("invalid distribution {v:?}")),
+                    ));
+                }
+            },
+        };
+        let collapsed = match params.get("sidebarCollapsed") {
+            None => None,
+            Some(v) => match v.as_bool() {
+                Some(b) => Some(b),
+                None => {
+                    return Some(respond(
+                        id,
+                        start,
+                        Err::<serde_json::Value, String>(
+                            "sidebarCollapsed must be a boolean".into(),
+                        ),
+                    ));
+                }
+            },
+        };
+        if distribution.is_some() || collapsed.is_some() {
+            let mut workspace = self.prefs.settings().workspace;
+            workspace.distribution = distribution.unwrap_or(workspace.distribution);
+            workspace.sidebar_collapsed = collapsed.unwrap_or(workspace.sidebar_collapsed);
+            if let Err(e) = self.prefs.set_workspace(workspace) {
+                eprintln!("nautaz desktop: warning: cannot save preferences: {e}");
+            }
+        }
         let move_now = params
             .get("moveNow")
             .and_then(|v| v.as_bool())
@@ -354,6 +374,22 @@ impl Viewer {
                 "effectiveTheme": self.prefs.theme().as_str(),
                 "themeForced": self.prefs.theme_forced(),
                 "effectiveLocale": self.prefs.locale().code(),
+                "workspace": {
+                    "distribution": saved.workspace.distribution.as_str(),
+                    "sidebarCollapsed": saved.workspace.sidebar_collapsed,
+                    "sidebarWidth": saved.workspace.sidebar_width,
+                },
+                "inspector": {
+                    "open": saved.inspector.open,
+                    "height": saved.inspector.height,
+                    "tab": saved.inspector.tab.as_str(),
+                    "consoleLevel": saved.inspector.console_level.as_str(),
+                    "networkFailedOnly": saved.inspector.network_failed_only,
+                },
+                "splits": saved.splits.iter().map(|(k, f)| {
+                    let f: Vec<f64> = f.iter().map(|v| ((*v as f64) * 10_000.0).round() / 10_000.0).collect();
+                    (k.clone(), f)
+                }).collect::<std::collections::BTreeMap<_, _>>(),
                 "monitor": saved.monitor.as_str(),
                 "movedTo": moved,
                 "path": self.prefs.path().map(|p| p.display().to_string()),
@@ -362,128 +398,373 @@ impl Viewer {
     }
 }
 
-/// Paints the 2 px focus outline (2 px offset) used by the bar controls.
-fn paint_focus(ui: &egui::Ui, response: &egui::Response) {
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            response.rect.expand(2.0),
-            egui::CornerRadius::same(theme::RADIUS_CONTROL + 2),
-            Stroke::new(2.0_f32, fill(theme::SIGNATURE_BAR.control_border)),
-            egui::StrokeKind::Outside,
-        );
-    }
-}
-
-/// One option of the language selector on the Abisal bar.
-fn bar_segment(ui: &mut egui::Ui, text: &str, selected: bool, tooltip: &str) -> egui::Response {
-    let bar = theme::SIGNATURE_BAR;
-    let text_color = fill(if selected {
-        bar.selected_text
-    } else {
-        bar.text
-    });
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        FontId::new(13.0, family(FAMILY_SEMIBOLD)),
-        text_color,
-    );
-    let size = egui::vec2((galley.size().x + 20.0).max(40.0), 32.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, tooltip)
-    });
-    let radius = egui::CornerRadius::same(theme::RADIUS_CONTROL);
-    let painter = ui.painter();
-    if selected {
-        painter.rect_filled(rect, radius, fill(bar.selected_fill));
-    } else {
-        let width = if response.hovered() { 2.0 } else { 1.0 };
-        painter.rect_stroke(
-            rect.shrink(0.5),
-            radius,
-            Stroke::new(width, fill(bar.control_border)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    painter.galley(rect.center() - galley.size() / 2.0, galley, text_color);
-    paint_focus(ui, &response);
-    if response.hovered() || response.has_focus() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    response.on_hover_text(tooltip)
-}
-
-/// Theme cycle button: icon for the current choice; disabled when forced.
-fn theme_button(
-    ui: &mut egui::Ui,
-    current: ThemePref,
-    forced: bool,
-    accessible: &str,
-) -> egui::Response {
-    let bar = theme::SIGNATURE_BAR;
-    let sense = if forced {
-        egui::Sense::hover()
-    } else {
-        egui::Sense::click()
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), sense);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !forced, accessible));
-    let painter = ui.painter();
-    let ink = fill(bar.text);
-    let width = if response.hovered() && !forced {
-        2.0
-    } else {
-        1.0
-    };
-    let border = if forced {
-        // Dashed-looking corners would be noise; a muted 1 px outline marks "locked".
-        Stroke::new(1.0_f32, ink.gamma_multiply(0.6))
-    } else {
-        Stroke::new(width, fill(bar.control_border))
-    };
-    painter.rect_stroke(
-        rect.shrink(0.5),
-        egui::CornerRadius::same(theme::RADIUS_CONTROL),
-        border,
-        egui::StrokeKind::Inside,
-    );
-    let center = rect.center();
-    let stroke = Stroke::new(1.5_f32, ink);
-    match current {
-        ThemePref::System => {
-            // Half-filled disc: follows the OS.
-            painter.circle_stroke(center, 7.0, stroke);
-            let points: Vec<egui::Pos2> = (0..=16)
-                .map(|i| {
-                    let angle =
-                        std::f32::consts::FRAC_PI_2 + i as f32 / 16.0 * std::f32::consts::PI;
-                    center + 7.0 * egui::vec2(angle.cos(), angle.sin())
-                })
-                .collect();
-            painter.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+impl Viewer {
+    /// Desktop-only stdin hook for tests (spec 012): `{"method":"ui.view","params":
+    /// {"select":"ID"|null,"zoom":"fit|actual","filter":"text","fractions":{"<shape>":
+    /// [..]},"inspector":{..}}}` sets the local presentation like the list, the toolbar,
+    /// the splitters, the filter and the inspector controls do; without params it only
+    /// reports (panel rects, scales, inspector state and counts of the last frame). Never
+    /// touches a browser. Not part of the protocol.
+    fn ui_view_command(
+        &mut self,
+        line: &[u8],
+        start: Instant,
+    ) -> Option<nautaz_protocol::Response> {
+        let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+        if value.get("method")?.as_str()? != "ui.view" {
+            return None;
         }
-        ThemePref::Light => {
-            painter.circle_stroke(center, 4.0, stroke);
-            for i in 0..8 {
-                let angle = i as f32 / 8.0 * std::f32::consts::TAU;
-                let dir = egui::vec2(angle.cos(), angle.sin());
-                painter.line_segment([center + dir * 6.5, center + dir * 9.0], stroke);
+        let id = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("invalid")
+            .to_owned();
+        let params = value.get("params").cloned().unwrap_or_default();
+        if let Some(select) = params.get("select") {
+            self.view.selected = select.as_str().map(str::to_owned);
+        }
+        match params.get("zoom").map(|v| v.as_str().unwrap_or("")) {
+            None => {}
+            Some("fit") => self.view.zoom = shell::Zoom::Fit,
+            Some("actual") => self.view.zoom = shell::Zoom::Actual,
+            Some(v) => return Some(respond(id, start, Err(format!("invalid zoom {v:?}")))),
+        }
+        if let Some(filter) = params.get("filter").and_then(|v| v.as_str()) {
+            self.view.filter = filter.to_owned();
+        }
+        // Same effect as dragging a splitter: fractions of a layout shape, then saved.
+        if let Some(map) = params.get("fractions").and_then(|v| v.as_object()) {
+            for (key, value) in map {
+                let fractions: Option<Vec<f32>> = value
+                    .as_array()
+                    .and_then(|items| items.iter().map(|v| v.as_f64().map(|f| f as f32)).collect());
+                match fractions {
+                    Some(f) if settings::valid_split(key, &f) => {
+                        let sum: f32 = f.iter().sum();
+                        self.view
+                            .fractions
+                            .insert(key.clone(), f.iter().map(|v| v / sum).collect());
+                        self.view.touched_splits.insert(key.clone());
+                    }
+                    _ => {
+                        return Some(respond(
+                            id,
+                            start,
+                            Err(format!("invalid fractions {key:?}")),
+                        ));
+                    }
+                }
             }
         }
-        ThemePref::Dark => {
-            painter.circle_filled(center, 7.0, ink);
-            painter.circle_filled(center + egui::vec2(3.5, -3.0), 6.0, fill(bar.background));
+        if let Some(prefs) = params.get("prefs") {
+            if let Some(name) = prefs.get("key").and_then(|k| k.as_str()) {
+                let Some(key) = egui::Key::from_name(name) else {
+                    return Some(respond(id, start, Err(format!("invalid key {name:?}"))));
+                };
+                for pressed in [true, false] {
+                    self.view.inject.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            if let Some([x, y]) = prefs
+                .get("clickAt")
+                .and_then(|v| serde_json::from_value::<[f32; 2]>(v.clone()).ok())
+            {
+                let pos = egui::pos2(x, y);
+                self.view.inject.push(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    self.view.inject.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            if prefs.get("keyboard").and_then(|v| v.as_bool()) == Some(true) {
+                self.view.prefs_keyboard = true;
+            }
+        }
+        if let Some(open) = params.get("prefs").and_then(|p| p.get("open")) {
+            match open.as_bool() {
+                Some(open) => self.view.prefs_request = Some(open),
+                None => {
+                    return Some(respond(
+                        id,
+                        start,
+                        Err::<serde_json::Value, String>("prefs.open must be a boolean".into()),
+                    ));
+                }
+            }
+        }
+        if let Some(inspector) = params.get("inspector")
+            && let Err(e) = self.ui_inspector_params(inspector)
+        {
+            return Some(respond(id, start, Err(e)));
+        }
+        let v = &self.view.inspector;
+        let rect = |r: egui::Rect| serde_json::json!([r.left(), r.top(), r.width(), r.height()]);
+        let data = &self.inspector;
+        let cleared = data
+            .space
+            .as_ref()
+            .and_then(|s| v.cleared.get(s))
+            .copied()
+            .unwrap_or(0);
+        let counts = inspector_model::console_counts(&data.console, cleared);
+        let network = inspector_model::network_counts(&data.network);
+        Some(respond(
+            id,
+            start,
+            Ok::<_, String>(serde_json::json!({
+                "selected": self.view.selected,
+                "zoom": match self.view.zoom { shell::Zoom::Fit => "fit", shell::Zoom::Actual => "actual" },
+                "filter": self.view.filter,
+                "workspace": self.view.workspace_rect.map(rect),
+                "scrolls": self.view.scrolls,
+                "panels": self.view.placed.iter().map(|(id, r)| serde_json::json!({"id": id, "rect": rect(*r)})).collect::<Vec<_>>(),
+                "scales": self.view.scales,
+                "prefs": {"open": self.view.prefs_open, "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect), "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel},
+                "inspector": {
+                    "open": v.open,
+                    "collapsed": v.collapsed,
+                    "tab": v.tab.as_str(),
+                    "height": v.height,
+                    "space": data.space,
+                    "level": v.level.as_str(),
+                    "consoleText": v.console_text,
+                    "failedOnly": v.failed_only,
+                    "networkText": v.network_text,
+                    "activityText": v.activity_text,
+                    "shownRows": v.shown_rows,
+                    "cleared": cleared,
+                    "console": {"all": counts.all, "errors": counts.errors, "warnings": counts.warnings, "dropped": data.console_dropped},
+                    "network": {"total": network.total, "failed": network.failed, "pending": network.pending},
+                    "activity": data.activity.len(),
+                    "seo": self.insights_report(true),
+                    "performance": self.insights_report(false),
+                },
+            })),
+        ))
+    }
+
+    /// Spec 012 §14 keyboard shortcuts (documented in tooltips and the preferences
+    /// menu). Ignored while a text field has focus; keys never reach a page.
+    fn shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        spaces: &[SpaceView],
+        visible: &[usize],
+        maximized: Option<&str>,
+    ) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        use egui::{Key as K, Modifiers as M};
+        let ctrl_shift = M::COMMAND | M::SHIFT;
+        let (inspector, sidebar, focus, tab, step) = ctx.input_mut(|i| {
+            let tab = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6]
+                .iter()
+                .position(|k| i.consume_key(M::COMMAND, *k));
+            let step = if i.consume_key(M::ALT, K::ArrowDown) {
+                1
+            } else if i.consume_key(M::ALT, K::ArrowUp) {
+                -1
+            } else {
+                0
+            };
+            (
+                i.consume_key(M::COMMAND, K::J),
+                i.consume_key(M::COMMAND, K::B),
+                i.consume_key(ctrl_shift, K::F),
+                tab,
+                step,
+            )
+        });
+        if inspector {
+            let open = !self.view.inspector.open;
+            self.set_inspector(open, None);
+        }
+        if let Some(index) = tab {
+            self.set_inspector(true, Some(inspector_model::InspectorTab::ALL[index]));
+        }
+        if sidebar {
+            let mut workspace = self.prefs.settings().workspace;
+            workspace.sidebar_collapsed = !workspace.sidebar_collapsed;
+            if let Err(e) = self.prefs.set_workspace(workspace) {
+                eprintln!("nautaz desktop: warning: cannot save preferences: {e}");
+            }
+        }
+        if focus {
+            if maximized.is_some() {
+                self.pending_layout = Some(layout_ui::layout_command("restore", None));
+            } else if let Some(id) = self
+                .view
+                .selected
+                .clone()
+                .filter(|id| spaces.iter().any(|s| s.id == *id))
+            {
+                self.pending_layout = Some(layout_ui::layout_command("maximize", Some(id)));
+            }
+        }
+        if step != 0 && !visible.is_empty() {
+            let current = self
+                .view
+                .selected
+                .as_ref()
+                .and_then(|id| visible.iter().position(|i| spaces[*i].id == *id));
+            let next = match current {
+                Some(at) => (at as i64 + step).rem_euclid(visible.len() as i64) as usize,
+                None if step > 0 => 0,
+                None => visible.len() - 1,
+            };
+            let id = spaces[visible[next]].id.clone();
+            if maximized.is_some_and(|m| m != id) {
+                self.pending_layout = Some(layout_ui::layout_command("maximize", Some(id.clone())));
+            }
+            self.view.selected = Some(id);
         }
     }
-    paint_focus(ui, &response);
-    if response.hovered() && !forced {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    response
-}
 
-impl Viewer {
+    /// Spec 012 §14: saves the splitter shapes the user moved, once no drag is active.
+    fn save_touched_splits(&mut self, ctx: &egui::Context) {
+        if self.view.touched_splits.is_empty() || ctx.dragged_id().is_some() {
+            return;
+        }
+        let touched = std::mem::take(&mut self.view.touched_splits);
+        let mut splits = self.prefs.settings().splits.clone();
+        for key in &touched {
+            if let Some(fractions) = self.view.fractions.get(key)
+                && settings::valid_split(key, fractions)
+            {
+                splits.insert(key.clone(), fractions.clone());
+            }
+        }
+        // Bounded: drop shapes not touched now, oldest key order first.
+        while splits.len() > settings::MAX_SAVED_SPLITS {
+            let Some(victim) = splits.keys().find(|k| !touched.contains(*k)).cloned() else {
+                break;
+            };
+            splits.remove(&victim);
+        }
+        if let Err(e) = self.prefs.set_splits(splits) {
+            eprintln!("nautaz desktop: warning: cannot save preferences: {e}");
+        }
+    }
+
+    /// `ui.view` `inspector` params: `open`, `collapsed`, `tab`, `level`, `consoleText`,
+    /// `failedOnly`, `networkText`, `activityText`, `height`, `clearView`, `restoreView`.
+    fn ui_inspector_params(&mut self, params: &serde_json::Value) -> Result<(), String> {
+        let get_bool = |name: &str| -> Result<Option<bool>, String> {
+            match params.get(name) {
+                None => Ok(None),
+                Some(v) => v
+                    .as_bool()
+                    .map(Some)
+                    .ok_or(format!("{name} must be a boolean")),
+            }
+        };
+        let get_str = |name: &str| -> Result<Option<String>, String> {
+            match params.get(name) {
+                None => Ok(None),
+                Some(v) => v
+                    .as_str()
+                    .map(|s| Some(s.to_owned()))
+                    .ok_or(format!("{name} must be a string")),
+            }
+        };
+        let tab = match get_str("tab")? {
+            None => None,
+            Some(t) => {
+                Some(inspector_model::InspectorTab::parse(&t).ok_or(format!("invalid tab {t:?}"))?)
+            }
+        };
+        let level = match get_str("level")? {
+            None => None,
+            Some(l) => Some(
+                inspector_model::LevelFilter::parse(&l).ok_or(format!("invalid level {l:?}"))?,
+            ),
+        };
+        let open = get_bool("open")?;
+        if open.is_some() || tab.is_some() {
+            self.set_inspector(open.unwrap_or(true), tab);
+        }
+        if let Some(collapsed) = get_bool("collapsed")? {
+            self.view.inspector.collapsed = collapsed;
+        }
+        if let Some(level) = level {
+            self.view.inspector.level = level;
+        }
+        if let Some(failed) = get_bool("failedOnly")? {
+            self.view.inspector.failed_only = failed;
+        }
+        if let Some(text) = get_str("consoleText")? {
+            self.view.inspector.console_text = text;
+        }
+        if let Some(text) = get_str("networkText")? {
+            self.view.inspector.network_text = text;
+        }
+        if let Some(text) = get_str("activityText")? {
+            self.view.inspector.activity_text = text;
+        }
+        // Spec 014: same as the «Actualizar» button of the SEO/Rendimiento tabs.
+        if get_bool("refresh")? == Some(true) {
+            self.insights.seo_refresh = true;
+            self.insights.perf_refresh = true;
+        }
+        if let Some(height) = params.get("height").and_then(|h| h.as_f64()) {
+            self.view.inspector.height = height as f32;
+        }
+        if get_bool("clearView")? == Some(true)
+            && let Some(space) = self.inspector.space.clone()
+        {
+            let total = self.inspector.console_dropped + self.inspector.console.len() as u64;
+            self.view.inspector.cleared.insert(space, total);
+        }
+        if get_bool("restoreView")? == Some(true)
+            && let Some(space) = &self.inspector.space
+        {
+            self.view.inspector.cleared.remove(space);
+        }
+        if level.is_some() || params.get("failedOnly").is_some() || params.get("height").is_some() {
+            self.save_inspector_prefs_pub();
+        }
+        Ok(())
+    }
+
+    /// Spec 012: favicon texture of a space, uploaded only when its favicon changed.
+    fn sync_favicon(
+        &mut self,
+        ctx: &egui::Context,
+        surface: &nautaz_cef::Surface,
+    ) -> Option<(egui::TextureId, Option<f32>)> {
+        let generation = surface.favicon.generation();
+        let entry = self
+            .favicons
+            .entry(surface.state.id.clone())
+            .or_insert((u64::MAX, None));
+        if entry.0 != generation {
+            entry.1 = surface.favicon.image().map(|image| {
+                let texture = ctx.load_texture(
+                    format!("favicon-{}", surface.state.id),
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width as usize, image.height as usize],
+                        &image.rgba,
+                    ),
+                    TextureOptions::LINEAR,
+                );
+                (texture, favicon_ui::icon_luminance(&image.rgba))
+            });
+            entry.0 = generation;
+        }
+        entry.1.as_ref().map(|(t, l)| (t.id(), *l))
+    }
+
     /// Spec 009: answers socket requests on the UI thread, through the same host engine as
     /// stdin. `cancel` never gets here (the listener thread answers it). Once closing, the
     /// queue is left alone: those clients get an error when the listener stops.
@@ -495,7 +776,10 @@ impl Viewer {
             }
             match socket.try_recv() {
                 Ok((request, reply)) => {
-                    if nautaz_cef::answer_socket_request(&mut self.engine, request, reply) {
+                    // Spec 014: the host records it (source socket) for `activity`.
+                    let shutdown =
+                        nautaz_cef::answer_socket_request(&mut self.engine, request, reply);
+                    if shutdown {
                         self.closing = true;
                     }
                 }
@@ -506,6 +790,13 @@ impl Viewer {
 }
 
 impl eframe::App for Viewer {
+    /// Spec 014 test hook: queued `ui.view` input enters here, before egui's frame.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if !self.view.inject.is_empty() {
+            raw_input.events.append(&mut self.view.inject);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.perf.frame_begin();
         self.clock.mark_frame();
@@ -532,7 +823,9 @@ impl eframe::App for Viewer {
             match self.rx.try_recv() {
                 Ok(line) => {
                     let start = Instant::now();
-                    let reply = self.ui_layout_command(&line, start);
+                    let reply = self
+                        .ui_layout_command(&line, start)
+                        .or_else(|| self.ui_view_command(&line, start));
                     if let Some(reply) = reply.or_else(|| self.ui_command(ctx, &line, start)) {
                         if let Ok(line) = serde_json::to_string(&reply) {
                             println!("{line}");
@@ -544,7 +837,15 @@ impl eframe::App for Viewer {
                             if matches!(r.command, Command::Shutdown) {
                                 self.closing = true;
                             }
-                            respond(r.id, start, self.engine.execute(r.command))
+                            // Spec 014: recorded by the host with source stdin.
+                            respond(
+                                r.id,
+                                start,
+                                self.engine.execute_from(
+                                    r.command,
+                                    nautaz_protocol::ActivitySource::Stdin,
+                                ),
+                            )
                         }
                         Err(e) => respond("invalid".into(), start, Err(e.to_string())),
                     };
@@ -555,7 +856,10 @@ impl eframe::App for Viewer {
                 Err(mpsc::TryRecvError::Empty) => break,
                 // stdin EOF (desktop launcher, `< /dev/null`, controller gone): stop reading
                 // and keep the window; it closes from the window or with `shutdown`.
-                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.stdin_open = false;
+                    break;
+                }
             }
         }
         // SIGTERM/SIGINT/SIGHUP: close spaces and the window in order, like `serve`.
@@ -586,11 +890,36 @@ impl eframe::App for Viewer {
         let surfaces = self.engine.inner().surfaces();
         let now_ms = nautaz_protocol::unix_time_ms();
         let app_memory = self.engine.inner().app_memory().view(now_ms);
-        let ids: Vec<String> = surfaces
+        let spaces: Vec<SpaceView> = surfaces
             .iter()
-            .map(|s| s.lock().unwrap().state.id.clone())
+            .map(|shared| {
+                let surface = shared.lock().unwrap();
+                let mut view = space_view(&surface, now_ms, locale);
+                view.favicon = self.sync_favicon(ctx, &surface);
+                view
+            })
             .collect();
+        let ids: Vec<String> = spaces.iter().map(|s| s.id.clone()).collect();
         self.textures.retain(&ids);
+        self.favicons.retain(|id, _| ids.contains(id));
+        let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        self.view
+            .inspector
+            .cleared
+            .retain(|id, _| id_set.contains(id.as_str()));
+        self.view
+            .scales
+            .retain(|id, _| id_set.contains(id.as_str()));
+        self.view.placed.clear();
+        // A selection survives only while its space exists (spec §14).
+        if self
+            .view
+            .selected
+            .as_ref()
+            .is_some_and(|id| !ids.contains(id))
+        {
+            self.view.selected = None;
+        }
         let maximized = self
             .layout
             .lock()
@@ -598,6 +927,19 @@ impl eframe::App for Viewer {
             .maximized()
             .map(str::to_owned)
             .filter(|id| ids.contains(id));
+        if maximized != self.view.last_maximized {
+            if let Some(id) = &maximized {
+                self.view.selected = Some(id.clone());
+            }
+            self.view.last_maximized = maximized.clone();
+        }
+        // Spec 014: Esc closes the preferences panel first (focus back to the gear).
+        if self.view.prefs_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.view.prefs_open = false;
+            self.view.prefs_focus_gear = true;
+        }
         // Esc restores the grid. The window never forwards keyboard input to pages, so
         // the key cannot reach a page; it is ignored while an egui text field has focus.
         if maximized.is_some()
@@ -606,335 +948,159 @@ impl eframe::App for Viewer {
         {
             self.pending_layout = Some(layout_ui::layout_command("restore", None));
         }
+        let visible: Vec<usize> = spaces
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                observe::matches_filter(
+                    &self.view.filter,
+                    &[&s.title, &s.url, &s.id, s.agent.as_deref().unwrap_or("")],
+                )
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.shortcuts(ctx, &spaces, &visible, maximized.as_deref());
+        // The inspector follows the selection; a single space is inspected directly.
+        let inspected: Option<String> = self
+            .view
+            .selected
+            .clone()
+            .or_else(|| (spaces.len() == 1).then(|| spaces[0].id.clone()));
+        self.refresh_inspector(inspected.as_deref(), &surfaces, locale);
+        self.refresh_insights(inspected.as_deref(), &surfaces);
+        let control = if self.socket.is_some() {
+            Control::Socket
+        } else if self.stdin_open {
+            Control::Stdin
+        } else {
+            Control::None
+        };
+        let crumb = match maximized
+            .as_deref()
+            .and_then(|id| spaces.iter().find(|s| s.id == id))
+        {
+            Some(space) => format!("{} · {}", tr(locale, Key::BreadcrumbFocus), space.title),
+            None => tr(locale, Key::BreadcrumbOverview).to_owned(),
+        };
+        let memory_label = memory_ui::app_label(locale, &app_memory);
+        let memory_tooltip = memory_ui::app_tooltip(locale, &app_memory);
+        let memory_age = app_memory.available.then_some(app_memory.age_ms).flatten();
 
-        egui::TopBottomPanel::top("identity")
-            .frame(
-                Frame::new()
-                    .fill(fill(theme::ABISAL))
-                    .inner_margin(Margin::symmetric(24, 0)),
-            )
-            .show(ctx, |ui| {
-                ui.set_min_height(64.0);
-                ui.horizontal_centered(|ui| {
-                    ui.add(egui::Image::new((self.logo.id(), egui::vec2(32.0, 32.0))));
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Nautaz")
-                            .size(24.0)
-                            .family(family(FAMILY_BOLD))
-                            .color(fill(theme::SAL)),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Browser")
-                            .size(14.0)
-                            .family(family(FAMILY_REGULAR))
-                            .color(Color32::from_rgba_unmultiplied(246, 248, 247, 190)),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.bar_controls(ctx, ui, locale);
-                        ui.add_space(16.0);
-                        // Spec 011: app total, measured separately from the spaces.
-                        memory_ui::bar_badge(
-                            ui,
-                            &memory_ui::app_label(locale, &app_memory),
-                            &memory_ui::app_tooltip(locale, &app_memory),
-                        );
-                        ui.add_space(16.0);
-                        ui.label(
-                            RichText::new(tr(locale, Key::Tagline))
-                                .size(14.0)
-                                .family(family(FAMILY_REGULAR))
-                                .color(fill(theme::SAL)),
-                        );
-                    });
-                });
-            });
-
-        egui::TopBottomPanel::bottom("status")
-            .frame(
-                Frame::new()
-                    .fill(fill(palette.surface))
-                    .inner_margin(Margin::symmetric(24, 8)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr(locale, Key::Descriptor))
-                            .size(12.0)
-                            .family(family(FAMILY_REGULAR))
-                            .color(fill(palette.text_muted)),
-                    );
-                });
-            });
-
+        self.header(ctx, locale, &crumb, control);
+        self.status_bar(ctx, locale, &palette, &spaces, control, memory_age);
+        let mut actions = vec![self.sidebar(
+            ctx,
+            locale,
+            &palette,
+            &spaces,
+            &visible,
+            maximized.as_deref(),
+            (&memory_label, &memory_tooltip),
+        )];
+        let collapsed = self.prefs.settings().workspace.sidebar_collapsed;
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(fill(palette.background))
-                    .inner_margin(Margin::symmetric(24, 24)),
+                    .inner_margin(Margin::same(density::PANEL_GAP as i8)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(tr(locale, Key::Workspaces))
-                                .size(28.0)
-                                .family(family(FAMILY_BOLD))
-                                .color(fill(palette.text)),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(i18n::active_spaces(locale, surfaces.len()))
-                                .size(14.0)
-                                .family(family(FAMILY_REGULAR))
-                                .color(fill(palette.text_muted)),
-                        );
-                    });
+                if !collapsed {
+                    let full = ui.max_rect().expand(density::PANEL_GAP);
+                    let handle = egui::Rect::from_min_max(
+                        full.left_top(),
+                        egui::pos2(full.left() + density::PANEL_GAP - 1.0, full.bottom()),
+                    );
+                    self.sidebar_splitter(ui, handle, locale, &palette);
+                }
+                let mixed_possible = workspace::mixed_partition(
+                    &visible
+                        .iter()
+                        .map(|i| spaces[*i].viewport)
+                        .collect::<Vec<_>>(),
+                )
+                .is_some();
+                actions.push(self.toolbar(
+                    ui,
+                    locale,
+                    &palette,
+                    &spaces,
+                    visible.len(),
+                    maximized.as_deref(),
+                    mixed_possible,
+                ));
+                ui.add_space(4.0);
+                // Spec 012 §10: the inspector docks below the workspace.
+                let full = ui.available_rect_before_wrap();
+                let gap = density::PANEL_GAP;
+                let inspector_rect = self.view.inspector.open.then(|| {
+                    let height = if self.view.inspector.collapsed {
+                        34.0
+                    } else {
+                        inspector_model::inspector_height(self.view.inspector.height, full.height())
+                    };
+                    egui::Rect::from_min_max(
+                        egui::pos2(full.left(), full.bottom() - height),
+                        full.max,
+                    )
                 });
-                ui.add_space(24.0);
-                let image_area = layout_ui::maximized_image_area(ui.available_size());
-                self.layout
-                    .lock()
-                    .unwrap()
-                    .set_area(image_area.x, image_area.y);
-
-                if surfaces.is_empty() {
-                    ui.add_space(48.0);
-                    ui.vertical_centered(|ui| {
-                        ui.add(egui::Image::new((
-                            self.logo_large.id(),
-                            egui::vec2(64.0, 64.0),
-                        )));
-                        ui.add_space(16.0);
-                        ui.label(
-                            RichText::new(tr(locale, Key::EmptyTitle))
-                                .size(20.0)
-                                .family(family(FAMILY_BOLD))
-                                .color(fill(palette.text)),
+                let workspace_rect = match inspector_rect {
+                    Some(r) => {
+                        egui::Rect::from_min_max(full.min, egui::pos2(full.right(), r.top() - gap))
+                    }
+                    None => full,
+                };
+                self.view.workspace_rect = Some(workspace_rect);
+                let mut workspace_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(workspace_rect)
+                        .id_salt("workspace"),
+                );
+                actions.push(self.workspace(
+                    ctx,
+                    &mut workspace_ui,
+                    locale,
+                    &palette,
+                    &spaces,
+                    &surfaces,
+                    &visible,
+                    maximized.as_deref(),
+                ));
+                if let Some(rect) = inspector_rect {
+                    if !self.view.inspector.collapsed {
+                        let handle = egui::Rect::from_min_max(
+                            egui::pos2(rect.left(), rect.top() - gap),
+                            egui::pos2(rect.right(), rect.top()),
                         );
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(tr(locale, Key::EmptyBody))
-                                .size(14.0)
-                                .family(family(FAMILY_REGULAR))
-                                .color(fill(palette.text_muted)),
-                        );
-                    });
-                    repaint_after(ctx, MAX_PUMP_INTERVAL);
-                    return;
+                        self.inspector_splitter(ui, handle, full.height(), locale, &palette);
+                    }
+                    let space = inspected
+                        .as_deref()
+                        .and_then(|id| spaces.iter().find(|s| s.id == id));
+                    self.inspector_panel(ui, rect, space, locale, &palette);
                 }
-
-                if let Some(space) = &maximized {
-                    self.maximized_view(ctx, ui, &surfaces, space, image_area, &palette, locale);
-                    return;
-                }
-                let gap = 16.0;
-                let available = ui.available_width();
-                let columns = if available >= 860.0 { 2 } else { 1 };
-                let tile_width = (available - gap * (columns as f32 - 1.0)) / columns as f32;
-                let mut maximize_request: Option<String> = None;
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("mosaic")
-                        .num_columns(columns)
-                        .spacing([gap, gap])
-                        .show(ui, |ui| {
-                            for (index, shared) in surfaces.iter().enumerate() {
-                                let s = shared.lock().unwrap();
-                                // A fresh CEF browser paints about:blank and may report
-                                // loaded before any navigation. Show "Creado" until there
-                                // is a requested URL; the protocol phase is unchanged.
-                                let display_phase =
-                                    if s.state.url.is_empty() && s.state.phase == Phase::Loaded {
-                                        Phase::Created
-                                    } else {
-                                        s.state.phase.clone()
-                                    };
-                                let (label, status_color) =
-                                    phase_display(&display_phase, &palette, locale);
-                                let content_width = tile_width - 34.0;
-                                Frame::new()
-                                    .fill(fill(palette.surface))
-                                    .stroke(Stroke::new(1.0_f32, fill(palette.border)))
-                                    .corner_radius(theme::RADIUS_PANEL)
-                                    .inner_margin(Margin::symmetric(16, 16))
-                                    .show(ui, |ui| {
-                                        ui.set_width(content_width);
-                                        ui.vertical(|ui| {
-                                            // Double-click on the header toggles maximize;
-                                            // added first so the header controls stay on top.
-                                            let header = ui.interact(
-                                                egui::Rect::from_min_size(
-                                                    ui.cursor().min,
-                                                    egui::vec2(
-                                                        content_width,
-                                                        layout_ui::CONTROL_HEIGHT,
-                                                    ),
-                                                ),
-                                                ui.id().with(("tile-header", &s.state.id)),
-                                                egui::Sense::CLICK,
-                                            );
-                                            if header.double_clicked() {
-                                                maximize_request = Some(s.state.id.clone());
-                                            }
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(tr_n(
-                                                        locale,
-                                                        Key::SpaceTitle,
-                                                        index + 1,
-                                                    ))
-                                                    .size(14.0)
-                                                    .family(family(FAMILY_SEMIBOLD))
-                                                    .color(fill(palette.text)),
-                                                );
-                                                ui.add_space(6.0);
-                                                ui.label(
-                                                    RichText::new(short_id(&s.state.id))
-                                                        .size(12.0)
-                                                        .family(FontFamily::Monospace)
-                                                        .color(fill(palette.text_muted)),
-                                                );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        let tooltip = tr_n(
-                                                            locale,
-                                                            Key::MaximizeTooltip,
-                                                            index + 1,
-                                                        );
-                                                        if layout_ui::toggle_button(
-                                                            ui, false, &tooltip, &palette,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            maximize_request =
-                                                                Some(s.state.id.clone());
-                                                        }
-                                                        status_chip(
-                                                            ui,
-                                                            &display_phase,
-                                                            label,
-                                                            status_color,
-                                                            &palette,
-                                                        );
-                                                        ui.add_space(4.0);
-                                                        let memory = s.state.memory.view(now_ms);
-                                                        memory_ui::badge(
-                                                            ui,
-                                                            &memory_ui::space_label(
-                                                                locale, &memory,
-                                                            ),
-                                                            &memory_ui::space_tooltip(
-                                                                locale, &memory,
-                                                            ),
-                                                            &palette,
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            ui.add_space(8.0);
-                                            if s.frame.generation > 0 {
-                                                let image_size = egui::vec2(
-                                                    content_width,
-                                                    content_width * s.state.viewport.height as f32
-                                                        / s.state.viewport.width as f32,
-                                                );
-                                                let (rect, _) = ui.allocate_exact_size(
-                                                    image_size,
-                                                    egui::Sense::hover(),
-                                                );
-                                                // Spec 010: a tile scrolled out of view is
-                                                // neither uploaded nor painted.
-                                                if ui.is_rect_visible(rect) {
-                                                    let texture = self.sync_texture(ctx, &s);
-                                                    egui::Image::new((texture, image_size))
-                                                        .paint_at(ui, rect);
-                                                }
-                                                if let Some((x, y)) = s.state.cursor {
-                                                    paint_agent_cursor(
-                                                        ui,
-                                                        rect,
-                                                        (x, y),
-                                                        s.state.viewport.width,
-                                                        s.state.viewport.height,
-                                                        &palette,
-                                                        tr(locale, Key::AgentCursor),
-                                                    );
-                                                }
-                                            } else {
-                                                let (rect, _) = ui.allocate_exact_size(
-                                                    egui::vec2(content_width, 180.0),
-                                                    egui::Sense::hover(),
-                                                );
-                                                ui.painter().rect_filled(
-                                                    rect,
-                                                    egui::CornerRadius::same(theme::RADIUS_CONTROL),
-                                                    fill(palette.surface_muted),
-                                                );
-                                                ui.painter().text(
-                                                    rect.center(),
-                                                    Align2::CENTER_CENTER,
-                                                    tr(locale, Key::NoFrame),
-                                                    FontId::new(12.0, family(FAMILY_REGULAR)),
-                                                    fill(palette.text_muted),
-                                                );
-                                            }
-                                            ui.add_space(8.0);
-                                            let url = if s.state.url.is_empty() {
-                                                tr(locale, Key::NoUrl)
-                                            } else {
-                                                s.state.url.as_str()
-                                            };
-                                            let dimensions = format!(
-                                                "{} × {}",
-                                                s.state.viewport.width, s.state.viewport.height
-                                            );
-                                            let scale = content_width
-                                                / s.state.viewport.width as f32
-                                                * 100.0;
-                                            let meta = if s.frame.generation > 0 {
-                                                format!(
-                                                    "{dimensions} · {} · {url}",
-                                                    tr_n(locale, Key::Scale, format!("{scale:.0}"),)
-                                                )
-                                            } else {
-                                                format!("{dimensions} · {url}")
-                                            };
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(meta)
-                                                        .size(12.0)
-                                                        .family(FontFamily::Monospace)
-                                                        .color(fill(palette.text_muted)),
-                                                )
-                                                .truncate(),
-                                            );
-                                            if let Some(error) = &s.state.error {
-                                                ui.add_space(4.0);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(error)
-                                                            .size(11.0)
-                                                            .family(FontFamily::Monospace)
-                                                            .color(fill(palette.danger)),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            }
-                                        });
-                                    });
-                                if (index + 1) % columns == 0 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                });
-                if let Some(space) = maximize_request {
-                    self.pending_layout = Some(layout_ui::layout_command("maximize", Some(space)));
-                }
+                ui.allocate_rect(full, egui::Sense::hover());
             });
+        for action in actions {
+            if let Some(id) = action.select {
+                self.view.selected = Some(id);
+            }
+            if let Some(id) = action.console {
+                self.view.selected = Some(id);
+                self.set_inspector(true, Some(inspector_model::InspectorTab::Console));
+            }
+            if let Some(open) = action.inspector {
+                self.set_inspector(open, None);
+            }
+            if let Some(id) = action.focus {
+                self.view.selected = Some(id.clone());
+                self.pending_layout = Some(layout_ui::layout_command("maximize", Some(id)));
+            } else if action.restore {
+                self.pending_layout = Some(layout_ui::layout_command("restore", None));
+            }
+        }
         self.run_pending_layout();
+        self.save_touched_splits(ctx);
         let size = ctx.content_rect().size();
         self.perf.frame_end(ctx, (size.x, size.y));
         repaint_after(ctx, MAX_PUMP_INTERVAL);
@@ -960,51 +1126,34 @@ fn family(name: &'static str) -> FontFamily {
     FontFamily::Name(name.into())
 }
 
-fn short_id(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
-}
-
-fn phase_display(phase: &Phase, palette: &theme::Theme, locale: Locale) -> (&'static str, Color32) {
-    let (key, color) = match phase {
-        Phase::Created => (Key::PhaseCreated, palette.text_muted),
-        Phase::Loading => (Key::PhaseLoading, palette.action),
-        Phase::Loaded => (Key::PhaseLoaded, palette.action),
-        Phase::Failed => (Key::PhaseFailed, palette.danger),
-        Phase::Crashed => (Key::PhaseCrashed, palette.danger),
-        Phase::Closing => (Key::PhaseClosing, palette.text_muted),
-        Phase::Closed => (Key::PhaseClosed, palette.text_muted),
-    };
-    (tr(locale, key), fill(color))
-}
-
-fn status_chip(
-    ui: &mut egui::Ui,
-    phase: &Phase,
-    label: &str,
-    color: Color32,
-    palette: &theme::Theme,
-) {
-    let font = FontId::new(12.0, family(FAMILY_SEMIBOLD));
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
-    let height = 24.0;
-    let width = 8.0 + 12.0 + 4.0 + galley.size().x + 8.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(
-        rect,
-        egui::CornerRadius::same(theme::RADIUS_CONTROL),
-        fill(palette.surface_muted),
-    );
-    let icon_rect = egui::Rect::from_min_size(
-        rect.min + egui::vec2(8.0, (height - 12.0) / 2.0),
-        egui::vec2(12.0, 12.0),
-    );
-    paint_status_icon(painter, icon_rect, phase, color);
-    painter.galley(
-        rect.min + egui::vec2(24.0, (height - galley.size().y) / 2.0),
-        galley,
-        color,
-    );
+/// Copies what the frame shows of one space out of the engine (spec 012: real data only).
+fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> SpaceView {
+    let state = &surface.state;
+    let memory = state.memory.view(now_ms);
+    let viewport = (state.viewport.width, state.viewport.height);
+    SpaceView {
+        id: state.id.clone(),
+        title: observe::display_title(&state.title, &state.url, &state.id, locale),
+        url: state.url.clone(),
+        host: observe::host(&state.url).map(str::to_owned),
+        phase: state.phase.clone(),
+        state: observe::page_state_key(&state.phase, state.url.is_empty()),
+        error: state.error.clone(),
+        viewport,
+        memory_label: memory_ui::space_label(locale, &memory),
+        memory_tooltip: memory_ui::space_tooltip(locale, &memory),
+        recording: surface.recording.is_active(),
+        agent: state.lease_status(now_ms).0.map(str::to_owned),
+        kind: observe::viewport_kind(
+            viewport,
+            state.emulation.user_agent.is_some(),
+            state.emulation.touch == Some(true),
+        ),
+        has_frame: surface.frame.generation > 0,
+        cursor: state.cursor,
+        favicon: None,
+        security: nautaz_protocol::url_security(&state.url, surface.security.as_ref()),
+    }
 }
 
 /// One line-icon family for every state: circle + a distinct interior mark.
@@ -1147,14 +1296,33 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Spec 012 §14: whether to turn UI animations off (env, then GNOME's setting).
+fn reduced_motion() -> bool {
+    let env = std::env::var("NAUTAZ_REDUCED_MOTION").ok();
+    let gnome = if env.is_some() {
+        None
+    } else {
+        std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+    };
+    observe::reduced_motion(env.as_deref(), gnome.as_deref())
+}
+
 fn configure_context(ctx: &egui::Context) {
     install_fonts(ctx);
+    let reduced = reduced_motion();
     for (kind, palette) in [
         (egui::Theme::Light, theme::LIGHT),
         (egui::Theme::Dark, theme::DARK),
     ] {
         let mut style = (*ctx.style_of(kind)).clone();
-        style.animation_time = 0.15;
+        style.animation_time = if reduced { 0.0 } else { 0.15 };
+        if reduced {
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        }
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.button_padding = egui::vec2(12.0, 6.0);
         style.spacing.interact_size = egui::vec2(32.0, 32.0);
@@ -1387,6 +1555,13 @@ fn suppress_activation(_: &eframe::CreationContext<'_>) {}
 
 pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), String> {
     let DesktopInputs { stdin: rx, socket } = inputs;
+    // Spec 012 Details: profile mode/name are application-wide; read them once.
+    let profile = engine.execute(Command::Capabilities).ok().and_then(|c| {
+        Some((
+            c.get("profileMode")?.as_str()?.to_owned(),
+            c.get("profileName")?.as_str()?.to_owned(),
+        ))
+    });
     let prefs = Prefs::load(|name| std::env::var(name).ok());
     let (launch, scale) = resolve_launch(&prefs.settings().monitor);
     let (monitors_fact, monitor_fact) = launch.facts();
@@ -1453,6 +1628,14 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
             cc.egui_ctx.set_theme(theme_preference(prefs.theme()));
             let logo = load_texture(&cc.egui_ctx, "nautaz-logo", ICON_128);
             let logo_large = load_texture(&cc.egui_ctx, "nautaz-logo-large", ICON_256);
+            let prefs_width = prefs.settings().workspace.sidebar_width;
+            let saved_inspector = prefs.settings().inspector;
+            let fractions: HashMap<String, Vec<f32>> = prefs
+                .settings()
+                .splits
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
             Ok(Box::new(Viewer {
                 engine,
                 rx,
@@ -1467,6 +1650,25 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 pending_layout: None,
                 perf: perf::Perf::from_env(),
                 clock,
+                view: Presentation {
+                    sidebar_width: prefs_width as f32,
+                    fractions,
+                    inspector: inspector::InspectorView {
+                        open: saved_inspector.open,
+                        height: saved_inspector.height as f32,
+                        tab: saved_inspector.tab,
+                        level: saved_inspector.console_level,
+                        failed_only: saved_inspector.network_failed_only,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                inspector: Default::default(),
+                insights: Default::default(),
+                clock_offset: inspector::local_utc_offset(),
+                profile: profile.clone(),
+                stdin_open: true,
+                favicons: HashMap::new(),
                 launch,
                 scale,
             }))

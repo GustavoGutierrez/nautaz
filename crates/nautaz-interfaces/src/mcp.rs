@@ -441,9 +441,10 @@ pub fn tool_definitions() -> Value {
     );
     let inspect = tool(
         "inspect",
-        "Inspect capabilities, status, navigation events, observability, local lab metrics, process memory (app total once per process + per space; PSS, process scope, shared processes labelled) or the evidence timeline (start/stop/status/export; export is a visual replay plus a re-execution plan that never runs automatically).",
+        "Inspect capabilities, status, navigation events, observability, local lab metrics, the space activity log (commands answered with method/outcome/source/duration and page events; never parameters), process memory (app total once per process + per space; PSS, process scope, shared processes labelled) or the evidence timeline (start/stop/status/export; export is a visual replay plus a re-execution plan that never runs automatically).",
         json!({
-            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames","evidence","memory"]},
+            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames","evidence","memory","activity"]},
+            "kinds": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": nautaz_protocol::ACTIVITY_KINDS}},
             "evidenceAction": {"type": "string", "enum": ["start","stop","status","export"]},
             "captureFrames": {"type": "boolean"},
             "maxEntries": {"type": "integer", "minimum": 1, "maximum": 2000},
@@ -1199,6 +1200,12 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             copy(args, &mut params, &["space"]);
             "memory"
         }
+        "activity" => {
+            ensure_allowed(args, &["action", "space", "since", "limit", "kinds"])?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            copy(args, &mut params, &["limit", "since", "kinds"]);
+            "activity"
+        }
         "metrics" => {
             ensure_allowed(args, &["action", "space", "scope", "since", "limit"])?;
             params.insert("space".into(), json!(require_str(args, "space")?));
@@ -1478,6 +1485,28 @@ mod tests {
         }
         let inspect = map_tool_call("inspect", &json!({"action":"capabilities"})).unwrap();
         assert_eq!(inspect.method, "capabilities");
+        // Spec 014: activity log of a space (bounded, redacted, cursor by seq).
+        let activity = map_tool_call(
+            "inspect",
+            &json!({"action":"activity","space":"s","limit":20,"since":4,"kinds":["command","dialog"]}),
+        )
+        .unwrap();
+        assert_eq!(activity.method, "activity");
+        assert_eq!(
+            activity.params,
+            Some(json!({"space":"s","limit":20,"since":4,"kinds":["command","dialog"]}))
+        );
+        let wire = json!({"method": activity.method, "params": activity.params});
+        let command: nautaz_protocol::Command = serde_json::from_value(wire).unwrap();
+        command.validate().unwrap();
+        assert!(map_tool_call("inspect", &json!({"action":"activity"})).is_err());
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"activity","space":"s","level":"x"})
+            )
+            .is_err()
+        );
         // Spec 011: app + per-space memory, optional space filter.
         let all = map_tool_call("inspect", &json!({"action":"memory"})).unwrap();
         assert_eq!(all.method, "memory");

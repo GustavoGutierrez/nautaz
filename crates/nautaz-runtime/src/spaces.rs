@@ -619,6 +619,7 @@ impl SpaceState {
             self.navigation_events.remove(0);
         }
         self.navigation_events.push(NavigationEvent {
+            at_ms: unix_time_ms(),
             navigation_id: self.navigation_id,
             event_type,
             url,

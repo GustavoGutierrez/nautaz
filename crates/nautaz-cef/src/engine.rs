@@ -2062,6 +2062,10 @@ pub struct Surface {
     pub frame_bindings: HashMap<u32, FrameBinding>,
     /// F31 recorder of this space (inert without the `recording` feature).
     pub recording: crate::recording::SpaceRecorder,
+    /// Spec 012: favicon for the desktop observer (downloaded by the page's own browser).
+    pub favicon: nautaz_protocol::FaviconState,
+    /// Spec 012: SSL facts of the last loaded URL (`None` until a load ends).
+    pub security: Option<nautaz_protocol::SslFacts>,
 }
 
 /// F24: where a cross-origin frame is hosted: the probe root that owns its `<iframe>`
@@ -2313,18 +2317,27 @@ wrap_render_handler! {
 wrap_load_handler! {
  struct LoadingHandler {shared:Shared,}
  impl LoadHandler {
-  fn on_loading_state_change(&self,_browser:Option<&mut Browser>,loading:i32,back:i32,forward:i32){let mut s=self.shared.lock().unwrap();s.state.observe_loading_state(loading!=0,back!=0,forward!=0);}
+  fn on_loading_state_change(&self,browser:Option<&mut Browser>,loading:i32,back:i32,forward:i32){
+   // Spec 012: refresh the SSL facts once loading settles (late mixed content included).
+   let facts=if loading==0{browser.and_then(|b|ssl_facts(b))}else{None};
+   let mut s=self.shared.lock().unwrap();
+   s.state.observe_loading_state(loading!=0,back!=0,forward!=0);
+   if let Some(facts)=facts{s.security=Some(facts);}
+  }
   fn on_load_start(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,_transition:TransitionType){
    let Some(frame)=frame else{return};
    if frame.is_main()==0{return;}
    let url=CefString::from(&frame.url()).to_string();
    self.shared.lock().unwrap().state.observe_navigation_start(&url);
   }
-  fn on_load_end(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,_status:i32){
+  fn on_load_end(&self,browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,_status:i32){
    let Some(frame)=frame else{return};
    if frame.is_main()==0{return;}
    let url=CefString::from(&frame.url()).to_string();
-   self.shared.lock().unwrap().state.observe_load_end(&url);
+   let facts=browser.and_then(|b|ssl_facts(b));
+   let mut s=self.shared.lock().unwrap();
+   s.state.observe_load_end(&url);
+   if let Some(facts)=facts{s.security=Some(facts);}
   }
   fn on_load_error(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,code:Errorcode,text:Option<&CefString>,url:Option<&CefString>){
    if code==Errorcode::ABORTED{return;}
@@ -2342,7 +2355,28 @@ wrap_display_handler! {
   fn on_address_change(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,url:Option<&CefString>){
    if !frame.map(|f|f.is_main()!=0).unwrap_or(false){return;}
    let Some(url)=url else{return};
-   self.shared.lock().unwrap().state.observe_address_change(&url.to_string());
+   let url=url.to_string();
+   let mut surface=self.shared.lock().unwrap();
+   surface.state.observe_address_change(&url);
+   // Spec 012: a new origin drops the old favicon until its own arrives.
+   surface.favicon.observe_page(&url);
+  }
+  fn on_favicon_urlchange(&self,browser:Option<&mut Browser>,icon_urls:Option<&mut CefStringList>){
+   let urls:Vec<String>=match icon_urls{
+    // Borrowed view: CEF owns the list.
+    Some(list)=>CefStringList::from(<*mut sys::_cef_string_list_t>::from(list)).into_iter().collect(),
+    None=>Vec::new(),
+   };
+   let fetch={
+    let mut surface=self.shared.lock().unwrap();
+    let page=surface.state.url.clone();
+    surface.favicon.declare(&page,&urls)
+   };
+   let (Some(url),Some(browser))=(fetch,browser) else{return};
+   let Some(host)=browser.host() else{return};
+   // The page's own browser and request context fetch it (cookies, proxy); no extra client.
+   let mut done=FaviconDone::new(self.shared.clone(),url.clone());
+   host.download_image(Some(&CefString::from(url.as_str())),1,FAVICON_FETCH_PX,0,Some(&mut done));
   }
   fn on_title_change(&self,_browser:Option<&mut Browser>,title:Option<&CefString>){
    let Some(title)=title else{return};
@@ -3910,6 +3944,70 @@ fn take_screenshot(
 
 /// Spec 008: result slot filled by `PdfPrintCallback` on the UI thread.
 type PdfDone = Arc<Mutex<Option<bool>>>;
+
+/// Spec 012: Chromium's real SSL status of the visible navigation entry, tied to its URL.
+fn ssl_facts(browser: &Browser) -> Option<nautaz_protocol::SslFacts> {
+    let entry = browser.host()?.visible_navigation_entry()?;
+    let url = CefString::from(&entry.url()).to_string();
+    let Some(ssl) = entry.sslstatus() else {
+        return Some(nautaz_protocol::SslFacts {
+            url,
+            secure: false,
+            cert_status: 0,
+            content_status: 0,
+        });
+    };
+    Some(nautaz_protocol::SslFacts {
+        url,
+        secure: ssl.is_secure_connection() != 0,
+        cert_status: ssl.cert_status().get_raw(),
+        content_status: ssl.content_status().get_raw(),
+    })
+}
+
+/// Spec 012: largest side requested from `download_image` (the UI draws 16–20 px icons).
+const FAVICON_FETCH_PX: u32 = 64;
+
+wrap_download_image_callback! {
+    struct FaviconDone {
+        shared: Shared,
+        url: String,
+    }
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            _image_url: Option<&CefString>,
+            _http_status_code: ::std::os::raw::c_int,
+            image: Option<&mut Image>,
+        ) {
+            let decoded = image.and_then(|image| decode_favicon(image));
+            self.shared.lock().unwrap().favicon.complete(&self.url, decoded);
+        }
+    }
+}
+
+/// RGBA (not premultiplied) of the 1x representation of a downloaded favicon.
+fn decode_favicon(image: &Image) -> Option<nautaz_protocol::FaviconImage> {
+    if image.is_empty() != 0 {
+        return None;
+    }
+    let (mut width, mut height) = (0, 0);
+    let bitmap = image.as_bitmap(
+        1.0,
+        ColorType::RGBA_8888,
+        AlphaType::POSTMULTIPLIED,
+        Some(&mut width),
+        Some(&mut height),
+    )?;
+    let mut bytes = vec![0u8; bitmap.size()];
+    let read = bitmap.data(Some(&mut bytes), 0);
+    bytes.truncate(read);
+    nautaz_protocol::FaviconImage::new(
+        u32::try_from(width).ok()?,
+        u32::try_from(height).ok()?,
+        bytes,
+    )
+}
 
 wrap_pdf_print_callback! {
     struct PdfPrintDone {
@@ -5792,6 +5890,8 @@ impl Engine {
             frame_numbers: HashMap::new(),
             frame_bindings: HashMap::new(),
             recording: Default::default(),
+            favicon: Default::default(),
+            security: None,
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
@@ -5918,6 +6018,25 @@ impl Engine {
         if let Ok(value) = result.as_mut() {
             self.layout_decorate(&decoration, value);
         }
+        self.scrub_secrets(result)
+    }
+    /// Spec 014: a read-only command run by the desktop inspector (`meta`, `metrics`):
+    /// same validation, probes and secret scrub, but never an evidence entry. Mutating
+    /// commands are refused: the inspector only observes.
+    pub fn execute_observe(&mut self, c: Command) -> Result<Value, CommandError> {
+        if !matches!(
+            c,
+            Command::Meta(_) | Command::Metrics { .. } | Command::Status { .. }
+        ) {
+            return Err(CommandError::new(
+                "UNSUPPORTED_ACTION",
+                "the inspector only runs read-only commands",
+            ));
+        }
+        let result = self.execute_inner(c);
+        self.scrub_secrets(result)
+    }
+    fn scrub_secrets(&self, result: Result<Value, CommandError>) -> Result<Value, CommandError> {
         let mut secrets = SecretValues::default();
         for page in self.pages.values() {
             secrets.extend_from(&page.shared.lock().unwrap().state.secrets);
@@ -6460,6 +6579,11 @@ impl Engine {
                 self.close_all();
                 Ok(json!({"shuttingDown":true}))
             }
+            // Spec 014: the host (`HostEngine`) owns the activity log and answers it.
+            Command::Activity { .. } => Err(CommandError::new(
+                "UNSUPPORTED_ACTION",
+                "activity is answered by the host engine",
+            )),
             command => {
                 let space = match &command {
                     Command::Navigate { space, .. }
@@ -6780,5 +6904,12 @@ impl nautaz_runtime::BrowserEngine for Engine {
 
     fn closing_done(&self) -> bool {
         Engine::closing_done(self)
+    }
+
+    /// Spec 014: the redacted status view straight from the space state (no evidence).
+    fn observe_status(&mut self, space: &str) -> Result<Value, CommandError> {
+        let page = self.pages.get(space).ok_or("Unknown space")?;
+        let surface = page.shared.lock().unwrap();
+        Ok(surface.state.to_json(surface.frame.generation))
     }
 }

@@ -129,6 +129,7 @@ only) → `plan`. Same step ops as `commands.md` § plan.
 | `assets`, `frames` | `space` | `assets`, `frames` |
 | `metrics` | `space`, `scope` (default `all`), `since`, `limit` | `metrics` |
 | `memory` | `space?` | `memory` (app total + per-space process RAM) |
+| `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
 | `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
 
 ### Not exposed over MCP
@@ -157,6 +158,7 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"console","space":"SP","level":"error"}}}
 {"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
 {"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"memory"}}}
+{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"activity","space":"SP","kinds":["command","navigation"],"limit":20}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}

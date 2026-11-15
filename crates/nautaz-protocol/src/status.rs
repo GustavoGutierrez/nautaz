@@ -28,6 +28,8 @@ pub enum NavigationEventType {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NavigationEvent {
+    /// Spec 014: when the engine recorded the event (Unix milliseconds).
+    pub at_ms: u64,
     pub navigation_id: u64,
     #[serde(rename = "type")]
     pub event_type: NavigationEventType,

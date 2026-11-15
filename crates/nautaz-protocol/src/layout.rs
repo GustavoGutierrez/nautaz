@@ -323,7 +323,7 @@ pub fn layout_capabilities(desktop: bool) -> Value {
         "backgroundSpaces": "running",
         "hiddenSpacesThrottled": false,
         "noDesktop": {"applied": false, "reason": LAYOUT_NO_DESKTOP},
-        "humanControls": ["tileButton", "headerDoubleClick", "escape", "strip"],
+        "humanControls": ["panelFocusButton", "headerDoubleClick", "escape", "spaceList", "toolbar"],
     })
 }
 

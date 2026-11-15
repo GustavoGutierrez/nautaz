@@ -107,6 +107,7 @@ fn main() {
                         std::process::exit(2)
                     }
                 }
+                nautaz_desktop::set_version(env!("CARGO_PKG_VERSION"));
                 if let Err(e) = nautaz_cef::run_with_desktop(nautaz_desktop::run, socket) {
                     eprintln!("{e}");
                     std::process::exit(1)

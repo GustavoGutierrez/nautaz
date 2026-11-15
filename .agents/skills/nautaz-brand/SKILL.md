@@ -43,6 +43,10 @@ source is `src/theme.rs`; the JSON/CSS files are the design reference.
 | focus | `#236F7A` | `#91CFD7` |
 | danger | `#B23C35` Error | `#FFAAA2` |
 | accent | `#D6AE60` Arena | `#D6AE60` |
+| warning | `#855A16` Aviso | `#D6AE60` Arena |
+| info | `#285F99` Info | `#A8C8F0` |
+| letterbox | `#E7EEF0` Bruma | `#101F25` |
+| inverseSurface | `#103E48` Abisal | `#F6F8F7` Sal |
 
 Brand palette: Abisal `#103E48`, Canal `#236F7A`, Bruma `#E7EEF0`, Sal
 `#F6F8F7`, Tinta `#172A30`, Arena `#D6AE60`, Borde `#CBD7DB`, Error `#B23C35`,
@@ -91,7 +95,7 @@ Implementation in this repo:
 - The content is the protagonist. A tile shows the page without an address bar, menus or browser tabs. Nautaz controls live outside the viewport and never modify page captures.
 - Tile hierarchy: compact header with space name, state and essential actions; viewport in the center; inspector on demand for resources, console, metrics and evidence.
 - States always icon + text: `Creado`, `Cargando`, `Carga completa`, `Error`, `Cerrando`, `Cerrado`. Use `DOM listo`, `Ejecutando` and `En pausa` only when the engine actually reports them; never equate network idle with universal load completion.
-- Grid: 4 px base; spacing 4, 8, 12, 16, 24, 32. Radii 6 px controls, 10 px panels. Borders 1 px. Shadows only for real elevation.
+- Grid: 4 px base; spacing 4, 8, 12, 16, 24, 32. Radii 6 px controls, 10 px panels; observation panels of the dense workspace (spec 012) use 6 px (`RADIUS_OBSERVATION_PANEL`). Density tokens: `nautaz_theme::density`. Borders 1 px. Shadows only for real elevation.
 - Compact desktop controls: 32 px; comfortable: 40 px. Do not shrink text to fit more tiles; reduce columns instead.
 - Focus visible: 2 px outline, 2 px offset, contrast checked. Targets at least 24 × 24 px; prefer 32–40 px. Respect reduced motion.
 - Control transitions: 100–160 ms design target, not a measured performance claim.

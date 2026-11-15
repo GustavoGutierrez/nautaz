@@ -3,7 +3,9 @@
 use crate::BrowserEngine;
 use crate::cancel::{CancelRegistry, cancel_result};
 use crate::transport::{Connection, Listener};
-use nautaz_protocol::{Command, CommandError, MAX_REQUEST_BYTES, Request, Response, respond};
+use nautaz_protocol::{
+    ActivitySource, Command, CommandError, MAX_REQUEST_BYTES, Request, Response, respond,
+};
 use serde_json::Value;
 use std::io::BufRead;
 use std::sync::{
@@ -260,7 +262,11 @@ pub fn answer_socket_request<E: BrowserEngine>(
     let space = command_space(&request.command);
     let id = request.id.clone();
     let shutdown = matches!(request.command, Command::Shutdown);
-    let reply = respond(request.id, start, engine.execute(request.command));
+    let reply = respond(
+        request.id,
+        start,
+        engine.execute_from(request.command, ActivitySource::Socket),
+    );
     log_request(&id, &method, space.as_deref(), &reply);
     let _ = reply_tx.send(reply);
     shutdown
@@ -365,7 +371,11 @@ pub fn service<E: BrowserEngine>(
                         let id = request.id.clone();
                         closing = matches!(request.command, Command::Shutdown);
                         (
-                            respond(request.id, start, engine.execute(request.command)),
+                            respond(
+                                request.id,
+                                start,
+                                engine.execute_from(request.command, ActivitySource::Stdin),
+                            ),
                             method,
                             space,
                             id,

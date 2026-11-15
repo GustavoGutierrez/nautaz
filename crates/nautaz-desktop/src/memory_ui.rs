@@ -1,16 +1,13 @@
-//! Spec 011: memory labels of the tiles, the maximized view and the signature bar.
+//! Spec 011: memory labels of the observation panels, the space menu and "Recursos".
 //!
 //! Texts are built from the engine's views (`SpaceMemoryView`/`AppMemoryView`) so the UI
 //! shows exactly what `status`/`memory` report: process scope, metric, age, and "not
 //! available" instead of `0` when nothing was measured.
 
 use crate::i18n::{Key, Locale, tr, tr_n};
-use crate::{FAMILY_SEMIBOLD, family, fill};
-use eframe::egui::{self, FontFamily, RichText};
 use nautaz_protocol::{
     AppMemoryView, MemoryMetric, MemoryProcessKind, MemoryScope, SpaceMemoryView,
 };
-use nautaz_theme as theme;
 
 const MB: f64 = 1_000_000.0;
 const GB: f64 = 1_000_000_000.0;
@@ -183,34 +180,6 @@ pub fn app_tooltip(locale: Locale, view: &AppMemoryView) -> String {
         lines.push(tr(locale, Key::MemoryStaleNote).to_string());
     }
     lines.join("\n")
-}
-
-/// Compact monospace label with the details as tooltip (tile headers).
-pub fn badge(ui: &mut egui::Ui, label: &str, tooltip: &str, palette: &theme::Theme) {
-    ui.add(
-        egui::Label::new(
-            RichText::new(label)
-                .size(12.0)
-                .family(FontFamily::Monospace)
-                .color(fill(palette.text_muted)),
-        )
-        .sense(egui::Sense::hover()),
-    )
-    .on_hover_text(tooltip);
-}
-
-/// App total on the Abisal signature bar.
-pub fn bar_badge(ui: &mut egui::Ui, label: &str, tooltip: &str) {
-    ui.add(
-        egui::Label::new(
-            RichText::new(label)
-                .size(13.0)
-                .family(family(FAMILY_SEMIBOLD))
-                .color(fill(theme::SIGNATURE_BAR.text)),
-        )
-        .sense(egui::Sense::hover()),
-    )
-    .on_hover_text(tooltip);
 }
 
 #[cfg(test)]

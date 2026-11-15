@@ -5,14 +5,23 @@
 //! (`%APPDATA%\nautaz\desktop.json` when only `APPDATA` exists).
 //! Format: `{"version":1,"theme":"system|light|dark","locale":"system|es|en"}`,
 //! plus `"monitor":"<connector>|primary"` (spec 013) only when it is not the
-//! default `cursor`, so files written before 013 stay unchanged.
+//! default `cursor`, so files written before 013 stay unchanged. Spec 012 adds
+//! `"workspace":{"distribution":"auto|grid|mixed","sidebarCollapsed":bool,
+//! "sidebarWidth":176..320}`, also written only when it differs from the default.
+//! Spec 012 phase B adds `"inspector":{"open":bool,"height":120..640,"tab":"console|
+//! network|activity|details","consoleLevel":"all|errors|warnings","networkFailedOnly":bool}`
+//! and `"splits":{"<layout shape>":[fractions]}` (at most 32 shapes of 1–8 positive
+//! fractions), both omitted while default; older files load with the inspector closed.
 //! Writes are atomic (temp + rename), the file is 0600 and its directory 0700.
 //! An unreadable, corrupt or unknown-version file yields defaults with a
 //! warning; before the next save it is moved aside to `desktop.json.bak`, never
 //! silently overwritten. Unknown fields of a v1 file are preserved.
 use crate::i18n::{self, Locale};
+pub use crate::inspector_model::{InspectorTab, LevelFilter};
 pub use crate::monitor::MonitorPref;
+pub use crate::workspace::DistributionPref;
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::{
     fs, io,
     io::Write,
@@ -127,12 +136,207 @@ impl From<Locale> for LocalePref {
     }
 }
 
+/// Spec 012: presentation of the observation workspace. Never restores sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspacePrefs {
+    pub distribution: DistributionPref,
+    pub sidebar_collapsed: bool,
+    /// Width of the expanded space list, logical pixels.
+    pub sidebar_width: u16,
+}
+
+impl Default for WorkspacePrefs {
+    fn default() -> Self {
+        WorkspacePrefs {
+            distribution: DistributionPref::Auto,
+            sidebar_collapsed: false,
+            sidebar_width: nautaz_theme::density::SIDEBAR_WIDTH as u16,
+        }
+    }
+}
+
+impl WorkspacePrefs {
+    pub fn clamp_width(width: f64) -> u16 {
+        width.clamp(
+            nautaz_theme::density::SIDEBAR_MIN_WIDTH as f64,
+            nautaz_theme::density::SIDEBAR_MAX_WIDTH as f64,
+        ) as u16
+    }
+
+    fn parse(value: Value, warnings: &mut Vec<String>) -> WorkspacePrefs {
+        let mut prefs = WorkspacePrefs::default();
+        let Value::Object(object) = value else {
+            warnings.push(format!("unknown workspace {value}; using defaults"));
+            return prefs;
+        };
+        match object.get("distribution") {
+            None => {}
+            Some(Value::String(s)) if DistributionPref::parse(s).is_some() => {
+                prefs.distribution = DistributionPref::parse(s).unwrap_or_default();
+            }
+            Some(other) => warnings.push(format!("unknown distribution {other}; using auto")),
+        }
+        match object.get("sidebarCollapsed") {
+            None => {}
+            Some(Value::Bool(b)) => prefs.sidebar_collapsed = *b,
+            Some(other) => warnings.push(format!("unknown sidebarCollapsed {other}")),
+        }
+        match object.get("sidebarWidth").map(|v| (v, v.as_f64())) {
+            None => {}
+            Some((_, Some(width))) if width.is_finite() => {
+                prefs.sidebar_width = Self::clamp_width(width);
+            }
+            Some((other, _)) => warnings.push(format!("unknown sidebarWidth {other}")),
+        }
+        prefs
+    }
+
+    fn to_json(self) -> Value {
+        serde_json::json!({
+            "distribution": self.distribution.as_str(),
+            "sidebarCollapsed": self.sidebar_collapsed,
+            "sidebarWidth": self.sidebar_width,
+        })
+    }
+}
+
+/// Spec 012 §10: shared inspector (closed by default, never restores sessions).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InspectorPrefs {
+    pub open: bool,
+    /// Wanted height in logical pixels (the window may give less, spec §13).
+    pub height: u16,
+    pub tab: InspectorTab,
+    pub console_level: LevelFilter,
+    pub network_failed_only: bool,
+}
+
+impl Default for InspectorPrefs {
+    fn default() -> Self {
+        InspectorPrefs {
+            open: false,
+            height: crate::inspector_model::INSPECTOR_DEFAULT_HEIGHT as u16,
+            tab: InspectorTab::Console,
+            console_level: LevelFilter::All,
+            network_failed_only: false,
+        }
+    }
+}
+
+impl InspectorPrefs {
+    pub fn clamp_height(height: f64) -> u16 {
+        height.clamp(
+            crate::inspector_model::INSPECTOR_MIN_HEIGHT as f64,
+            crate::inspector_model::INSPECTOR_MAX_HEIGHT as f64,
+        ) as u16
+    }
+
+    fn parse(value: Value, warnings: &mut Vec<String>) -> InspectorPrefs {
+        let mut prefs = InspectorPrefs::default();
+        let Value::Object(object) = value else {
+            warnings.push(format!("unknown inspector {value}; using defaults"));
+            return prefs;
+        };
+        match object.get("open") {
+            None => {}
+            Some(Value::Bool(b)) => prefs.open = *b,
+            Some(other) => warnings.push(format!("unknown inspector open {other}")),
+        }
+        match object.get("height").map(|v| (v, v.as_f64())) {
+            None => {}
+            Some((_, Some(h))) if h.is_finite() => prefs.height = Self::clamp_height(h),
+            Some((other, _)) => warnings.push(format!("unknown inspector height {other}")),
+        }
+        match object.get("tab") {
+            None => {}
+            Some(Value::String(s)) if InspectorTab::parse(s).is_some() => {
+                prefs.tab = InspectorTab::parse(s).unwrap_or_default();
+            }
+            Some(other) => warnings.push(format!("unknown inspector tab {other}; using console")),
+        }
+        match object.get("consoleLevel") {
+            None => {}
+            Some(Value::String(s)) if LevelFilter::parse(s).is_some() => {
+                prefs.console_level = LevelFilter::parse(s).unwrap_or_default();
+            }
+            Some(other) => warnings.push(format!("unknown consoleLevel {other}; using all")),
+        }
+        match object.get("networkFailedOnly") {
+            None => {}
+            Some(Value::Bool(b)) => prefs.network_failed_only = *b,
+            Some(other) => warnings.push(format!("unknown networkFailedOnly {other}")),
+        }
+        prefs
+    }
+
+    fn to_json(self) -> Value {
+        serde_json::json!({
+            "open": self.open,
+            "height": self.height,
+            "tab": self.tab.as_str(),
+            "consoleLevel": self.console_level.as_str(),
+            "networkFailedOnly": self.network_failed_only,
+        })
+    }
+}
+
+/// Spec 012: splitter fractions per layout shape (`grid:2x2:c`, `mixed`, …).
+pub type SplitPrefs = BTreeMap<String, Vec<f32>>;
+/// Layout shapes kept in the file (each ≤ 8 fractions, keys ≤ 64 bytes).
+pub const MAX_SAVED_SPLITS: usize = 32;
+const MAX_SPLIT_FRACTIONS: usize = 8;
+const MAX_SPLIT_KEY: usize = 64;
+
+/// A usable set of fractions: 1–8 finite positive numbers.
+pub fn valid_split(key: &str, fractions: &[f32]) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_SPLIT_KEY
+        && (1..=MAX_SPLIT_FRACTIONS).contains(&fractions.len())
+        && fractions.iter().all(|f| f.is_finite() && *f > 0.0)
+}
+
+fn parse_splits(value: Value, warnings: &mut Vec<String>) -> SplitPrefs {
+    let mut splits = SplitPrefs::new();
+    let Value::Object(object) = value else {
+        warnings.push(format!("unknown splits {value}; using defaults"));
+        return splits;
+    };
+    let mut over = false;
+    for (key, value) in object {
+        let fractions: Option<Vec<f32>> = value
+            .as_array()
+            .and_then(|items| items.iter().map(|v| v.as_f64().map(|f| f as f32)).collect());
+        match fractions {
+            Some(f) if valid_split(&key, &f) => {
+                if splits.len() >= MAX_SAVED_SPLITS {
+                    over = true;
+                } else {
+                    splits.insert(key, f);
+                }
+            }
+            _ => warnings.push(format!("unusable splits entry {key:?}; ignored")),
+        }
+    }
+    if over {
+        warnings.push(format!(
+            "more than {MAX_SAVED_SPLITS} splits; extra ignored"
+        ));
+    }
+    splits
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Settings {
     pub theme: ThemePref,
     pub locale: LocalePref,
     /// Spec 013: monitor the window opens on; `Cursor` = window manager default.
     pub monitor: MonitorPref,
+    /// Spec 012: workspace layout preferences.
+    pub workspace: WorkspacePrefs,
+    /// Spec 012 phase B: shared inspector.
+    pub inspector: InspectorPrefs,
+    /// Spec 012 phase B: splitter proportions per layout shape.
+    pub splits: SplitPrefs,
     /// Fields this version does not know, kept verbatim on save.
     extra: Map<String, Value>,
 }
@@ -143,6 +347,9 @@ impl Settings {
             theme,
             locale,
             monitor: MonitorPref::Cursor,
+            workspace: WorkspacePrefs::default(),
+            inspector: InspectorPrefs::default(),
+            splits: SplitPrefs::new(),
             extra: Map::new(),
         }
     }
@@ -191,11 +398,26 @@ impl Settings {
                 MonitorPref::Cursor
             }
         };
+        let workspace = match object.remove("workspace") {
+            None => WorkspacePrefs::default(),
+            Some(value) => WorkspacePrefs::parse(value, &mut warnings),
+        };
+        let inspector = match object.remove("inspector") {
+            None => InspectorPrefs::default(),
+            Some(value) => InspectorPrefs::parse(value, &mut warnings),
+        };
+        let splits = match object.remove("splits") {
+            None => SplitPrefs::new(),
+            Some(value) => parse_splits(value, &mut warnings),
+        };
         Ok((
             Settings {
                 theme,
                 locale,
                 monitor,
+                workspace,
+                inspector,
+                splits,
                 extra: object,
             },
             warnings,
@@ -209,6 +431,28 @@ impl Settings {
         object.insert("locale".into(), Value::from(self.locale.as_str()));
         if self.monitor != MonitorPref::Cursor {
             object.insert("monitor".into(), Value::from(self.monitor.as_str()));
+        }
+        if self.workspace != WorkspacePrefs::default() {
+            object.insert("workspace".into(), self.workspace.to_json());
+        }
+        if self.inspector != InspectorPrefs::default() {
+            object.insert("inspector".into(), self.inspector.to_json());
+        }
+        if !self.splits.is_empty() {
+            let splits: Map<String, Value> = self
+                .splits
+                .iter()
+                .filter(|(k, f)| valid_split(k, f))
+                .map(|(k, f)| {
+                    // Round so the file stays readable and stable across saves.
+                    let f: Vec<Value> = f
+                        .iter()
+                        .map(|v| Value::from(((*v as f64) * 10_000.0).round() / 10_000.0))
+                        .collect();
+                    (k.clone(), Value::from(f))
+                })
+                .collect();
+            object.insert("splits".into(), Value::Object(splits));
         }
         for (key, value) in &self.extra {
             object.entry(key.clone()).or_insert_with(|| value.clone());
@@ -451,6 +695,33 @@ impl Prefs {
             return Ok(());
         }
         self.settings.monitor = monitor;
+        self.persist()
+    }
+
+    /// Spec 012: workspace distribution and space list (collapsed, width).
+    pub fn set_workspace(&mut self, workspace: WorkspacePrefs) -> io::Result<()> {
+        if self.settings.workspace == workspace && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.workspace = workspace;
+        self.persist()
+    }
+
+    /// Spec 012 phase B: inspector visibility, height, tab and filters.
+    pub fn set_inspector(&mut self, inspector: InspectorPrefs) -> io::Result<()> {
+        if self.settings.inspector == inspector && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.inspector = inspector;
+        self.persist()
+    }
+
+    /// Spec 012 phase B: splitter proportions (saved when a drag or key move ends).
+    pub fn set_splits(&mut self, splits: SplitPrefs) -> io::Result<()> {
+        if self.settings.splits == splits && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.splits = splits;
         self.persist()
     }
 
@@ -852,5 +1123,163 @@ mod tests {
         prefs.set_monitor(MonitorPref::Cursor).unwrap();
         let text = fs::read_to_string(prefs.path().unwrap()).unwrap();
         assert!(!text.contains("monitor"), "{text}");
+    }
+
+    #[test]
+    fn spec012_workspace_prefs_round_trip_and_are_omitted_by_default() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join(FILE_NAME);
+        let mut settings = Settings::new(ThemePref::Light, LocalePref::Es);
+        settings.workspace = WorkspacePrefs {
+            distribution: DistributionPref::Mixed,
+            sidebar_collapsed: true,
+            sidebar_width: 240,
+        };
+        save(&path, &settings).unwrap();
+        let (loaded, _, warnings) = load(&path);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(loaded.workspace, settings.workspace);
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            value["workspace"],
+            serde_json::json!({"distribution":"mixed","sidebarCollapsed":true,"sidebarWidth":240})
+        );
+        // Defaults are not written: files from before spec 012 stay byte-identical.
+        let default = Settings::new(ThemePref::Light, LocalePref::Es).to_json();
+        assert!(!default.contains("workspace"), "{default}");
+        assert_eq!(WorkspacePrefs::default().sidebar_width, 208);
+    }
+
+    #[test]
+    fn spec012_bad_workspace_fields_reset_one_by_one_and_width_is_clamped() {
+        let (settings, warnings) = Settings::parse(
+            br#"{"version":1,"theme":"dark","workspace":{"distribution":"tiles","sidebarCollapsed":true,"sidebarWidth":9999}}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.theme, ThemePref::Dark);
+        assert_eq!(settings.workspace.distribution, DistributionPref::Auto);
+        assert!(settings.workspace.sidebar_collapsed);
+        assert_eq!(settings.workspace.sidebar_width, 320);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let (settings, warnings) = Settings::parse(br#"{"version":1,"workspace":"wide"}"#).unwrap();
+        assert_eq!(settings.workspace, WorkspacePrefs::default());
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn spec012_prefs_persist_workspace_choices() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.to_string_lossy().into_owned();
+        let mut prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
+        let mut workspace = prefs.settings().workspace;
+        workspace.sidebar_collapsed = true;
+        workspace.distribution = DistributionPref::Grid;
+        prefs.set_workspace(workspace).unwrap();
+        let prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
+        assert_eq!(prefs.settings().workspace, workspace);
+    }
+    #[test]
+    fn spec012_inspector_and_splits_round_trip_and_are_omitted_by_default() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join(FILE_NAME);
+        let mut settings = Settings::new(ThemePref::Dark, LocalePref::En);
+        settings.inspector = InspectorPrefs {
+            open: true,
+            height: 300,
+            tab: InspectorTab::Network,
+            console_level: LevelFilter::Errors,
+            network_failed_only: true,
+        };
+        settings
+            .splits
+            .insert("grid:2x2:c".into(), vec![0.25, 0.75]);
+        save(&path, &settings).unwrap();
+        let (loaded, _, warnings) = load(&path);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(loaded.inspector, settings.inspector);
+        assert_eq!(loaded.splits, settings.splits);
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            value["inspector"],
+            serde_json::json!({"open":true,"height":300,"tab":"network","consoleLevel":"errors","networkFailedOnly":true})
+        );
+        assert_eq!(
+            value["splits"]["grid:2x2:c"],
+            serde_json::json!([0.25, 0.75])
+        );
+        // Defaults are not written; the inspector starts closed (spec §10).
+        let default = Settings::new(ThemePref::Light, LocalePref::Es).to_json();
+        assert!(
+            !default.contains("inspector") && !default.contains("splits"),
+            "{default}"
+        );
+        assert!(!InspectorPrefs::default().open);
+        assert_eq!(InspectorPrefs::default().height, 220);
+        assert_eq!(InspectorPrefs::default().tab, InspectorTab::Console);
+    }
+
+    #[test]
+    fn spec012_files_written_before_phase_b_load_with_safe_defaults() {
+        let (settings, warnings) = Settings::parse(
+            br#"{"version":1,"theme":"dark","locale":"en","workspace":{"distribution":"grid","sidebarCollapsed":false,"sidebarWidth":240}}"#,
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.workspace.distribution, DistributionPref::Grid);
+        assert_eq!(settings.inspector, InspectorPrefs::default());
+        assert!(settings.splits.is_empty());
+    }
+
+    #[test]
+    fn spec012_bad_inspector_and_split_values_reset_one_by_one() {
+        let (settings, warnings) = Settings::parse(
+            br#"{"version":1,"inspector":{"open":"yes","height":99999,"tab":"elements","consoleLevel":"warnings","networkFailedOnly":1},
+               "splits":{"grid:2x2:c":[0.5,0.5],"bad":[0,1],"nan":["x"],"empty":[],"huge":[1,1,1,1,1,1,1,1,1]}}"#,
+        )
+        .unwrap();
+        assert!(!settings.inspector.open);
+        assert_eq!(settings.inspector.height, 640);
+        assert_eq!(settings.inspector.tab, InspectorTab::Console);
+        assert_eq!(settings.inspector.console_level, LevelFilter::Warnings);
+        assert!(!settings.inspector.network_failed_only);
+        assert_eq!(settings.splits.len(), 1);
+        assert_eq!(settings.splits["grid:2x2:c"], vec![0.5, 0.5]);
+        assert_eq!(warnings.len(), 7, "{warnings:?}");
+        let (settings, warnings) =
+            Settings::parse(br#"{"version":1,"inspector":[],"splits":3}"#).unwrap();
+        assert_eq!(settings.inspector, InspectorPrefs::default());
+        assert!(settings.splits.is_empty());
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(InspectorPrefs::clamp_height(10.0), 120);
+    }
+
+    #[test]
+    fn spec012_split_map_is_bounded() {
+        let mut splits = SplitPrefs::new();
+        for i in 0..(MAX_SAVED_SPLITS + 10) {
+            splits.insert(format!("grid:{i}x1:c"), vec![0.5, 0.5]);
+        }
+        let mut settings = Settings::new(ThemePref::Light, LocalePref::Es);
+        settings.splits = splits;
+        let (loaded, warnings) = Settings::parse(settings.to_json().as_bytes()).unwrap();
+        assert_eq!(loaded.splits.len(), MAX_SAVED_SPLITS);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn spec012_prefs_persist_inspector_and_splits() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.to_string_lossy().into_owned();
+        let mut prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
+        let mut inspector = prefs.settings().inspector;
+        inspector.open = true;
+        inspector.tab = InspectorTab::Details;
+        prefs.set_inspector(inspector).unwrap();
+        let mut splits = prefs.settings().splits.clone();
+        splits.insert("mixed".into(), vec![0.7, 0.3]);
+        prefs.set_splits(splits.clone()).unwrap();
+        let prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
+        assert_eq!(prefs.settings().inspector, inspector);
+        assert_eq!(prefs.settings().splits, splits);
     }
 }

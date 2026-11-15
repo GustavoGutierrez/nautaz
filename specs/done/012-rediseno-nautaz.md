@@ -1,4 +1,6 @@
 # Nautaz — Especificación de rediseño de la interfaz de escritorio
+
+> **Estado:** done — 2026-11-15 — fases A y B (§16 pasos 1–10) implementadas y verificadas en Linux con CEF real; 18 de 18 criterios cumplidos (AC-07 y AC-14 validados manualmente por el usuario con ratón y teclado reales). Evidencia al final del documento.
 Versión: 1.0 · Fecha: 15 de noviembre de 2026
 Estado: especificación para adaptar e implementar sobre el proyecto existente.
 
@@ -416,3 +418,56 @@ Al finalizar, proporcionar:
 
 La implementación debe sentirse como una evolución coherente de Nautaz: una herramienta compacta para observar agentes y diagnosticar sus navegadores, adaptada a la base de código que ya existe.
 
+
+## Evidencia (fase A, 2026-11-15, Linux)
+
+Auditoría y correspondencia: `docs/rediseno-auditoria.md`.
+
+- Implementado: cabecera de 44 px (marca, migas, «Solo observación», canal de control real, preferencias con tema/idioma/monitor), lista lateral plegable y redimensionable (favicon, título, agente = propietario de lease, estado, filtro, «Recursos» con RAM total), barra del workspace (Vista general, Enfocar = `layout maximize`, Distribución Automática/Mosaico/Mixta, Ajustar/100 %), paneles compactos (favicon real en chip de contraste, título, estado icono+texto, grabación, URL copiable con seguridad real, pie `RAM · W × H · Vista N %`, «Viewport móvil»/«Emulación móvil», menú con ID, URL y «Viewport del navegador» separado de «Vista»), divisores arrastrables y ajustables con flechas, barra de estado (canal, espacios, agentes únicos con lease, antigüedad de la memoria).
+- Favicon: `on_favicon_urlchange` + `download_image` del propio navegador; se borra al cambiar de origen. Seguridad: SSL status real de la entrada de navegación visible (candado, aviso de certificado/contenido mixto, «No seguro», local, neutro); sin datos para la URL actual solo se muestra la URL.
+- Lógica pura con pruebas: `workspace.rs` (escala, letterbox, mosaico, divisores, mixta), `observe.rs`, `favicon_ui.rs`, `settings.rs` (preferencias del workspace), `nautaz-protocol/src/{favicon,security}.rs`, tokens en `nautaz-theme` (contraste).
+- Viewport independiente: redimensionar la ventana (1600→1440→1024 px) deja el viewport de los 4 espacios igual (`status`); «100 %» desplaza solo la vista local.
+- Sitios reales: developer.mozilla.org/es, rust-lang.org, alisioair.com (también a 390 × 844 con `viewport`), tracewright.stanify.app: favicon, candado, título y estado reales. badssl: `expired` → aviso de certificado; `http.badssl.com` → «No seguro»; `mixed`/`mixed-script` → candado porque Chromium bloquea o actualiza el contenido inseguro (el aviso de contenido mixto solo está cubierto por pruebas unitarias).
+- Limitaciones de la fase A: sin inspector/consola/red/actividad (fase B); proporciones de divisores solo en memoria; agentes solo por lease (las conexiones del socket no tienen identidad); orden de espacios = orden del motor (por ID).
+
+
+## Evidencia (fase B, 2026-11-15, Linux)
+
+Capturas reales (ventana `desktop,recording`, monitor DP-1, sin robar el foco): `docs/rediseno-capturas/` (≈1,3 MB).
+
+- Mosaico sin huecos: `workspace::fill_cells` reparte la última fila incompleta en todo el ancho con su propio divisor (3 → 2+1, 5 → 3+2, 7 → 3+3+1); la columna vertical de la distribución Mixta se conserva (`mixed_regions`). Las filas bajan hasta 160 px antes de desplazar el mosaico (`SCROLL_ROW_HEIGHT`, `GRID_MIN`). TDD: 1–8 espacios en tres áreas, mezclas escritorio/móvil, sin solapes ni huecos. Capturas `01-tres-espacios-sin-hueco.png`, `07-cinco-espacios.png`, `08-mixta-movil.png`.
+- Inspector compartido (§10): acoplado abajo, cerrado por defecto, plegable, cerrable (Ctrl+J), altura ajustable con arrastre o flechas y limitada al 60 % del workspace; sigue al espacio seleccionado y muestra favicon, título e ID corto. Se abre desde el botón de consola de cada panel o desde la barra. Copia los buffers del motor solo con el inspector abierto, como mucho cada 250 ms y solo de la pestaña visible; listas virtualizadas.
+  - Consola: buffer F28 del motor (máx. 500, ya redactado), hora local, icono + etiqueta de nivel, mensaje, `origen:línea`, filtro de texto, chips Todos/Errores/Avisos con recuentos reales, copiar visibles o un registro, vaciar la vista local (no toca el motor ni otros espacios), autoscroll solo al final e «Ir al último registro». Indica que la captura es desde la creación del espacio y cuántos mensajes se descartaron. CEF entrega `console.log` como `info`. Capturas `02-inspector-consola.png`, `06-oscuro-en-consola.png`, `12-sitios-reales-consola.png`.
+  - Red: buffer F26 (máx. 2000, URLs redactadas): hora, método, estado, tipo, URL, tamaño, tiempo; fallos (error de red o 4xx/5xx) en rojo con icono; «Solo fallidas»; aviso de que son datos de CEF, no DevTools (sin cuerpos; redirecciones y XHR sin completar pueden faltar). Capturas `03-inspector-red.png`, `13-sitios-reales-red.png`.
+  - Actividad: comandos que la ventana atendió para ese espacio (socket, stdin o acciones de la persona) con método, resultado, código y duración, nunca parámetros; navegaciones con hora observada por la ventana (el motor no les pone hora); diálogos, popups, descargas, selector de archivos y consentimiento con la hora del motor. Captura `04-inspector-actividad.png`.
+  - Detalles: ID, título, URL, estado, seguridad, viewport frente a vista local, memoria con su alcance, lease, emulación, políticas, grabación, navegación y perfil. Capturas `05-inspector-detalles.png`, `14-sitios-reales-oscuro-detalles.png`.
+- Preferencias (§14): `desktop.json` guarda inspector (abierto, altura, pestaña, nivel, «solo fallidas») y proporciones de divisores (`splits`, máx. 32 formas), omitidos mientras son los de por defecto; los ficheros anteriores cargan con el inspector cerrado; valores erróneos se descartan campo a campo (TDD). Restaurados tras reiniciar (E2E).
+- Accesibilidad y localización: ES/EN completos (`match` exhaustivo), nombres accesibles en botones de icono, paneles y filas, foco de 2 px con separación de 2 px en paneles, botones, filas y divisores, divisores del inspector y del mosaico con flechas, atajos documentados en tooltips y en preferencias (Ctrl+J, Ctrl+B, Ctrl+Shift+F, Esc, Ctrl+1–4, Alt+↑/↓; ignorados mientras se escribe; el teclado nunca llega a las páginas), movimiento reducido (`NAUTAZ_REDUCED_MOTION` o `enable-animations` de GNOME), contraste WCAG de foco, selección, filas, niveles y deshabilitado en `nautaz-theme`.
+- Adaptación (§13): 1, 2, 3 y 4–8 espacios, mixtas 2+1 y 2+2 móviles, ventanas de 1024 × 768, 1280 × 800, 1440 × 900 y 1920 × 1040 con el inspector abierto: los paneles cubren el workspace y este conserva ≥ 40 % (capturas `09`, `10a`, `10`, `11`). Una página responsive mantiene su layout de escritorio al redimensionar paneles y ventana, y cambia a móvil solo con `viewport`.
+- Rendimiento (`bench/desktop_render.py`, release, 1 y 4 espacios animados, resultados en `bench/results/2026-11-15-redesign-b/`): sin cambios fuera del ruido. 4 espacios en reposo: CPU del árbol 72,3 % (fase A) frente a 71,6 % (fase B) y 70,6 % con el inspector abierto; `update` p95 8,2 / 6,9 / 7,8 ms; RTT del socket p95 18–23 ms en los tres. Repeticiones alternas A/B con 1 espacio: 60–73 fps y 28–32 % CPU en ambos binarios.
+- Pruebas: `cargo test --locked` y `cargo test --locked -p nautaz-desktop` (100) y `-p nautaz-theme` en verde, clippy y fmt limpios. E2E: `examples/e2e_s3_redesign.py --real` 48/0; `e2e_s3_desktop_socket.py` 47/0, `e2e_s3_layout.py` 34/34, `e2e_s3_memory.py --window` 41/0, `e2e_s3_monitor.py` 70/0, `smoke.py --desktop` OK.
+
+### Criterios de aceptación (§17)
+
+| ID | Estado | Evidencia o motivo |
+| --- | --- | --- |
+| AC-01 | Cumplido | Mismo motor y protocolo; E2E de ventana sin regresiones. |
+| AC-02 | Cumplido | Mixta con 390 × 844 junto a 1280 × 800 (`08`, `12`). |
+| AC-03 | Cumplido | Fila de identidad, URL, pie `RAM · W × H · Vista N %` y Detalles. |
+| AC-04 | Cumplido | E2E: viewports y layout responsive iguales tras redimensionar paneles, inspector y ventana. |
+| AC-05 | Cumplido | «Ajustar» es local; el viewport solo cambia con `viewport` (E2E: la página pasa a móvil). |
+| AC-06 | Cumplido | `e2e_s3_layout.py` 34/34; proporciones intactas al enfocar y volver. |
+| AC-07 | Cumplido | El botón de consola selecciona y abre el inspector con la identidad (mismo camino que `ui.view`); validado manualmente por el usuario con el ratón real (2026-11-15). |
+| AC-08 | Cumplido | Copias por espacio sin suscripciones; E2E: recuentos iguales al buffer del motor, sin mezcla, vaciado local aislado. |
+| AC-09 | Cumplido | Solo buffers del motor y comandos atendidos; hora de navegación marcada como observada. |
+| AC-10 | Cumplido | Memoria de spec 011 con alcance (fase A). |
+| AC-11 | Cumplido | La ventana no reenvía entrada; los atajos se consumen localmente. |
+| AC-12 | Cumplido | Tokens de marca, pruebas WCAG; las páginas conservan su color. |
+| AC-13 | Cumplido | 1024, 1280, 1440 y 1920 sin chrome cortado ni scroll global. |
+| AC-14 | Cumplido | Tab, flechas en divisores, atajos y foco visible; validado manualmente por el usuario con teclado real (2026-11-15). |
+| AC-15 | Cumplido | Tema, idioma y preferencias nuevas restauradas tras reiniciar (E2E, TDD). |
+| AC-16 | Cumplido | Estados vacío, error, sin canal y memoria no disponible (fase A); inspector sin selección o sin datos con texto explícito. |
+| AC-17 | Cumplido | Los cambios están solo en `nautaz-desktop`/`nautaz-theme`; socket/MCP E2E en verde. |
+| AC-18 | Cumplido | E2E: mismos espacios y `navigationId` tras tema, redimensionado, enfoque e inspector. |
+
+Prueba manual del usuario (2026-11-15, build release `desktop,recording`, 5 espacios reales + página de errores): botón de consola por panel, filtros, Tab, atajos, flechas en divisores y foco visible — todo correcto.

@@ -1,4 +1,4 @@
-//! Spec 013: "Abrir en monitor" selector of the signature bar (labels are pure
+//! Spec 013: "Abrir en monitor" choices of the preferences menu (labels are pure
 //! and tested; the widget reuses the bar styles).
 use crate::i18n::{Key, Locale, tr, tr_n};
 use crate::monitor::{Launch, MonitorInfo, MonitorPref, Source};
@@ -22,15 +22,6 @@ pub fn pref_name(locale: Locale, pref: &MonitorPref, monitors: &[MonitorInfo]) -
             Some(monitor) => option_label(locale, monitor),
             None => tr_n(locale, Key::MonitorMissing, name),
         },
-    }
-}
-
-/// Compact text of the bar button.
-pub fn short_label(locale: Locale, pref: &MonitorPref) -> String {
-    match pref {
-        MonitorPref::Cursor => tr(locale, Key::MonitorCursorShort).to_owned(),
-        MonitorPref::Primary => tr(locale, Key::MonitorPrimary).to_owned(),
-        MonitorPref::Named(name) => name.clone(),
     }
 }
 
@@ -97,11 +88,6 @@ mod tests {
         assert_eq!(
             pref_name(Locale::En, &MonitorPref::Named("HDMI-2".into()), &list),
             "HDMI-2 (not connected)"
-        );
-        assert_eq!(short_label(Locale::En, &MonitorPref::Cursor), "Cursor");
-        assert_eq!(
-            short_label(Locale::Es, &MonitorPref::Named("DP-1".into())),
-            "DP-1"
         );
     }
 
