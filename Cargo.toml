@@ -22,9 +22,10 @@ resolver = "2"
 
 [package]
 name = "nautaz"
-version = "0.1.1"
+version = "0.1.5"
 edition = "2024"
 publish = false
+license = "LicenseRef-Proprietary"
 description = "Nautaz Browser: Rust agent workspace with embedded Chromium via CEF"
 
 [features]

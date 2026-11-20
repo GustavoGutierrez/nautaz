@@ -1,0 +1,132 @@
+{
+ "label": "rel-a4-base-r1",
+ "binary": "target/release/nautaz",
+ "pages": [
+  "/anim",
+  "/canvas",
+  "/anim",
+  "/canvas"
+ ],
+ "env": [
+  "NAUTAZ_TEXTURE_UPLOAD=legacy"
+ ],
+ "phases": [
+  {
+   "phase": "idle",
+   "windows": 5,
+   "fps": 143.7,
+   "intervalMs": {
+    "p50": 7.03,
+    "p95": 14.32,
+    "max": 22.89
+   },
+   "updateMs": {
+    "p50": 0.11,
+    "p95": 11.86,
+    "max": 19.54
+   },
+   "pumpMs": {
+    "p50": 0.01,
+    "max": 9.99
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.0,
+    "p95": 8.23,
+    "max": 13.27
+   },
+   "uploadsPerSec": 59.9,
+   "uploadMBPerSec": 245.3,
+   "pumpGapMaxMs": 20.14,
+   "browserCpuPct": 40.2,
+   "treeCpuPct": 60.5,
+   "widths": [
+    1400.0
+   ],
+   "rttMs": {
+    "n": 54,
+    "p50": 10.58,
+    "p95": 16.51,
+    "max": 22.45
+   }
+  },
+  {
+   "phase": "resize",
+   "windows": 4,
+   "fps": 26.7,
+   "intervalMs": {
+    "p50": 15.79,
+    "p95": 2075.4,
+    "max": 2288.43
+   },
+   "updateMs": {
+    "p50": 0.76,
+    "p95": 19.25,
+    "max": 22.16
+   },
+   "pumpMs": {
+    "p50": 0.36,
+    "max": 10.47
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.0,
+    "p95": 11.21,
+    "max": 11.72
+   },
+   "uploadsPerSec": 25.9,
+   "uploadMBPerSec": 106.1,
+   "pumpGapMaxMs": 2296.29,
+   "browserCpuPct": 35.2,
+   "treeCpuPct": 33.5,
+   "widths": [
+    1060.0,
+    1080.0,
+    1300.0,
+    1400.0
+   ],
+   "rttMs": {
+    "n": 25,
+    "p50": 29.12,
+    "p95": 2217.27,
+    "max": 2292.33
+   }
+  },
+  {
+   "phase": "after",
+   "windows": 4,
+   "fps": 143.9,
+   "intervalMs": {
+    "p50": 6.97,
+    "p95": 12.69,
+    "max": 22.11
+   },
+   "updateMs": {
+    "p50": 0.11,
+    "p95": 10.06,
+    "max": 19.05
+   },
+   "pumpMs": {
+    "p50": 0.01,
+    "max": 7.34
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.0,
+    "p95": 7.04,
+    "max": 12.08
+   },
+   "uploadsPerSec": 59.5,
+   "uploadMBPerSec": 243.8,
+   "pumpGapMaxMs": 18.38,
+   "browserCpuPct": 38.5,
+   "treeCpuPct": 60.3,
+   "widths": [
+    1400.0
+   ],
+   "rttMs": {
+    "n": 35,
+    "p50": 11.08,
+    "p95": 17.62,
+    "max": 21.09
+   }
+  }
+ ]
+}

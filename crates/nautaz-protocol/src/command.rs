@@ -274,6 +274,9 @@ pub enum Command {
         /// Viewport-only freshness gate; the latest painted frame must be at least this generation.
         #[serde(rename = "minGeneration", alias = "min_generation", default)]
         min_generation: Option<u64>,
+        /// Spec 015: hide Canopy overlays for this capture (they are visible by default).
+        #[serde(rename = "hideOverlays", default)]
+        hide_overlays: bool,
     },
     #[serde(rename = "cancel")]
     Cancel {
@@ -281,6 +284,23 @@ pub enum Command {
         space: Option<String>,
         #[serde(default)]
         reason: Option<String>,
+    },
+    /// Spec 014: bounded, redacted activity of a space (commands answered + page events).
+    #[serde(rename = "activity")]
+    Activity {
+        space: String,
+        #[serde(default)]
+        limit: Option<u32>,
+        #[serde(default)]
+        since: Option<u64>,
+        #[serde(default)]
+        kinds: Option<Vec<String>>,
+    },
+    /// Spec 011: memory of the app process tree and of each space (read-only).
+    #[serde(rename = "memory")]
+    Memory {
+        #[serde(default)]
+        space: Option<String>,
     },
     #[serde(rename = "crux")]
     Crux {
@@ -452,6 +472,21 @@ pub enum Command {
         #[serde(rename = "valueMaxChars", default = "default_snapshot_value_chars")]
         value_max_chars: u32,
     },
+    /// Full visible text of a scope (plain or Markdown), paged by character offset.
+    #[serde(rename = "text")]
+    Text(TextQuery),
+    /// Serialized HTML of one block (selector or ref), stripped/redacted and paged.
+    #[serde(rename = "html")]
+    Html(HtmlQuery),
+    /// Structured page metadata (SEO, head, robots, JSON-LD) with factual issue codes.
+    #[serde(rename = "meta")]
+    Meta(MetaQuery),
+    /// Spec 008: print the whole document to `<artifacts>/pdf/<uuid>.pdf` (print pipeline).
+    #[serde(rename = "pdf")]
+    Pdf(PdfQuery),
+    /// Spec 015: Canopy design tools (inspect, measure, rulers, grid, X-Ray, drawings…).
+    #[serde(rename = "canopy")]
+    Canopy(Box<CanopyQuery>),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -503,6 +538,18 @@ pub enum Command {
         timeout_ms: u64,
         #[serde(default)]
         include: ActInclude,
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    /// Desktop mosaic: maximize one space, restore the grid or report the mode.
+    /// Presentation only unless `fitViewport:true` (lease-gated); no-op without desktop.
+    #[serde(rename = "layout")]
+    Layout {
+        action: String,
+        #[serde(default)]
+        space: Option<String>,
+        #[serde(rename = "fitViewport", default)]
+        fit_viewport: Option<bool>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -670,6 +717,26 @@ impl Command {
                 }
                 .validate()?;
             }
+            Self::Text(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Html(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Meta(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Pdf(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Canopy(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
             Self::Wait {
                 condition,
                 timeout_ms,
@@ -714,6 +781,24 @@ impl Command {
                         "lease token cannot be empty",
                     ));
                 }
+            }
+            Self::Activity {
+                space,
+                limit,
+                since,
+                kinds,
+            } => {
+                if space.is_empty() || space.len() > 128 {
+                    return Err(CommandError::invalid_argument(
+                        "activity space must be 1-128 characters",
+                    ));
+                }
+                ActivityQuery::new(*limit, *since, kinds.clone())?;
+            }
+            Self::Memory { space: Some(space) } if space.is_empty() || space.len() > 128 => {
+                return Err(CommandError::invalid_argument(
+                    "memory space must be 1-128 characters",
+                ));
             }
             Self::Cancel { space, reason } => {
                 if let Some(space) = space
@@ -994,6 +1079,14 @@ impl Command {
                     step.validate()?;
                 }
             }
+            Self::Layout {
+                action,
+                space,
+                fit_viewport,
+                ..
+            } => {
+                parse_layout_request(action, space.as_deref(), *fit_viewport)?;
+            }
             Self::Scroll { delta_y, .. } if delta_y.unsigned_abs() > 10000 => {
                 return Err("Scroll exceeds limit".into());
             }
@@ -1013,17 +1106,25 @@ impl Command {
                 | Self::Screenshot { .. }
                 | Self::Cancel { .. }
                 | Self::Crux { .. }
+                | Self::Memory { .. }
+                | Self::Activity { .. }
                 | Self::Metrics { .. }
                 | Self::Resources { .. }
                 | Self::Console { .. }
                 | Self::Assets { .. }
                 | Self::Frames { .. }
                 | Self::Snapshot { .. }
+                | Self::Text(_)
+                | Self::Html(_)
+                | Self::Meta(_)
                 | Self::Wait { .. }
                 | Self::Claim { .. }
                 | Self::Release { .. }
                 | Self::Shutdown
         ) && !matches!(self, Self::Evidence { action, .. } if action == "status")
+            && !matches!(self, Self::Layout { action, fit_viewport, .. }
+                if !layout_requires_lease(action, *fit_viewport))
+            && !matches!(self, Self::Canopy(query) if !query.requires_lease())
     }
     pub fn lease_token(&self) -> Option<&str> {
         match self {
@@ -1055,7 +1156,10 @@ impl Command {
             | Self::Emulation { lease, .. }
             | Self::Scroll { lease, .. }
             | Self::Plan { lease, .. }
-            | Self::Act { lease, .. } => lease.as_deref(),
+            | Self::Act { lease, .. }
+            | Self::Layout { lease, .. } => lease.as_deref(),
+            Self::Pdf(query) => query.lease.as_deref(),
+            Self::Canopy(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1086,6 +1190,30 @@ fn default_metrics_limit() -> u32 {
 }
 fn default_true() -> bool {
     true
+}
+/// `text`/`html`/`meta` share their parameter structs with plan steps: as a command they
+/// need a `space` and never take `as`.
+fn require_command_space(space: &str, as_var: &Option<String>) -> Result<(), CommandError> {
+    if space.is_empty() {
+        return Err(CommandError::invalid_argument("space is required"));
+    }
+    if as_var.is_some() {
+        return Err(CommandError::invalid_argument(
+            "`as` is only valid inside a plan step",
+        ));
+    }
+    Ok(())
+}
+/// The space of a per-space command, from its wire shape.
+pub fn content_command_space(command: &Command) -> Option<&str> {
+    match command {
+        Command::Text(query) => Some(&query.space),
+        Command::Html(query) => Some(&query.space),
+        Command::Meta(query) => Some(&query.space),
+        Command::Pdf(query) => Some(&query.space),
+        Command::Canopy(query) => Some(&query.space),
+        _ => None,
+    }
 }
 fn validate_viewport_point(x: i32, y: i32) -> Result<(), CommandError> {
     if x < 0 || y < 0 {

@@ -18,10 +18,7 @@ use nautaz_protocol::{
     ChooserMode, DownloadPolicy, DownloadRecord, DownloadState, FileChooserEvent, check_download,
     decide_file_chooser, resolve_upload_files, sanitize_download_name, unique_download_path,
 };
-use nautaz_protocol::{
-    EVIDENCE_SCHEMA, EvidenceConfig, EvidenceRecorder, evidence_op_has_effects,
-    evidence_viewer_html,
-};
+use nautaz_protocol::{EVIDENCE_SCHEMA, EvidenceConfig, EvidenceRecorder, evidence_viewer_html};
 use nautaz_protocol::{
     FRAME_MAX_SETTLE_MS, FrameSettle, SecretValues, check_ref_hit, plan_result_variables,
     plan_secret_inputs,
@@ -30,6 +27,15 @@ use nautaz_protocol::{
     FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, RefCheck, frame_id, frame_origin,
     frame_reference, is_cross_origin, match_frame_hosts, parse_reference, qualify_frame_nodes,
     qualify_probe_node, ref_check,
+};
+use nautaz_protocol::{
+    HtmlNode, HtmlQuery, MAX_CONTENT_SOURCE_CHARS, MAX_HTML_DEPTH, MAX_HTML_SOURCE_NODES,
+    MetaContext, MetaQuery, MetaRaw, TextBlock, TextQuery, build_html_result, build_meta_result,
+    build_text_result,
+};
+use nautaz_protocol::{
+    PDF_TIMEOUT_MS, PdfLayout, PdfMarginKind, PdfMedia, PdfOutput, PdfQuery, build_pdf_result,
+    count_pdf_pages, pdf_capability,
 };
 use nautaz_protocol::{
     ResolvedTouch, TouchFrame, TouchGesture, TouchPhase, TouchSignal, TouchTracker, touch_frames,
@@ -252,7 +258,15 @@ const PROBE_TEMPLATE: &str = r#"
         observer: null,
         observed: new WeakSet()
       };
-      registry.observer = new MutationObserver(() => { registry.revision += 1; });
+      // Spec 015: inserting/restyling the Canopy overlay host is not a page mutation.
+      const own = (node) => !!node && node.nodeType === 1 && node.localName === 'nautaz-canopy';
+      const ownRecord = (record) => record.type === 'childList'
+        ? record.addedNodes.length + record.removedNodes.length > 0
+          && Array.from(record.addedNodes).every(own) && Array.from(record.removedNodes).every(own)
+        : own(record.target);
+      registry.observer = new MutationObserver((records) => {
+        if (records.some((record) => !ownRecord(record))) registry.revision += 1;
+      });
       window.__nautazRefRegistryV2 = registry;
     }
     return registry;
@@ -441,6 +455,8 @@ const PROBE_TEMPLATE: &str = r#"
     }
     return hit;
   };
+  // Spec 015: the Canopy overlay host (closed shadow root) is never page content.
+  const isCanopyHost = (el) => !!el && el.nodeType === 1 && el.localName === 'nautaz-canopy';
   const styleOf = (el) => {
     const view = el.ownerDocument ? el.ownerDocument.defaultView : window;
     return (view || window).getComputedStyle(el);
@@ -519,6 +535,7 @@ if (!root) {
     // A cut is reported (depthTruncated), never silent: real sites nest content deeply.
     if (depth > options.maxDepth) { if (isRendered(el)) depthTruncated = true; return; }
     if (visited >= 5000) { scanTruncated = true; return; }
+    if (isCanopyHost(el)) return;
     visited += 1;
     if (!isRendered(el)) return;
     const node = isVisible(el) ? info(el) : null;
@@ -576,12 +593,269 @@ if (!root) {
 }
 "#;
 
+/// Helpers shared by the `text`/`html` probes: selector validation (a bad selector is a
+/// typed `INVALID_SELECTOR`, never a silent miss) and deep matching (document, then open
+/// shadow roots and same-origin iframe documents, like `deepRoots`).
+const CONTENT_HELPERS: &str = r#"
+const options = __OPTIONS__;
+const validSelector = (selector) => {
+  try { document.createDocumentFragment().querySelector(selector); return true; } catch (_) { return false; }
+};
+const findAll = (selector, deep) => {
+  const roots = deep ? deepRoots(document) : [document];
+  const out = [];
+  const seen = new Set();
+  for (const root of roots) {
+    for (const el of root.querySelectorAll(selector)) {
+      if (!seen.has(el)) { seen.add(el); out.push(el); }
+    }
+  }
+  return out;
+};
+const contentRoot = (selector) => {
+  if (options.ref !== null) return resolveRef(options.ref, options.expect);
+  if (!validSelector(selector)) throw new Error('INVALID_SELECTOR:' + selector);
+  if (selector === 'body') return document.body;
+  return document.querySelector(selector) || (options.frames ? (findAll(selector, true)[0] || null) : null);
+};
+"#;
+
+/// `text`: one structural walk (innerText whitespace and visibility rules) emitting blocks
+/// the host renders as plain text or Markdown. Form control values are never read.
+const TEXT_PROBE_BODY: &str = r#"
+const bad = options.exclude.find((selector) => !validSelector(selector));
+if (bad !== undefined) throw new Error('INVALID_SELECTOR:' + bad);
+const root = contentRoot(options.scope);
+if (!root) {
+  send({ error: 'NO_MATCH:' + options.scope });
+} else {
+  const SKIP = new Set(['script','style','noscript','template','head','title','meta','link','input','textarea','select','datalist','option','svg','math','canvas','object','embed','audio','video','img','picture','source','track','map','area','param']);
+  const BLOCK_TAGS = new Set(['address','article','aside','blockquote','details','dialog','dd','div','dl','dt','fieldset','figcaption','figure','footer','form','h1','h2','h3','h4','h5','h6','header','hgroup','hr','li','main','nav','ol','p','pre','section','table','tbody','thead','tfoot','tr','td','th','ul','caption','summary']);
+  const blocks = [];
+  let sink = blocks;
+  let cur = null;
+  let chars = 0;
+  let truncated = false;
+  const nonEmpty = (block) => block.kind === 'pre' ? block.text.trim() !== '' : block.runs.some((run) => run.text.trim() !== '');
+  const flush = () => { if (cur && nonEmpty(cur)) sink.push(cur); cur = null; };
+  const add = (text, href) => {
+    if (!text || truncated) return;
+    chars += text.length;
+    if (chars > options.maxSource) { truncated = true; return; }
+    if (!cur) cur = { kind: 'paragraph', runs: [] };
+    if (cur.kind === 'pre') { cur.text += text; return; }
+    const last = cur.runs[cur.runs.length - 1];
+    if (last && (last.href || null) === (href || null)) last.text += text;
+    else cur.runs.push(href ? { text, href } : { text });
+  };
+  const excluded = (el) => options.exclude.length > 0 && options.exclude.some((selector) => {
+    try { return el.matches(selector); } catch (_) { return false; }
+  });
+  const kids = (el) => {
+    if (options.frames && el.shadowRoot) return el.shadowRoot.childNodes;
+    if (el.localName === 'slot' && el.assignedNodes) {
+      const assigned = el.assignedNodes();
+      if (assigned.length) return assigned;
+    }
+    return el.childNodes;
+  };
+  const visit = (node, ctx) => {
+    if (truncated) return;
+    if (node.nodeType === 3) {
+      if (ctx.hidden) return;
+      let text = node.data;
+      if (!ctx.pre) text = text.replace(/[ \t\n\r\f]+/g, ' ');
+      add(text, ctx.href);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node;
+    const tag = el.localName;
+    if (SKIP.has(tag) || excluded(el) || isCanopyHost(el)) return;
+    const style = styleOf(el);
+    const display = style.display;
+    if (display === 'none' && !options.includeHidden) return;
+    const c = {
+      listDepth: ctx.listDepth, ordered: ctx.ordered, href: ctx.href, pre: ctx.pre,
+      hidden: !options.includeHidden && (style.visibility === 'hidden' || style.visibility === 'collapse')
+    };
+    if (tag === 'br') { if (!c.hidden) add('\n', ctx.href); return; }
+    if (tag === 'a' && options.links && el.hasAttribute('href')) c.href = el.href;
+    if (/^pre/.test(style.whiteSpace) || style.whiteSpace === 'break-spaces') c.pre = true;
+    const walk = () => { for (const child of Array.from(kids(el))) visit(child, c); };
+    if (tag === 'iframe' || tag === 'frame') {
+      if (!options.frames) return;
+      let doc = null;
+      try { doc = el.contentDocument; } catch (_) { doc = null; }
+      if (doc && doc.body) {
+        flush();
+        visit(doc.body, { listDepth: 0, ordered: false, href: null, pre: false, hidden: false });
+        flush();
+      }
+      return;
+    }
+    const heading = /^h([1-6])$/.exec(tag);
+    if (heading) { flush(); cur = { kind: 'heading', level: Number(heading[1]), runs: [] }; walk(); flush(); return; }
+    if (tag === 'ul' || tag === 'ol' || tag === 'menu') {
+      flush(); c.listDepth = (ctx.listDepth || 0) + 1; c.ordered = tag === 'ol'; walk(); flush(); return;
+    }
+    if (tag === 'li') {
+      flush(); cur = { kind: 'listItem', depth: Math.max(1, ctx.listDepth || 0), ordered: !!ctx.ordered, runs: [] };
+      walk(); flush(); return;
+    }
+    if (tag === 'pre') { flush(); cur = { kind: 'pre', text: '' }; c.pre = true; walk(); flush(); return; }
+    if (tag === 'tr') {
+      flush();
+      const cells = [];
+      let header = true;
+      for (const cell of Array.from(el.children)) {
+        const cellTag = cell.localName;
+        if (cellTag !== 'td' && cellTag !== 'th') continue;
+        if (excluded(cell)) continue;
+        const cellStyle = styleOf(cell);
+        if (cellStyle.display === 'none' && !options.includeHidden) continue;
+        if (cellTag === 'td') header = false;
+        const saved = [sink, cur];
+        sink = [];
+        cur = null;
+        const cellCtx = { ...c, hidden: !options.includeHidden && cellStyle.visibility === 'hidden' };
+        for (const child of Array.from(kids(cell))) visit(child, cellCtx);
+        flush();
+        const runs = [];
+        sink.forEach((block, index) => {
+          if (index > 0) runs.push({ text: ' ' });
+          if (block.kind === 'pre') runs.push({ text: block.text });
+          else if (block.kind === 'row') block.cells.forEach((cellRuns) => { runs.push(...cellRuns); runs.push({ text: ' ' }); });
+          else runs.push(...block.runs);
+        });
+        [sink, cur] = saved;
+        cells.push(runs);
+      }
+      if (cells.length) sink.push({ kind: 'row', cells, header });
+      return;
+    }
+    const block = display === 'none' ? BLOCK_TAGS.has(tag) : !(display.startsWith('inline') || display === 'contents');
+    if (block) { flush(); walk(); flush(); } else { walk(); }
+  };
+  visit(root, { listDepth: 0, ordered: false, href: null, pre: false, hidden: false });
+  flush();
+  send({ blocks, sourceTruncated: truncated, revision: ensureRegistry().revision });
+}
+"#;
+
+/// `html`: a JSON tree of the matched element (the host serializes, strips and redacts).
+/// Sensitive form fields are flagged (`r`) so the host drops their value attribute; the
+/// live `.value` property is never read. Depth is capped so the payload stays parseable.
+const HTML_PROBE_BODY: &str = r#"
+let matches = [];
+if (options.ref !== null) {
+  matches = [resolveRef(options.ref, options.expect)];
+} else {
+  if (!validSelector(options.selector)) throw new Error('INVALID_SELECTOR:' + options.selector);
+  matches = findAll(options.selector, options.frames);
+}
+if (matches.length === 0) {
+  send({ error: 'NO_MATCH:' + options.selector });
+} else if (options.index >= matches.length) {
+  send({ error: 'NO_MATCH:index ' + options.index + ' of ' + matches.length + ' matches for ' + options.selector });
+} else {
+  let count = 0;
+  let chars = 0;
+  let truncated = false;
+  const build = (node, depth) => {
+    if (count >= options.maxNodes || chars >= options.maxSource) { truncated = true; return null; }
+    if (node.nodeType === 3) { count += 1; chars += node.data.length; return { t: 'x', v: node.data }; }
+    if (node.nodeType === 8) { count += 1; chars += node.data.length; return { t: 'c', v: node.data }; }
+    if (node.nodeType !== 1 || isCanopyHost(node)) return null;
+    count += 1;
+    const el = node;
+    const tag = el.localName;
+    const a = [];
+    for (const attr of Array.from(el.attributes)) { a.push([attr.name, attr.value]); chars += attr.name.length + attr.value.length; }
+    const out = { t: 'e', n: tag, a, c: [] };
+    if ((tag === 'input' || tag === 'textarea' || tag === 'select') && isSensitiveField(el)) out.r = true;
+    const source = tag === 'template' && el.content ? el.content.childNodes : el.childNodes;
+    if (depth >= options.maxProbeDepth) {
+      const cut = source.length + (el.shadowRoot ? 1 : 0);
+      if (cut > 0) out.d = cut;
+      return out;
+    }
+    for (const child of Array.from(source)) { const built = build(child, depth + 1); if (built) out.c.push(built); }
+    if (options.frames && el.shadowRoot) {
+      out.s = [];
+      for (const child of Array.from(el.shadowRoot.childNodes)) { const built = build(child, depth + 1); if (built) out.s.push(built); }
+    }
+    if (options.frames && (tag === 'iframe' || tag === 'frame')) {
+      let doc = null;
+      try { doc = el.contentDocument; } catch (_) { doc = null; }
+      if (doc && doc.documentElement) { const built = build(doc.documentElement, depth + 1); if (built) out.f = built; }
+    }
+    return out;
+  };
+  const tree = build(matches[options.all ? options.index : 0], 0);
+  send({ tree, matchCount: matches.length, sourceTruncated: truncated, revision: ensureRegistry().revision });
+}
+"#;
+
+/// `meta`: read-only DOM reads of the head and SEO signals. Nothing is fetched or run.
+const META_PROBE_BODY: &str = r#"
+const attr = (el, name) => el.getAttribute(name);
+const head = document.head;
+const metas = Array.from(document.querySelectorAll('meta')).slice(0, 2000).map((m) => ({
+  name: attr(m, 'name'), property: attr(m, 'property'), httpEquiv: attr(m, 'http-equiv'),
+  charset: attr(m, 'charset'), itemprop: attr(m, 'itemprop'), content: attr(m, 'content')
+}));
+const links = head ? Array.from(head.querySelectorAll('link')).slice(0, 2000).map((l) => ({
+  rel: attr(l, 'rel'), href: l.hasAttribute('href') ? l.href : null, hreflang: attr(l, 'hreflang'),
+  type: attr(l, 'type'), media: attr(l, 'media'), sizes: attr(l, 'sizes'), as: attr(l, 'as'),
+  crossorigin: attr(l, 'crossorigin')
+})) : [];
+const jsonld = Array.from(document.querySelectorAll('script[type="application/ld+json" i]'))
+  .slice(0, 100).map((script) => (script.textContent || '').slice(0, 200000));
+const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).slice(0, 2000)
+  .map((h) => ({ level: Number(h.localName[1]), text: (h.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 1000) }));
+const allImages = Array.from(document.querySelectorAll('img'));
+const images = allImages.slice(0, 5000).map((img) => ({
+  src: img.hasAttribute('src') ? img.src : (img.currentSrc || null),
+  alt: img.hasAttribute('alt') ? attr(img, 'alt') : null,
+  loading: attr(img, 'loading')
+}));
+const KEY_ATTRS = ['name','property','http-equiv','charset','content','rel','href','hreflang','type','src','as','media','sizes','async','defer','crossorigin','itemprop','lang','id'];
+const headList = head ? Array.from(head.children).slice(0, 1000).map((el) => {
+  const attrs = {};
+  for (const name of KEY_ATTRS) { if (el.hasAttribute(name)) attrs[name] = attr(el, name); }
+  if (el.localName === 'style' || (el.localName === 'script' && !el.hasAttribute('src'))) attrs.bytes = String((el.textContent || '').length);
+  return { tag: el.localName, attrs, text: el.localName === 'title' ? (el.textContent || '') : null };
+}) : [];
+const doctype = document.doctype
+  ? (document.doctype.name + (document.doctype.publicId ? ' PUBLIC "' + document.doctype.publicId + '"' : ''))
+  : null;
+const base = document.querySelector('base[href]');
+send({
+  title: document.title || '',
+  lang: attr(document.documentElement, 'lang'),
+  dir: attr(document.documentElement, 'dir'),
+  charset: document.characterSet || null,
+  doctype,
+  contentType: document.contentType || null,
+  documentURL: document.URL,
+  baseHref: base ? base.href : null,
+  metas, links, jsonld, headings, images,
+  imagesTotal: allImages.length,
+  head: headList,
+  microdata: document.querySelectorAll('[itemscope]').length,
+  rdfa: document.querySelectorAll('[typeof],[vocab]').length
+});
+"#;
+
 const WAIT_DOM_READY_BODY: &str = "send({ matched: document.readyState === 'interactive' || document.readyState === 'complete' });";
 // B2: selector/text/role waits see open shadow roots and same-origin iframes, like the
 // snapshot. The cheap top-level check runs first; the deep walk only when it misses.
 const WAIT_SELECTOR_BODY: &str = r#"
 const selector = __SELECTOR__;
-let matched = document.querySelector(selector) !== null;
+const first = document.querySelector(selector);
+let matched = first !== null && (!isCanopyHost(first)
+  || Array.from(document.querySelectorAll(selector)).some((el) => !isCanopyHost(el)));
 if (!matched) matched = deepRoots(document).slice(1).some((root) => root.querySelector(selector) !== null);
 send({ matched });
 "#;
@@ -631,18 +905,15 @@ if (!actionable(el)) {
   }
   const rect = el.getBoundingClientRect();
   const offset = frameOffset(el);
-  const localX = rect.x + rect.width / 2, localY = rect.y + rect.height / 2;
-  // B1 hit-test: the element at the click point must be the target or inside it, in its
-  // own document and, for same-origin iframes, the hosting <iframe> in every ancestor.
-  let hit = null;
-  let hitOk = true;
   const viewW = (el.ownerDocument.defaultView || window).innerWidth;
   const viewH = (el.ownerDocument.defaultView || window).innerHeight;
-  if (localX >= 0 && localY >= 0 && localX < viewW && localY < viewH) {
-    hit = deepHit(el.ownerDocument, localX, localY);
-    hitOk = !!hit && composedContains(el, hit);
+  // B1 hit-test: the element at the click point must be the target or inside it, in its
+  // own document and, for same-origin iframes, the hosting <iframe> in every ancestor.
+  const hitAt = (localX, localY) => {
+    let hit = deepHit(el.ownerDocument, localX, localY);
+    let ok = !!hit && composedContains(el, hit);
     let view = el.ownerDocument.defaultView;
-    for (let level = 0; hitOk && level < 8 && view && view !== window; level++) {
+    for (let level = 0; ok && level < 8 && view && view !== window; level++) {
       let frame = null;
       try { frame = view.frameElement; } catch (_) { frame = null; }
       if (!frame) break;
@@ -650,12 +921,49 @@ if (!actionable(el)) {
       const px = localX + offset.x - parentOffset.x;
       const py = localY + offset.y - parentOffset.y;
       const outer = deepHit(frame.ownerDocument, px, py);
-      if (!outer || !composedContains(frame, outer)) { hit = outer; hitOk = false; }
+      if (!outer || !composedContains(frame, outer)) { hit = outer; ok = false; }
       view = frame.ownerDocument.defaultView;
     }
+    return { ok, hit };
+  };
+  // A wrapped inline element (a link over two lines) has one client rect per line box and
+  // its bounding-box centre can fall between them, on the parent. Candidates: the visible
+  // part of the first fragment inside the viewport, then the other visible fragments by
+  // area; the bounding-box centre only when no fragment is visible. TARGET_OBSCURED only
+  // when no candidate centre hits the target or a descendant.
+  const fragments = [];
+  const rects = el.getClientRects ? Array.from(el.getClientRects()) : [];
+  rects.forEach((r, index) => {
+    const left = Math.max(r.left, 0), top = Math.max(r.top, 0);
+    const right = Math.min(r.right, viewW), bottom = Math.min(r.bottom, viewH);
+    if (r.width > 0 && r.height > 0 && right > left && bottom > top) {
+      fragments.push({ index, x: (left + right) / 2, y: (top + bottom) / 2, area: (right - left) * (bottom - top) });
+    }
+  });
+  const ordered = fragments.slice(0, 1).concat(fragments.slice(1).sort((a, b) => (b.area - a.area) || (a.index - b.index)));
+  let point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  let hit = null;
+  let hitOk = true;
+  let fragmentIndex = null;
+  if (ordered.length === 0) {
+    if (point.x >= 0 && point.y >= 0 && point.x < viewW && point.y < viewH) {
+      const result = hitAt(point.x, point.y);
+      hitOk = result.ok;
+      hit = result.hit;
+    }
+  } else {
+    hitOk = false;
+    for (const candidate of ordered) {
+      const result = hitAt(candidate.x, candidate.y);
+      if (hit === null) hit = result.hit;
+      if (result.ok) { hitOk = true; hit = null; point = { x: candidate.x, y: candidate.y }; fragmentIndex = candidate.index; break; }
+    }
+    if (!hitOk) point = { x: ordered[0].x, y: ordered[0].y };
   }
   send({
-    point: { x: Math.round(rect.x + offset.x + rect.width / 2), y: Math.round(rect.y + offset.y + rect.height / 2) },
+    point: { x: Math.round(point.x + offset.x), y: Math.round(point.y + offset.y) },
+    fragments: rects.length,
+    fragment: fragmentIndex,
     target: info(el),
     hitOk,
     hit: hitOk ? null : info(hit),
@@ -1098,7 +1406,7 @@ fn run_probe(
     );
     let deadline = Instant::now() + timeout;
     loop {
-        do_message_loop_work();
+        crate::pump::wait_pump();
         {
             let mut surface = shared.lock().unwrap();
             if let Some(error) = surface.state.renderer_crashed() {
@@ -1144,7 +1452,7 @@ fn run_probe(
                 timeout.as_millis()
             )));
         }
-        std::thread::sleep(Duration::from_millis(2));
+        crate::pump::pause(Duration::from_millis(2));
     }
 }
 
@@ -1234,6 +1542,12 @@ fn probe_error(value: &Value) -> Option<CommandError> {
     }
     if message.starts_with("OPTION_NOT_FOUND") {
         return Some(CommandError::option_not_found(message));
+    }
+    if message.starts_with("NO_MATCH") {
+        return Some(CommandError::new("NO_MATCH", message));
+    }
+    if message.starts_with("INVALID_SELECTOR") {
+        return Some(CommandError::new("INVALID_SELECTOR", message));
     }
     if message.starts_with("SCOPE_NOT_FOUND")
         || message.contains("not a valid selector")
@@ -1628,6 +1942,14 @@ fn resolve_ref_point(
     if value.get("scrolledIntoView").and_then(Value::as_bool) == Some(true) {
         target["scrolledIntoView"] = Value::Bool(true);
     }
+    // Wrapped inline targets: which line-box fragment the input point was taken from.
+    if let (Some(count), Some(index)) = (
+        value.get("fragments").and_then(Value::as_u64),
+        value.get("fragment").and_then(Value::as_u64),
+    ) && count > 1
+    {
+        target["fragment"] = json!({"index": index, "count": count});
+    }
     let mut hit_probe = value.clone();
     hit_probe["target"] = target.clone();
     if let Some(hit) = hit_probe.get_mut("hit").filter(|hit| hit.is_object()) {
@@ -1750,6 +2072,10 @@ pub struct Surface {
     pub frame_bindings: HashMap<u32, FrameBinding>,
     /// F31 recorder of this space (inert without the `recording` feature).
     pub recording: crate::recording::SpaceRecorder,
+    /// Spec 012: favicon for the desktop observer (downloaded by the page's own browser).
+    pub favicon: nautaz_protocol::FaviconState,
+    /// Spec 012: SSL facts of the last loaded URL (`None` until a load ends).
+    pub security: Option<nautaz_protocol::SslFacts>,
 }
 
 /// F24: where a cross-origin frame is hosted: the probe root that owns its `<iframe>`
@@ -2001,18 +2327,27 @@ wrap_render_handler! {
 wrap_load_handler! {
  struct LoadingHandler {shared:Shared,}
  impl LoadHandler {
-  fn on_loading_state_change(&self,_browser:Option<&mut Browser>,loading:i32,back:i32,forward:i32){let mut s=self.shared.lock().unwrap();s.state.observe_loading_state(loading!=0,back!=0,forward!=0);}
+  fn on_loading_state_change(&self,browser:Option<&mut Browser>,loading:i32,back:i32,forward:i32){
+   // Spec 012: refresh the SSL facts once loading settles (late mixed content included).
+   let facts=if loading==0{browser.and_then(|b|ssl_facts(b))}else{None};
+   let mut s=self.shared.lock().unwrap();
+   s.state.observe_loading_state(loading!=0,back!=0,forward!=0);
+   if let Some(facts)=facts{s.security=Some(facts);}
+  }
   fn on_load_start(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,_transition:TransitionType){
    let Some(frame)=frame else{return};
    if frame.is_main()==0{return;}
    let url=CefString::from(&frame.url()).to_string();
    self.shared.lock().unwrap().state.observe_navigation_start(&url);
   }
-  fn on_load_end(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,_status:i32){
+  fn on_load_end(&self,browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,_status:i32){
    let Some(frame)=frame else{return};
    if frame.is_main()==0{return;}
    let url=CefString::from(&frame.url()).to_string();
-   self.shared.lock().unwrap().state.observe_load_end(&url);
+   let facts=browser.and_then(|b|ssl_facts(b));
+   let mut s=self.shared.lock().unwrap();
+   s.state.observe_load_end(&url);
+   if let Some(facts)=facts{s.security=Some(facts);}
   }
   fn on_load_error(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,code:Errorcode,text:Option<&CefString>,url:Option<&CefString>){
    if code==Errorcode::ABORTED{return;}
@@ -2030,7 +2365,28 @@ wrap_display_handler! {
   fn on_address_change(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,url:Option<&CefString>){
    if !frame.map(|f|f.is_main()!=0).unwrap_or(false){return;}
    let Some(url)=url else{return};
-   self.shared.lock().unwrap().state.observe_address_change(&url.to_string());
+   let url=url.to_string();
+   let mut surface=self.shared.lock().unwrap();
+   surface.state.observe_address_change(&url);
+   // Spec 012: a new origin drops the old favicon until its own arrives.
+   surface.favicon.observe_page(&url);
+  }
+  fn on_favicon_urlchange(&self,browser:Option<&mut Browser>,icon_urls:Option<&mut CefStringList>){
+   let urls:Vec<String>=match icon_urls{
+    // Borrowed view: CEF owns the list.
+    Some(list)=>CefStringList::from(<*mut sys::_cef_string_list_t>::from(list)).into_iter().collect(),
+    None=>Vec::new(),
+   };
+   let fetch={
+    let mut surface=self.shared.lock().unwrap();
+    let page=surface.state.url.clone();
+    surface.favicon.declare(&page,&urls)
+   };
+   let (Some(url),Some(browser))=(fetch,browser) else{return};
+   let Some(host)=browser.host() else{return};
+   // The page's own browser and request context fetch it (cookies, proxy); no extra client.
+   let mut done=FaviconDone::new(self.shared.clone(),url.clone());
+   host.download_image(Some(&CefString::from(url.as_str())),1,FAVICON_FETCH_PX,0,Some(&mut done));
   }
   fn on_title_change(&self,_browser:Option<&mut Browser>,title:Option<&CefString>){
    let Some(title)=title else{return};
@@ -2093,6 +2449,7 @@ wrap_request_handler! {
     age:None,
     redirects:Vec::new(),
     main_frame:frame.map(|frame|frame.is_main()!=0),
+    x_robots_tag:None,
     is_navigation:is_navigation!=0,
     completed:false,
    };
@@ -2182,6 +2539,7 @@ fn update_resource_response(buffer: &mut ResourceBuffer, id: u64, response: &Res
             expires: response_header(response, "expires"),
             age: response_header(response, "age"),
             error: response_error(response),
+            x_robots_tag: response_header(response, "x-robots-tag"),
         },
     );
 }
@@ -2457,6 +2815,7 @@ wrap_client! {
   fn life_span_handler(&self)->Option<LifeSpanHandler>{Some(self.life.clone())}
  }
 }
+#[derive(Clone)]
 struct Page {
     browser: Browser,
     _context: RequestContext,
@@ -2549,7 +2908,11 @@ fn perform_click(
     host.set_focus(1);
     host.send_mouse_move_event(Some(&event), 0);
     send_click_sequence(&host, &event, button, click_count);
-    page.shared.lock().unwrap().state.cursor = Some((point_x, point_y));
+    {
+        let mut s = page.shared.lock().unwrap();
+        s.state.cursor = Some((point_x, point_y));
+        s.state.pointer = Some((point_x, point_y));
+    }
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
     let focus_after = focus_after_in(&page.shared, click_frame.as_ref(), &frame);
     Ok(json!({
@@ -2713,11 +3076,17 @@ fn perform_hover(
         Some(&mouse_event(point_x, point_y, KeyModifiers::default())),
         0,
     );
+    note_pointer(page, point_x, point_y);
     Ok(json!({
         "accepted":true,
         "point":{"x":point_x,"y":point_y},
         "target":target
     }))
+}
+
+/// Spec 016: the window's agent cursor follows every pointer input (not only clicks).
+fn note_pointer(page: &Page, x: i32, y: i32) {
+    page.shared.lock().unwrap().state.pointer = Some((x, y));
 }
 
 fn perform_mouse_move(
@@ -2732,6 +3101,7 @@ fn perform_mouse_move(
     }
     let host = page.browser.host().ok_or("Missing host")?;
     host.send_mouse_move_event(Some(&mouse_event(x, y, modifiers)), 0);
+    note_pointer(page, x, y);
     Ok(json!({"accepted":true,"point":{"x":x,"y":y}}))
 }
 
@@ -2749,6 +3119,7 @@ fn perform_wheel(
     }
     let host = page.browser.host().ok_or("Missing host")?;
     host.send_mouse_wheel_event(Some(&mouse_event(x, y, modifiers)), delta_x, delta_y);
+    note_pointer(page, x, y);
     Ok(json!({
         "accepted":true,
         "point":{"x":x,"y":y},
@@ -2801,8 +3172,9 @@ fn perform_drag(
         let x = (from_x as f64 + (to_x - from_x) as f64 * numerator).round() as i32;
         let y = (from_y as f64 + (to_y - from_y) as f64 * numerator).round() as i32;
         host.send_mouse_move_event(Some(&mouse_event(x, y, modifiers)), 0);
-        do_message_loop_work();
-        std::thread::sleep(Duration::from_millis(25));
+        note_pointer(page, x, y);
+        crate::pump::wait_pump();
+        crate::pump::pause(Duration::from_millis(25));
     }
     host.send_mouse_click_event(Some(&mouse_event(to_x, to_y, modifiers)), button, 1, 1);
     Ok(json!({
@@ -2845,12 +3217,12 @@ fn pump_touch_wait(ms: u64, cancel: Option<&CancelContext>) -> Result<(), ()> {
         if cancel.is_some_and(CancelContext::is_cancelled) {
             return Err(());
         }
-        do_message_loop_work();
+        crate::pump::wait_pump();
         let elapsed = started.elapsed();
         if elapsed >= total {
             return Ok(());
         }
-        std::thread::sleep((total - elapsed).min(Duration::from_millis(10)));
+        crate::pump::pause((total - elapsed).min(Duration::from_millis(10)));
     }
 }
 
@@ -2885,7 +3257,7 @@ fn play_touch_frames(
             sent += 1;
         }
     }
-    do_message_loop_work();
+    crate::pump::wait_pump();
     Ok(sent)
 }
 
@@ -3241,8 +3613,8 @@ fn wait_capture_frame(page: &Page, baseline: u64, timeout: Duration) -> Result<u
 fn wait_first_frame(page: &Page, timeout: Duration) {
     let started = Instant::now();
     while page.shared.lock().unwrap().frame.generation == 0 && started.elapsed() < timeout {
-        do_message_loop_work();
-        std::thread::sleep(Duration::from_millis(10));
+        crate::pump::wait_pump();
+        crate::pump::pause(Duration::from_millis(10));
     }
 }
 
@@ -3292,7 +3664,12 @@ fn artifacts_dir() -> PathBuf {
     nautaz_runtime::retention::artifacts_dir()
 }
 
+/// Spec 016: the encoding runs off the UI thread when the command is a desktop task.
 fn write_png(image: &CaptureImage, path: &Path) -> Result<(), CommandError> {
+    nautaz_runtime::cooperative::offload(|| encode_png(image, path))
+}
+
+fn encode_png(image: &CaptureImage, path: &Path) -> Result<(), CommandError> {
     let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
     let mut encoder = png::Encoder::new(file, image.width, image.height);
     encoder.set_color(png::ColorType::Rgba);
@@ -3594,6 +3971,312 @@ fn take_screenshot(
     }
 }
 
+/// Spec 008: result slot filled by `PdfPrintCallback` on the UI thread.
+type PdfDone = Arc<Mutex<Option<bool>>>;
+
+/// Spec 012: Chromium's real SSL status of the visible navigation entry, tied to its URL.
+fn ssl_facts(browser: &Browser) -> Option<nautaz_protocol::SslFacts> {
+    let entry = browser.host()?.visible_navigation_entry()?;
+    let url = CefString::from(&entry.url()).to_string();
+    let Some(ssl) = entry.sslstatus() else {
+        return Some(nautaz_protocol::SslFacts {
+            url,
+            secure: false,
+            cert_status: 0,
+            content_status: 0,
+        });
+    };
+    Some(nautaz_protocol::SslFacts {
+        url,
+        secure: ssl.is_secure_connection() != 0,
+        cert_status: ssl.cert_status().get_raw(),
+        content_status: ssl.content_status().get_raw(),
+    })
+}
+
+/// Spec 012: largest side requested from `download_image` (the UI draws 16–20 px icons).
+const FAVICON_FETCH_PX: u32 = 64;
+
+wrap_download_image_callback! {
+    struct FaviconDone {
+        shared: Shared,
+        url: String,
+    }
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            _image_url: Option<&CefString>,
+            _http_status_code: ::std::os::raw::c_int,
+            image: Option<&mut Image>,
+        ) {
+            let decoded = image.and_then(|image| decode_favicon(image));
+            self.shared.lock().unwrap().favicon.complete(&self.url, decoded);
+        }
+    }
+}
+
+/// RGBA (not premultiplied) of the 1x representation of a downloaded favicon.
+fn decode_favicon(image: &Image) -> Option<nautaz_protocol::FaviconImage> {
+    if image.is_empty() != 0 {
+        return None;
+    }
+    let (mut width, mut height) = (0, 0);
+    let bitmap = image.as_bitmap(
+        1.0,
+        ColorType::RGBA_8888,
+        AlphaType::POSTMULTIPLIED,
+        Some(&mut width),
+        Some(&mut height),
+    )?;
+    let mut bytes = vec![0u8; bitmap.size()];
+    let read = bitmap.data(Some(&mut bytes), 0);
+    bytes.truncate(read);
+    nautaz_protocol::FaviconImage::new(
+        u32::try_from(width).ok()?,
+        u32::try_from(height).ok()?,
+        bytes,
+    )
+}
+
+wrap_pdf_print_callback! {
+    struct PdfPrintDone {
+        done: PdfDone,
+    }
+    impl PdfPrintCallback {
+        fn on_pdf_print_finished(&self, _path: Option<&CefString>, ok: ::std::os::raw::c_int) {
+            *self.done.lock().unwrap() = Some(ok != 0);
+        }
+    }
+}
+
+fn pdf_print_settings(layout: &PdfLayout) -> PdfPrintSettings {
+    let flag = |value: bool| i32::from(value);
+    let mut settings = PdfPrintSettings {
+        landscape: flag(layout.landscape),
+        print_background: flag(layout.print_background),
+        scale: layout.scale,
+        paper_width: layout.paper_width,
+        paper_height: layout.paper_height,
+        prefer_css_page_size: flag(layout.prefer_css_page_size),
+        display_header_footer: flag(layout.header_footer),
+        generate_tagged_pdf: flag(layout.tagged),
+        generate_document_outline: flag(layout.outline),
+        page_ranges: CefString::from(layout.page_ranges.as_str()),
+        ..Default::default()
+    };
+    settings.margin_type = match layout.margins.kind {
+        PdfMarginKind::Default => PdfPrintMarginType::DEFAULT,
+        PdfMarginKind::None => PdfPrintMarginType::NONE,
+        PdfMarginKind::Custom => {
+            let inches = layout.margins.inches;
+            settings.margin_top = inches.top;
+            settings.margin_right = inches.right;
+            settings.margin_bottom = inches.bottom;
+            settings.margin_left = inches.left;
+            PdfPrintMarginType::CUSTOM
+        }
+    };
+    settings
+}
+
+/// Spec 008: print the whole document through `BrowserHost::PrintToPDF` (Chromium's print
+/// pipeline: `@media print` and `@page` apply). `media:"screen"` emulates screen media for
+/// the print only and restores the space emulation afterwards.
+fn take_pdf(
+    page: &Page,
+    host: &BrowserHost,
+    query: &PdfQuery,
+    cancel: &CancelContext,
+) -> Result<Value, CommandError> {
+    let layout = query.layout()?;
+    {
+        let surface = page.shared.lock().unwrap();
+        if let Some(error) = surface.state.renderer_crashed() {
+            return Err(error);
+        }
+        if let Some(dialog) = &surface.state.dialog {
+            return Err(CommandError::dialog_open(&dialog.kind));
+        }
+    }
+    let dir = artifacts_dir().join("pdf");
+    nautaz_runtime::retention::create_private_dir(&dir).map_err(|error| {
+        CommandError::new(
+            "PDF_FAILED",
+            format!("cannot create {}: {error}", dir.display()),
+        )
+    })?;
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    let path = dir.join(format!("{}.pdf", uuid::Uuid::new_v4()));
+    let emulation = page.shared.lock().unwrap().state.emulation.clone();
+    if layout.media == PdfMedia::Screen {
+        set_emulated_media(host, "screen", &emulation)?;
+        settle_devtools();
+    }
+    let outcome = print_pdf_and_wait(page, host, &path, &layout, cancel);
+    if layout.media == PdfMedia::Screen {
+        // Always restore, even after a failure: the space keeps its own emulation.
+        let restored = set_emulated_media(host, "", &emulation);
+        settle_devtools();
+        if outcome.is_ok() {
+            restored?;
+        }
+    }
+    if let Err(error) = outcome {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    let bytes = std::fs::read(&path).map_err(|error| {
+        CommandError::new("PDF_FAILED", format!("PDF was not written: {error}"))
+    })?;
+    if !bytes.starts_with(b"%PDF-") {
+        let _ = std::fs::remove_file(&path);
+        return Err(CommandError::new(
+            "PDF_FAILED",
+            "print pipeline produced a file that is not a PDF",
+        ));
+    }
+    let sha256 = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let (url, title) = {
+        let surface = page.shared.lock().unwrap();
+        (
+            redact_display_url(&surface.state.url),
+            surface.state.title.clone(),
+        )
+    };
+    let path_text = path.display().to_string();
+    Ok(build_pdf_result(
+        &layout,
+        &PdfOutput {
+            path: &path_text,
+            bytes: bytes.len() as u64,
+            sha256: &sha256,
+            pages: count_pdf_pages(&bytes),
+            url: &url,
+            title: &title,
+        },
+    ))
+}
+
+/// Start the print and pump the UI loop until the callback, a crash, a dialog, a cancel or
+/// `PDF_TIMEOUT`. The callback arrives on this (UI) thread through `do_message_loop_work`.
+fn print_pdf_and_wait(
+    page: &Page,
+    host: &BrowserHost,
+    path: &Path,
+    layout: &PdfLayout,
+    cancel: &CancelContext,
+) -> Result<(), CommandError> {
+    let done: PdfDone = Arc::new(Mutex::new(None));
+    let mut callback = PdfPrintDone::new(done.clone());
+    let settings = pdf_print_settings(layout);
+    let target = CefString::from(path.display().to_string().as_str());
+    host.print_to_pdf(Some(&target), Some(&settings), Some(&mut callback));
+    let started = Instant::now();
+    let timeout = Duration::from_millis(PDF_TIMEOUT_MS);
+    loop {
+        crate::pump::wait_pump();
+        if let Some(ok) = *done.lock().unwrap() {
+            return if ok {
+                Ok(())
+            } else {
+                Err(CommandError::new(
+                    "PDF_FAILED",
+                    "Chromium reported a print failure (for example a pageRanges beyond the last page)",
+                ))
+            };
+        }
+        {
+            let surface = page.shared.lock().unwrap();
+            if let Some(error) = surface.state.renderer_crashed() {
+                return Err(error);
+            }
+            if let Some(dialog) = &surface.state.dialog {
+                return Err(CommandError::dialog_open(&dialog.kind));
+            }
+        }
+        cancel.check("pdf", false)?;
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            return Err(CommandError::new(
+                "PDF_TIMEOUT",
+                format!("PDF print did not finish within {PDF_TIMEOUT_MS} ms"),
+            )
+            .with_details(
+                json!({"elapsedMs": elapsed.as_millis() as u64, "timeoutMs": PDF_TIMEOUT_MS}),
+            ));
+        }
+        crate::pump::pause(Duration::from_millis(5));
+    }
+}
+
+/// `Emulation.setEmulatedMedia` with a media type ("" = no override) that keeps the space's
+/// emulated media features (`colorScheme`, `reducedMotion`).
+fn set_emulated_media(
+    host: &BrowserHost,
+    media: &str,
+    state: &EmulationState,
+) -> Result<(), CommandError> {
+    let mut features = media_features(state)?;
+    let params = devtools_dict()?;
+    set_string(&params, "media", media);
+    params.set_list(Some(&CefString::from("features")), Some(&mut features));
+    devtools_execute(host, "Emulation.setEmulatedMedia", Some(params))
+}
+
+fn media_features(state: &EmulationState) -> Result<ListValue, CommandError> {
+    let features = list_value_create().ok_or_else(|| {
+        CommandError::new(
+            "UNSUPPORTED_EMULATION",
+            "CEF could not create media features",
+        )
+    })?;
+    let mut index = 0;
+    for (name, value) in [
+        ("prefers-color-scheme", state.color_scheme.as_deref()),
+        ("prefers-reduced-motion", state.reduced_motion.as_deref()),
+    ] {
+        if let Some(value) = value {
+            let mut feature = devtools_dict()?;
+            set_string(&feature, "name", name);
+            set_string(&feature, "value", value);
+            features.set_dictionary(index, Some(&mut feature));
+            index += 1;
+        }
+    }
+    Ok(features)
+}
+
+/// Spec 008: list `pdf` in `capabilities.commands` and describe it in `capabilities.pdf`.
+impl Engine {
+    /// Spec 011: the `memory` command and `capabilities.memory`.
+    fn with_memory_capabilities(&self, mut capabilities: Value) -> Value {
+        if let Some(commands) = capabilities["commands"].as_array_mut() {
+            commands.push(json!("memory"));
+        }
+        capabilities["memory"] = self.memory.capability();
+        capabilities
+    }
+}
+
+fn with_pdf_capabilities(mut capabilities: Value) -> Value {
+    if let Some(commands) = capabilities["commands"].as_array_mut() {
+        commands.push(json!("pdf"));
+    }
+    capabilities["pdf"] = pdf_capability();
+    capabilities
+}
+
 fn devtools_dict() -> Result<DictionaryValue, CommandError> {
     dictionary_value_create().ok_or_else(|| {
         CommandError::new(
@@ -3611,8 +4294,8 @@ fn settle_devtools() {
     // ExecuteDevToolsMethod is asynchronous. Pump the UI loop briefly so a following
     // navigate sees the override instead of racing the DevTools agent.
     for _ in 0..5 {
-        do_message_loop_work();
-        std::thread::sleep(Duration::from_millis(20));
+        crate::pump::wait_pump();
+        crate::pump::pause(Duration::from_millis(20));
     }
 }
 
@@ -4216,6 +4899,151 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
     Ok(snapshot)
 }
 
+/// Where a `text`/`html` probe runs: the main frame, or the frame owning a ref (`f<n>:r<m>`
+/// runs in that cross-origin frame's own probe).
+struct ContentTarget {
+    frame: cef::Frame,
+    reference: Value,
+    expect: Value,
+}
+
+fn content_target(
+    page: &Page,
+    reference: Option<&str>,
+    revision: Option<u64>,
+) -> Result<ContentTarget, CommandError> {
+    match reference {
+        None => Ok(ContentTarget {
+            frame: page.browser.main_frame().ok_or("Missing frame")?,
+            reference: Value::Null,
+            expect: Value::Null,
+        }),
+        Some(reference) => {
+            check_ref(page, reference, revision)?;
+            let target = ref_target(page, reference, revision)?;
+            let expect = serde_json::from_str(&target.expect()).unwrap_or(Value::Null);
+            Ok(ContentTarget {
+                reference: json!(target.local),
+                expect,
+                frame: target.frame,
+            })
+        }
+    }
+}
+
+/// Run a content probe with its options injected once, as one JSON literal (page or user
+/// strings are never spliced into the script source).
+fn run_content_probe(
+    page: &Page,
+    frame: &cef::Frame,
+    body: &str,
+    options: Value,
+) -> Result<Value, CommandError> {
+    let script = format!("{CONTENT_HELPERS}{body}").replace(
+        "__OPTIONS__",
+        &serde_json::to_string(&options).expect("options serialize"),
+    );
+    let value = run_probe(&page.shared, frame, &script, Duration::from_secs(20))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    Ok(value)
+}
+
+fn content_envelope(page: &Page, mut result: Value, revision: &Value) -> Value {
+    let navigation_id = page.shared.lock().unwrap().state.navigation_id;
+    result["navigationId"] = json!(navigation_id);
+    result["revision"] = revision.clone();
+    result
+}
+
+fn take_text(page: &Page, query: &TextQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    let target = content_target(page, query.reference.as_deref(), query.revision)?;
+    let value = run_content_probe(
+        page,
+        &target.frame,
+        TEXT_PROBE_BODY,
+        json!({
+            "scope": query.scope.as_deref().unwrap_or("body"),
+            "ref": target.reference,
+            "expect": target.expect,
+            "exclude": query.exclude,
+            "includeHidden": query.include_hidden,
+            "frames": query.frames,
+            "links": query.links,
+            "maxSource": MAX_CONTENT_SOURCE_CHARS,
+        }),
+    )?;
+    let blocks: Vec<TextBlock> = serde_json::from_value(value["blocks"].clone())
+        .map_err(|error| CommandError::probe_failed(format!("invalid text blocks: {error}")))?;
+    let secrets = page.shared.lock().unwrap().state.secrets.clone();
+    let source_truncated = value["sourceTruncated"].as_bool().unwrap_or(false);
+    let result = build_text_result(&blocks, query, &secrets, source_truncated)?;
+    Ok(content_envelope(page, result, &value["revision"]))
+}
+
+fn take_html(page: &Page, query: &HtmlQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    let target = content_target(page, query.reference.as_deref(), query.revision)?;
+    let value = run_content_probe(
+        page,
+        &target.frame,
+        HTML_PROBE_BODY,
+        json!({
+            "selector": query.selector.as_deref().unwrap_or(""),
+            "ref": target.reference,
+            "expect": target.expect,
+            "all": query.all,
+            "index": query.index,
+            "frames": query.frames,
+            "maxNodes": MAX_HTML_SOURCE_NODES,
+            "maxSource": MAX_CONTENT_SOURCE_CHARS,
+            "maxProbeDepth": MAX_HTML_DEPTH,
+        }),
+    )?;
+    let tree: HtmlNode = serde_json::from_value(value["tree"].clone())
+        .map_err(|error| CommandError::probe_failed(format!("invalid html tree: {error}")))?;
+    let match_count = value["matchCount"].as_u64().unwrap_or(1) as u32;
+    let secrets = page.shared.lock().unwrap().state.secrets.clone();
+    let source_truncated = value["sourceTruncated"].as_bool().unwrap_or(false);
+    let result = build_html_result(&tree, query, match_count, &secrets, source_truncated)?;
+    Ok(content_envelope(page, result, &value["revision"]))
+}
+
+fn take_meta(page: &Page, query: &MetaQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let value = run_probe(
+        &page.shared,
+        &frame,
+        META_PROBE_BODY,
+        Duration::from_secs(10),
+    )?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let raw: MetaRaw = serde_json::from_value(value)
+        .map_err(|error| CommandError::probe_failed(format!("invalid meta probe: {error}")))?;
+    let context = {
+        let shared = page.shared.lock().unwrap();
+        let x_robots_tag = shared
+            .state
+            .resources
+            .records()
+            .iter()
+            .rev()
+            .find(|record| record.is_navigation && record.main_frame == Some(true))
+            .and_then(|record| record.x_robots_tag.clone());
+        MetaContext {
+            final_url: shared.state.url.clone(),
+            navigation_id: shared.state.navigation_id,
+            x_robots_tag,
+        }
+    };
+    Ok(build_meta_result(&raw, query, &context))
+}
+
 struct CrossOriginMerge {
     nodes: Vec<SnapshotNode>,
     listing: Value,
@@ -4517,8 +5345,8 @@ fn wait_for_condition(
             }
             return Err(error);
         }
-        do_message_loop_work();
-        std::thread::sleep(poll.min(timeout.saturating_sub(elapsed)));
+        crate::pump::wait_pump();
+        crate::pump::pause(poll.min(timeout.saturating_sub(elapsed)));
     }
 }
 
@@ -4539,7 +5367,7 @@ fn wait_for_fresh_frame(
         if let Some(cancel) = cancel {
             cancel.check("wait", false)?;
         }
-        do_message_loop_work();
+        crate::pump::wait_pump();
         let (generation, crashed) = {
             let surface = page.shared.lock().unwrap();
             (surface.frame.generation, surface.state.renderer_crashed())
@@ -4561,7 +5389,7 @@ fn wait_for_fresh_frame(
                 timeout_ms,
             ));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        crate::pump::pause(Duration::from_millis(10));
     }
 }
 
@@ -4675,8 +5503,14 @@ fn perform_act(
 fn plan_step_may_have_effects(step: &PlanStep) -> bool {
     !matches!(
         step,
-        PlanStep::Wait { .. } | PlanStep::Snapshot { .. } | PlanStep::Screenshot { .. }
-    )
+        PlanStep::Wait { .. }
+            | PlanStep::Snapshot { .. }
+            | PlanStep::Text(_)
+            | PlanStep::Html(_)
+            | PlanStep::Meta(_)
+            | PlanStep::Pdf(_)
+            | PlanStep::Screenshot { .. }
+    ) && !matches!(step, PlanStep::Canopy(query) if !query.requires_lease())
 }
 
 fn completed_plan_steps(step_results: &[Value]) -> usize {
@@ -4721,6 +5555,139 @@ impl CancelContext {
     }
 }
 
+mod canopy;
+mod layout;
+
+/// Spec 016 D1b: input that only needs its own page (`mouseMove`, `hover`, `click`,
+/// `wheel`, `scrollBy`, `touch`), run with cloned handles so the window can interleave it with another space's
+/// waiting command. Same validation, lease check, input code and secret scrub as
+/// `Engine::execute`; the window keeps per-space order (`scheduler::Planner`).
+#[derive(Clone)]
+pub struct InputLane {
+    space: String,
+    page: Page,
+    /// Every space's surface, for the secret scrub (secrets of any space are redacted).
+    all: Vec<Shared>,
+    cancel: Arc<CancelRegistry>,
+}
+
+impl InputLane {
+    /// Commands the side lane accepts.
+    pub fn accepts(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::MouseMove { .. }
+                | Command::Hover { .. }
+                | Command::Click { .. }
+                | Command::Wheel { .. }
+                | Command::ScrollBy { .. }
+                | Command::Touch { .. }
+        )
+    }
+
+    pub fn space(&self) -> &str {
+        &self.space
+    }
+
+    pub fn execute(&self, command: Command) -> Result<Value, CommandError> {
+        command.validate()?;
+        let p = &self.page;
+        if p.shared.lock().unwrap().closed {
+            return Err("Unknown space".into());
+        }
+        if command.requires_lease() {
+            p.shared
+                .lock()
+                .unwrap()
+                .state
+                .check_lease(command.lease_token(), unix_time_ms())?;
+        }
+        let result = match command {
+            Command::MouseMove {
+                space,
+                x,
+                y,
+                modifiers,
+                ..
+            } if space == self.space => perform_mouse_move(p, x, y, modifiers),
+            Command::Hover {
+                space,
+                x,
+                y,
+                reference,
+                revision,
+                ..
+            } if space == self.space => perform_hover(p, x, y, reference.as_deref(), revision),
+            Command::Click {
+                space,
+                x,
+                y,
+                reference,
+                revision,
+                button,
+                click_count,
+                modifiers,
+                ..
+            } if space == self.space => perform_click(
+                p,
+                x,
+                y,
+                reference.as_deref(),
+                revision,
+                ClickOptions {
+                    button,
+                    click_count,
+                    modifiers,
+                },
+            ),
+            Command::Wheel {
+                space,
+                x,
+                y,
+                delta_x,
+                delta_y,
+                modifiers,
+                ..
+            } if space == self.space => perform_wheel(p, x, y, delta_x, delta_y, modifiers),
+            Command::ScrollBy { space, dx, dy, .. } if space == self.space => {
+                perform_scroll_by(p, dx, dy)
+            }
+            Command::Touch { space, gesture, .. } if space == self.space => {
+                let context = CancelContext::new(self.cancel.clone(), &space);
+                perform_touch(p, &gesture, Some(&context))
+            }
+            _ => Err(CommandError::new(
+                "UNSUPPORTED_ACTION",
+                "not a side-lane input command for this space",
+            )),
+        };
+        let mut secrets = SecretValues::default();
+        for shared in &self.all {
+            secrets.extend_from(&shared.lock().unwrap().state.secrets);
+        }
+        if secrets.is_empty() {
+            return result;
+        }
+        match result {
+            Ok(mut value) => {
+                secrets.scrub_value(&mut value);
+                Ok(value)
+            }
+            Err(mut error) => {
+                error.message = secrets.scrub(&error.message);
+                if let Some(details) = error.details.as_mut() {
+                    secrets.scrub_value(details);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+/// OSR paint rate of a new space (`serve`, stdin, headless and spaces the window does not
+/// draw). Spec 016 raises it only for spaces drawn in the desktop window.
+pub const DEFAULT_FRAME_RATE: i32 = 15;
+
 pub struct Engine {
     pages: BTreeMap<String, Page>,
     closing: Vec<Page>,
@@ -4729,6 +5696,13 @@ pub struct Engine {
     files: FileRoots,
     /// F38 evidence sessions by space; dropped when the space closes.
     evidence: BTreeMap<String, EvidenceRecorder>,
+    /// Desktop mosaic layout; `None` without the desktop UI (`layout` is then a no-op).
+    layout: Option<Arc<Mutex<nautaz_protocol::LayoutState>>>,
+    layout_source: nautaz_protocol::LayoutSource,
+    /// Spec 011: `/proc` sampler and the latest app memory total.
+    memory: crate::memory::MemoryState,
+    /// Spec 015: Canopy overlay state per space (host-owned; the page only renders it).
+    canopy: BTreeMap<String, canopy::CanopySpace>,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -4739,11 +5713,17 @@ impl Engine {
             cancel,
             files,
             evidence: BTreeMap::new(),
+            layout: None,
+            layout_source: nautaz_protocol::LayoutSource::Agent,
+            memory: crate::memory::MemoryState::start(),
+            canopy: BTreeMap::new(),
         }
     }
     pub fn tick(&mut self) {
         do_message_loop_work();
         self.process_page_events();
+        self.canopy_tick();
+        self.refresh_memory();
         for page in self.pages.values() {
             // A dead renderer paints nothing more: finalize instead of recording a frozen tail.
             let crashed = page.shared.lock().unwrap().state.phase == Phase::Crashed;
@@ -4756,6 +5736,80 @@ impl Engine {
             crate::recording::refresh(&page.shared);
         }
         self.closing.retain(|p| !p.shared.lock().unwrap().closed);
+    }
+    /// Spec 011: latest app memory total (every process of the tree once).
+    pub fn app_memory(&self) -> &nautaz_protocol::AppMemory {
+        self.memory.app()
+    }
+    /// Spec 011: attribute a new memory sample to the spaces (UI thread, cheap: only frame
+    /// identifiers are read; the `/proc` work runs on the sampler thread).
+    fn refresh_memory(&mut self) {
+        let mark = self
+            .pages
+            .values()
+            .map(|p| p.shared.lock().unwrap().state.navigation_id)
+            .sum::<u64>()
+            .wrapping_add(self.pages.len() as u64);
+        self.memory.observe_navigations(mark);
+        let Some(sample) = self.memory.take_new_sample() else {
+            return;
+        };
+        let spaces: Vec<nautaz_protocol::SpaceRenderers> = self
+            .pages
+            .iter()
+            .map(|(id, page)| {
+                let frames = crate::memory::frame_identifiers(&page.browser);
+                tracing::debug!(space = %id, frames = ?frames, "memory: frame identifiers");
+                nautaz_protocol::SpaceRenderers::from_frames(id, frames.iter().map(String::as_str))
+            })
+            .collect();
+        let previous = self
+            .pages
+            .iter()
+            .map(|(id, page)| (id.clone(), page.shared.lock().unwrap().state.memory.clone()))
+            .collect();
+        let memory = self.memory.attribute(&sample, &spaces, &previous);
+        for (id, value) in memory {
+            if let Some(page) = self.pages.get(&id) {
+                page.shared.lock().unwrap().state.memory = value;
+            }
+        }
+    }
+    /// Spec 016 D1b: a page-local input lane for `space` (cloned page handles, no engine
+    /// borrow), or `None` when the space is unknown or records evidence (evidence entries
+    /// and frames belong to the engine).
+    pub fn input_lane(&self, space: &str) -> Option<InputLane> {
+        if self
+            .evidence
+            .get(space)
+            .is_some_and(EvidenceRecorder::active)
+        {
+            return None;
+        }
+        let page = self.pages.get(space)?.clone();
+        Some(InputLane {
+            space: space.to_owned(),
+            page,
+            all: self.pages.values().map(|p| p.shared.clone()).collect(),
+            cancel: self.cancel.clone(),
+        })
+    }
+    /// Spec 016: the cancellation registry, so the desktop answers a stdin `cancel` at once
+    /// while a cooperative task holds the engine (the socket listener already does).
+    pub fn cancel_registry(&self) -> Arc<CancelRegistry> {
+        self.cancel.clone()
+    }
+    /// Spec 016: OSR paint rate of a space (CEF clamps it to 1..=60). The desktop raises it
+    /// for the spaces it draws and keeps [`DEFAULT_FRAME_RATE`] for the others; `serve`,
+    /// stdin and headless never change it. Returns `false` for an unknown space.
+    pub fn set_frame_rate(&self, space: &str, fps: i32) -> bool {
+        match self.pages.get(space).and_then(|page| page.browser.host()) {
+            Some(host) => {
+                host.set_windowless_frame_rate(fps.clamp(1, 60));
+                true
+            }
+            None => false,
+        }
     }
     pub fn surfaces(&self) -> Vec<Shared> {
         self.pages.values().map(|p| p.shared.clone()).collect()
@@ -4775,6 +5829,8 @@ impl Engine {
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
+        self.canopy.remove(space);
+        self.layout_space_closed(space);
         crate::recording::stop_for_close(&p.shared, nautaz_protocol::StopReason::SpaceClosed);
         if p.shared.lock().unwrap().state.dialog.is_some() {
             let _ = close_dialog(&p.shared, false, None, "reset");
@@ -4789,6 +5845,7 @@ impl Engine {
             .ok_or("Missing browser host")?
             .close_browser(1);
         self.closing.push(p);
+        self.memory.request_now();
         Ok(json!({"closing":true}))
     }
     fn run_plan(
@@ -5020,7 +6077,8 @@ impl Engine {
         if self.pages.len() + self.closing.len() >= MAX_SPACES {
             return Err("Maximum 8 live/closing spaces".into());
         }
-        let state = SpaceState::new(viewport);
+        let mut state = SpaceState::new(viewport);
+        state.memory = self.memory.initial_space_memory();
         let id = state.id.clone();
         let shared = Arc::new(Mutex::new(Surface {
             state,
@@ -5033,6 +6091,8 @@ impl Engine {
             frame_numbers: HashMap::new(),
             frame_bindings: HashMap::new(),
             recording: Default::default(),
+            favicon: Default::default(),
+            security: None,
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
@@ -5049,7 +6109,7 @@ impl Engine {
             ..Default::default()
         };
         let settings = BrowserSettings {
-            windowless_frame_rate: 15,
+            windowless_frame_rate: DEFAULT_FRAME_RATE,
             ..Default::default()
         };
         let browser = browser_host_create_browser_sync(
@@ -5069,6 +6129,7 @@ impl Engine {
                 shared,
             },
         );
+        self.memory.request_now();
         Ok(id)
     }
     /// F36: apply each queued popup request under its opener's policy, then expire
@@ -5153,7 +6214,30 @@ impl Engine {
     /// Every command result and error leaves through the value-based secret scrub (B4/B5/B6):
     /// the union of all live spaces' tracked secrets, so multi-space outputs are covered.
     pub fn execute(&mut self, c: Command) -> Result<Value, CommandError> {
-        let result = self.execute_recorded(c);
+        let decoration = layout::LayoutDecoration::of(&c);
+        let mut result = self.execute_recorded(c);
+        if let Ok(value) = result.as_mut() {
+            self.layout_decorate(&decoration, value);
+        }
+        self.scrub_secrets(result)
+    }
+    /// Spec 014: a read-only command run by the desktop inspector (`meta`, `metrics`):
+    /// same validation, probes and secret scrub, but never an evidence entry. Mutating
+    /// commands are refused: the inspector only observes.
+    pub fn execute_observe(&mut self, c: Command) -> Result<Value, CommandError> {
+        if !matches!(
+            c,
+            Command::Meta(_) | Command::Metrics { .. } | Command::Status { .. }
+        ) {
+            return Err(CommandError::new(
+                "UNSUPPORTED_ACTION",
+                "the inspector only runs read-only commands",
+            ));
+        }
+        let result = self.execute_inner(c);
+        self.scrub_secrets(result)
+    }
+    fn scrub_secrets(&self, result: Result<Value, CommandError>) -> Result<Value, CommandError> {
         let mut secrets = SecretValues::default();
         for page in self.pages.values() {
             secrets.extend_from(&page.shared.lock().unwrap().state.secrets);
@@ -5182,12 +6266,13 @@ impl Engine {
         let wire = serde_json::to_value(&c).unwrap_or(Value::Null);
         let Some(space) = wire["params"]["space"]
             .as_str()
+            .map(str::to_string)
+            .or_else(|| self.layout_evidence_space(&c))
             .filter(|space| {
                 self.evidence
-                    .get(*space)
+                    .get(space)
                     .is_some_and(EvidenceRecorder::active)
             })
-            .map(str::to_string)
         else {
             return self.execute_inner(c);
         };
@@ -5219,7 +6304,7 @@ impl Engine {
         );
         if let Some(seq) = seq
             && result.is_ok()
-            && evidence_op_has_effects(&op)
+            && nautaz_protocol::evidence_command_has_effects(&op, &wire["params"])
             && recorder.config.capture_frames
         {
             self.capture_evidence_frame(&space, seq, baseline);
@@ -5391,9 +6476,30 @@ impl Engine {
     fn execute_inner(&mut self, c: Command) -> Result<Value, CommandError> {
         c.validate()?;
         match c {
-            Command::Capabilities => Ok(crate::recording::with_capabilities(
-                json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
-            )),
+            Command::Capabilities => {
+                Ok(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
+                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","text","html","meta","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
+                )))))
+            }
+            Command::Memory { space } => {
+                if let Some(space) = &space
+                    && !self.pages.contains_key(space)
+                {
+                    return Err("Unknown space".into());
+                }
+                let guards: Vec<(String, std::sync::MutexGuard<'_, Surface>)> = self
+                    .pages
+                    .iter()
+                    .filter(|(id, _)| space.as_ref().is_none_or(|s| s == *id))
+                    .map(|(id, page)| (id.clone(), page.shared.lock().unwrap()))
+                    .collect();
+                Ok(self.memory.report(
+                    guards
+                        .iter()
+                        .map(|(id, surface)| (id.clone(), &surface.state.memory))
+                        .collect(),
+                ))
+            }
             Command::List => Ok(json!(
                 self.pages
                     .values()
@@ -5653,6 +6759,12 @@ impl Engine {
                 EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
                 lease,
             ),
+            command @ Command::Layout { .. } => self.execute_layout(command),
+            Command::Canopy(query) => self.execute_canopy(*query),
+            command @ Command::Screenshot {
+                hide_overlays: true,
+                ..
+            } => self.screenshot_without_overlays(command),
             command @ Command::Record { .. } => {
                 // E4 for recording: a fresh space can be loaded before its first OSR paint;
                 // wait for it (bounded) instead of failing `start` with NO_FRAME.
@@ -5673,6 +6785,11 @@ impl Engine {
                 self.close_all();
                 Ok(json!({"shuttingDown":true}))
             }
+            // Spec 014: the host (`HostEngine`) owns the activity log and answers it.
+            Command::Activity { .. } => Err(CommandError::new(
+                "UNSUPPORTED_ACTION",
+                "activity is answered by the host engine",
+            )),
             command => {
                 let space = match &command {
                     Command::Navigate { space, .. }
@@ -5700,6 +6817,10 @@ impl Engine {
                     | Command::ScrollBy { space, .. }
                     | Command::Screenshot { space, .. }
                     | Command::Snapshot { space, .. }
+                    | Command::Text(TextQuery { space, .. })
+                    | Command::Html(HtmlQuery { space, .. })
+                    | Command::Meta(MetaQuery { space, .. })
+                    | Command::Pdf(PdfQuery { space, .. })
                     | Command::Wait { space, .. }
                     | Command::Act { space, .. } => space.clone(),
                     _ => unreachable!(),
@@ -5900,6 +7021,13 @@ impl Engine {
                         };
                         take_snapshot(p, &query)
                     }
+                    Command::Text(query) => take_text(p, &query),
+                    Command::Html(query) => take_html(p, &query),
+                    Command::Meta(query) => take_meta(p, &query),
+                    Command::Pdf(query) => {
+                        let context = CancelContext::new(cancel.clone(), &space);
+                        take_pdf(p, &host, &query, &context)
+                    }
                     Command::Wait {
                         condition,
                         timeout_ms,
@@ -5982,5 +7110,12 @@ impl nautaz_runtime::BrowserEngine for Engine {
 
     fn closing_done(&self) -> bool {
         Engine::closing_done(self)
+    }
+
+    /// Spec 014: the redacted status view straight from the space state (no evidence).
+    fn observe_status(&mut self, space: &str) -> Result<Value, CommandError> {
+        let page = self.pages.get(space).ok_or("Unknown space")?;
+        let surface = page.shared.lock().unwrap();
+        Ok(surface.state.to_json(surface.frame.generation))
     }
 }

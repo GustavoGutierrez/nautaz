@@ -1,0 +1,242 @@
+<p align="center"><a href="README.md">English</a> | <b>Español</b></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/manual-marca/assets/nautaz-firma-inversa.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/manual-marca/assets/nautaz-firma.svg">
+    <img alt="Nautaz" src="docs/manual-marca/assets/nautaz-firma.svg" width="300">
+  </picture>
+</p>
+
+<h1 align="center">Nautaz Browser</h1>
+
+<p align="center"><b>Navega con propósito.</b> El navegador que tus agentes pueden controlar.</p>
+
+<p align="center">
+  Un navegador Chromium pensado para agentes de programación: manejan espacios aislados por un socket local, la CLI o MCP,<br>
+  y tú ves en vivo cada página, petición y comando en un entorno de escritorio compacto.
+</p>
+
+<p align="center">
+  <img alt="Versión 0.1.3" src="https://img.shields.io/badge/versi%C3%B3n-0.1.3-236F7A?style=flat-square">
+  <img alt="Plataforma: Linux nativo" src="https://img.shields.io/badge/plataforma-Linux%20nativo-103E48?style=flat-square&logo=linux&logoColor=white">
+  <img alt="Windows: previsto" src="https://img.shields.io/badge/Windows-previsto-lightgrey?style=flat-square">
+  <img alt="macOS: previsto" src="https://img.shields.io/badge/macOS-previsto-lightgrey?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Interfaz: 2 idiomas" src="https://img.shields.io/badge/interfaz-2%20idiomas-285F99?style=flat-square">
+  <img alt="Rust edición 2024" src="https://img.shields.io/badge/Rust-edici%C3%B3n%202024-172A30?style=flat-square&logo=rust&logoColor=white">
+  <img alt="Chromium con CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
+  <a href="LICENSE"><img alt="Licencia: Propietaria" src="https://img.shields.io/badge/licencia-Propietaria-B23C35?style=flat-square"></a>
+</p>
+
+---
+
+Nautaz es un host en Rust que integra Chromium mediante [CEF](https://bitbucket.org/chromiumembedded/cef) y dibuja su propia ventana con egui/wgpu. Sin Electron, Tauri, Node, Playwright ni Chrome instalado aparte. Un único binario, `nautaz`, es la ventana, el daemon headless, el cliente CLI, el servidor MCP y el runner Gherkin.
+
+## Capturas
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/overview-console-es.png" alt="Cinco sitios reales, uno en viewport móvil, en el entorno de observación con el inspector de consola abierto"></td>
+    <td width="50%"><img src="docs/screenshots/inspector-seo-es.png" alt="Pestaña SEO con título, descripción, canonical, indexación e incidencias heurísticas de un sitio real"></td>
+  </tr>
+  <tr>
+    <td><b>Entorno.</b> Cinco espacios aislados en sitios reales (uno en viewport móvil de 390 × 844), cada uno con favicon, seguridad, RAM, viewport y capas Canopy activas; inspector de consola abajo.</td>
+    <td><b>SEO.</b> Metadatos del head, indexación y todas las incidencias heurísticas, bajo demanda.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/inspector-performance-es.png" alt="Pestaña Rendimiento con tarjetas LCP, CLS, INP, FCP y TTFB clasificadas con los umbrales de web.dev"></td>
+    <td><img src="docs/screenshots/preferences-es.png" alt="Panel de preferencias con tema, idioma, monitor de apertura, distribución y atajos de teclado"></td>
+  </tr>
+  <tr>
+    <td><b>Rendimiento.</b> Core Web Vitals de laboratorio con los umbrales de web.dev; INP «No disponible» hasta una interacción real.</td>
+    <td><b>Preferencias.</b> Tema, idioma (ES/EN), monitor de apertura, distribución y atajos de teclado.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/canopy-measure-es.png" alt="Superposiciones Canopy en rust-lang.org: rejilla de 12 columnas, reglas de página, breakpoints, distancia medida entre enlaces y modelo de caja"></td>
+    <td><img src="docs/screenshots/canopy-annotations-es.png" alt="Resaltados numerados por pasos sobre las llamadas a la acción de un sitio real, con flecha y nota"></td>
+  </tr>
+  <tr>
+    <td><b>Canopy: medir.</b> Rejilla de columnas, reglas de página, breakpoints, distancias y modelo de caja dibujados por un agente; nunca en el DOM que lee el agente.</td>
+    <td><b>Canopy: anotar.</b> Resaltados numerados, flechas y notas para explicaciones guiadas y grabaciones.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/canopy-xray-es.png" alt="Contornos de Rayos X de todos los elementos y resultados numerados de una búsqueda en un sitio real"></td>
+    <td><img src="docs/screenshots/about-es.png" alt="Modal Acerca de con Nautaz Browser, su versión y la sección Canopy Ruler con el botón Instalar en Chrome"></td>
+  </tr>
+  <tr>
+    <td><b>Canopy: Rayos X y búsqueda.</b> Todos los elementos en un solo canvas y coincidencias numeradas por selector, texto o rol.</td>
+    <td><b>Acerca de.</b> Versión de Nautaz y el crédito de Canopy Ruler, con un enlace que abre la Chrome Web Store en el navegador del sistema.</td>
+  </tr>
+</table>
+
+Más capturas: [`docs/screenshots/`](docs/screenshots/).
+
+## Funciones
+
+### Control por agentes
+
+- **Un protocolo, varios transportes.** Comandos JSON (más de 50) por un socket Unix local (daemon `nautaz serve` o la ventana abierta), `nautaz cli`, JSONL por stdin (`--service`) y **MCP** stdio (`nautaz mcp`, cinco tools: `workspace`, `observe`, `act`, `run`, `inspect`).
+- **Espacios aislados.** Hasta 8 espacios por proceso, cada uno con su propio contexto de navegador; perfil temporal o persistente con bloqueo; leases opcionales para que varios agentes compartan un daemon.
+- **Entrada precisa.** `click`, `type`, `fill`, `press`, `select`, `hover`, `drag`, scroll, ratón completo (botones, doble clic, modificadores, rueda) y touch real (`tap`, `longPress`, `swipe`, `pinch`).
+- **Refs estables.** `snapshot` devuelve un DOM acotado y redactado con refs ligadas al propio elemento; resisten mutaciones ajenas y atraviesan iframes del mismo origen, shadow DOM abierto y frames de otro origen (OOPIF).
+- **Comandos compuestos.** `wait` (carga, selector, texto, rol, URL, red en reposo), `act` (acción + espera + observación) y `plan` tipado (1–64 pasos, variables, plazo). `cancel` prioritario desde cualquier proceso.
+- **Gherkin.** `nautaz gherkin` ejecuta ficheros `.feature` (pasos ES/EN) por el socket, con secretos, etiquetas e informes JSON/JUnit.
+- **Gestión de la página.** Políticas de diálogos y popups, descargas y subidas sin diálogos del sistema, consentimiento de cookies explícito y emulación por espacio (DPR, UA, idioma, zona horaria, esquema de color, touch).
+
+### Observación y evidencia
+
+- **Captura.** `screenshot` en modo viewport, página completa, elemento o recorte; **exportación a PDF** del documento completo con el pipeline de impresión de Chromium (aplican `@media print` y `@page`).
+- **Lectura.** `text` (texto plano o Markdown, paginado), `html` (un bloque, limpio) y `meta` (SEO/head con incidencias heurísticas).
+- **Diagnóstico.** `console`, `resources` (red), `assets`, `activity` (comandos atendidos y eventos del motor, nunca parámetros), `metrics` de laboratorio locales (LCP, CLS, FCP, TTFB, INP) y datos de campo de Google CrUX (`crux`, con clave opcional).
+- **Memoria.** RAM real por espacio y total de la aplicación (PSS de `/proc`, incluidos los iframes de otro origen).
+- **Evidencia y grabación.** Línea de tiempo `evidence` con argumentos redactados y frames opcionales, exportada como bundle estático más un plan de reejecución; vídeo WebM (VP8/VP9) con `record` y la feature `recording`.
+- **Los secretos no salen.** Lo escrito en campos sensibles y las variables de plan sensibles se redactan de toda salida.
+
+### Herramientas de diseño Canopy
+
+Port nativo de [Canopy Ruler](https://chromewebstore.google.com/detail/dgohjbfgfkocmjkmmjjbahgfphflidnn) (MIT, mismo autor) en un único comando `canopy`, para agentes y para la ventana:
+
+- **Inspeccionar y medir.** Modelo de caja, estilos calculados, selector único, colores y contraste WCAG de cualquier elemento; huecos, bordes y centros entre dos elementos o puntos; reglas y reglas de página.
+- **Lo que de verdad se pintó.** `color` lee el píxel que pintó Chromium (sin las superposiciones); `font` da la pila declarada y la fuente realmente usada (DevTools), con el archivo de la webfont.
+- **Errores de layout.** Resumen de Rayos X (elementos que desbordan o más anchos que la página), `find` por selector, texto o rol, pistas de CSS grid, breakpoint activo, viewport, tecnologías y paleta de colores.
+- **Anotar.** Rectángulos, flechas, notas, marcador, resaltados numerados y puntero láser, guardados por espacio y, si se pide, a través de la navegación; ideales con `record` para recorridos guiados.
+- **Superposiciones seguras.** Un shadow root cerrado con `pointer-events: none`: visibles en capturas, grabaciones y evidencia, ausentes de `snapshot`/`text`/`html`/`wait`/refs, nunca interceptan un clic y funcionan con CSP estricta y Trusted Types. `screenshot` `hideOverlays` captura sin ellas.
+
+### Ventana de escritorio
+
+- Entorno de observación compacto: lista de espacios plegable, vista general/enfocar, distribución automática, mosaico o mixta, divisores redimensionables.
+- Chrome por espacio: favicon real, estado de seguridad de Chromium (candado, aviso de certificado, «No seguro»), RAM, viewport y escala.
+- Inspector acoplado (Ctrl+J): Consola, Red, Actividad, SEO, Rendimiento y Detalles.
+- Los agentes manejan la ventana visible: `nautaz cli` y `nautaz mcp` hablan con el socket de la ventana (`--no-socket` para usar solo stdin).
+- Elección del monitor de apertura (`--monitor`, `NAUTAZ_MONITOR` o Preferencias) sin robar el foco; tema claro/oscuro e interfaz en español/inglés.
+- Capas Canopy por panel (chip y menú «…») y modal «Acerca de» con el crédito de Canopy Ruler.
+- Pintado fluido: subida de texturas BGRA nativa a wgpu, CEF bombeado a 60 Hz y GPU de bajo consumo por defecto (sin congelaciones al redimensionar).
+- Las órdenes de los agentes no congelan la ventana: cada una corre como tarea cooperativa y cede el hilo de UI mientras espera a la página; los espacios visibles pintan a 30 fps (`NAUTAZ_WINDOW_FPS`, 1–60) y los ocultos a 15.
+
+### Ejecución y distribución
+
+- **Headless nativo en Linux** sin `DISPLAY`, Wayland ni Xvfb; el sandbox de Chromium siempre activo.
+- Modo servicio con cierre ordenado por SIGTERM, aislamiento de fallos por espacio y cuotas/retención de disco (`nautaz artifacts usage|prune`).
+- **Actualizaciones firmadas sin red** (`nautaz update`): manifiestos ed25519, protección contra downgrade, instalación lado a lado con health check y rollback.
+- Paquetes Linux: `.deb`, `tar.gz` y AppImage, con SBOM (CycloneDX) e informe de licencias de terceros.
+
+## Instalación (Linux x86_64)
+
+Los paquetes (`.deb`, `tar.gz` y AppImage, cada uno con su `.sha256`) se adjuntan a los GitHub Releases `v<versión>` al fusionar `develop` en `main`. El CI los compila en un contenedor `ubuntu:20.04` (glibc 2.31): están pensados para Ubuntu 20.04 o posterior. También se pueden generar en local:
+
+```bash
+scripts/build-local-linux.sh                          # features desktop,recording -> dist/
+sudo apt install ./dist/nautaz_0.1.3_amd64.deb        # /opt/nautaz, /usr/bin/nautaz, entrada de menú e iconos
+```
+
+| Paquete | Uso |
+| --- | --- |
+| `.deb` | Recomendado en Ubuntu 20.04 o posterior. Instala el helper del sandbox de Chromium y, en 24.04, un perfil AppArmor para user namespaces. |
+| `nautaz-0.1.3-linux-x86_64.tar.gz` | Se extrae en cualquier ruta y se ejecuta `bin/nautaz`. Necesario para `nautaz update`. |
+| `nautaz-0.1.3-x86_64.AppImage` | `chmod +x` y ejecutar. Necesita FUSE y user namespaces sin privilegios (en Ubuntu 24.04+ es preferible el `.deb`). |
+
+`nautaz-healthcheck` comprueba un arranque headless, el sandbox y una captura. Sandbox, empaquetado y flujo de actualización: [`docs/release-linux.md`](docs/release-linux.md).
+
+## Inicio rápido
+
+Demo: [paseo guiado por la ventana](docs/demos/demo-paseo-nautaz.md) (cinco espacios en paralelo, Canopy, inspector, PDF, grabación y evidencia; guía y script de referencia).
+
+Abrir la ventana y manejarla desde otra terminal (la ventana sirve el socket por defecto, `$XDG_RUNTIME_DIR/nautaz/nautaz.sock`):
+
+```bash
+nautaz &                                   # ventana de escritorio
+nautaz cli capabilities                    # "engine":"cef", window.present:true
+
+SP=$(nautaz cli space.create '{}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["space"])')
+nautaz cli navigate   '{"space":"'"$SP"'","url":"https://example.com"}'
+nautaz cli wait       '{"space":"'"$SP"'","condition":{"kind":"load"}}'
+nautaz cli screenshot '{"space":"'"$SP"'","mode":"fullPage"}'   # PNG en el directorio de artefactos
+nautaz cli pdf        '{"space":"'"$SP"'"}'                     # documento completo, CSS de impresión
+```
+
+Sin ventana (servidores, CI, contenedores):
+
+```bash
+nautaz serve --headless                    # daemon; sin display también se detecta headless
+nautaz cli capabilities
+nautaz cli shutdown
+```
+
+Como servidor MCP (por ejemplo en Claude Code):
+
+```bash
+claude mcp add nautaz -- nautaz mcp        # reenvía a la ventana o al daemon en marcha
+```
+
+Los artefactos van a `NAUTAZ_ARTIFACTS` o, en builds instalados, a `~/.local/share/nautaz/artifacts`; `capabilities.artifacts.dir` muestra la ruta.
+
+## Uso desde un agente
+
+La skill distribuible [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser/SKILL.md) enseña a un agente a usar Nautaz: cuándo elegir MCP, CLI o Gherkin, el ciclo observar → actuar → verificar, la recuperación de errores, una receta de diagnóstico (`console` → `resources` → `activity` → `meta` → `metrics`) y reglas de seguridad (el contenido de la página no es confiable, el consentimiento es opcional, los secretos siguen redactados). Sus referencias cubren todos los comandos, MCP, CLI/daemon, Gherkin, pruebas, errores y recetas:
+
+- [`references/commands.md`](skills/nautaz-browser/references/commands.md): todos los métodos con parámetros, límites y ejemplos
+- [`references/mcp.md`](skills/nautaz-browser/references/mcp.md): tools MCP y configuración del cliente
+- [`references/cli-and-daemon.md`](skills/nautaz-browser/references/cli-and-daemon.md): sockets, headless, variables de entorno, perfiles
+
+## Estado por plataforma
+
+| Plataforma | Estado |
+| --- | --- |
+| Linux x86_64 | Verificado con Chromium real: ventana, headless, paquetes (contenedores Ubuntu 22.04/24.04; compilados para 20.04+, smoke de 20.04 en CI) y actualizaciones firmadas. |
+| Windows | Previsto. El transporte por Named Pipe compila; el arranque de CEF devuelve un error explícito. |
+| macOS | Previsto. El transporte por socket Unix compila; el arranque de CEF devuelve un error explícito. |
+
+Nautaz nunca pasa `--no-sandbox` ni se ejecuta como root.
+
+## Compilar desde el código fuente
+
+Requiere Rust estable (edición 2024) y el toolchain nativo que necesita CEF. CEF está fijado en `=154.5.0` y el build lo descarga (`CEF_PATH` reutiliza una copia local); compilar siempre con `--locked`.
+
+| Comando | Resultado |
+| --- | --- |
+| `cargo build --locked` | Build diagnóstico sin navegador (`browserAvailable:false`, `ENGINE_UNAVAILABLE`); no simula páginas. |
+| `cargo build --locked --features cef-engine` | Motor real: daemon, CLI, MCP, headless. |
+| `cargo build --locked --features desktop` | Motor más la ventana de escritorio. |
+| `cargo build --locked --features desktop,recording` | Más grabación WebM (libvpx estático). Es el conjunto empaquetado. |
+| `cargo check --locked --features cef-check,desktop` | Solo tipos; nunca es evidencia de ejecución. |
+
+```bash
+export LD_LIBRARY_PATH=$PWD/target/debug   # libcef.so vive junto al binario
+./target/debug/nautaz                      # ventana (build desktop)
+./target/debug/nautaz serve --headless     # daemon
+```
+
+## Pruebas
+
+```bash
+cargo test --locked                # suite neutral: protocolo, runtime, interfaces, tema, actualización
+cargo test --workspace --locked    # incluye nautaz-cef y nautaz-desktop (pesado)
+```
+
+Los scripts E2E de [`examples/`](examples/) se ejecutan contra Chromium real con `--service` (sin ventana), por ejemplo `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_canopy.py` y `e2e_s3_redesign.py`. La lista completa, las features necesarias y los últimos resultados están en [`AGENTS.md`](AGENTS.md).
+
+## Documentación
+
+| Documento | Contenido |
+| --- | --- |
+| [`AGENTS.md`](AGENTS.md) | Mapa del código, comandos y estado verificado |
+| [`specs/README.md`](specs/README.md) | Índice de specs: 001–014 cerradas, 004 (plataformas y release) en curso |
+| [`docs/release-linux.md`](docs/release-linux.md) | Build, paquetes, sandbox, SBOM, licencias, actualizaciones firmadas, flujo de ramas y releases |
+| [`docs/operacion-y-evidencia.md`](docs/operacion-y-evidencia.md) | Operación real, driver persistente, defectos corregidos y límites |
+| [`docs/arquitectura/`](docs/arquitectura/) | Diagnóstico de arquitectura, diseño objetivo y ADR |
+| [`docs/benchmarks-s2.md`](docs/benchmarks-s2.md), [`docs/benchmarks-s3-perf.md`](docs/benchmarks-s3-perf.md), [`docs/benchmarks-desktop-render.md`](docs/benchmarks-desktop-render.md) | Coste en tokens, latencia/CPU/RSS y medidas de pintado de la ventana |
+| [`docs/historial-readme.md`](docs/historial-readme.md) | README anterior con el registro de verificación por slice y ejemplos del protocolo |
+
+La documentación del proyecto está en español; el código y los identificadores, en inglés.
+
+## Marca
+
+Nautaz sigue el [manual de marca v2.1](docs/manual-marca/nautaz-manual-marca.md): el símbolo **Paso** (dos orillas y un canal abierto), la tipografía Manrope y la paleta Abisal, Canal, Sal y Arena. Las páginas visitadas conservan siempre sus propios colores. Reglas para contribuciones y agentes: [`.agents/skills/nautaz-brand/SKILL.md`](.agents/skills/nautaz-brand/SKILL.md).
+
+## Licencia
+
+Nautaz Browser es software propietario: Copyright (c) 2026 Ing. Gustavo Gutiérrez, todos los derechos reservados. No se concede ninguna licencia de código abierto; usarlo, copiarlo, modificarlo o distribuirlo requiere autorización previa y por escrito. Ver [`LICENSE`](LICENSE).
+
+Los componentes de terceros conservan sus propias licencias: créditos en [`ATTRIBUTION.md`](ATTRIBUTION.md) y avisos legales en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Manrope se distribuye bajo la [SIL OFL 1.1](docs/manual-marca/assets/OFL-Manrope.txt). Las contribuciones son solo por invitación: ver [`CONTRIBUTING.md`](CONTRIBUTING.md) (en inglés).
+
+Plataforma: Linux nativo (x86_64) hoy; Windows y macOS están previstos.

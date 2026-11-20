@@ -102,6 +102,9 @@ pub struct ResourceRecord {
     pub age: Option<String>,
     pub redirects: Vec<String>,
     pub main_frame: Option<bool>,
+    /// `X-Robots-Tag` response header (read by `meta`), when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_robots_tag: Option<String>,
     pub is_navigation: bool,
     pub completed: bool,
 }
@@ -126,6 +129,7 @@ pub struct ResourceResponse {
     pub expires: Option<String>,
     pub age: Option<String>,
     pub error: Option<String>,
+    pub x_robots_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -190,6 +194,9 @@ impl ResourceBuffer {
             }
             if meta.error.is_some() {
                 record.error = meta.error;
+            }
+            if let Some(value) = meta.x_robots_tag {
+                record.x_robots_tag = Some(truncate_text(&value, MAX_RESOURCE_HEADER_BYTES));
             }
         }
     }

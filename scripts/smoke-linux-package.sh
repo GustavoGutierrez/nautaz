@@ -42,7 +42,7 @@ check "SHA256SUMS" bash -c "cd '$bundle' && sha256sum --quiet -c SHA256SUMS"
 check "no setuid/setgid files in the tarball" bash -c "[ -z \"\$(find '$bundle' -perm /6000)\" ]"
 check "VERSION matches the directory name" bash -c "[ \"nautaz-\$(cat '$bundle/VERSION')-linux-x86_64\" = \"\$(basename '$bundle')\" ]"
 check "SBOM is CycloneDX JSON" python3 -c "import json,sys; b=json.load(open(sys.argv[1])); assert b['bomFormat']=='CycloneDX' and b['components']" "$bundle/share/nautaz/sbom.cdx.json"
-check "licenses and notices present" test -s "$bundle/share/doc/nautaz/THIRD_PARTY_LICENSES.md" -a -s "$bundle/share/doc/nautaz/CREDITS.html" -a -s "$bundle/share/doc/nautaz/THIRD_PARTY_NOTICES.md"
+check "licenses and notices present" test -s "$bundle/share/doc/nautaz/THIRD_PARTY_LICENSES.md" -a -s "$bundle/share/doc/nautaz/CREDITS.html" -a -s "$bundle/share/doc/nautaz/THIRD_PARTY_NOTICES.md" -a -s "$bundle/share/doc/nautaz/LICENSE" -a -s "$bundle/share/doc/nautaz/ATTRIBUTION.md"
 
 clean_env=(env -i "HOME=$work/home" "XDG_RUNTIME_DIR=$work/xdg" "PATH=/usr/local/bin:/usr/bin:/bin" "TMPDIR=$work" "LANG=C.UTF-8")
 status_ok() { "${clean_env[@]}" "$bundle/bin/nautaz" update status --root "$work/none" | grep -q '"ok":true'; }

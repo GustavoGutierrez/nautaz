@@ -27,11 +27,43 @@ pub const AGENT_CURSOR: CursorPalette = CursorPalette {
     outline: SAL,
 };
 
+/// Spec 015: Canopy overlay roles drawn inside pages (rulers, measurements, box model,
+/// annotations). Pages keep their own colors; these only paint Nautaz's own overlay, which
+/// must stay legible on any page, so measurement and guides use the strongest brand inks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanopyOverlay {
+    /// Grids, page rulers, element outlines.
+    pub guide: Rgb,
+    /// Distances, rulers and measurement lines.
+    pub measure: Rgb,
+    /// Box model fills (drawn translucent).
+    pub margin: Rgb,
+    pub padding: Rgb,
+    pub content: Rgb,
+    /// Default ink of highlights, markers and notes.
+    pub annotation: Rgb,
+    /// Label chips: Tinta surface with Sal text (13.96:1).
+    pub label_background: Rgb,
+    pub label_text: Rgb,
+}
+pub const CANOPY_OVERLAY: CanopyOverlay = CanopyOverlay {
+    guide: INFO,
+    measure: ERROR,
+    margin: ARENA,
+    padding: CANAL,
+    content: INFO,
+    annotation: CANAL,
+    label_background: TINTA,
+    label_text: SAL,
+};
+
 /// Base 4 px grid and the documented spacing steps.
 pub const SPACING: [u8; 6] = [4, 8, 12, 16, 24, 32];
 /// Controls use 6 px; panels use 10 px.
 pub const RADIUS_CONTROL: u8 = 6;
 pub const RADIUS_PANEL: u8 = 10;
+/// Spec 012: observation panels of the dense workspace use 6 px.
+pub const RADIUS_OBSERVATION_PANEL: u8 = 6;
 /// Design targets for control transitions, not measured runtime performance.
 pub const MOTION_MS: [u16; 2] = [100, 160];
 
@@ -49,6 +81,14 @@ pub struct Theme {
     pub focus: Rgb,
     pub danger: Rgb,
     pub accent: Rgb,
+    /// Spec 012: warning state (icon + label, never color alone).
+    pub warning: Rgb,
+    /// Spec 012: informational state (icon + label, never color alone).
+    pub info: Rgb,
+    /// Spec 012: neutral margin around a fitted page (letterboxing); never tints the page.
+    pub letterbox: Rgb,
+    /// Spec 012: opposite brand surface (chip behind a favicon that vanishes on `surface_muted`).
+    pub inverse_surface: Rgb,
 }
 
 pub const LIGHT: Theme = Theme {
@@ -63,6 +103,10 @@ pub const LIGHT: Theme = Theme {
     focus: CANAL,
     danger: ERROR,
     accent: ARENA,
+    warning: AVISO,
+    info: INFO,
+    letterbox: BRUMA,
+    inverse_surface: ABISAL,
 };
 
 pub const DARK: Theme = Theme {
@@ -77,6 +121,11 @@ pub const DARK: Theme = Theme {
     focus: Rgb::new(0x91, 0xCF, 0xD7),
     danger: Rgb::new(0xFF, 0xAA, 0xA2),
     accent: ARENA,
+    // Arena reads 5:1 on the dark surfaces; it is a brand color, not a new identity.
+    warning: ARENA,
+    info: Rgb::new(0xA8, 0xC8, 0xF0),
+    letterbox: Rgb::new(0x10, 0x1F, 0x25),
+    inverse_surface: SAL,
 };
 
 /// Roles of the Abisal signature bar. It is the same in light and dark mode,
@@ -90,6 +139,11 @@ pub struct SignatureBar {
     /// Fill and text of the selected option of a bar control.
     pub selected_fill: Rgb,
     pub selected_text: Rgb,
+    /// Spec 012: secondary text (breadcrumb, connection detail).
+    pub text_muted: Rgb,
+    /// Spec 012: status chip on the bar ("Solo observación").
+    pub chip_fill: Rgb,
+    pub chip_text: Rgb,
 }
 
 pub const SIGNATURE_BAR: SignatureBar = SignatureBar {
@@ -98,7 +152,39 @@ pub const SIGNATURE_BAR: SignatureBar = SignatureBar {
     control_border: SAL,
     selected_fill: SAL,
     selected_text: ABISAL,
+    text_muted: Rgb::new(0xB9, 0xCD, 0xD3),
+    chip_fill: CANAL,
+    chip_text: SAL,
 };
+
+/// Spec 012 density of the observation workspace, in logical pixels. Initial values
+/// inside the ranges of spec §5.3; panels adapt to their container from here.
+pub mod density {
+    /// Global Abisal header.
+    pub const HEADER_HEIGHT: f32 = 44.0;
+    /// Workspace toolbar (overview, focus, distribution, fit).
+    pub const TOOLBAR_HEIGHT: f32 = 36.0;
+    /// Collapsed navigation rail.
+    pub const RAIL_WIDTH: f32 = 44.0;
+    /// Expanded space list: default and the range of its splitter.
+    pub const SIDEBAR_WIDTH: f32 = 208.0;
+    pub const SIDEBAR_MIN_WIDTH: f32 = 176.0;
+    pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
+    /// Rows of an observation panel: identity, URL, technical footer.
+    pub const PANEL_TITLE_HEIGHT: f32 = 32.0;
+    pub const PANEL_URL_HEIGHT: f32 = 24.0;
+    pub const PANEL_FOOTER_HEIGHT: f32 = 22.0;
+    /// Gap between docked panels; it is also the splitter hit area.
+    pub const PANEL_GAP: f32 = 8.0;
+    /// Global status bar.
+    pub const STATUS_BAR_HEIGHT: f32 = 24.0;
+    /// Orientative minimum of one panel (spec §13).
+    pub const MIN_PANEL: (f32, f32) = (280.0, 220.0);
+    /// Icon button target inside dense rows.
+    pub const ICON_TARGET: f32 = 24.0;
+    /// Space list row.
+    pub const LIST_ROW_HEIGHT: f32 = 48.0;
+}
 
 #[cfg(test)]
 mod tests {
@@ -149,5 +235,105 @@ mod tests {
         assert!(ARENA.contrast(SAL) < 3.0);
         // As a surface it is readable with Tinta.
         assert!(TINTA.contrast(ARENA) >= 4.5);
+    }
+
+    #[test]
+    fn spec012_status_roles_stay_readable_in_both_themes() {
+        for theme in [LIGHT, DARK] {
+            for role in [theme.warning, theme.info, theme.danger, theme.action] {
+                assert!(role.contrast(theme.surface) >= 4.5, "{role:?} on surface");
+                assert!(
+                    role.contrast(theme.surface_muted) >= 4.5,
+                    "{role:?} on muted"
+                );
+            }
+            // The neutral letterbox around a page differs from the panel surface.
+            assert!(theme.letterbox != theme.surface);
+            // Selection outline is an essential boundary: 3:1 against the workspace.
+            assert!(theme.focus.contrast(theme.background) >= 3.0);
+        }
+        for theme in [LIGHT, DARK] {
+            // The inverse chip is the far side of the muted surface.
+            assert!(theme.inverse_surface.contrast(theme.surface_muted) >= 4.5);
+        }
+        // Light status roles are the brand palette, not new colors.
+        assert_eq!(LIGHT.warning, AVISO);
+        assert_eq!(LIGHT.info, INFO);
+    }
+
+    #[test]
+    fn spec012_signature_bar_secondary_text_and_chip_are_readable() {
+        let bar = SIGNATURE_BAR;
+        assert!(bar.text_muted.contrast(bar.background) >= 4.5);
+        assert!(bar.chip_text.contrast(bar.chip_fill) >= 4.5);
+    }
+
+    #[test]
+    fn spec012_interaction_states_meet_wcag_in_both_themes() {
+        for theme in [LIGHT, DARK] {
+            // Focus ring (2 px) against every surface it can sit on.
+            for bg in [
+                theme.background,
+                theme.surface,
+                theme.surface_muted,
+                theme.letterbox,
+            ] {
+                assert!(theme.focus.contrast(bg) >= 3.0, "focus on {bg:?}");
+            }
+            // Selected option outline and selected panel border.
+            assert!(theme.action.contrast(theme.surface_muted) >= 3.0);
+            assert!(theme.action.contrast(theme.surface) >= 3.0);
+            // Hovered/selected rows and chips keep body text readable.
+            assert!(theme.text.contrast(theme.surface_muted) >= 4.5);
+            assert!(theme.text_muted.contrast(theme.surface_muted) >= 4.5);
+            // Disabled controls stay legible (muted text on the surface).
+            assert!(theme.text_muted.contrast(theme.surface) >= 4.5);
+            // Splitter grips and inspector separators: essential UI at 3:1.
+            assert!(theme.text_muted.contrast(theme.background) >= 3.0);
+            // Console levels and failed requests (icon + label) on rows and hover.
+            for role in [theme.danger, theme.warning, theme.info] {
+                assert!(role.contrast(theme.surface) >= 4.5, "{role:?}");
+                assert!(role.contrast(theme.surface_muted) >= 4.5, "{role:?}");
+            }
+            // Filled primary button.
+            assert!(theme.on_action.contrast(theme.action) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn spec012_density_follows_the_spec_ranges() {
+        use density::*;
+        assert!((40.0..=44.0).contains(&HEADER_HEIGHT));
+        assert!((32.0..=36.0).contains(&TOOLBAR_HEIGHT));
+        assert!((176.0..=220.0).contains(&SIDEBAR_WIDTH));
+        const { assert!(SIDEBAR_MIN_WIDTH <= SIDEBAR_WIDTH && SIDEBAR_WIDTH <= SIDEBAR_MAX_WIDTH) };
+        assert!((40.0..=44.0).contains(&RAIL_WIDTH));
+        assert!((30.0..=32.0).contains(&PANEL_TITLE_HEIGHT));
+        assert!((24.0..=28.0).contains(&PANEL_URL_HEIGHT));
+        assert!((22.0..=24.0).contains(&PANEL_FOOTER_HEIGHT));
+        assert!((6.0..=8.0).contains(&PANEL_GAP));
+        assert!((22.0..=24.0).contains(&STATUS_BAR_HEIGHT));
+        assert_eq!(RADIUS_OBSERVATION_PANEL, 6);
+        assert!(MIN_PANEL.0 >= 200.0 && MIN_PANEL.1 >= 160.0);
+        // Interactive targets are at least 24 px.
+        const { assert!(ICON_TARGET >= 24.0) };
+    }
+
+    #[test]
+    fn s015_canopy_overlay_inks_are_legible_on_white_pages() {
+        let white = Rgb::new(255, 255, 255);
+        for ink in [
+            CANOPY_OVERLAY.guide,
+            CANOPY_OVERLAY.measure,
+            CANOPY_OVERLAY.annotation,
+        ] {
+            assert!(ink.contrast(white) >= 4.5, "{ink:?}");
+        }
+        assert!(
+            CANOPY_OVERLAY
+                .label_text
+                .contrast(CANOPY_OVERLAY.label_background)
+                >= 7.0
+        );
     }
 }

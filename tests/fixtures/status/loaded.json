@@ -41,20 +41,27 @@
   "id": "00000000-0000-4000-8000-000000000001",
   "leaseExpiresAt": 1700000060000,
   "leaseOwner": "agent-a",
+  "memory": {
+    "available": false,
+    "reason": "not-measured"
+  },
   "navigationEvents": [
     {
+      "atMs": 1700000000500,
       "navigationId": 1,
       "title": "Loaded page",
       "type": "start",
       "url": "https://example.test/start"
     },
     {
+      "atMs": 1700000000500,
       "navigationId": 1,
       "title": "Loaded page",
       "type": "commit",
       "url": "https://example.test/start"
     },
     {
+      "atMs": 1700000000500,
       "navigationId": 1,
       "title": "Loaded page",
       "type": "finish",

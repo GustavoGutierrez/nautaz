@@ -26,13 +26,19 @@
   "id": "00000000-0000-4000-8000-000000000001",
   "leaseExpiresAt": null,
   "leaseOwner": null,
+  "memory": {
+    "available": false,
+    "reason": "not-measured"
+  },
   "navigationEvents": [
     {
+      "atMs": 1700000000500,
       "navigationId": 1,
       "type": "start",
       "url": "https://example.test/broken"
     },
     {
+      "atMs": 1700000000500,
       "error": "net::ERR_CONNECTION_REFUSED",
       "navigationId": 1,
       "type": "fail",

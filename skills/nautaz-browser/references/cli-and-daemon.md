@@ -34,6 +34,7 @@ build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
 | `nautaz artifacts usage\|prune [...]` | Offline retention of screenshots/recordings/evidence. |
 | `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status ...` | Offline signed updates (F46). |
 | `nautaz --service [--headless] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR]` | Legacy stdin/stdout service: one JSON request per stdin line, one response per stdout line; EOF shuts down. `cancel` here is best-effort. |
+| `nautaz [--socket PATH \| --no-socket] [--profile DIR] ...` (desktop build, no subcommand) | The visible Nautaz window. It reads stdin **and** serves the daemon socket (default endpoint below), so `nautaz cli`/`mcp`/`gherkin` drive the window you are watching. stdin EOF only stops reading stdin. |
 
 Flags accept `--flag value` and `--flag=value` (except `--headless`). `cli`, `mcp` and `gherkin`
 never start CEF and never need a display.
@@ -70,6 +71,32 @@ keeps executing a command after the client gave up; split long work into shorter
 - `SOCKET_CONNECT`: no daemon at that path after the connect retry (above). `SOCKET_PATH_TOO_LONG`: shorten the path (Unix
   `sun_path` limit). `SOCKET_INSECURE_DIR`: the directory is not private.
 - No TCP listener exists, by design.
+
+### The desktop window is a daemon too
+
+When the Nautaz window is open (`nautaz` without a subcommand on a `desktop` build, or the
+`.desktop` launcher), it listens on the same default socket as `serve`, so **`nautaz cli ...`
+talks to the window directly** and the user sees every action live. Check with
+`nautaz cli capabilities`: `window.present:true`, `window.socket.status:"listening"`,
+`layout.desktop:true` (then `layout maximize` really maximizes a tile).
+
+- `--socket PATH` picks another endpoint; `--no-socket` or `NAUTAZ_NO_SOCKET=1` keeps the
+  window stdin-only (`window.socket.status:"disabled"`). `--socket` and `--no-socket` together
+  are `INVALID_ARGUMENT`.
+- Socket busy (a `nautaz serve` or another window owns it): the window still opens, warns on
+  stderr and stays stdin-only (`window.socket.status:"busy"`). `nautaz cli` keeps talking to
+  the process that owns the socket; check `capabilities.window.present` to know which one.
+- A stale socket file (process killed with SIGKILL) is removed and reused by the window, only
+  if it is a socket owned by you. `serve` still refuses it with `SOCKET_STALE`.
+- `shutdown` (socket or stdin), closing the window and SIGTERM close the window and remove
+  the socket file. `cancel` is answered by the listener thread, as in `serve`.
+- Monitor (X11): `nautaz --monitor HDMI-1-0` (connector names from `capabilities.window.monitors`,
+  `primary` or `cursor`; or `NAUTAZ_MONITOR`) opens the window centered on that monitor without
+  taking the focus. Otherwise the user's saved choice (top-bar selector) applies, else the
+  monitor under the cursor. `capabilities.window.monitor.placed` says where it opened;
+  an unplugged name falls back to the cursor monitor with `fallback` set. Ignored on Wayland.
+- The window answers requests from its UI loop (~60 Hz, up to 8 per frame per source); the
+  desktop-only stdin test hooks `ui.settings`/`ui.layout` are not available over the socket.
 
 ## Display and headless
 
@@ -117,6 +144,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.s
 | `NAUTAZ_CRUX_URL` | CrUX endpoint override, for local mocks in tests only |
 | `NAUTAZ_SECRET_<NAME>` | Gherkin secret values (see `gherkin.md`) |
 | `NAUTAZ_THEME` | `light`/`dark` for the desktop window only |
+| `NAUTAZ_NO_SOCKET` | `1` keeps the desktop window stdin-only (no socket); `--socket` wins |
 
 A write that would exceed its quota fails with `QUOTA_EXCEEDED`; usage and quotas are in
 `capabilities.artifacts`. Nothing is pruned automatically.

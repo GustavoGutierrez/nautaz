@@ -1,19 +1,21 @@
 # Spec 004 distribution hygiene: RustSec advisories, licenses, bans and sources (deny.toml),
-# plus the CycloneDX SBOM and license report of the shipped crate closure. Weekly schedule so
-# new advisories show up without a code change. Chromium/CEF CVEs are tracked separately
+# plus the CycloneDX SBOM and license report of the shipped crate closure. Only on PRs into main
+# and manual runs: there is no weekly schedule any more, so run it with workflow_dispatch to see
+# new advisories without a code change. Chromium/CEF CVEs are tracked separately
 # (docs/release-linux.md): Cargo cannot see inside libcef.so.
 name: Supply chain
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  schedule:
-    - cron: "17 6 * * 1"
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: supply-chain-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   audit:

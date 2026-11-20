@@ -28,6 +28,8 @@ pub enum NavigationEventType {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NavigationEvent {
+    /// Spec 014: when the engine recorded the event (Unix milliseconds).
+    pub at_ms: u64,
     pub navigation_id: u64,
     #[serde(rename = "type")]
     pub event_type: NavigationEventType,
@@ -65,6 +67,8 @@ pub struct StatusView {
     pub id: String,
     pub lease_expires_at: Option<u64>,
     pub lease_owner: Option<String>,
+    /// Spec 011: memory of the processes of this space (`available:false` until measured).
+    pub memory: SpaceMemoryView,
     pub navigation_events: Vec<NavigationEvent>,
     pub navigation_id: u64,
     pub opener_space: Option<String>,

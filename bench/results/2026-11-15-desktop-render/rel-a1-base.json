@@ -1,0 +1,133 @@
+{
+ "label": "rel-a1-base",
+ "binary": "target/release/nautaz",
+ "pages": [
+  "/anim",
+  "/doc",
+  "/grid",
+  "/doc"
+ ],
+ "env": [
+  "NAUTAZ_TEXTURE_UPLOAD=legacy"
+ ],
+ "phases": [
+  {
+   "phase": "idle",
+   "windows": 5,
+   "fps": 144.4,
+   "intervalMs": {
+    "p50": 6.99,
+    "p95": 10.4,
+    "max": 14.05
+   },
+   "updateMs": {
+    "p50": 0.21,
+    "p95": 7.14,
+    "max": 11.15
+   },
+   "pumpMs": {
+    "p50": 0.01,
+    "max": 9.81
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.0,
+    "p95": 4.46,
+    "max": 5.65
+   },
+   "uploadsPerSec": 15.0,
+   "uploadMBPerSec": 61.3,
+   "pumpGapMaxMs": 16.28,
+   "browserCpuPct": 28.0,
+   "treeCpuPct": 34.9,
+   "widths": [
+    1400.0
+   ],
+   "rttMs": {
+    "n": 53,
+    "p50": 10.91,
+    "p95": 17.19,
+    "max": 19.77
+   }
+  },
+  {
+   "phase": "resize",
+   "windows": 5,
+   "fps": 35.6,
+   "intervalMs": {
+    "p50": 1.91,
+    "p95": 2098.81,
+    "max": 2098.81
+   },
+   "updateMs": {
+    "p50": 0.08,
+    "p95": 8.32,
+    "max": 9.0
+   },
+   "pumpMs": {
+    "p50": 0.01,
+    "max": 7.16
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.0,
+    "p95": 2.0,
+    "max": 4.03
+   },
+   "uploadsPerSec": 5.8,
+   "uploadMBPerSec": 23.8,
+   "pumpGapMaxMs": 2103.72,
+   "browserCpuPct": 30.2,
+   "treeCpuPct": 21.1,
+   "widths": [
+    920.0,
+    980.0,
+    1060.0,
+    1200.0,
+    1400.0
+   ],
+   "rttMs": {
+    "n": 30,
+    "p50": 43.44,
+    "p95": 2063.65,
+    "max": 2226.75
+   }
+  },
+  {
+   "phase": "after",
+   "windows": 3,
+   "fps": 145.0,
+   "intervalMs": {
+    "p50": 7.01,
+    "p95": 9.73,
+    "max": 12.44
+   },
+   "updateMs": {
+    "p50": 0.23,
+    "p95": 6.27,
+    "max": 8.5
+   },
+   "pumpMs": {
+    "p50": 0.01,
+    "max": 2.65
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.0,
+    "p95": 4.23,
+    "max": 6.15
+   },
+   "uploadsPerSec": 14.9,
+   "uploadMBPerSec": 61.1,
+   "pumpGapMaxMs": 12.88,
+   "browserCpuPct": 28.0,
+   "treeCpuPct": 36.1,
+   "widths": [
+    1400.0
+   ],
+   "rttMs": {
+    "n": 35,
+    "p50": 10.99,
+    "p95": 17.17,
+    "max": 17.7
+   }
+  }
+ ]
+}

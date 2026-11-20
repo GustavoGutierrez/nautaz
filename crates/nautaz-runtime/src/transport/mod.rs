@@ -51,6 +51,22 @@ pub fn bind_socket(path: &Path) -> Result<(PlatformListener, SocketFile), String
     }
 }
 
+/// [`bind_socket`] that recovers a stale Unix socket file (spec 009, desktop window).
+/// Returns whether a stale endpoint was removed. Named pipes leave no residue.
+#[cfg(any(unix, windows))]
+pub fn bind_socket_recovering_stale(
+    path: &Path,
+) -> Result<(PlatformListener, SocketFile, bool), String> {
+    #[cfg(unix)]
+    {
+        unix::bind_recovering_stale(path)
+    }
+    #[cfg(windows)]
+    {
+        windows::bind(path).map(|(listener, file)| (listener, file, false))
+    }
+}
+
 /// Client transport failure with a stable protocol code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportError {

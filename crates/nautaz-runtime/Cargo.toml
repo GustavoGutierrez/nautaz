@@ -18,6 +18,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = { version = "2", optional = true }
 ureq = { version = "3.4.2", optional = true, default-features = false, features = ["rustls", "json"] }
 uuid = { version = "1", features = ["v4"] }
+# Spec 016: stackful coroutines for cooperative command tasks in the desktop window.
+corosensei = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

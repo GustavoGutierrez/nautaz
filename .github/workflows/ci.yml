@@ -1,5 +1,19 @@
 name: Rust foundation
-on: [push, pull_request]
+
+# Branching model (docs/release-linux.md): `develop` is free (pushing to it runs nothing); only a
+# PR into `main` (from develop) runs the checks. Manual runs via workflow_dispatch.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   quality:
     runs-on: ubuntu-24.04

@@ -153,6 +153,14 @@ pub enum PlanStep {
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
+    /// Read-only `text`/`html`/`meta`; `scope`/`selector`/`ref` accept `${name}`.
+    Text(TextQuery),
+    Html(HtmlQuery),
+    Meta(MetaQuery),
+    /// Spec 008: print to PDF with the plan's space and lease.
+    Pdf(PdfQuery),
+    /// Spec 015: Canopy tools with the plan's space and lease.
+    Canopy(Box<CanopyQuery>),
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -168,6 +176,17 @@ pub enum PlanStep {
         format: String,
         #[serde(rename = "minGeneration", alias = "min_generation", default)]
         min_generation: Option<u64>,
+        #[serde(rename = "hideOverlays", default)]
+        hide_overlays: bool,
+        #[serde(rename = "as", default)]
+        as_var: Option<String>,
+    },
+    /// Desktop mosaic layout of the plan's space (`maximize`) or the grid (`restore`,
+    /// `status`); a no-op result without the desktop UI.
+    Layout {
+        action: String,
+        #[serde(rename = "fitViewport", default)]
+        fit_viewport: Option<bool>,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
@@ -189,7 +208,13 @@ impl PlanStep {
             Self::ScrollTo { .. } => "scrollTo",
             Self::ScrollBy { .. } => "scrollBy",
             Self::Snapshot { .. } => "snapshot",
+            Self::Text(_) => "text",
+            Self::Html(_) => "html",
+            Self::Meta(_) => "meta",
+            Self::Pdf(_) => "pdf",
+            Self::Canopy(_) => "canopy",
             Self::Screenshot { .. } => "screenshot",
+            Self::Layout { .. } => "layout",
         }
     }
     pub fn as_var(&self) -> Option<&str> {
@@ -208,12 +233,38 @@ impl PlanStep {
             | Self::ScrollTo { as_var, .. }
             | Self::ScrollBy { as_var, .. }
             | Self::Snapshot { as_var, .. }
-            | Self::Screenshot { as_var, .. } => as_var.as_deref(),
+            | Self::Screenshot { as_var, .. }
+            | Self::Layout { as_var, .. } => as_var.as_deref(),
+            Self::Text(query) => query.as_var.as_deref(),
+            Self::Html(query) => query.as_var.as_deref(),
+            Self::Meta(query) => query.as_var.as_deref(),
+            Self::Pdf(query) => query.as_var.as_deref(),
+            Self::Canopy(query) => query.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
         if let Some(name) = self.as_var() {
             validate_variable_name(name)?;
+        }
+        let step_space = match self {
+            Self::Text(query) => Some(&query.space),
+            Self::Html(query) => Some(&query.space),
+            Self::Meta(query) => Some(&query.space),
+            Self::Pdf(query) => Some(&query.space),
+            Self::Canopy(query) => Some(&query.space),
+            _ => None,
+        };
+        if step_space.is_some_and(|space| !space.is_empty()) {
+            return Err(CommandError::invalid_argument(
+                "plan steps use the plan's space; remove `space` from the step",
+            ));
+        }
+        if matches!(self, Self::Pdf(query) if query.lease.is_some())
+            || matches!(self, Self::Canopy(query) if query.lease.is_some())
+        {
+            return Err(CommandError::invalid_argument(
+                "plan steps use the plan's lease; remove `lease` from the step",
+            ));
         }
         // URLs, key names and refs may be placeholders; validate them with neutral values
         // and let Engine::execute validate the interpolated command at run time.
@@ -231,7 +282,29 @@ impl PlanStep {
                 }
             })
         };
+        let placeholder = |value: &Option<String>, neutral: &str| {
+            value.as_ref().map(|value| {
+                if value.contains("${") {
+                    neutral.to_string()
+                } else {
+                    value.clone()
+                }
+            })
+        };
         match self {
+            Self::Text(query) => Self::Text(TextQuery {
+                scope: placeholder(&query.scope, "body"),
+                reference: placeholder(&query.reference, "r1"),
+                ..query.clone()
+            }),
+            Self::Html(query) => Self::Html(HtmlQuery {
+                selector: placeholder(&query.selector, "body"),
+                reference: placeholder(&query.reference, "r1"),
+                ..query.clone()
+            }),
+            Self::Meta(query) => Self::Meta(query.clone()),
+            Self::Pdf(query) => Self::Pdf(query.clone()),
+            Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: if url.contains("${") {
                     "http://placeholder".into()
@@ -404,6 +477,7 @@ impl PlanStep {
                 cursor,
                 format,
                 min_generation,
+                hide_overlays,
                 as_var,
             } => Self::Screenshot {
                 mode: *mode,
@@ -413,6 +487,7 @@ impl PlanStep {
                 cursor: *cursor,
                 format: format.clone(),
                 min_generation: *min_generation,
+                hide_overlays: *hide_overlays,
                 as_var: as_var.clone(),
             },
             Self::Wait {
@@ -426,6 +501,7 @@ impl PlanStep {
                 poll_ms: *poll_ms,
                 as_var: as_var.clone(),
             },
+            Self::Layout { .. } => self.clone(),
         }
     }
     pub fn to_command(
@@ -436,6 +512,33 @@ impl PlanStep {
     ) -> Result<Command, CommandError> {
         let lease = || lease.map(str::to_string);
         Ok(match self {
+            Self::Text(query) => Command::Text(TextQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
+            Self::Html(query) => Command::Html(HtmlQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
+            Self::Meta(query) => Command::Meta(MetaQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
+            Self::Canopy(query) => Command::Canopy(Box::new(CanopyQuery {
+                space: space.to_string(),
+                lease: lease(),
+                as_var: None,
+                ..(**query).clone()
+            })),
+            Self::Pdf(query) => Command::Pdf(PdfQuery {
+                space: space.to_string(),
+                lease: lease(),
+                as_var: None,
+                ..query.clone()
+            }),
             Self::Navigate { url, .. } => Command::Navigate {
                 space: space.to_string(),
                 url: url.clone(),
@@ -617,6 +720,7 @@ impl PlanStep {
                 cursor,
                 format,
                 min_generation,
+                hide_overlays,
                 ..
             } => Command::Screenshot {
                 space: space.to_string(),
@@ -627,6 +731,17 @@ impl PlanStep {
                 cursor: *cursor,
                 format: format.clone(),
                 min_generation: *min_generation,
+                hide_overlays: *hide_overlays,
+            },
+            Self::Layout {
+                action,
+                fit_viewport,
+                ..
+            } => Command::Layout {
+                action: action.clone(),
+                space: (action == "maximize").then(|| space.to_string()),
+                fit_viewport: *fit_viewport,
+                lease: lease(),
             },
         })
     }
@@ -637,6 +752,19 @@ impl PlanStep {
             None => Ok(None),
         };
         Ok(match self {
+            Self::Text(query) => Self::Text(TextQuery {
+                scope: optional(&query.scope)?,
+                reference: optional(&query.reference)?,
+                ..query.clone()
+            }),
+            Self::Html(query) => Self::Html(HtmlQuery {
+                selector: optional(&query.selector)?,
+                reference: optional(&query.reference)?,
+                ..query.clone()
+            }),
+            Self::Meta(query) => Self::Meta(query.clone()),
+            Self::Pdf(query) => Self::Pdf(query.clone()),
+            Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: text(url)?,
                 as_var: as_var.clone(),
@@ -800,6 +928,7 @@ impl PlanStep {
                 cursor,
                 format,
                 min_generation,
+                hide_overlays,
                 as_var,
             } => Self::Screenshot {
                 mode: *mode,
@@ -809,8 +938,10 @@ impl PlanStep {
                 cursor: *cursor,
                 format: format.clone(),
                 min_generation: *min_generation,
+                hide_overlays: *hide_overlays,
                 as_var: as_var.clone(),
             },
+            Self::Layout { .. } => self.clone(),
         })
     }
 }

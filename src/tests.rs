@@ -2231,6 +2231,7 @@ fn resource_record(
         age: None,
         redirects: Vec::new(),
         main_frame: Some(false),
+        x_robots_tag: None,
         is_navigation: false,
         completed: true,
     }
@@ -3680,6 +3681,10 @@ fn f38_reexecution_plan_flags_effects_and_uses_secret_placeholders() {
             true,
         ),
         (
+            r#"{"id":"1","method":"pdf","params":{"space":"s","paper":"A5","lease":"tok"}}"#,
+            true,
+        ),
+        (
             r#"{"id":"1","method":"plan","params":{"space":"s","steps":[{"op":"type","text":"x"},{"op":"scrollBy","dy":100}]}}"#,
             true,
         ),
@@ -4227,6 +4232,73 @@ fn scroll_by_accepts_dom_delta_aliases_with_the_same_sign() {
     assert!(
         serde_json::from_str::<Request>(
             r#"{"id":"1","method":"scrollBy","params":{"space":"s","delta_y":600}}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn m011_memory_command_is_read_only_and_space_is_optional() {
+    let parse = |json: &str| -> Request { serde_json::from_str(json).unwrap() };
+    for json in [
+        r#"{"id":"1","method":"memory","params":{}}"#,
+        r#"{"id":"1","method":"memory","params":{"space":"s"}}"#,
+    ] {
+        let request = parse(json);
+        request.command.validate().unwrap();
+        assert!(!request.command.requires_lease(), "{json}");
+        assert_eq!(request.command.lease_token(), None);
+    }
+    let empty = parse(r#"{"id":"1","method":"memory","params":{"space":""}}"#);
+    assert_eq!(
+        empty.command.validate().unwrap_err().code,
+        "INVALID_ARGUMENT"
+    );
+    assert!(
+        serde_json::from_str::<Request>(r#"{"id":"1","method":"memory","params":{"pid":1}}"#)
+            .is_err()
+    );
+}
+
+#[test]
+fn m011_memory_without_engine_is_unavailable_not_zero() {
+    let request: Request =
+        serde_json::from_str(r#"{"id":"1","method":"memory","params":{}}"#).unwrap();
+    let error = diagnostic(request.command).unwrap_err();
+    assert!(error.message.contains("ENGINE_UNAVAILABLE"), "{error:?}");
+}
+
+#[test]
+fn spec014_activity_command_is_read_only_and_validated() {
+    let parse = |json: &str| -> Request { serde_json::from_str(json).unwrap() };
+    for json in [
+        r#"{"id":"1","method":"activity","params":{"space":"s"}}"#,
+        r#"{"id":"1","method":"activity","params":{"space":"s","limit":500,"since":3,"kinds":["command","navigation"]}}"#,
+    ] {
+        let request = parse(json);
+        request.command.validate().unwrap();
+        assert!(!request.command.requires_lease(), "{json}");
+        assert_eq!(request.command.lease_token(), None);
+    }
+    for json in [
+        r#"{"id":"1","method":"activity","params":{"space":""}}"#,
+        r#"{"id":"1","method":"activity","params":{"space":"s","limit":0}}"#,
+        r#"{"id":"1","method":"activity","params":{"space":"s","limit":501}}"#,
+        r#"{"id":"1","method":"activity","params":{"space":"s","kinds":["params"]}}"#,
+    ] {
+        assert_eq!(
+            parse(json).command.validate().unwrap_err().code,
+            "INVALID_ARGUMENT",
+            "{json}"
+        );
+    }
+    // Space is required; parameters outside the contract are rejected.
+    assert!(
+        serde_json::from_str::<Request>(r#"{"id":"1","method":"activity","params":{}}"#).is_err()
+    );
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"id":"1","method":"activity","params":{"space":"s","params":true}}"#
         )
         .is_err()
     );

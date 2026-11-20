@@ -3,7 +3,9 @@
 use crate::BrowserEngine;
 use crate::cancel::{CancelRegistry, cancel_result};
 use crate::transport::{Connection, Listener};
-use nautaz_protocol::{Command, CommandError, MAX_REQUEST_BYTES, Request, Response, respond};
+use nautaz_protocol::{
+    ActivitySource, Command, CommandError, MAX_REQUEST_BYTES, Request, Response, respond,
+};
 use serde_json::Value;
 use std::io::BufRead;
 use std::sync::{
@@ -178,24 +180,58 @@ fn handle_socket_connection<C: Connection>(
     }
 }
 
-/// Serve the engine over a bound [`Listener`] (Unix socket or Windows named pipe).
-pub fn serve<E: BrowserEngine, L: Listener>(
-    mut engine: E,
+/// One socket request and the channel its single response goes back on.
+pub type SocketRequest = (Request, mpsc::SyncSender<Response>);
+
+/// Stops and joins the accept thread of [`spawn_listener`] (also on drop).
+pub struct ListenerHandle {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ListenerHandle {
+    /// Stop accepting new connections and join the accept thread.
+    pub fn stop(mut self) {
+        self.join();
+    }
+
+    /// Flag the accept loop to stop without joining (callable from the engine loop).
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    fn join(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for ListenerHandle {
+    fn drop(&mut self) {
+        self.join();
+    }
+}
+
+/// Accept connections on a thread of their own. Each connection reads one request;
+/// `cancel` is answered right there (control plane, never queued behind the engine) and
+/// everything else is handed to whoever owns the engine through the returned receiver:
+/// the [`serve`] loop, or the desktop UI thread (spec 009).
+pub fn spawn_listener<L: Listener>(
     mut listener: L,
     cancel: Arc<CancelRegistry>,
-    on_shutdown: impl FnOnce(),
-) {
+) -> (ListenerHandle, mpsc::Receiver<SocketRequest>) {
     let stop = Arc::new(AtomicBool::new(false));
-    let (request_tx, request_rx) = mpsc::channel::<(Request, mpsc::SyncSender<Response>)>();
+    let (request_tx, request_rx) = mpsc::channel::<SocketRequest>();
     let listener_stop = stop.clone();
-    let listener_cancel = cancel.clone();
     tracing::info!(socket = %listener.endpoint(), "daemon listening");
-    let listener_thread = std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         while !listener_stop.load(Ordering::Relaxed) {
             match listener.poll_accept() {
                 Ok(Some(stream)) => {
                     let tx = request_tx.clone();
-                    let cancel = listener_cancel.clone();
+                    let cancel = cancel.clone();
                     std::thread::spawn(move || handle_socket_connection(stream, tx, cancel));
                     continue;
                 }
@@ -205,6 +241,46 @@ pub fn serve<E: BrowserEngine, L: Listener>(
             std::thread::sleep(Duration::from_millis(10));
         }
     });
+    (
+        ListenerHandle {
+            stop,
+            thread: Some(thread),
+        },
+        request_rx,
+    )
+}
+
+/// Execute one socket request on the engine thread and send its response.
+/// Returns `true` when it was `shutdown` (the caller starts the orderly close).
+pub fn answer_socket_request<E: BrowserEngine>(
+    engine: &mut E,
+    request: Request,
+    reply_tx: mpsc::SyncSender<Response>,
+) -> bool {
+    let start = Instant::now();
+    let method = command_method(&request.command);
+    let space = command_space(&request.command);
+    let id = request.id.clone();
+    let shutdown = matches!(request.command, Command::Shutdown);
+    let reply = respond(
+        request.id,
+        start,
+        engine.execute_from(request.command, ActivitySource::Socket),
+    );
+    log_request(&id, &method, space.as_deref(), &reply);
+    let _ = reply_tx.send(reply);
+    shutdown
+}
+
+/// Serve the engine over a bound [`Listener`] (Unix socket or Windows named pipe).
+pub fn serve<E: BrowserEngine, L: Listener>(
+    mut engine: E,
+    listener: L,
+    cancel: Arc<CancelRegistry>,
+    on_shutdown: impl FnOnce(),
+) {
+    let (listener, request_rx) = spawn_listener(listener, cancel);
+    let stop = listener.stop_flag();
 
     let mut closing = false;
     let mut deadline = None;
@@ -236,15 +312,7 @@ pub fn serve<E: BrowserEngine, L: Listener>(
         }
         match request_rx.recv_timeout(Duration::from_millis(10)) {
             Ok((request, reply_tx)) => {
-                let start = Instant::now();
-                let method = command_method(&request.command);
-                let space = command_space(&request.command);
-                let id = request.id.clone();
-                let shutdown = matches!(request.command, Command::Shutdown);
-                let reply = respond(request.id, start, engine.execute(request.command));
-                log_request(&id, &method, space.as_deref(), &reply);
-                let _ = reply_tx.send(reply);
-                if shutdown {
+                if answer_socket_request(&mut engine, request, reply_tx) {
                     closing = true;
                     deadline = Some(Instant::now() + Duration::from_secs(5));
                     stop.store(true, Ordering::Relaxed);
@@ -258,8 +326,7 @@ pub fn serve<E: BrowserEngine, L: Listener>(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
-    stop.store(true, Ordering::Relaxed);
-    let _ = listener_thread.join();
+    listener.stop();
     drop(engine);
     on_shutdown();
 }
@@ -304,7 +371,11 @@ pub fn service<E: BrowserEngine>(
                         let id = request.id.clone();
                         closing = matches!(request.command, Command::Shutdown);
                         (
-                            respond(request.id, start, engine.execute(request.command)),
+                            respond(
+                                request.id,
+                                start,
+                                engine.execute_from(request.command, ActivitySource::Stdin),
+                            ),
                             method,
                             space,
                             id,
@@ -492,6 +563,64 @@ mod tests {
         let _ = request(&path, r#"{"id":"2","method":"shutdown"}"#);
         handle.join().unwrap();
         drop(socket);
+    }
+
+    /// Spec 009 (desktop window): the UI thread owns the engine and drains the listener
+    /// bridge itself; `cancel` is still answered by the listener while the engine is busy.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn w2_listener_bridge_feeds_an_external_engine_loop() {
+        let path = temp_socket("bridge");
+        let (listener, socket_file) = bind_socket(&path).unwrap();
+        let cancel = Arc::new(CancelRegistry::new());
+        let (handle, requests) = spawn_listener(listener, cancel);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let mut engine = FakeEngine::new(move |command| match command {
+            Command::Capabilities => Ok(json!({"product": "fake"})),
+            Command::Snapshot { .. } => {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(json!({"blocked": true}))
+            }
+            _ => Ok(json!({})),
+        });
+        // The "UI thread": answers requests until a shutdown went through.
+        let ui = std::thread::spawn(move || {
+            loop {
+                let (request, reply) = requests.recv_timeout(Duration::from_secs(10)).unwrap();
+                if answer_socket_request(&mut engine, request, reply) {
+                    return engine.closing;
+                }
+            }
+        });
+        let reply = request(&path, r#"{"id":"1","method":"capabilities"}"#);
+        assert_eq!(reply["result"]["product"], "fake");
+
+        let snapshot_path = path.clone();
+        let snapshot = std::thread::spawn(move || {
+            request(
+                &snapshot_path,
+                r#"{"id":"2","method":"snapshot","params":{"space":"s"}}"#,
+            )
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let started = Instant::now();
+        let reply = request(
+            &path,
+            r#"{"id":"3","method":"cancel","params":{"space":"s"}}"#,
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(reply["ok"].as_bool(), Some(true));
+        release_tx.send(()).unwrap();
+        assert_eq!(snapshot.join().unwrap()["ok"].as_bool(), Some(true));
+
+        let reply = request(&path, r#"{"id":"4","method":"shutdown"}"#);
+        assert_eq!(reply["ok"].as_bool(), Some(true));
+        assert!(ui.join().unwrap(), "shutdown reached the engine");
+        handle.stop();
+        drop(socket_file);
+        assert!(!path.exists() || cfg!(windows));
     }
 
     #[cfg(any(unix, windows))]

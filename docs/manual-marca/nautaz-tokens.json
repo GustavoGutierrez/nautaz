@@ -22,7 +22,8 @@
   ],
   "radius": {
     "control": 6,
-    "panel": 10
+    "panel": 10,
+    "observationPanel": 6
   },
   "motionMs": [
     100,
@@ -39,7 +40,11 @@
       "onAction": "#F6F8F7",
       "border": "#CBD7DB",
       "focus": "#236F7A",
-      "danger": "#B23C35"
+      "danger": "#B23C35",
+      "warning": "#855A16",
+      "info": "#285F99",
+      "letterbox": "#E7EEF0",
+      "inverseSurface": "#103E48"
     },
     "dark": {
       "background": "#101F25",
@@ -51,7 +56,38 @@
       "onAction": "#101F25",
       "border": "#537782",
       "focus": "#91CFD7",
-      "danger": "#FFAAA2"
+      "danger": "#FFAAA2",
+      "warning": "#D6AE60",
+      "info": "#A8C8F0",
+      "letterbox": "#101F25",
+      "inverseSurface": "#F6F8F7"
     }
+  },
+  "signatureBar": {
+    "background": "#103E48",
+    "text": "#F6F8F7",
+    "textMuted": "#B9CDD3",
+    "chipFill": "#236F7A",
+    "chipText": "#F6F8F7"
+  },
+  "density": {
+    "_note": "Spec 012, px lógicos",
+    "headerHeight": 44,
+    "toolbarHeight": 36,
+    "railWidth": 44,
+    "sidebarWidth": 208,
+    "sidebarMinWidth": 176,
+    "sidebarMaxWidth": 320,
+    "panelTitleHeight": 32,
+    "panelUrlHeight": 24,
+    "panelFooterHeight": 22,
+    "panelGap": 8,
+    "statusBarHeight": 24,
+    "minPanel": [
+      280,
+      220
+    ],
+    "iconTarget": 24,
+    "listRowHeight": 48
   }
 }

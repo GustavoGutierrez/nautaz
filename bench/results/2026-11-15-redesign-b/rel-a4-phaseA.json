@@ -1,0 +1,133 @@
+{
+ "label": "phaseA-a4",
+ "binary": "/home/meridian/Documentos/Proyectos/Personal/nautaz/target/release/nautaz",
+ "pages": [
+  "/anim",
+  "/canvas",
+  "/anim",
+  "/canvas"
+ ],
+ "env": [],
+ "phases": [
+  {
+   "phase": "idle",
+   "windows": 6,
+   "fps": 60.7,
+   "intervalMs": {
+    "p50": 18.61,
+    "p95": 25.15,
+    "max": 35.64
+   },
+   "updateMs": {
+    "p50": 2.6,
+    "p95": 8.23,
+    "max": 12.01
+   },
+   "pumpMs": {
+    "p50": 1.51,
+    "max": 8.82
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.66,
+    "p95": 1.96,
+    "max": 3.05
+   },
+   "uploadsPerSec": 60.0,
+   "uploadMBPerSec": 245.9,
+   "pumpGapMaxMs": 37.53,
+   "browserCpuPct": 34.8,
+   "treeCpuPct": 72.3,
+   "widths": [
+    1220.0,
+    1400.0
+   ],
+   "rttMs": {
+    "n": 53,
+    "p50": 11.29,
+    "p95": 18.06,
+    "max": 22.89
+   }
+  },
+  {
+   "phase": "resize",
+   "windows": 9,
+   "fps": 82.4,
+   "intervalMs": {
+    "p50": 12.18,
+    "p95": 23.92,
+    "max": 27.05
+   },
+   "updateMs": {
+    "p50": 1.33,
+    "p95": 6.54,
+    "max": 11.37
+   },
+   "pumpMs": {
+    "p50": 0.74,
+    "max": 9.25
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.36,
+    "p95": 1.56,
+    "max": 2.85
+   },
+   "uploadsPerSec": 60.0,
+   "uploadMBPerSec": 245.8,
+   "pumpGapMaxMs": 34.06,
+   "browserCpuPct": 44.9,
+   "treeCpuPct": 67.0,
+   "widths": [
+    1260.0,
+    1280.0,
+    1300.0,
+    1340.0,
+    1380.0,
+    1400.0
+   ],
+   "rttMs": {
+    "n": 90,
+    "p50": 11.65,
+    "p95": 19.78,
+    "max": 25.08
+   }
+  },
+  {
+   "phase": "after",
+   "windows": 3,
+   "fps": 60.8,
+   "intervalMs": {
+    "p50": 17.38,
+    "p95": 22.66,
+    "max": 25.17
+   },
+   "updateMs": {
+    "p50": 1.76,
+    "p95": 6.32,
+    "max": 10.37
+   },
+   "pumpMs": {
+    "p50": 0.9,
+    "max": 6.3
+   },
+   "uploadMsPerFrame": {
+    "p50": 0.39,
+    "p95": 1.88,
+    "max": 3.56
+   },
+   "uploadsPerSec": 60.1,
+   "uploadMBPerSec": 246.2,
+   "pumpGapMaxMs": 25.84,
+   "browserCpuPct": 26.7,
+   "treeCpuPct": 57.4,
+   "widths": [
+    1400.0
+   ],
+   "rttMs": {
+    "n": 36,
+    "p50": 11.2,
+    "p95": 18.56,
+    "max": 19.04
+   }
+  }
+ ]
+}

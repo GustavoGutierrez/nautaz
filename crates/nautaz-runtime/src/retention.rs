@@ -2,6 +2,7 @@
 //!
 //! Layout owned by the engine (`NAUTAZ_ARTIFACTS`, default `./artifacts`):
 //! - `<artifacts>/*.png`: screenshots (one unit per file);
+//! - `<artifacts>/pdf/*.pdf`: spec 008 PDF exports (one unit per file);
 //! - `<artifacts>/recordings/<stem>.{webm,json}`: one unit per stem (video + sidecar);
 //! - `<artifacts>/evidence/<session>/`: one unit per exported bundle (never split).
 //!
@@ -33,6 +34,8 @@ pub enum Category {
     Screenshots,
     Recordings,
     Evidence,
+    /// Spec 008 `pdf` exports; like screenshots, only the global artifacts quota applies.
+    Pdf,
 }
 
 impl Category {
@@ -41,6 +44,7 @@ impl Category {
             Self::Screenshots => "screenshots",
             Self::Recordings => "recordings",
             Self::Evidence => "evidence",
+            Self::Pdf => "pdf",
         }
     }
 }
@@ -61,11 +65,12 @@ pub struct Usage {
     pub screenshots: u64,
     pub recordings: u64,
     pub evidence: u64,
+    pub pdf: u64,
 }
 
 impl Usage {
     pub fn total(&self) -> u64 {
-        self.screenshots + self.recordings + self.evidence
+        self.screenshots + self.recordings + self.evidence + self.pdf
     }
 
     pub fn of(units: &[Unit]) -> Self {
@@ -75,6 +80,7 @@ impl Usage {
                 Category::Screenshots => usage.screenshots += unit.bytes,
                 Category::Recordings => usage.recordings += unit.bytes,
                 Category::Evidence => usage.evidence += unit.bytes,
+                Category::Pdf => usage.pdf += unit.bytes,
             }
         }
         usage
@@ -85,6 +91,7 @@ impl Usage {
             "screenshots": self.screenshots,
             "recordings": self.recordings,
             "evidence": self.evidence,
+            "pdf": self.pdf,
             "total": self.total(),
         })
     }
@@ -159,7 +166,7 @@ pub fn check_quota(
     reserve: u64,
 ) -> Result<(), CommandError> {
     let category_usage = match category {
-        Category::Screenshots => None,
+        Category::Screenshots | Category::Pdf => None,
         Category::Recordings => Some((usage.recordings, policy.recordings)),
         Category::Evidence => Some((usage.evidence, policy.evidence)),
     };
@@ -408,6 +415,23 @@ pub fn scan(root: &Path) -> Vec<Unit> {
             }
         }
     }
+    if let Ok(entries) = std::fs::read_dir(root.join("pdf")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_pdf = path
+                .extension()
+                .map(|ext| ext.eq_ignore_ascii_case("pdf"))
+                .unwrap_or(false);
+            if is_pdf && let Some((bytes, modified)) = file_meta(&path) {
+                units.push(Unit {
+                    category: Category::Pdf,
+                    paths: vec![path],
+                    bytes,
+                    modified,
+                });
+            }
+        }
+    }
     let mut stems: BTreeMap<String, Unit> = BTreeMap::new();
     if let Ok(entries) = std::fs::read_dir(root.join("recordings")) {
         for entry in entries.flatten() {
@@ -512,34 +536,38 @@ mod tests {
             resolve(Some(OsStr::new("")), false, Some(dev), None, None),
             Path::new("artifacts")
         );
-        // Installed bundle (launcher) or any other location: XDG data dir.
-        assert_eq!(
-            resolve(None, true, Some(dev), Some(xdg), Some(home)),
-            Path::new("/home/a/.data/nautaz/artifacts")
-        );
-        assert_eq!(
-            resolve(None, false, Some(installed), None, Some(home)),
-            Path::new("/home/a/.local/share/nautaz/artifacts")
-        );
-        // Relative XDG_DATA_HOME is invalid per the XDG spec: fall back to HOME.
-        assert_eq!(
-            resolve(
-                None,
-                false,
-                Some(installed),
-                Some(Path::new("rel")),
-                Some(home)
-            ),
-            Path::new("/home/a/.local/share/nautaz/artifacts")
-        );
-        assert_eq!(
-            resolve(None, false, Some(installed), None, None),
-            Path::new("artifacts")
-        );
-        assert_eq!(
-            resolve(None, false, None, None, Some(home)),
-            Path::new("/home/a/.local/share/nautaz/artifacts")
-        );
+        // XDG/HOME resolution uses Unix absolute paths ("/home/a" is relative on Windows).
+        #[cfg(unix)]
+        {
+            // Installed bundle (launcher) or any other location: XDG data dir.
+            assert_eq!(
+                resolve(None, true, Some(dev), Some(xdg), Some(home)),
+                Path::new("/home/a/.data/nautaz/artifacts")
+            );
+            assert_eq!(
+                resolve(None, false, Some(installed), None, Some(home)),
+                Path::new("/home/a/.local/share/nautaz/artifacts")
+            );
+            // Relative XDG_DATA_HOME is invalid per the XDG spec: fall back to HOME.
+            assert_eq!(
+                resolve(
+                    None,
+                    false,
+                    Some(installed),
+                    Some(Path::new("rel")),
+                    Some(home)
+                ),
+                Path::new("/home/a/.local/share/nautaz/artifacts")
+            );
+            assert_eq!(
+                resolve(None, false, Some(installed), None, None),
+                Path::new("artifacts")
+            );
+            assert_eq!(
+                resolve(None, false, None, None, Some(home)),
+                Path::new("/home/a/.local/share/nautaz/artifacts")
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -604,6 +632,7 @@ mod tests {
             screenshots: 100,
             recordings: 100,
             evidence: 100,
+            pdf: 0,
         };
         assert!(check_quota(&policy, &usage, Category::Screenshots, 0).is_ok());
         let full = Usage {
@@ -622,6 +651,12 @@ mod tests {
         assert_eq!(error.details.as_ref().unwrap()["scope"], "evidence");
         // Screenshots have no category quota; evidence usage does not block them.
         assert!(check_quota(&policy, &evidence_full, Category::Screenshots, 0).is_ok());
+        // Spec 008: PDFs count towards the global quota and have no category quota.
+        assert!(check_quota(&policy, &evidence_full, Category::Pdf, 0).is_ok());
+        let pdf_full = Usage { pdf: 700, ..usage };
+        let error = check_quota(&policy, &pdf_full, Category::Pdf, 0).unwrap_err();
+        assert_eq!(error.details.as_ref().unwrap()["scope"], "artifacts");
+        assert_eq!(error.details.as_ref().unwrap()["category"], "pdf");
     }
 
     #[test]
@@ -635,6 +670,7 @@ mod tests {
             screenshots: 0,
             recordings: 300,
             evidence: 0,
+            pdf: 0,
         };
         assert!(check_quota(&policy, &usage, Category::Recordings, 200).is_ok());
         let error = check_quota(&policy, &usage, Category::Recordings, 201).unwrap_err();
@@ -648,7 +684,8 @@ mod tests {
         let huge = Usage {
             screenshots: u64::MAX / 4,
             recordings: u64::MAX / 4,
-            evidence: u64::MAX / 4,
+            evidence: u64::MAX / 8,
+            pdf: u64::MAX / 8,
         };
         assert!(check_quota(&unlimited, &huge, Category::Recordings, GIB).is_ok());
     }
@@ -735,7 +772,10 @@ mod tests {
         std::fs::create_dir_all(root.join("evidence/s1/frames")).unwrap();
         std::fs::create_dir_all(root.join("downloads/space")).unwrap();
         std::fs::create_dir_all(root.join("uploads")).unwrap();
+        std::fs::create_dir_all(root.join("pdf")).unwrap();
         std::fs::write(root.join("a.png"), [0u8; 10]).unwrap();
+        std::fs::write(root.join("pdf/doc.pdf"), [0u8; 11]).unwrap();
+        std::fs::write(root.join("pdf/notes.txt"), [0u8; 50]).unwrap();
         std::fs::write(root.join("notes.txt"), [0u8; 10]).unwrap();
         std::fs::write(root.join("recordings/r1.webm"), [0u8; 30]).unwrap();
         std::fs::write(root.join("recordings/r1.json"), [0u8; 5]).unwrap();
@@ -753,10 +793,13 @@ mod tests {
             Usage {
                 screenshots: 10,
                 recordings: 35,
-                evidence: 15
+                evidence: 15,
+                pdf: 11
             }
         );
-        assert_eq!(units.len(), 3);
+        assert_eq!(usage.total(), 71);
+        assert_eq!(usage.to_json()["pdf"], 11);
+        assert_eq!(units.len(), 4);
         let plan = PrunePlan {
             delete: units,
             keep: Vec::new(),
@@ -764,6 +807,8 @@ mod tests {
         };
         assert!(apply_prune(&plan).is_empty());
         assert!(!root.join("a.png").exists());
+        assert!(!root.join("pdf/doc.pdf").exists());
+        assert!(root.join("pdf/notes.txt").exists());
         assert!(!root.join("recordings/r1.json").exists());
         assert!(!root.join("evidence/s1").exists());
         assert!(root.join("downloads/space/big.bin").exists());

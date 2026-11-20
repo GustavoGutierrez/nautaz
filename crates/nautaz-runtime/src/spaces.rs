@@ -8,7 +8,7 @@ use nautaz_protocol::{
     CommandError, ConsentTimeline, ConsoleBuffer, DialogEvent, DownloadLedger, EmulationState,
     EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS, MAX_REDIRECTS,
     NavigationEvent, NavigationEventType, NetworkActivity, PagePolicies, PendingDialog, Phase,
-    PopupEvent, RecordingStatus, ResourceBuffer, SecretValues, StatusView, Viewport,
+    PopupEvent, RecordingStatus, ResourceBuffer, SecretValues, SpaceMemory, StatusView, Viewport,
     redact_display_url, unix_time_ms, validate_reference,
 };
 use serde_json::Value;
@@ -29,6 +29,10 @@ pub struct SpaceState {
     pub url: String,
     pub error: Option<String>,
     pub cursor: Option<(i32, i32)>,
+    /// Spec 016: last point of any agent pointer input (click, mouseMove, hover, wheel,
+    /// drag). Only the window draws it (the agent cursor follows the agent's moves);
+    /// `status.cursor` keeps its contract (last click) and this is never serialized.
+    pub pointer: Option<(i32, i32)>,
     pub resources: ResourceBuffer,
     /// B05 pending requests and last activity for `wait networkQuiet`.
     pub network: NetworkActivity,
@@ -52,6 +56,8 @@ pub struct SpaceState {
     pub file_chooser_events: EventTimeline<FileChooserEvent>,
     /// F31 latest recording view (active or last stopped), refreshed by the engine.
     pub recording: Option<RecordingStatus>,
+    /// Spec 011: memory of the processes this space uses, refreshed by the engine.
+    pub memory: SpaceMemory,
     /// Monotonic id: allocated exactly once per top-level navigation by a CEF callback.
     pub navigation_id: u64,
     /// Last URL requested by the `navigate` command. Click/form/back/forward/reload do not
@@ -91,6 +97,7 @@ impl SpaceState {
             url: String::new(),
             error: None,
             cursor: None,
+            pointer: None,
             resources: ResourceBuffer::default(),
             network: NetworkActivity::default(),
             console: ConsoleBuffer::default(),
@@ -106,6 +113,7 @@ impl SpaceState {
             upload_armed: None,
             file_chooser_events: EventTimeline::default(),
             recording: None,
+            memory: SpaceMemory::default(),
             navigation_id: 0,
             requested_url: String::new(),
             title: String::new(),
@@ -189,6 +197,7 @@ impl SpaceState {
             id: self.id.clone(),
             lease_expires_at: expires,
             lease_owner: owner.map(str::to_string),
+            memory: self.memory.view(now_ms),
             navigation_events,
             navigation_id: self.navigation_id,
             opener_space: self.opener_space.clone(),
@@ -310,6 +319,7 @@ impl SpaceState {
         self.phase = Phase::Loading;
         self.error = None;
         self.cursor = None;
+        self.pointer = None;
         self.navigation_requested = true;
         self.redirects.clear();
         self.pending_redirects.clear();
@@ -553,6 +563,7 @@ impl SpaceState {
         self.phase = Phase::Loading;
         self.error = None;
         self.cursor = None;
+        self.pointer = None;
         if !url.is_empty() {
             self.url = url.to_string();
         }
@@ -615,6 +626,7 @@ impl SpaceState {
             self.navigation_events.remove(0);
         }
         self.navigation_events.push(NavigationEvent {
+            at_ms: unix_time_ms(),
             navigation_id: self.navigation_id,
             event_type,
             url,

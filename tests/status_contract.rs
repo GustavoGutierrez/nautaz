@@ -5,7 +5,7 @@
 //! move, gain fields or lose `Serialize`, but these bytes must not change. Additive wire
 //! fields (F36: `dialog`, `dialogEvents`, `openerSpace`, `policies`, `popupEvents`; F35:
 //! `downloads`, `downloadBytesUsed`, `fileChooserEvents`, `uploadArmed`, download policies; F31:
-//! `recording`) are recorded here explicitly.
+//! `recording`; spec 011: `memory`; spec 014: `navigationEvents[].atMs`) are recorded here explicitly.
 
 use nautaz::{ConsentEvent, Phase, SpaceState, StatusView, Viewport};
 use serde_json::Value;
@@ -84,7 +84,19 @@ fn states() -> [(&'static str, SpaceState); 5] {
 }
 
 fn status_json(state: &SpaceState) -> Value {
-    state.to_json_at(FRAME_GENERATION, NOW_MS)
+    pin_clock(state.to_json_at(FRAME_GENERATION, NOW_MS))
+}
+
+/// Spec 014: `navigationEvents[].atMs` is the engine clock; pinned for the golden bytes.
+fn pin_clock(mut value: Value) -> Value {
+    for event in value["navigationEvents"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        event["atMs"] = serde_json::json!(NOW_MS);
+    }
+    value
 }
 
 fn fixture_path(name: &str) -> String {
@@ -122,7 +134,7 @@ fn status_view_matches_status_json() {
     for (name, state) in states() {
         let view: StatusView = state.status_view(FRAME_GENERATION, NOW_MS);
         let expected = status_json(&state);
-        let actual = serde_json::to_value(&view).expect("status view");
+        let actual = pin_clock(serde_json::to_value(&view).expect("status view"));
         assert_eq!(actual, expected, "StatusView value drifted for {name}");
         let actual = serde_json::to_string_pretty(&actual).expect("status view json");
         let expected = serde_json::to_string_pretty(&expected).expect("status json");

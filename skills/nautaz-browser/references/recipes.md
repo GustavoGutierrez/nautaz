@@ -175,6 +175,22 @@ Report each metric with its `unit`, `source` and `valid` flag. `inp` is always u
 ("no interaction"); `lcp`/`cls` may be `valid:false` when the observer did not report. These are
 lab numbers from one load on this machine: never present them as Core Web Vitals field data.
 
+## 8b. SEO audit (meta + html + text + metrics + resources)
+
+```json
+{"method":"navigate","params":{"space":"SP","url":"http://127.0.0.1:8765/search"}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"all","conditions":[{"kind":"load"},{"kind":"networkQuiet","idleMs":500}]}}}
+{"method":"meta","params":{"space":"SP"}}
+{"method":"html","params":{"space":"SP","selector":"head","strip":["scripts","styles"],"pretty":true}}
+{"method":"text","params":{"space":"SP","format":"markdown","maxChars":5000}}
+{"method":"metrics","params":{"space":"SP","scope":"page"}}
+{"method":"resources","params":{"space":"SP","summaryOnly":true}}
+```
+
+Start from `meta.issues` (factual codes; thresholds are heuristics), confirm in `html` the exact
+markup, read the indexable content with `text`, and add lab CWV (`metrics`, never field data)
+and payload weight (`resources`). Report each finding with the command that proved it.
+
 ## 9. CrUX field data (needs a key)
 
 ```json

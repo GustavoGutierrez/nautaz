@@ -34,8 +34,16 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`) |
 | `policy`, `consent`, `emulation`, `crux`, `record`, `cancel`, leases, F54 `act` | not in MCP: `nautaz cli` on the same daemon |
 | Shell only | `nautaz cli METHOD 'PARAMS'` (`references/commands.md`) |
+| Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
+| Inspect a specific HTML block | `html` with `selector` + `strip` |
+| SEO / head / metadata | `meta` (issues + sections), recipe in `references/recipes.md` |
+| Save the page as a document (print CSS, every page) | `pdf` (`paper`, `landscape`, `margins`, `pageRanges`, `media:"screen"`; lease-gated); MCP `observe` `action:"pdf"`; plan step `{"op":"pdf"}` |
 | Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
+| What happened in a space (commands answered, navigations, dialogs, popups, downloads) | `activity` (`space`, `limit`, `since`, `kinds`); MCP `inspect` `action:"activity"`. Same log the window's Actividad tab shows; never parameters |
+| How much RAM a space or the whole app uses | `memory` (`space?`; also `status.memory`); MCP `inspect` `action:"memory"`. Process scope, PSS; never add spaces up for a total |
+| Show one space big in the desktop window without pausing the others | `layout` `maximize`/`restore` (no lease; `fitViewport` resizes and needs the lease; no-op without desktop) |
+| The Nautaz window is already open (user wants to watch) | do **not** start `serve`: `nautaz cli`/`nautaz mcp` on the default socket drive that window; confirm `capabilities.window.present:true` |
 
 Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`): **plan** (fewest round trips) >
 **snapshot + refs** (filtered by `role`/`text`/`scope`/`limit`) > **act** (heavy responses) >
@@ -55,6 +63,8 @@ Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`):
    SP=$(nautaz cli space.create '{}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["space"])')
    ```
    Without `--headless` and with `DISPLAY` set it uses X11 but still opens no window.
+   If the user has the Nautaz window open, skip `serve`: the window owns the default socket
+   (`nautaz cli capabilities` shows `window.present:true`) and every command is visible there.
 2. Loop **observe → act → verify**:
    ```bash
    nautaz cli navigate '{"space":"'"$SP"'","url":"http://127.0.0.1:8765/search"}'
@@ -79,9 +89,53 @@ Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`):
 | `DIALOG_OPEN` | read `status.dialog`, answer with `dialog` |
 | `WAIT_TIMEOUT`, `ACT_TIMEOUT` | snapshot the real state; `act` may have applied |
 | `LEASE_REQUIRED`/`LEASE_BUSY` | send your lease / use another space |
-| `SOCKET_CONNECT` | start `nautaz serve` or fix `--socket` |
+| `SOCKET_CONNECT` | start `nautaz serve` (or open the Nautaz window) or fix `--socket` |
 | `SOCKET_IO` | call exceeded 20 s; shorten it |
 | `COMMAND_ERROR ENGINE_UNAVAILABLE` | rebuild with `--features cef-engine` |
+
+## Diagnosis Recipe
+
+When a page "does not work", read before acting, cheapest first (all read-only, no lease):
+
+1. `console` `{"space":SP,"level":"error"}` — uncaught errors and failed loads in the page.
+2. `resources` `{"space":SP,"summaryOnly":true}`, then only failures: `{"space":SP,"status":404}`
+   / `"status":500`, or records with `error` (CEF inventory, redacted, never bodies).
+3. `activity` `{"space":SP,"limit":30}` — what was actually done to the space (methods,
+   `ok`/`code`, `source`) and what the page did (navigations, dialogs, popups, downloads).
+4. `meta` `{"space":SP}` — final URL, canonical, robots/`noindex`, heuristic `issues`.
+5. `metrics` `{"space":SP,"scope":"page"}` — lab LCP/CLS/FCP/TTFB (web.dev thresholds: LCP
+   2.5/4 s, CLS 0.1/0.25, INP 200/500 ms, FCP 1.8/3 s, TTFB 0.8/1.8 s); `inp` stays
+   unavailable until a real interaction. `crux` only if the user asks for field data.
+
+Report the codes and values as returned; a missing metric is "not available", never 0.
+
+## Canopy Recipes (design tools)
+
+`canopy` reads are cheap, token-efficient and need no lease; overlay changes need the lease when
+one is held. Overlays show in screenshots/recordings but never in snapshot/text/html/meta/wait and
+never block a click. Full reference: `references/commands.md` § Canopy.
+
+- **Spacing between two buttons**: `snapshot` → refs, then
+  `{"space":SP,"action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"}}` → `gap.horizontal`
+  (px between edges; negative = overlap), `relation`, `edges`, `centers`. Add `"draw":true` to
+  show it in the next screenshot.
+- **Real color of an element**: `{"space":SP,"action":"color","selector":"#cta"}` →
+  `rendered.hex` is the pixel Chromium painted (overlays hidden for it); `cssColors` and
+  `contrast` (`ratio`, `aa`, `aaa`, `large`) are the declared colors. Use `x`/`y` for a point.
+- **Rendered font**: `{"space":SP,"action":"font","selector":"h1"}` → `declared` stack vs
+  `rendered[].familyName`/`postScriptName`/`isCustomFont` (a fallback shows as a system font);
+  `fontFaces[].urls` gives the webfont files when the stylesheet is readable.
+- **Find all matches cheaply**: `{"space":SP,"action":"find","selector":".card","limit":20}`
+  (or `text`, or `role`+`name`; `frames:true` for same-origin iframes) → `total`, refs and
+  rects, `inViewport`; much smaller than a snapshot.
+- **Layout bugs**: `{"space":SP,"action":"xray"}` → `overflowing`, `outsideDocumentWidth`,
+  `documentOverflowX`, `zeroSizeWithChildren`, counts by tag; `{"action":"breakpoints"}` and
+  `{"action":"viewport"}` explain which media range is active.
+- **Guided, annotated recording**: `record` `{"space":SP,"action":"start"}` → for each step
+  `canopy` `{"action":"highlight","ref":"r7","step":1,"label":"Abre el menú"}` (+ `laser`,
+  `draw` arrows/notes) → act → `canopy` `{"action":"draw","verb":"clear"}` → `record`
+  `{"action":"stop"}`. Use `persist:true` + `selector` for marks that must survive navigation.
+- Clean up with `{"action":"reset"}`; `{"action":"status"}` lists what is active.
 
 ## Output Contract
 
@@ -90,7 +144,7 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 
 ## References
 
-- `references/commands.md` — all 46 methods: params, defaults, limits, examples, results
+- `references/commands.md` — all 54 methods: params, defaults, limits, examples, results
 - `references/mcp.md` — MCP tools, mapping, client config (Claude Code and generic)
 - `references/cli-and-daemon.md` — serve/cli, sockets, headless, env vars, profiles, artifacts, update
 - `references/gherkin.md` — ES/EN step vocabulary, tags, secrets, reports, worked feature
