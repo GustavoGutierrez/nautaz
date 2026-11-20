@@ -384,10 +384,8 @@ fn length_px(text: &str, root_px: f64) -> Option<f64> {
         (n, root_px)
     } else if let Some(n) = text.strip_suffix("em") {
         (n, root_px)
-    } else if let Some(n) = text.strip_suffix("px") {
-        (n, 1.0)
     } else {
-        return None;
+        (text.strip_suffix("px")?, 1.0)
     };
     let value: f64 = number.trim().parse().ok()?;
     (value.is_finite() && value > 0.0).then(|| r2(value * factor))

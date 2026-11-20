@@ -536,34 +536,38 @@ mod tests {
             resolve(Some(OsStr::new("")), false, Some(dev), None, None),
             Path::new("artifacts")
         );
-        // Installed bundle (launcher) or any other location: XDG data dir.
-        assert_eq!(
-            resolve(None, true, Some(dev), Some(xdg), Some(home)),
-            Path::new("/home/a/.data/nautaz/artifacts")
-        );
-        assert_eq!(
-            resolve(None, false, Some(installed), None, Some(home)),
-            Path::new("/home/a/.local/share/nautaz/artifacts")
-        );
-        // Relative XDG_DATA_HOME is invalid per the XDG spec: fall back to HOME.
-        assert_eq!(
-            resolve(
-                None,
-                false,
-                Some(installed),
-                Some(Path::new("rel")),
-                Some(home)
-            ),
-            Path::new("/home/a/.local/share/nautaz/artifacts")
-        );
-        assert_eq!(
-            resolve(None, false, Some(installed), None, None),
-            Path::new("artifacts")
-        );
-        assert_eq!(
-            resolve(None, false, None, None, Some(home)),
-            Path::new("/home/a/.local/share/nautaz/artifacts")
-        );
+        // XDG/HOME resolution uses Unix absolute paths ("/home/a" is relative on Windows).
+        #[cfg(unix)]
+        {
+            // Installed bundle (launcher) or any other location: XDG data dir.
+            assert_eq!(
+                resolve(None, true, Some(dev), Some(xdg), Some(home)),
+                Path::new("/home/a/.data/nautaz/artifacts")
+            );
+            assert_eq!(
+                resolve(None, false, Some(installed), None, Some(home)),
+                Path::new("/home/a/.local/share/nautaz/artifacts")
+            );
+            // Relative XDG_DATA_HOME is invalid per the XDG spec: fall back to HOME.
+            assert_eq!(
+                resolve(
+                    None,
+                    false,
+                    Some(installed),
+                    Some(Path::new("rel")),
+                    Some(home)
+                ),
+                Path::new("/home/a/.local/share/nautaz/artifacts")
+            );
+            assert_eq!(
+                resolve(None, false, Some(installed), None, None),
+                Path::new("artifacts")
+            );
+            assert_eq!(
+                resolve(None, false, None, None, Some(home)),
+                Path::new("/home/a/.local/share/nautaz/artifacts")
+            );
+        }
     }
 
     #[cfg(unix)]
