@@ -90,7 +90,12 @@ pub fn bind(path: &Path) -> Result<(UnixSocketListener, SocketFile), String> {
                     path.display()
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            // Nobody listens: Linux reports ECONNREFUSED for a dead socket and for a non-socket
+            // file; macOS reports ENOTSOCK for a non-socket file.
+            Err(error)
+                if error.kind() == io::ErrorKind::ConnectionRefused
+                    || error.raw_os_error() == Some(libc::ENOTSOCK) =>
+            {
                 return Err(format!(
                     "SOCKET_STALE: {} exists but no daemon is listening; remove it explicitly",
                     path.display()
