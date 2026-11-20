@@ -15,6 +15,7 @@
 # available (APPIMAGETOOL / PATH; APPIMAGE_RUNTIME for an offline runtime, see
 # scripts/package-appimage.sh). With --sign-key it also writes the signed F46 manifest.
 #
+# CARGO_TARGET_DIR is honored (scripts/package-linux-container.sh builds in target/ubuntu2004).
 # SOURCE_DATE_EPOCH defaults to the last commit time. Never runs anything as root; the .deb
 # marks chrome-sandbox setuid root through dpkg-deb --root-owner-group only.
 set -euo pipefail
@@ -78,12 +79,13 @@ if [[ $build == 1 ]]; then
     echo "== cargo build --release --locked --features $features" >&2
     cargo build --release --locked --features "$features"
 fi
-binary="$root/target/release/nautaz"
+target_dir=${CARGO_TARGET_DIR:-$root/target}
+binary="$target_dir/release/nautaz"
 [[ -x "$binary" ]] || die "missing $binary (build first or drop --no-build)"
 
 if [[ -z "$cef_dir" ]]; then
     # The CEF distribution cef-dll-sys linked against (printed by its build script).
-    output=$(find target/release/build -maxdepth 2 -path '*/cef-dll-sys-*/output' -printf '%T@ %p\n' 2>/dev/null |
+    output=$(find "$target_dir/release/build" -maxdepth 2 -path '*/cef-dll-sys-*/output' -printf '%T@ %p\n' 2>/dev/null |
         sort -n | tail -1 | cut -d' ' -f2-)
     [[ -n "$output" ]] && cef_dir=$(sed -n 's/^cargo::metadata=CEF_DIR=//p' "$output" | tail -1)
 fi
@@ -147,10 +149,12 @@ python3 scripts/third_party.py licenses --features "$features" --cef-dir "$cef_d
 chmod 0644 "$stage/share/nautaz/sbom.cdx.json" "$stage/share/doc/nautaz/THIRD_PARTY_LICENSES.md"
 
 commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+# shellcheck disable=SC1091 # build host os-release, recorded in BUNDLE-MANIFEST.json
+build_os=$( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null || uname -sr)
 dirty=false
 [[ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]] || dirty=true
 NAUTAZ_STAGE="$stage" NAUTAZ_VERSION="$version" NAUTAZ_FEATURES="$features" NAUTAZ_COMMIT="$commit" \
-NAUTAZ_DIRTY="$dirty" NAUTAZ_RUSTC="$(rustc --version)" NAUTAZ_STRIP="${strip_tool:+$("$strip_tool" --version | head -1)}" \
+NAUTAZ_DIRTY="$dirty" NAUTAZ_BUILD_OS="$build_os" NAUTAZ_RUSTC="$(rustc --version)" NAUTAZ_STRIP="${strip_tool:+$("$strip_tool" --version | head -1)}" \
 NAUTAZ_LIBCEF_ORIGINAL="$libcef_sha256_original" NAUTAZ_CEF_DIR="$cef_dir" python3 - <<'PY'
 import hashlib, json, os, pathlib, re
 stage = pathlib.Path(os.environ["NAUTAZ_STAGE"])
@@ -178,6 +182,7 @@ manifest = {
         "commit": os.environ["NAUTAZ_COMMIT"],
         "dirty": os.environ["NAUTAZ_DIRTY"] == "true",
         "rustc": os.environ["NAUTAZ_RUSTC"],
+        "os": os.environ["NAUTAZ_BUILD_OS"],
     },
     "cef": {
         "version": match.group(1) if match else None,

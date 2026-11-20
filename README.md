@@ -122,7 +122,7 @@ Native port of [Canopy Ruler](https://chromewebstore.google.com/detail/dgohjbfgf
 
 ## Install (Linux x86_64)
 
-Release packages (`.deb`, `tar.gz`, optional AppImage, each with a `.sha256`) are attached to GitHub Releases `v<version>` when `develop` is merged into `main`. You can also build them locally:
+Release packages (`.deb`, `tar.gz` and AppImage, each with a `.sha256`) are attached to GitHub Releases `v<version>` when `develop` is merged into `main`. CI builds them in an `ubuntu:20.04` container (glibc 2.31), so they target Ubuntu 20.04 and newer. You can also build them locally:
 
 ```bash
 scripts/build-local-linux.sh                          # features desktop,recording -> dist/
@@ -131,7 +131,7 @@ sudo apt install ./dist/nautaz_0.1.3_amd64.deb        # /opt/nautaz, /usr/bin/na
 
 | Package | Use |
 | --- | --- |
-| `.deb` | Recommended on Ubuntu 22.04/24.04. Installs the Chromium sandbox helper and, on 24.04, an AppArmor profile for user namespaces. |
+| `.deb` | Recommended on Ubuntu 20.04 or newer. Installs the Chromium sandbox helper and, on 24.04, an AppArmor profile for user namespaces. |
 | `nautaz-0.1.3-linux-x86_64.tar.gz` | Extract anywhere and run `bin/nautaz`. Required for `nautaz update`. |
 | `nautaz-0.1.3-x86_64.AppImage` | `chmod +x` and run. Needs FUSE and unprivileged user namespaces (on Ubuntu 24.04+ prefer the `.deb`). |
 
@@ -182,7 +182,7 @@ The distributable skill [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser
 
 | Platform | Status |
 | --- | --- |
-| Linux x86_64 | Verified with real Chromium: window, headless, packages (Ubuntu 22.04/24.04 containers) and signed updates. |
+| Linux x86_64 | Verified with real Chromium: window, headless, packages (Ubuntu 22.04/24.04 containers; built for 20.04+, 20.04 smoke in CI) and signed updates. |
 | Windows | Planned. Named Pipe transport compiles; the CEF bootstrap returns an explicit error. |
 | macOS | Planned. Unix socket transport compiles; the CEF bootstrap returns an explicit error. |
 

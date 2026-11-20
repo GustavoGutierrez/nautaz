@@ -37,6 +37,8 @@ cargo build --locked --features cef-engine,recording     # + grabación F31 (lib
 # Release Linux (spec 004, docs/release-linux.md): bundle tar.gz + .deb, SBOM, licencias, cargo deny
 scripts/package-linux.sh                                  # default desktop,recording: dist/nautaz-<V>-linux-x86_64.tar.gz y nautaz_<V>_amd64.deb (ventana + .desktop + iconos)
 APPIMAGETOOL=... APPIMAGE_RUNTIME=... scripts/package-linux.sh   # + dist/nautaz-<V>-x86_64.AppImage (scripts/package-appimage.sh)
+scripts/package-linux-container.sh --out-dir dist             # release: build en ubuntu:20.04 (glibc 2.31, Ubuntu 20.04+); caché en target/ubuntu2004
+scripts/check-glibc.sh dist/*.tar.gz dist/*.deb dist/*.AppImage  # ningún ELF por encima de GLIBC_2.31
 scripts/audit.sh                                         # cargo deny (deny.toml) + metadatos de licencia
 ./target/debug/nautaz update verify <firmado.json> <artefacto> --pubkey <clave.pub.json>   # F46, sin red
 

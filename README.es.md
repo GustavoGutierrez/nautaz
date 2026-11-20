@@ -122,7 +122,7 @@ Port nativo de [Canopy Ruler](https://chromewebstore.google.com/detail/dgohjbfgf
 
 ## Instalación (Linux x86_64)
 
-Los paquetes (`.deb`, `tar.gz` y AppImage opcional, cada uno con su `.sha256`) se adjuntan a los GitHub Releases `v<versión>` al fusionar `develop` en `main`. También se pueden generar en local:
+Los paquetes (`.deb`, `tar.gz` y AppImage, cada uno con su `.sha256`) se adjuntan a los GitHub Releases `v<versión>` al fusionar `develop` en `main`. El CI los compila en un contenedor `ubuntu:20.04` (glibc 2.31): están pensados para Ubuntu 20.04 o posterior. También se pueden generar en local:
 
 ```bash
 scripts/build-local-linux.sh                          # features desktop,recording -> dist/
@@ -131,7 +131,7 @@ sudo apt install ./dist/nautaz_0.1.3_amd64.deb        # /opt/nautaz, /usr/bin/na
 
 | Paquete | Uso |
 | --- | --- |
-| `.deb` | Recomendado en Ubuntu 22.04/24.04. Instala el helper del sandbox de Chromium y, en 24.04, un perfil AppArmor para user namespaces. |
+| `.deb` | Recomendado en Ubuntu 20.04 o posterior. Instala el helper del sandbox de Chromium y, en 24.04, un perfil AppArmor para user namespaces. |
 | `nautaz-0.1.3-linux-x86_64.tar.gz` | Se extrae en cualquier ruta y se ejecuta `bin/nautaz`. Necesario para `nautaz update`. |
 | `nautaz-0.1.3-x86_64.AppImage` | `chmod +x` y ejecutar. Necesita FUSE y user namespaces sin privilegios (en Ubuntu 24.04+ es preferible el `.deb`). |
 
@@ -182,7 +182,7 @@ La skill distribuible [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser/S
 
 | Plataforma | Estado |
 | --- | --- |
-| Linux x86_64 | Verificado con Chromium real: ventana, headless, paquetes (contenedores Ubuntu 22.04/24.04) y actualizaciones firmadas. |
+| Linux x86_64 | Verificado con Chromium real: ventana, headless, paquetes (contenedores Ubuntu 22.04/24.04; compilados para 20.04+, smoke de 20.04 en CI) y actualizaciones firmadas. |
 | Windows | Previsto. El transporte por Named Pipe compila; el arranque de CEF devuelve un error explícito. |
 | macOS | Previsto. El transporte por socket Unix compila; el arranque de CEF devuelve un error explícito. |
 

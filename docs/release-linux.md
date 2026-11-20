@@ -8,9 +8,11 @@ Guía operativa de la Parte B de la [spec 004](../specs/004-plataformas-rendimie
 | --- | --- | --- |
 | Build local para instalar | `scripts/build-local-linux.sh` | Igual que la fila siguiente en `dist/` + comando `sudo apt install --reinstall ./dist/nautaz_<V>_amd64.deb` y sha256 ([flujo](#flujo-de-ramas-y-releases)) |
 | Build + paquete | `scripts/package-linux.sh` (por defecto `--features desktop,recording`) | `dist/nautaz-<V>-linux-x86_64.tar.gz`, `dist/nautaz_<V>_amd64.deb` y sus `.sha256` |
+| Build de release (Ubuntu 20.04+) | `scripts/package-linux-container.sh [--image ubuntu:20.04] [--cache-dir target/ubuntu2004] <opciones de package-linux.sh>` | Lo mismo, compilado dentro de `ubuntu:20.04` ([compatibilidad](#compatibilidad-ubuntu-2004-y-posterior)) |
+| glibc máxima | `scripts/check-glibc.sh [--max 2.31] <tar.gz\|deb\|AppImage\|dir>...` | Falla si algún ELF pide más de `GLIBC_2.31` |
 | AppImage | `APPIMAGETOOL=<appimagetool> APPIMAGE_RUNTIME=<runtime-x86_64> scripts/package-linux.sh` (o `scripts/package-appimage.sh <bundle\|tar.gz> --out F`) | `dist/nautaz-<V>-x86_64.AppImage` y `.sha256` |
 | Smoke del paquete | `env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh dist/nautaz-<V>-linux-x86_64.tar.gz` | Extrae en un directorio temporal y prueba headless con entorno vacío |
-| Contenedores limpios | `scripts/smoke-linux-docker.sh <tar.gz> <deb> [--image ubuntu:24.04] [--seccomp default\|unconfined]` | `.deb` y `tar.gz` en Ubuntu 24.04/22.04, usuario sin privilegios |
+| Contenedores limpios | `scripts/smoke-linux-docker.sh <tar.gz> <deb> [--image ubuntu:24.04] [--seccomp default\|unconfined]` | `.deb` y `tar.gz` en Ubuntu 24.04/22.04 (y 20.04 en CI), usuario sin privilegios |
 | SBOM | `python3 scripts/third_party.py sbom --features cef-engine,recording --cef-dir <CEF> --out sbom.cdx.json` | CycloneDX 1.5 determinista |
 | Licencias | `python3 scripts/third_party.py licenses ... --out THIRD_PARTY_LICENSES.md` | Informe con todos los textos de licencia |
 | CVE / licencias / fuentes | `scripts/audit.sh` (`--offline` con la base en caché) | `cargo deny` con `deny.toml` |
@@ -30,6 +32,18 @@ cargo build --release --locked --features cef-engine,recording-source-build   # 
 - El paquete usa por defecto `desktop,recording` (ambas implican `cef-engine`): `nautaz` sin argumentos abre la ventana egui/wgpu (X11 o Wayland) y `serve`/`cli`/`mcp`/`gherkin`/`--service` siguen en el mismo binario. `--features cef-engine,recording` da un bundle solo headless.
 - Preferencias de la ventana (tema e idioma): `$XDG_CONFIG_HOME/nautaz/desktop.json`, o `~/.config/nautaz/desktop.json` si no está definido (`%APPDATA%\nautaz\desktop.json` si solo existe `APPDATA`). Fichero 0600 en directorio 0700, escritura atómica; el paquete no lo instala ni lo borra al desinstalar.
 - Maximizar un espacio en la ventana (botón del tile, doble clic en la cabecera, Esc o `layout` por protocolo) solo cambia la presentación: los demás espacios siguen funcionando sin pausa. `layout` sin ventana (`serve`, `--service`, headless) es un no-op `NO_DESKTOP`.
+
+### Compatibilidad: Ubuntu 20.04 y posterior
+
+Los paquetes publicados apuntan a glibc 2.31 (Ubuntu 20.04). Solo el binario Rust dependía de la glibc del sistema de build (compilado en 22.04 pedía `GLIBC_2.35`); `libcef.so` pide 2.25, `chrome-sandbox` 2.4, `libvulkan.so.1` 2.16 y SwiftShader 2.17. Como GitHub ya no ofrece runners `ubuntu-20.04`, `scripts/package-linux-container.sh` ejecuta `package-linux.sh` dentro de un contenedor `ubuntu:20.04` (docker o podman):
+
+- Como root solo `apt-get` (gcc-10/g++-10, porque el wrapper de CEF es C++20 y el gcc 9 de focal no acepta `-std=c++20`; ninja, python3 3.8, dpkg-dev y las bibliotecas que enlaza `libcef.so`). Cargo y el empaquetado corren con el uid/gid del llamante, así que los ficheros del bind mount son suyos.
+- Descargas fijadas por sha256: `rustup-init` 1.28.2 (toolchain 1.93.1) y cmake 3.31.6 de Kitware (el `CMakeLists.txt` de CEF exige ≥ 3.21; focal trae 3.16).
+- `LIBVPX_TARGET=ubuntu-22.04_x86_64`: `shiguredo_libvpx` solo publica prebuilts para 22.04/24.04; su `libvpx.a` estático solo usa símbolos básicos de glibc (sin `__isoc23_*`).
+- El repositorio se monta en su misma ruta absoluta: `--out-dir`, `--cef-dir`, `APPIMAGETOOL` y `APPIMAGE_RUNTIME` deben estar dentro del repo. La caché (`target/ubuntu2004`: rustup, cargo, target, CEF, cmake) no toca el `target/` del host; `package-linux.sh` respeta `CARGO_TARGET_DIR`.
+- `BUNDLE-MANIFEST.json` registra el sistema de build en `build.os`.
+- `scripts/check-glibc.sh` comprueba con `objdump -T` todos los ELF del `tar.gz`, el `.deb` y el AppImage.
+- Sin verificar todavía (lo verá el primer PR `develop`→`main`): el build completo en el contenedor y el smoke en `ubuntu:20.04`.
 
 ## Paquete (F39)
 
@@ -62,13 +76,13 @@ share/icons/hicolor/     nautaz.svg (scalable) y PNG 16–512 renderizados desde
 
 ### AppImage
 
-`package-linux.sh` genera además `nautaz-<V>-x86_64.AppImage` si encuentra `appimagetool` (`APPIMAGETOOL` o `PATH`; `--no-appimage` lo omite). El script nunca descarga nada: con `APPIMAGE_RUNTIME=<runtime-x86_64>` (type2-runtime) el build es offline. Herramientas usadas en 0.1.1: `appimagetool` continuous build 370 (git 11d54c9, sha256 `e8c1169c…553b03`) y `runtime-x86_64` (sha256 `617aa773…ed98a46`) de los releases de AppImage en GitHub.
+`package-linux.sh` genera además `nautaz-<V>-x86_64.AppImage` si encuentra `appimagetool` (`APPIMAGETOOL` o `PATH`; `--no-appimage` lo omite). El script nunca descarga nada: con `APPIMAGE_RUNTIME=<runtime-x86_64>` (type2-runtime) el build es offline. El CI descarga y verifica (sha256 en `release-linux.yml`) [`appimagetool` 1.9.1](https://github.com/AppImage/appimagetool/releases/tag/1.9.1) (`ed4ce84f…384eb0`) y [`runtime-x86_64` 20251108](https://github.com/AppImage/type2-runtime/releases/tag/20251108) (`2fca8b44…a47ec260d`), ambos estáticos; en el contenedor `appimagetool` corre con `APPIMAGE_EXTRACT_AND_RUN=1` (sin FUSE). El AppImage es obligatorio en el release.
 
 - Contenido: el mismo bundle (lanzador, runtime CEF, licencias, SBOM) + `AppRun`, `nautaz.desktop`, `nautaz.svg` y `.DirIcon` (PNG 256 del SVG maestro).
 - Uso: `chmod +x nautaz-<V>-x86_64.AppImage && ./nautaz-<V>-x86_64.AppImage` abre la ventana; `... serve --headless`, `... cli ...`, `... mcp` funcionan igual; `... healthcheck` ejecuta `nautaz-healthcheck`. Necesita FUSE (`libfuse2`/`fusermount3`); sin FUSE, `--appimage-extract-and-run`.
 - Sandbox: el montaje es `nosuid`, así que `chrome-sandbox` no puede ser setuid. Necesita user namespaces sin privilegios (Ubuntu 22.04 por defecto). En Ubuntu 24.04+ con `kernel.apparmor_restrict_unprivileged_userns=1`, Chromium aborta (nunca se arranca sin sandbox): usar el `.deb`, o un perfil AppArmor con `userns` para la ruta del AppImage. No se integra con `nautaz update` (F46 usa el `tar.gz`).
 - Artefactos: igual que el bundle, `~/.local/share/nautaz/artifacts`.
-- No verificado: reproducibilidad bit a bit del AppImage y arranque en una distro distinta de Ubuntu 22.04.
+- No verificado: reproducibilidad bit a bit del AppImage y arranque en una distro distinta de Ubuntu 22.04 (el CI ejecuta `healthcheck` con `APPIMAGE_EXTRACT_AND_RUN=1` en el host 22.04).
 
 ### Sandbox: user namespaces frente a `chrome-sandbox` setuid
 
@@ -168,11 +182,11 @@ nautaz update status --root ~/.local/opt/nautaz
 1. El desarrollo diario va a `develop` (directo o con ramas de trabajo que se fusionan en `develop`). Ningún workflow se dispara con push a `develop` ni con PR hacia `develop`.
 2. Antes de abrir el PR, subir la versión y probar el paquete en local (abajo).
 3. Abrir el PR `develop`→`main`. Se ejecutan todos los workflows (tabla de CI). `release-linux` falla si la rama de origen no es `develop` o si el tag `v<versión>` ya existe (versión sin subir). Los `.deb`/`.tar.gz`/`.AppImage` quedan como artefactos del workflow (14 días) para revisarlos; no se publica nada.
-4. Al fusionar el PR, el push a `main` vuelve a compilar y empaquetar, y el job `publish` crea el GitHub Release `v<versión>` con el `.deb`, el `.tar.gz`, el `.AppImage` (si el runner tiene `appimagetool`; hoy no), sus `.sha256`, el SBOM (`nautaz-<V>-sbom.cdx.json`) y el informe de licencias (`nautaz-<V>-THIRD_PARTY_LICENSES.md`). Las notas son una cabecera corta más las generadas por GitHub (`gh release create --generate-notes`). Si el tag ya existe, falla sin publicar.
+4. Al fusionar el PR, el push a `main` vuelve a compilar y empaquetar, y el job `publish` crea el GitHub Release `v<versión>` con el `.deb`, el `.tar.gz`, el `.AppImage`, sus `.sha256`, el SBOM (`nautaz-<V>-sbom.cdx.json`) y el informe de licencias (`nautaz-<V>-THIRD_PARTY_LICENSES.md`). Las notas son una cabecera corta más las generadas por GitHub (`gh release create --generate-notes`). Si el tag ya existe, falla sin publicar.
 
 ### Subir la versión
 
-- La versión del release es la de `[package] version` del crate `nautaz` en el `Cargo.toml` raíz (hoy `0.1.1`); el workflow la lee con `cargo metadata`, no está escrita en ningún workflow. Los crates de `crates/*` tienen su propia versión interna (`0.1.0`) y no cuentan.
+- La versión del release es la de `[package] version` del crate `nautaz` en el `Cargo.toml` raíz (hoy `0.1.5`); el workflow la lee con `cargo metadata`, no está escrita en ningún workflow. Los crates de `crates/*` tienen su propia versión interna (`0.1.0`) y no cuentan.
 - Tras editar `Cargo.toml`, actualizar `Cargo.lock` (`cargo check` o `cargo update -p nautaz --offline`) y commitear los dos: todo el CI usa `--locked`.
 
 ### Build local para probar antes del PR
@@ -198,7 +212,8 @@ Es un envoltorio de `scripts/package-linux.sh`; acepta `--features` y pasa el re
 - `workflow_dispatch` de `release-linux` solo valida y empaqueta; nunca publica.
 - Concurrencia: un push nuevo al mismo PR/rama cancela la ejecución anterior. El job `publish` tiene su propio grupo (`release-linux-publish`) sin cancelación: nunca se corta a mitad de publicar.
 - Sin bucles: no hay disparador por tags; el tag lo crea `gh release create` con `GITHUB_TOKEN`, cuyos eventos no lanzan workflows. `contents: write` solo lo tiene el job `publish`.
-- Features del bundle publicado: `RELEASE_FEATURES` en `release-linux.yml` (hoy `cef-engine,recording`, solo headless, igual que antes). El build local usa `desktop,recording`; para publicar la ventana, cambiar esa variable (no probado en CI: puede requerir paquetes de sistema adicionales).
+- Features del bundle publicado: `RELEASE_FEATURES` en `release-linux.yml` (`desktop,recording`, igual que el build local).
+- Job `package`: compila y empaqueta en `ubuntu:20.04` con `scripts/package-linux-container.sh` (caché `target/ubuntu2004`, aparte de la del host), comprueba `GLIBC_MAX` (2.31) con `scripts/check-glibc.sh` y ejecuta las pruebas en el host 22.04: smoke del paquete, `e2e_s3_linux.py`, `e2e_s3_update.py`, `healthcheck` del AppImage y contenedores 24.04/22.04/20.04. La reproducibilidad reempaqueta el mismo binario en el mismo contenedor (`--no-build`; `tar.gz` y `.deb`).
 - Firma F46 en CI: no hay. El manifiesto firmado se genera a mano con `--sign-key` y una clave fuera del repositorio; nunca se commitean claves.
 - `actionlint` (contenedor `rhysd/actionlint`, 1.7.12, incluye `shellcheck` de los bloques `run`) pasa en local.
 
