@@ -232,7 +232,9 @@ impl Entry {
 /// CPU path: one pass from CEF's premultiplied BGRA to egui's premultiplied `Color32`.
 pub fn bgra_to_image(width: u32, height: u32, bgra: &[u8]) -> egui::ColorImage {
     let pixels = bgra
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3]))
         .collect();
     egui::ColorImage::new([width as usize, height as usize], pixels)

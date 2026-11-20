@@ -160,7 +160,10 @@ pub(crate) fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon
             for i in 0..8 {
                 let a = i as f32 / 8.0 * std::f32::consts::TAU;
                 let d = vec2(a.cos(), a.sin());
-                painter.line_segment([center + d * 5.0, center + d * 7.5], Stroke::new(2.0, ink));
+                painter.line_segment(
+                    [center + d * 5.0, center + d * 7.5],
+                    Stroke::new(2.0_f32, ink),
+                );
             }
             painter.circle_stroke(center, 5.5, stroke);
         }
@@ -277,11 +280,11 @@ pub(crate) fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon
         Icon::Check => {
             painter.line_segment(
                 [center + vec2(-5.0, 0.5), center + vec2(-1.5, 4.0)],
-                Stroke::new(2.0, ink),
+                Stroke::new(2.0_f32, ink),
             );
             painter.line_segment(
                 [center + vec2(-1.5, 4.0), center + vec2(5.5, -4.0)],
-                Stroke::new(2.0, ink),
+                Stroke::new(2.0_f32, ink),
             );
         }
         Icon::Pointer => {

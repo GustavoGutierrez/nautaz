@@ -530,9 +530,9 @@ impl Viewer {
             }
         }
         let (width, color) = if selected {
-            (2.0, fill(palette.focus))
+            (2.0_f32, fill(palette.focus))
         } else {
-            (1.0, fill(palette.border))
+            (1.0_f32, fill(palette.border))
         };
         ui.painter().rect_stroke(
             rect,

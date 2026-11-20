@@ -17,7 +17,7 @@ pub fn icon_luminance(rgba: &[u8]) -> Option<f32> {
         return None;
     }
     let (mut sum, mut weight) = (0.0_f64, 0.0_f64);
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         let alpha = px[3] as f64 / 255.0;
         if alpha > 0.0 {
             sum += Rgb::new(px[0], px[1], px[2]).relative_luminance() as f64 * alpha;
