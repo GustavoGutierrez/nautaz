@@ -269,19 +269,42 @@ fn run_with(
             Some(files) => files,
             None => (path_arg("--downloads-dir")?, path_arg("--uploads-dir")?),
         };
+        // Spec 019: per-kind output folders (`--recordings-dir`, `--screenshots-dir`,
+        // `--pdf-dir`, `--evidence-dir`) over env, the saved setting and the base.
+        let mut dir_flags = std::collections::BTreeMap::new();
+        for kind in nautaz_protocol::ArtifactKind::ALL {
+            if let Some(dir) = path_arg(kind.flag())? {
+                dir_flags.insert(kind, dir);
+            }
+        }
+        if let Some(warning) =
+            nautaz_runtime::artifact_dirs::init(dir_flags, Some(profile.path().to_path_buf()))
+        {
+            tracing::warn!(%warning, "artifacts settings");
+        }
         // Default artifacts dir (XDG data dir for installed bundles), private to the user.
         let artifacts = artifacts_dir();
         if let Err(error) = create_private_dir(&artifacts) {
             tracing::warn!(dir = %artifacts.display(), error = %error, "cannot create artifacts dir");
         }
         tracing::info!(dir = %artifacts.display(), "artifacts dir");
-        let engine = Engine::new(
+        // Spec 017: `--cookie-source <browser>[:<profile>]` (serve, stdin and window).
+        let cookie_flag = match string_arg(nautaz_import::defaults::FLAG)? {
+            Some(spec) => Some(
+                nautaz_import::defaults::parse_source_spec(&spec, false)
+                    .map_err(|error| error.to_string())?,
+            ),
+            None => None,
+        };
+        let mut engine = Engine::new(
             profile_info,
             cancel.clone(),
             FileRoots::resolve(downloads, uploads),
         );
+        engine.set_cookie_source_flag(cookie_flag);
         let host = |engine, window: serde_json::Value| {
             HostEngine::new(engine, quotas, artifacts.clone())
+                .with_live_dirs()
                 .with_fact("window", window)
                 .with_fact("display", resolution.to_json())
                 .with_fact(
@@ -443,6 +466,13 @@ fn profile_arg() -> Result<Option<std::path::PathBuf>, String> {
         }
     }
     Ok(None)
+}
+
+/// `--flag <value>` / `--flag=<value>` (any mode; the value must be non-empty).
+fn string_arg(flag: &str) -> Result<Option<String>, String> {
+    Ok(path_arg(flag)
+        .map_err(|_| format!("INVALID_ARGUMENT: {flag} requires a value"))?
+        .map(|path| path.display().to_string()))
 }
 
 /// `--downloads-dir <dir>` / `--uploads-dir=<dir>` for stdin/desktop mode.

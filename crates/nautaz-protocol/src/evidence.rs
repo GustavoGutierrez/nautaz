@@ -30,6 +30,11 @@ pub fn evidence_command_has_effects(op: &str, params: &Value) -> bool {
         return serde_json::from_value::<CanopyQuery>(params.clone())
             .is_ok_and(|query| query.requires_lease());
     }
+    // Spec 017: import/clear change the space's cookie jar; sources/list/default do not.
+    if op == "cookies" {
+        return serde_json::from_value::<CookiesQuery>(params.clone())
+            .is_ok_and(|query| query.requires_lease());
+    }
     evidence_op_has_effects(op)
 }
 
@@ -804,6 +809,9 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
             "status" | "snapshot" | "text" | "html" | "meta" | "screenshot" | "pdf"
             | "resources" | "console" | "assets" | "frames" | "metrics" | "space.claim"
             | "space.release" => {}
+            // Spec 017: a cookie import reads the user's browser secrets; it is never part
+            // of a re-execution plan (the user imports again explicitly).
+            "cookies" => {}
             // Spec 015: overlay changes replay; Canopy reads do not.
             "canopy" if !evidence_command_has_effects(op, &Value::Object(args.clone())) => {}
             _ => builder.add(entry.seq, op, args),

@@ -56,6 +56,18 @@ pub(crate) enum UiJob {
     },
     /// A Canopy menu action.
     Canopy { space: String, action: CanopyAction },
+    /// Spec 018: a `cookies` action of the "Sesión" section or the preferences;
+    /// `reply` = id of the `ui.session` hook line to answer when it finishes.
+    Session {
+        query: nautaz_protocol::CookiesQuery,
+        reply: Option<String>,
+    },
+    /// Spec 019: an `artifacts` command (or `capabilities`) of the preferences section;
+    /// `reply` = id of the `ui.artifacts` hook line to answer when it finishes.
+    Artifacts {
+        request: crate::artifacts_ui::ArtifactsRequest,
+        reply: Option<String>,
+    },
     /// A read-only inspector read (`meta` for SEO, `metrics` for Rendimiento).
     Observe {
         seo: bool,
@@ -166,10 +178,14 @@ fn request_target(job: &Job) -> Option<(Option<String>, bool)> {
 /// space-less commands and window layout actions are global.
 fn job_scope(job: &Job) -> (Scope, bool) {
     match job {
-        Job::Ui(UiJob::Layout { .. }) => (Scope::Global, false),
+        Job::Ui(UiJob::Layout { .. }) | Job::Ui(UiJob::Artifacts { .. }) => (Scope::Global, false),
         Job::Ui(UiJob::Canopy { space, .. }) | Job::Ui(UiJob::Observe { space, .. }) => {
             (Scope::Space(space.clone()), false)
         }
+        Job::Ui(UiJob::Session { query, .. }) => match &query.space {
+            Some(space) => (Scope::Space(space.clone()), false),
+            None => (Scope::Global, false),
+        },
         _ => match request_target(job) {
             Some((Some(space), side)) => (Scope::Space(space), side),
             _ => (Scope::Global, false),
@@ -298,6 +314,21 @@ fn job_work(engine: SharedEngine, job: Job) -> Box<dyn FnOnce() -> Done> {
                     UiJob::Canopy { space, action } => {
                         engine.execute_from(canopy_ui::command(space, *action), ActivitySource::Ui)
                     }
+                    // Same path as an agent's `cookies` (lease honoured, worker read).
+                    UiJob::Session { query, .. } => engine.execute_from(
+                        Command::Cookies(Box::new(query.clone())),
+                        ActivitySource::Ui,
+                    ),
+                    // Spec 019: host-level, same path as an agent's `artifacts`.
+                    UiJob::Artifacts { request, .. } => match request {
+                        crate::artifacts_ui::ArtifactsRequest::Query(query) => engine.execute_from(
+                            Command::Artifacts(Box::new(query.clone())),
+                            ActivitySource::Ui,
+                        ),
+                        crate::artifacts_ui::ArtifactsRequest::Capabilities => {
+                            engine.execute_from(Command::Capabilities, ActivitySource::Ui)
+                        }
+                    },
                     // The inspector reads are not recorded (Actividad, evidence).
                     UiJob::Observe { command, .. } => {
                         engine.inner_mut().execute_observe(command.clone())
@@ -320,6 +351,17 @@ fn job_method(job: &Job) -> String {
         Job::Stdin(_) => None,
         Job::Ui(UiJob::Layout { .. }) => return "ui.layout".into(),
         Job::Ui(UiJob::Canopy { .. }) => return "ui.canopy".into(),
+        Job::Ui(UiJob::Session { query, .. }) => {
+            return format!("ui.cookies.{}", query.action.as_str());
+        }
+        Job::Ui(UiJob::Artifacts { request, .. }) => {
+            return match request {
+                crate::artifacts_ui::ArtifactsRequest::Query(query) => {
+                    format!("ui.artifacts.{}", query.action.as_str())
+                }
+                crate::artifacts_ui::ArtifactsRequest::Capabilities => "ui.capabilities".into(),
+            };
+        }
         Job::Ui(UiJob::Observe { seo, .. }) => {
             return if *seo { "ui.meta" } else { "ui.metrics" }.into();
         }
@@ -528,6 +570,43 @@ impl Viewer {
                     ));
                 }
                 Start::Main(job) => {
+                    // Spec 018: `ui.session` presses run as a task like the button does.
+                    let mut job = job;
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_session_command(line, Instant::now()) {
+                            Some(crate::session_ui::SessionHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::session_ui::SessionHook::Run(query, id)) => {
+                                job = Job::Ui(UiJob::Session {
+                                    query,
+                                    reply: Some(id),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
+                    // Spec 019: `ui.artifacts` presses run as a task like the buttons do.
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_artifacts_command(line, Instant::now()) {
+                            Some(crate::artifacts_ui::ArtifactsHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::artifacts_ui::ArtifactsHook::Run(request, id)) => {
+                                job = Job::Ui(UiJob::Artifacts {
+                                    request,
+                                    reply: Some(id),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
                     if let Job::Stdin(line) = &job {
                         // Desktop `ui.*` hooks run here, in order, with the engine free.
                         if let Some(reply) = self.stdin_hook(ctx, line) {
@@ -616,6 +695,10 @@ impl Viewer {
                 if let Err(error) = self.canopy_outcome(&space, locale, result) {
                     eprintln!("nautaz desktop: canopy: {}", error.message);
                 }
+            }
+            UiJob::Session { query, reply } => self.finish_session(query, reply, result, took_ms),
+            UiJob::Artifacts { request, reply } => {
+                self.finish_artifacts(request, reply, result, took_ms)
             }
             UiJob::Observe {
                 seo, space, stamp, ..

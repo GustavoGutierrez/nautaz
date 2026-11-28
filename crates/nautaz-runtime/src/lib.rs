@@ -4,12 +4,14 @@
 //! browser implementation lives behind [`BrowserEngine`]; the daemon and the
 //! host services can be tested with a fake engine.
 
+pub mod artifact_dirs;
 pub mod cancel;
 pub mod cooperative;
 pub mod daemon;
 pub mod diagnostic;
 pub mod display;
 pub mod engine;
+pub mod ffmpeg;
 pub mod host;
 pub mod logging;
 pub mod memory;

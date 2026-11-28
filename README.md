@@ -81,6 +81,7 @@ More captures: [`docs/screenshots/`](docs/screenshots/).
 - **Stable refs.** `snapshot` returns a bounded, redacted DOM with refs bound to the element itself; they survive unrelated mutations and cross same-origin iframes, open shadow DOM and cross-origin frames (OOPIF).
 - **Composites.** `wait` (load, selector, text, role, URL, network quiet), `act` (action + wait + observation) and typed `plan` (1–64 steps, variables, deadline). Priority `cancel` from any process.
 - **Gherkin.** `nautaz gherkin` runs `.feature` files (ES/EN steps) over the socket, with secrets, tags, JSON/JUnit reports.
+- **Reuse your browser session (Linux).** `cookies import` copies the cookies of explicit domains from an installed Chrome, Brave, Chromium, Edge or Vivaldi profile (or any user data dir) into a space, so a site you are signed in to works without logging in again. Values never appear in any output; each import is tracked in `status.cookieSessions` and can be undone (`cookies clear`). The default source follows `--cookie-source`, `NAUTAZ_COOKIE_SOURCE`, `cookies setDefault` or your system browser. In progress (spec 017): verified with synthetic profiles; the real-profile check is pending. Sensitive sites (Google, Microsoft, Apple, social networks, email, identity providers, shops/payments, a few banks; a short curated list) are skipped unless the request opts in per category with `allowSensitive` (`warnings: SENSITIVE_SKIPPED`); listing the domain is not enough. Opted-in Google still warns `SOURCE_SIGNOUT_RISK` (Google signs the session out in the source browser once it sees it in Nautaz too). Cloudflare's device-bound `cf_clearance`/`__cf_bm` are never imported. In the desktop window (spec 018, in progress) each panel's «…» menu has a «Sesión» section (browser/profile picker, domains, sensitive categories as unticked checkboxes, explicit confirmation for all domains or a ticked category, Connect/Disconnect with a summary of what was left out), the panel header shows a session chip, and Preferences set the default profile.
 - **Page handling.** Dialog and popup policies, downloads and uploads with no system dialogs, explicit cookie consent, per-space emulation (DPR, UA, language, timezone, color scheme, touch).
 
 ### Observation and evidence
@@ -89,7 +90,8 @@ More captures: [`docs/screenshots/`](docs/screenshots/).
 - **Reading.** `text` (plain or Markdown, paged), `html` (one block, stripped) and `meta` (SEO/head with heuristic issues).
 - **Diagnostics.** `console`, `resources` (network), `assets`, `activity` (commands answered and engine events, never parameters), local lab `metrics` (LCP, CLS, FCP, TTFB, INP) and Google CrUX field data (`crux`, opt-in key).
 - **Memory.** Real RAM per space and app total (PSS from `/proc`, cross-origin iframes included).
-- **Evidence and recording.** `evidence` timeline with redacted arguments and optional frames, exported as a static bundle plus a re-execution plan; `record` WebM video (VP8/VP9) with the `recording` feature.
+- **Evidence and recording.** `evidence` timeline with redacted arguments and optional frames, exported as a static bundle plus a re-execution plan; `record` video with the `recording` feature: WebM (VP8/VP9) or MP4 (VP9 built in; H.264 through your system `ffmpeg` when it has an encoder). Since spec 019 (in progress) the video shows the agent's cursor gliding between targets, click ripples (double and right click distinguishable), drag paths, wheel arrows, touch marks and a key/typing caption; text typed into sensitive fields or containing a tracked secret is shown as `•••` (`cursor:false`/`actions:false` turn it off).
+- **Your folders.** Screenshots, recordings, PDFs and evidence each go to a folder you choose (`--recordings-dir`, `NAUTAZ_RECORDINGS_DIR`, the `artifacts` command or Preferences › «Grabaciones y capturas»), changed at runtime without a restart; agents can only write there. `nautaz artifacts prune` never touches your own files in those folders.
 - **Secrets stay out.** Values typed into sensitive fields and sensitive plan variables are redacted from every output.
 
 ### Canopy design tools
@@ -197,7 +199,7 @@ Requires stable Rust (edition 2024) and the native toolchain CEF needs. CEF is p
 | `cargo build --locked` | Diagnostic build without a browser (`browserAvailable:false`, `ENGINE_UNAVAILABLE`); no simulated pages. |
 | `cargo build --locked --features cef-engine` | Real engine: daemon, CLI, MCP, headless. |
 | `cargo build --locked --features desktop` | Engine plus the desktop window. |
-| `cargo build --locked --features desktop,recording` | Plus WebM recording (static libvpx). This is the packaged set. |
+| `cargo build --locked --features desktop,recording` | Plus WebM/MP4 recording (static libvpx; H.264 uses the system `ffmpeg` at runtime, never bundled). This is the packaged set. |
 | `cargo check --locked --features cef-check,desktop` | Types only; never evidence of runtime behavior. |
 
 ```bash
@@ -213,7 +215,7 @@ cargo test --locked                # neutral suite: protocol, runtime, interface
 cargo test --workspace --locked    # also nautaz-cef and nautaz-desktop (heavy)
 ```
 
-End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_canopy.py` and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
+End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_canopy.py`, `e2e_s3_cookies.py`, `e2e_s3_recording019.py` (headless), `e2e_s3_session_ui.py` (window) and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
 
 ## Documentation
 

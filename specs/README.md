@@ -15,6 +15,9 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 — plataformas, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); parte B Windows/macOS/release pendiente de máquinas/CI |
+| 017 | [Importar cookies de un navegador instalado](017-importar-cookies-de-navegador.md) | in-progress: comando `cookies` (sources/default/setDefault/import/list/clear), crate `nautaz-import` (perfiles Chromium, `os_crypt` v10/v11, Secret Service), `status.cookieSessions`, fuente por defecto (flag/env/config/auto); política de sitios sensibles (`allowSensitive`) y cookies ligadas al dispositivo (`cf_clearance`/`__cf_bm`); `e2e_s3_cookies.py` 65/0/0 headless, 443 tests; falta la prueba con un perfil real (R16) |
+| 018 | [Gestión de sesiones importadas en la ventana](018-gestion-de-sesiones-en-la-ventana.md) | in-progress: sección «Sesión» del menú «…» (selector desde `cookies sources`, dominios, categorías sensibles desmarcadas, confirmación para «Todos los dominios» o una categoría marcada, Conectar/Desconectar con resumen de lo omitido), chip por panel, perfil por defecto en Preferencias, hook `ui.session`; 132 tests `nautaz-desktop`, `e2e_s3_session_ui.py` 30/0 con la ventana real; falta la revisión manual con ratón y teclado |
+| 019 | [Grabación con cursor y acciones, MP4 y carpetas configurables](019-grabacion-con-cursor-mp4-y-carpetas.md) | in-progress: cursor del agente y marcas de acciones en los vídeos por defecto (deslizamiento suavizado, ondas de clic, arrastre, rueda, táctil, rótulo de teclas/escritura con `•••` para lo sensible), `format:"mp4"` (VP9 nativo con muxer propio; H.264 con el `ffmpeg` del sistema), comando `artifacts` (carpetas por tipo flag/env/guardada/`NAUTAZ_ARTIFACTS`, en caliente; formato por defecto), Preferencias «Grabaciones y capturas»; `e2e_s3_recording019.py` 41/41 headless, `e2e_s2_recording.py` 30/30; falta la revisión manual |
 
 ## Done
 
@@ -44,6 +47,6 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 
 | ID | Spec | Motivo |
 | --- | --- | --- |
-| — | (vacío) | — |
+| 020 | [Perfiles de sesión persistentes](backlog/020-perfiles-de-sesion-persistentes.md) | Pendiente de decisión; login propio en Nautaz con contexto en disco por perfil de sesión, alternativa a importar cookies de Google |
 
-Siguiente ID libre: **017**.
+Siguiente ID libre: **021**.

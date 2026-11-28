@@ -26,6 +26,14 @@ socket; never use OS mouse/keyboard or screen tools for it.
 - If other agents may share a space, `space.claim` it and send `lease` on every mutation.
 - Verify with `wait`/`snapshot`; never assume an action worked, never invent missing data.
 - Never pass `--no-sandbox` or `--xephyr`; run headless in automation.
+- Importing browser cookies reads the user's real sessions: only for sites the task needs
+  (`domains`), never `allDomains:true` or another profile without the user's say-so.
+- Sensitive sites (Google, Microsoft, Apple, social networks, email, identity providers,
+  shops/payments, banks) are skipped by default even if listed in `domains`
+  (`warnings:[{code:"SENSITIVE_SKIPPED"}]`, `skipped.sensitive`). Add `allowSensitive:["google"]`
+  (per category) only when the user explicitly asks; Google then signs the session out in the
+  source browser (verified, `SOURCE_SIGNOUT_RISK`), others may lock or flag the account
+  (`SENSITIVE_IMPORTED`). Tell the user. `cf_clearance`/`__cf_bm` are never imported.
 
 ## Decision Gates
 
@@ -38,6 +46,9 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Inspect a specific HTML block | `html` with `selector` + `strip` |
 | SEO / head / metadata | `meta` (issues + sections), recipe in `references/recipes.md` |
 | Save the page as a document (print CSS, every page) | `pdf` (`paper`, `landscape`, `margins`, `pageRanges`, `media:"screen"`; lease-gated); MCP `observe` `action:"pdf"`; plan step `{"op":"pdf"}` |
+| The site needs the user's login (already signed in in their browser) | `cookies` `import` with explicit `domains` (omit `from` = the user's default browser/profile; `from:{browser,profile}` to pick another); `cookies sources` lists profiles. Values are never returned; `clear` `session:ID` undoes one import. Ask before `allDomains:true` |
+| Video of what the agent did | `record` (cursor and action marks on by default; `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg); typed secrets show as `•••` |
+| Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
 | Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
 | What happened in a space (commands answered, navigations, dialogs, popups, downloads) | `activity` (`space`, `limit`, `since`, `kinds`); MCP `inspect` `action:"activity"`. Same log the window's Actividad tab shows; never parameters |

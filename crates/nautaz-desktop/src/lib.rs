@@ -25,6 +25,8 @@ use std::{
 };
 
 pub mod about_ui;
+pub mod artifacts_model;
+mod artifacts_ui;
 pub mod canopy_ui;
 mod commands;
 mod favicon_ui;
@@ -44,6 +46,8 @@ pub mod observe;
 mod panel;
 pub mod perf;
 mod prefs_ui;
+pub mod session_model;
+mod session_ui;
 pub mod settings;
 mod shell;
 pub mod textures;
@@ -191,6 +195,10 @@ struct Viewer {
     clock_offset: i64,
     /// `capabilities.profileMode` / `profileName` (application-wide).
     profile: Option<(String, String)>,
+    /// Spec 018: the "Sesión" sections, the session chips and the default profile.
+    sessions: session_ui::SessionUi,
+    /// Spec 019: the «Grabaciones y capturas» preferences section.
+    artifacts: artifacts_ui::ArtifactsUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -601,6 +609,19 @@ impl Viewer {
                 (space.clone(), serde_json::json!(names))
             })
             .collect();
+        // Spec 018: session chip per drawn panel (label, or null without sessions).
+        let locale = self.prefs.locale();
+        let sessions: serde_json::Map<String, serde_json::Value> = self
+            .view
+            .placed
+            .iter()
+            .map(|(space, _)| {
+                let list = self.space_sessions(space);
+                let chip = session_model::chip(locale, &list, &self.sessions.picker)
+                    .map(|c| serde_json::json!({"label": c.label, "tooltip": c.tooltip, "count": list.len()}));
+                (space.clone(), chip.unwrap_or(serde_json::Value::Null))
+            })
+            .collect();
         Some(respond(
             id,
             start,
@@ -615,6 +636,7 @@ impl Viewer {
                 "about": {"open": self.view.about_open, "rect": self.view.about_rect.filter(|_| self.view.about_open).map(rect)},
                 "menu": self.view.menu_open.as_ref().map(|(space, r)| serde_json::json!({"space": space, "rect": rect(*r)})),
                 "canopy": canopy,
+                "sessions": sessions,
                 "prefs": {"open": self.view.prefs_open, "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect), "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel},
                 "inspector": {
                     "open": v.open,
@@ -1152,6 +1174,9 @@ impl eframe::App for Viewer {
             if let Some(canopy) = action.canopy {
                 self.pending_canopy = Some(canopy);
             }
+            if let Some(session_ui::SessionAction::Run(query)) = action.session {
+                self.submit_session(query, None);
+            }
             if let Some(id) = action.focus {
                 self.view.selected = Some(id.clone());
                 self.pending_layout = Some(layout_ui::layout_command("maximize", Some(id)));
@@ -1218,6 +1243,7 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
         favicon: None,
         security: nautaz_protocol::url_security(&state.url, surface.security.as_ref()),
         canopy: Vec::new(),
+        cookie_sessions: state.cookie_sessions.sessions().to_vec(),
     }
 }
 
@@ -1749,6 +1775,8 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 insights: Default::default(),
                 clock_offset: inspector::local_utc_offset(),
                 profile: profile.clone(),
+                sessions: session_ui::SessionUi::default(),
+                artifacts: artifacts_ui::ArtifactsUi::default(),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,

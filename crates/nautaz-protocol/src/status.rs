@@ -52,6 +52,8 @@ pub struct StatusView {
     pub can_go_forward: bool,
     pub consent_events: Vec<ConsentEvent>,
     pub consent_events_dropped: u64,
+    /// Spec 017: cookie imports into this space (source, domains, counts; never values).
+    pub cookie_sessions: Vec<CookieSession>,
     pub cursor: Option<(i32, i32)>,
     pub dialog: Option<PendingDialog>,
     pub dialog_events: Vec<DialogEvent>,

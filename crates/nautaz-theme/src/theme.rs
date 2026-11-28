@@ -7,7 +7,7 @@
 //! their own palette.
 
 /// One sRGB color. Values are gamma-encoded bytes, as published by the manual.
-pub use nautaz_protocol::{CursorPalette, Rgb};
+pub use nautaz_protocol::{CursorPalette, OverlayPalette, Rgb};
 
 // Documented palette. Keep these values aligned with the manual and tokens.
 pub const ABISAL: Rgb = Rgb::new(0x10, 0x3E, 0x48);
@@ -55,6 +55,28 @@ pub const CANOPY_OVERLAY: CanopyOverlay = CanopyOverlay {
     annotation: CANAL,
     label_background: TINTA,
     label_text: SAL,
+};
+
+/// Spec 019: marks of the agent's actions drawn on recorded frames only (never on the
+/// page, never in screenshots): click ripples and drag paths in Canal, right click and
+/// touch in Arena, middle click and wheel in Info, all over a Sal halo; the key/typing
+/// caption is a Tinta chip with Sal text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordingOverlay {
+    pub palette: OverlayPalette,
+    pub caption_background: Rgb,
+    pub caption_text: Rgb,
+}
+pub const RECORDING_OVERLAY: RecordingOverlay = RecordingOverlay {
+    palette: OverlayPalette {
+        primary: CANAL,
+        secondary: ARENA,
+        accent: INFO,
+        touch: ARENA,
+        halo: SAL,
+    },
+    caption_background: TINTA,
+    caption_text: SAL,
 };
 
 /// Base 4 px grid and the documented spacing steps.
@@ -335,5 +357,16 @@ mod tests {
                 .contrast(CANOPY_OVERLAY.label_background)
                 >= 7.0
         );
+    }
+
+    #[test]
+    fn s019_recording_overlay_uses_brand_inks_with_legible_caption() {
+        let overlay = RECORDING_OVERLAY;
+        assert_eq!(overlay.palette.primary, AGENT_CURSOR.fill);
+        assert!(overlay.caption_text.contrast(overlay.caption_background) >= 7.0);
+        let white = Rgb::new(255, 255, 255);
+        for ink in [overlay.palette.primary, overlay.palette.accent] {
+            assert!(ink.contrast(white) >= 4.5, "{ink:?}");
+        }
     }
 }

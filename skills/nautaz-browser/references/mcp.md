@@ -113,6 +113,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `dialog` | `dialogAction` (`accept`/`dismiss`, sent as `action`), `promptText` | `dialog` |
 | `upload` | `files` (array, ≤ 8) | `upload` |
 | `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, and `inspect`/`find`/`measure`/`breakpoints` with `highlight`/`draw`) | `canopy` |
+| `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
 
 ### `run`
 
@@ -133,6 +134,8 @@ only) → `plan`. Same step ops as `commands.md` § plan.
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
 | `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
 | `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `ruler list`, `draw list`) | `canopy` (no lease) |
+| `cookies` | `space?`, `cookies` (object: cookies `action` + parameters) — only reads (`sources`, `default`, `list`) | `cookies` (no lease) |
+| `artifacts` | — | `artifacts` `action:"dirs"` (spec 019: effective output folders and the default recording format; read-only — changing them is the user's call, through the CLI/socket `artifacts` command) |
 
 A Canopy read sent to `act`, or an overlay change sent to `inspect`, is rejected with `-32602`
 before the daemon is called; `space`/`lease` inside the `canopy` object are rejected too. In a
@@ -165,10 +168,13 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"console","space":"SP","level":"error"}}}
 {"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
 {"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"memory"}}}
+{"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"artifacts"}}}
 {"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"activity","space":"SP","kinds":["command","navigation"],"limit":20}}}
 {"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"}}}}}
 {"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"act","arguments":{"action":"canopy","space":"SP","canopy":{"action":"highlight","selector":"h1","step":1,"label":"Title"}}}}
 {"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","steps":[{"op":"canopy","action":"grid","size":8},{"op":"canopy","action":"inspect","selector":"h1","as":"title"}]}}}
+{"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"cookies","cookies":{"action":"sources"}}}}
+{"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"act","arguments":{"action":"cookies","space":"SP","cookies":{"action":"import","domains":["gumroad.com"]}}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}

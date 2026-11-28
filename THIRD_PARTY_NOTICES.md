@@ -8,9 +8,11 @@ Este fichero acompaña a los binarios de Nautaz compilados con la feature `recor
 | libwebm (WebM Project), incluido en `webm-sys` 2.2.1 | la copia que trae `webm-sys` 2.2.1 | Muxer WebM | BSD-3-Clause + concesión de patentes de Google (abajo) |
 | `webm` / `webm-sys` | 2.2.1, sin modificar | Wrapper Rust/C++ de libwebm | MPL-2.0, copyleft por fichero. No modificamos sus ficheros; el código fuente está publicado en crates.io (`webm`, `webm-sys`) |
 | `yuv` | 0.8.20 | Conversión BGRA→I420 | BSD-3-Clause OR Apache-2.0 |
+| `ab_glyph` / `ab_glyph_rasterizer` / `owned_ttf_parser` / `ttf-parser` | 0.2.32 / 0.1.10 / 0.25.1 / 0.25.1 | Spec 019: rótulos de la capa de acciones de las grabaciones (con Manrope, OFL-1.1, ya incluida para la ventana) | Apache-2.0 (ab_glyph*), Apache-2.0 (owned_ttf_parser), MIT OR Apache-2.0 (ttf-parser) |
 
 Notas:
 
+- Spec 019: el MP4 (VP9) lo escribe un muxer propio de Nautaz (`nautaz-protocol/src/mp4.rs`), sin bibliotecas nuevas. El MP4 H.264 lo codifica el `ffmpeg` que el usuario tenga instalado, como proceso aparte: Nautaz no incluye, enlaza ni distribuye `ffmpeg` ni ningún codificador H.264; su licencia y las patentes del códec son las de la copia del usuario.
 - libvpx incluye componentes de terceros propios (por ejemplo `third_party/libyuv`, BSD-3-Clause, y `third_party/x86inc`, ISC), cubiertos por los avisos de la distribución upstream de libvpx.
 - Origen del binario de libvpx: en desarrollo local, `shiguredo_libvpx` descarga en `build.rs` un prebuilt de su release de GitHub. Su SHA256 se publica en ese mismo release y Nautaz no lo fija. Para CI/release queda pendiente compilar desde fuente (feature `source-build`, que requiere nasm y libclang) o vendorizar el `.a` con su hash fijado. Ver `docs/adr-grabacion-f31.md`.
 
@@ -166,3 +168,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## SQLite y crates de la spec 017
+
+`cookies import` (spec 017, todos los binarios con motor) lee el almacén de cookies de los navegadores con `rusqlite` 0.43 y su SQLite empaquetado (`libsqlite3-sys` 0.40, feature `bundled`). SQLite es de dominio público (<https://sqlite.org/copyright.html>); `rusqlite`/`libsqlite3-sys` son MIT. El descifrado usa `aes`, `cbc`, `pbkdf2`, `hmac`, `sha1` y `sha2` (RustCrypto, MIT OR Apache-2.0) y el Secret Service se consulta con `zbus` 6 (MIT). El informe de licencias completo lo genera `scripts/third_party.py`.

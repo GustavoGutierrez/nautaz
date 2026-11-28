@@ -40,6 +40,8 @@ pub(crate) struct SpaceView {
     pub security: nautaz_protocol::UrlSecurity,
     /// Spec 015: Canopy layers drawing something (`Engine::canopy_active`).
     pub canopy: Vec<nautaz_protocol::CanopyTool>,
+    /// Spec 018: cookie imports of the space (`status.cookieSessions`, never values).
+    pub cookie_sessions: Vec<nautaz_protocol::CookieSession>,
 }
 
 /// Control channel the window really has (spec §6.1 "estado de conexión").
@@ -80,6 +82,8 @@ pub(crate) struct ShellActions {
     pub inspector: Option<bool>,
     /// Spec 015: Canopy menu action on a space.
     pub canopy: Option<(String, crate::canopy_ui::CanopyAction)>,
+    /// Spec 018: a "Sesión" section action (a `cookies` command).
+    pub session: Option<crate::session_ui::SessionAction>,
 }
 
 // ---------------------------------------------------------------------------------------

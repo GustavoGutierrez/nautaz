@@ -88,6 +88,8 @@ pub fn parse_invocation(
             let mut downloads_dir = None;
             let mut uploads_dir = None;
             let mut headless = false;
+            let mut cookie_source = None;
+            let mut artifact_dirs = Vec::new();
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
@@ -105,7 +107,34 @@ pub fn parse_invocation(
                     "--profile" => &mut profile,
                     "--downloads-dir" => &mut downloads_dir,
                     "--uploads-dir" => &mut uploads_dir,
-                    _ => return Err(invalid(format!("unknown serve option {arg:?}"))),
+                    "--cookie-source" => &mut cookie_source,
+                    other => match nautaz_protocol::ArtifactKind::ALL
+                        .into_iter()
+                        .find(|kind| kind.flag() == other)
+                    {
+                        // Spec 019: per-kind output folders.
+                        Some(kind) => {
+                            let value = match inline {
+                                Some(value) => {
+                                    index += 1;
+                                    value
+                                }
+                                None => {
+                                    let value = args.get(index + 1).ok_or_else(|| {
+                                        invalid(format!("{arg} requires a directory"))
+                                    })?;
+                                    index += 2;
+                                    value.clone()
+                                }
+                            };
+                            if value.is_empty() {
+                                return Err(invalid(format!("{arg} requires a directory")));
+                            }
+                            artifact_dirs.push((kind, PathBuf::from(value)));
+                            continue;
+                        }
+                        None => return Err(invalid(format!("unknown serve option {arg:?}"))),
+                    },
                 };
                 let value = match inline {
                     Some(value) => {
@@ -129,6 +158,8 @@ pub fn parse_invocation(
                 downloads_dir,
                 uploads_dir,
                 headless,
+                cookie_source: cookie_source.map(|value: PathBuf| value.display().to_string()),
+                artifact_dirs,
             }))
         }
         Some("mcp") => {
@@ -478,6 +509,53 @@ mod tests {
             Invocation::Serve(options) => {
                 assert_eq!(options.socket, Path::new("/tmp/nautaz.sock"));
                 assert_eq!(options.profile.as_deref(), Some(Path::new("/tmp/profile")));
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // Spec 017: `--cookie-source <browser>[:<profile>]` (validated by the engine).
+        match parse_invocation(
+            &args(&[
+                "serve",
+                "--cookie-source",
+                "chrome:Profile 1",
+                "--socket=/tmp/c.sock",
+            ]),
+            None,
+            None,
+        )
+        .unwrap()
+        {
+            Invocation::Serve(options) => {
+                assert_eq!(options.cookie_source.as_deref(), Some("chrome:Profile 1"));
+                // Spec 019: per-kind output folders, both spellings.
+                let serve = parse_invocation(
+                    &args(&[
+                        "serve",
+                        "--recordings-dir",
+                        "/v/rec",
+                        "--screenshots-dir=/v/shots",
+                        "--socket=/tmp/c.sock",
+                    ]),
+                    None,
+                    None,
+                )
+                .unwrap();
+                let Invocation::Serve(dirs) = serve else {
+                    panic!("serve expected");
+                };
+                assert_eq!(
+                    dirs.artifact_dirs,
+                    vec![
+                        (
+                            nautaz_protocol::ArtifactKind::Recordings,
+                            PathBuf::from("/v/rec")
+                        ),
+                        (
+                            nautaz_protocol::ArtifactKind::Screenshots,
+                            PathBuf::from("/v/shots")
+                        ),
+                    ]
+                );
             }
             other => panic!("unexpected invocation: {other:?}"),
         }

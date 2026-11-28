@@ -378,13 +378,16 @@ pub enum Command {
         #[serde(default)]
         lease: Option<String>,
     },
-    /// F31: on-demand WebM recording of one space (`start`/`stop`/`status`).
+    /// F31: on-demand recording of one space (`start`/`stop`/`status`); spec 019 adds
+    /// `format` (webm/mp4), H.264 through the system ffmpeg and the action overlay.
     #[serde(rename = "record")]
     Record {
         space: String,
         action: String,
         #[serde(default)]
         fps: Option<u32>,
+        #[serde(default)]
+        format: Option<String>,
         #[serde(default)]
         codec: Option<String>,
         #[serde(rename = "maxDurationMs", default)]
@@ -393,6 +396,8 @@ pub enum Command {
         max_bytes: Option<u64>,
         #[serde(default)]
         cursor: Option<bool>,
+        #[serde(default)]
+        actions: Option<bool>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -487,6 +492,14 @@ pub enum Command {
     /// Spec 015: Canopy design tools (inspect, measure, rulers, grid, X-Ray, drawings…).
     #[serde(rename = "canopy")]
     Canopy(Box<CanopyQuery>),
+    /// Spec 017: import cookies from an installed Chromium-based browser; list/clear the
+    /// space's cookies (never values) and manage the default source.
+    #[serde(rename = "cookies")]
+    Cookies(Box<CookiesQuery>),
+    /// Spec 019: output folders of screenshots/recordings/pdf/evidence and the default
+    /// recording format, read and changed at runtime (host-level, no space, no lease).
+    #[serde(rename = "artifacts")]
+    Artifacts(Box<ArtifactsQuery>),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -737,6 +750,8 @@ impl Command {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
+            Self::Cookies(query) => query.validate()?,
+            Self::Artifacts(query) => query.validate()?,
             Self::Wait {
                 condition,
                 timeout_ms,
@@ -889,23 +904,9 @@ impl Command {
                 *max_frames,
                 *max_frame_bytes,
             )?,
-            Self::Record {
-                action,
-                fps,
-                codec,
-                max_duration_ms,
-                max_bytes,
-                cursor,
-                ..
-            } => {
-                parse_record_request(
-                    action,
-                    *fps,
-                    codec.as_deref(),
-                    *max_duration_ms,
-                    *max_bytes,
-                    *cursor,
-                )?;
+            Self::Record { action, .. } => {
+                // Built-in defaults: the saved ones are applied by the engine (spec 019).
+                parse_record_request(action, self.record_params(), RecordDefaults::default())?;
             }
             Self::Emulation {
                 dpr,
@@ -1108,6 +1109,7 @@ impl Command {
                 | Self::Crux { .. }
                 | Self::Memory { .. }
                 | Self::Activity { .. }
+                | Self::Artifacts(_)
                 | Self::Metrics { .. }
                 | Self::Resources { .. }
                 | Self::Console { .. }
@@ -1125,6 +1127,31 @@ impl Command {
             && !matches!(self, Self::Layout { action, fit_viewport, .. }
                 if !layout_requires_lease(action, *fit_viewport))
             && !matches!(self, Self::Canopy(query) if !query.requires_lease())
+            && !matches!(self, Self::Cookies(query) if !query.requires_lease())
+    }
+    /// Spec 019: the wire options of a `record` command (`None` for other commands).
+    pub fn record_params(&self) -> RecordParams<'_> {
+        match self {
+            Self::Record {
+                fps,
+                format,
+                codec,
+                max_duration_ms,
+                max_bytes,
+                cursor,
+                actions,
+                ..
+            } => RecordParams {
+                fps: *fps,
+                format: format.as_deref(),
+                codec: codec.as_deref(),
+                max_duration_ms: *max_duration_ms,
+                max_bytes: *max_bytes,
+                cursor: *cursor,
+                actions: *actions,
+            },
+            _ => RecordParams::default(),
+        }
     }
     pub fn lease_token(&self) -> Option<&str> {
         match self {
@@ -1160,6 +1187,7 @@ impl Command {
             | Self::Layout { lease, .. } => lease.as_deref(),
             Self::Pdf(query) => query.lease.as_deref(),
             Self::Canopy(query) => query.lease.as_deref(),
+            Self::Cookies(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1212,6 +1240,7 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Meta(query) => Some(&query.space),
         Command::Pdf(query) => Some(&query.space),
         Command::Canopy(query) => Some(&query.space),
+        Command::Cookies(query) => query.space.as_deref(),
         _ => None,
     }
 }

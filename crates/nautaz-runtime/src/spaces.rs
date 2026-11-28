@@ -5,11 +5,11 @@
 //! owning buffers, lease tokens and navigation bookkeeping.
 
 use nautaz_protocol::{
-    CommandError, ConsentTimeline, ConsoleBuffer, DialogEvent, DownloadLedger, EmulationState,
-    EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS, MAX_REDIRECTS,
-    NavigationEvent, NavigationEventType, NetworkActivity, PagePolicies, PendingDialog, Phase,
-    PopupEvent, RecordingStatus, ResourceBuffer, SecretValues, SpaceMemory, StatusView, Viewport,
-    redact_display_url, unix_time_ms, validate_reference,
+    CommandError, ConsentTimeline, ConsoleBuffer, CookieSessions, DialogEvent, DownloadLedger,
+    EmulationState, EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS,
+    MAX_REDIRECTS, NavigationEvent, NavigationEventType, NetworkActivity, PagePolicies,
+    PendingDialog, Phase, PopupEvent, RecordingStatus, ResourceBuffer, SecretValues, SpaceMemory,
+    StatusView, Viewport, redact_display_url, unix_time_ms, validate_reference,
 };
 use serde_json::Value;
 
@@ -58,6 +58,8 @@ pub struct SpaceState {
     pub recording: Option<RecordingStatus>,
     /// Spec 011: memory of the processes this space uses, refreshed by the engine.
     pub memory: SpaceMemory,
+    /// Spec 017: cookie import sessions of this space (memory only; dropped on close).
+    pub cookie_sessions: CookieSessions,
     /// Monotonic id: allocated exactly once per top-level navigation by a CEF callback.
     pub navigation_id: u64,
     /// Last URL requested by the `navigate` command. Click/form/back/forward/reload do not
@@ -114,6 +116,7 @@ impl SpaceState {
             file_chooser_events: EventTimeline::default(),
             recording: None,
             memory: SpaceMemory::default(),
+            cookie_sessions: CookieSessions::default(),
             navigation_id: 0,
             requested_url: String::new(),
             title: String::new(),
@@ -182,6 +185,7 @@ impl SpaceState {
             can_go_forward: self.can_go_forward,
             consent_events: self.consent.events().to_vec(),
             consent_events_dropped: self.consent.dropped(),
+            cookie_sessions: self.cookie_sessions.sessions().to_vec(),
             cursor: self.cursor,
             dialog,
             dialog_events,

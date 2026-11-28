@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 54 methods)
+# Command reference (protocol 1, 55 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -312,8 +312,9 @@ Result `{matched:true, kind, elapsedMs, navigationId, url, title}` (+ `network` 
 
 Result `{path, width, height, format:"png", mode, scope, frameGeneration, cursorIncluded}` (+
 `rect`/`ref`/`revision` for element, `clip`, `scrollRestored`/`tileCount`/`truncated` for
-fullPage). `path` is under the daemon's artifacts dir (`capabilities.artifacts.dir`: `NAUTAZ_ARTIFACTS`,
-else `~/.local/share/nautaz/artifacts`; `./artifacts` for source builds in `target/`). `fullPage` stitches scrolled tiles: sticky headers may repeat and lazy
+fullPage). `path` is in the screenshots folder (spec 019, `artifacts dirs`; default the artifacts dir
+`capabilities.artifacts.dir`: `NAUTAZ_ARTIFACTS`, else `~/.local/share/nautaz/artifacts`;
+`./artifacts` for source builds in `target/`). `fullPage` stitches scrolled tiles: sticky headers may repeat and lazy
 content may be missing. `NO_FRAME` = nothing painted yet. `QUOTA_EXCEEDED` when the artifacts
 quota is full.
 
@@ -616,6 +617,90 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
   Google). Errors `CRUX_NO_API_KEY`, `CRUX_NO_DATA`, `CRUX_QUOTA`, `CRUX_UNAVAILABLE`,
   `CRUX_INVALID_RESPONSE`. In-memory cache 1 h. Never mix it with `metrics`.
 
+## Session cookies (spec 017)
+
+### `cookies` (`import`/`clear`: lease; `sources`/`default`/`setDefault`/`list`: no lease)
+
+Copy the user's logged-in session from an installed Chromium-based browser (Chrome, Brave,
+Chromium, Edge, Vivaldi, or any user data dir in that format) into a space, so the site is
+already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies only.
+
+- **Values never leave the engine**: not in results, `list`, `status`, errors or evidence.
+  Results carry names, domains, flags and counts.
+- **Domains are mandatory**: `import` needs `domains` (1–64 hosts; subdomains included, and a
+  parent domain cookie that the host would receive, e.g. `.gumroad.com` for
+  `creator.gumroad.com`) or an explicit `allDomains:true`; never both.
+- **Source**: omit `from` to use the user's default; pass `from` to pick another browser or
+  profile. `from` = `{browser?, profile?, userDataDir?}` (`browser` and `userDataDir` exclusive;
+  `profile` is the directory name, `Default`, `Profile 1`…; unknown fields rejected). Only
+  `profile` → the default browser (or dir); only `browser` → that browser's default profile.
+  Default precedence: `from` > `--cookie-source <browser>[:<profile>]` >
+  `NAUTAZ_COOKIE_SOURCE` (same syntax) / `NAUTAZ_COOKIE_SOURCE_DIR` (user data dir) > saved
+  `setDefault` (`<config>/cookies.json`) > auto (system default browser if installed, else the
+  first installed of chrome, brave, chromium, edge, vivaldi). Default profile: `Local State`
+  `last_used` > `Default` > the only one. Every result and session says `resolvedFrom:{browser |
+  userDataDir, profile, via:"explicit"|"flag"|"env"|"config"|"auto"}`.
+- The browser may stay open (its store is copied to a private temp dir, then deleted).
+  `v10` values need nothing; `v11` values ask the Secret Service (gnome-keyring/KWallet) once.
+- Imported cookies are **copies** that live as long as the space. Partitioned (CHIPS) and
+  expired cookies are skipped with a reason. Some device-bound sessions (IP/fingerprint
+  checks) may not carry over.
+- **Sensitive sites are skipped by default** (spec 017 R18–R20). Cookies of a curated, short,
+  not exhaustive list (`capabilities.cookies.sensitive.sites`) in eight categories — `google`
+  (`google.<tld>`, `youtube.<tld>`, `gmail.com`, `googleusercontent.com`, `googleapis.com`…),
+  `microsoft` (`microsoftonline.com`, `live.com`, `office.com`, `outlook.<tld>`…), `apple`,
+  `social` (Facebook, Instagram, X/Twitter, LinkedIn, TikTok…), `email` (Proton, Yahoo…),
+  `identity` (Okta, Auth0, Duo, password managers…), `commerce` (Amazon, PayPal, Stripe…),
+  `banking` (a few banks) — are not imported (not even decrypted) unless the request opts in
+  with `allowSensitive:["google", ...]` or `allowSensitive:true`. **Listing the domain in
+  `domains` is not an opt-in.** Skipped ones count as `skipped.sensitive`, per category in
+  `sensitiveSkipped:{"google":2}`, with a `SENSITIVE_SKIPPED` warning (`categories`, `domains`,
+  `count`, how to opt in). Unknown category → `INVALID_ARGUMENT`. Opt in only when the user
+  explicitly asks: Google signs the session out in the source browser once it sees it in Nautaz
+  too (verified 2026-11-28; `SOURCE_SIGNOUT_RISK`), other categories warn with
+  `SENSITIVE_IMPORTED` (Entra conditional access/token protection, LinkedIn IP checks, banks
+  binding sessions to the device…).
+- **Device-bound cookies are never imported**: `cf_clearance` and `__cf_bm` (Cloudflare binds
+  them to the device that passed the check), whatever the filters or opt-ins: `skipped.deviceBound`
+  and a `DEVICE_BOUND_SKIPPED` warning. The site may show its challenge again; do not try to
+  bypass it.
+- **Sessions**: each import is one `status.cookieSessions[]` entry (also `space.list[]`):
+  `{id, browser | userDataDir, profile, domains | allDomains, includeSession, importedAt,
+  imported, cookies, resolvedFrom}` (max 16 per space). Re-importing the same browser/dir +
+  profile replaces its entry and its cookies. `clear` `session:ID` removes exactly the cookies
+  that import set. Entries die with the space.
+
+| `action` | Params | Result |
+| --- | --- | --- |
+| `sources` | — | `{platform, browsers:[{browser,name,installed,lastUsed,default,profiles:[{dir,name,default}]}], systemDefaultBrowser, default, defaultError?}` |
+| `default` | — | `{effective, configured:{source,via}\|null, saved, auto, precedence, error?}` |
+| `setDefault` | `from` \| `reset:true` | `default` result + `saved`, `reset`, `overriddenBy` (`flag`/`env`/null) |
+| `import` | `space`, `from?`, `domains` \| `allDomains:true`, `includeSession` (true), `allowSensitive?` (`true` \| categories), `lease?` | `{session, replaced:{id,deleted}\|null, resolvedFrom, found, candidates, imported, failed, skipped:{filtered,deviceBound,sensitive,partitioned,session,expired,decryptFailed,hashMismatch,invalid,limit,setFailed}, sensitiveSkipped:{category:n}, allowSensitive:[..], perDomain, cookies:[{name,domain,path,session,secure,httpOnly}] (≤200), cookiesTruncated, dbVersion, schemes, warnings:[{code,categories?,domains,count?,message}]}` |
+| `list` | `space`, `domains?`, `limit` 1–1000 (200) | `{total, matched, cookies:[{name,domain,path,hostOnly,secure,httpOnly,sameSite,session,expires,importedBy}], truncated}` |
+| `clear` | `space`, exactly one of `session` / `domains` / `allDomains:true`, `lease?` | `{deleted, sessionsRemoved}` |
+
+```json
+{"method":"cookies","params":{"action":"sources"}}
+{"method":"cookies","params":{"action":"default"}}
+{"method":"cookies","params":{"action":"import","space":"SP","domains":["gumroad.com"]}}
+{"method":"cookies","params":{"action":"import","space":"SP","from":{"browser":"chrome","profile":"Profile 1"},"domains":["gumroad.com"]}}
+{"method":"cookies","params":{"action":"import","space":"SP","from":{"browser":"brave"},"domains":["github.com"],"includeSession":false,"lease":"TOKEN"}}
+{"method":"cookies","params":{"action":"import","space":"SP","domains":["mail.google.com"],"allowSensitive":["google"]}}
+{"method":"cookies","params":{"action":"list","space":"SP","domains":["gumroad.com"]}}
+{"method":"cookies","params":{"action":"clear","space":"SP","session":"6f1c2d8e-0000-4000-8000-000000000000"}}
+{"method":"cookies","params":{"action":"clear","space":"SP","domains":["github.com"]}}
+{"method":"cookies","params":{"action":"setDefault","from":{"browser":"chrome","profile":"Profile 1"}}}
+{"method":"cookies","params":{"action":"setDefault","reset":true}}
+```
+
+Errors: `INVALID_ARGUMENT`, `COOKIE_NO_SOURCE` (`detected` lists what was found),
+`COOKIE_SOURCE_NOT_FOUND`, `COOKIE_PROFILE_NOT_FOUND` (`profiles`), `COOKIE_KEYRING_UNAVAILABLE`
+(no Secret Service, locked, or no entry), `COOKIE_DB_UNREADABLE`, `COOKIE_SET_FAILED`,
+`COOKIE_TIMEOUT`, `COOKIE_SESSION_NOT_FOUND`, `COOKIE_SESSION_LIMIT`,
+`COOKIE_CONFIG_UNWRITABLE`, `COOKIE_UNSUPPORTED_PLATFORM`. MCP: `inspect` `action:"cookies"`
+(`sources`/`default`/`list`) and `act` `action:"cookies"` (`import`/`clear`/`setDefault`), the
+parameters in a `cookies` object and `space`/`lease` at the top level. Never part of a `plan`.
+
 ## Evidence and recording
 
 ### `evidence` (lease except `status`)
@@ -642,23 +727,82 @@ F19 plan that never runs automatically: secrets appear as `${secret_N}` with an 
 
 ### `record` (lease; needs a build with `--features cef-engine,recording`)
 
-`action` `start`/`stop`/`status`; with `start` only: `fps` 1–30 (10), `codec` `vp8`/`vp9` (vp8),
-`maxDurationMs` 100–600000 (60000), `maxBytes` 256 KiB–2 GiB (200 MiB), `cursor` (false).
+`action` `start`/`stop`/`status`; with `start` only: `fps` 1–30 (10), `format` `webm`/`mp4`
+(the user's default, built-in `webm`), `codec` `vp8`/`vp9`/`h264` (the format's native one:
+webm → vp8, mp4 → vp9), `maxDurationMs` 100–600000 (60000), `maxBytes` 256 KiB–2 GiB
+(200 MiB), `cursor` (**true** since spec 019), `actions` (true).
 
 ```json
 {"method":"record","params":{"space":"SP","action":"start","fps":15,"maxDurationMs":60000,"maxBytes":209715200}}
+{"method":"record","params":{"space":"SP","action":"start","format":"mp4"}}
+{"method":"record","params":{"space":"SP","action":"start","format":"mp4","codec":"h264"}}
+{"method":"record","params":{"space":"SP","action":"start","cursor":false,"actions":false}}
 {"method":"record","params":{"space":"SP","action":"status"}}
 {"method":"record","params":{"space":"SP","action":"stop"}}
 ```
 
+- **Cursor and actions (spec 019)**: the video shows the agent cursor gliding (eased,
+  180–400 ms) to each pointer target, click ripples (double click = two rings, right click
+  in Arena), drag paths, wheel/scroll arrows, touch marks and a caption for keys
+  (`Ctrl+A`) and typing (`Escribiendo «hola»`). Text typed into a sensitive field or
+  containing a tracked secret is always `•••`; without a known field only the character
+  count. While recording with `cursor:true`, every pointer action waits for its glide (≤ 400
+  ms) so the movement is visible. The overlay is only in the video (never the page or
+  screenshots); frames are repeated while it animates (`synthesized`). Captions follow
+  `LC_ALL`/`LC_MESSAGES`/`LANG` (English when it starts with `en`, else Spanish).
+- **Formats**: `webm` (VP8/VP9, libvpx + libwebm, VFR) and `mp4`: VP9 with the built-in
+  muxer (moov at the end, VFR, plays in Chromium) or H.264 with the user's system `ffmpeg`
+  (`libopenh264` > `libx264` > `h264_nvenc` > `h264_qsv`, constant frame rate, faststart).
+  `mp4`+`vp8` and `webm`+`h264` → `INVALID_ARGUMENT`; no usable ffmpeg →
+  `RECORDING_CODEC_UNAVAILABLE` (details `ffmpeg.reason`). `capabilities.recording` lists
+  `formats`, `containers`, `codecs` (h264 only when available), `defaultFormat`/`defaultCodec`
+  and `ffmpeg {available, path, encoder, reason}`.
+
 `start` on a fresh space waits up to 1.5 s for the first paint (no `NO_FRAME` right after
-`space.create`). WebM written to `<artifacts>/recordings/` (0600, with a `.json` sidecar). `stop`/`status` return
-`id`, `state` (`recording`/`stopping`/`stopped`), `codec`, `fps`, `width`, `height`,
-`durationMs`, counters (`captured`, `encoded`, `skippedByFps`, `droppedQueue`, `droppedLimit`,
+`space.create`). The file goes to the recordings folder (`artifacts dirs`; default
+`<artifacts>/recordings/`), 0600, with a `.json` sidecar (config, counters, `overlay.captions`
+as drawn, marks per kind). `stop`/`status` return
+`id`, `state` (`recording`/`stopping`/`stopped`), `format`, `codec`, `encoder`, `fps`, `width`, `height`,
+`cursor`, `actions`, `durationMs`, counters (`captured`, `encoded`, `synthesized`, `skippedByFps`, `droppedQueue`, `droppedLimit`,
 `bytes`, …), `stopReason` (`requested`, `maxDuration`, `maxBytes`, `spaceClosed`, `shutdown`,
 `rendererCrashed`, `error`), `path`, `sha256`. Viewport ≤ 1920×1080 (`RECORDING_RESOLUTION`),
 2 concurrent recordings (`RECORDING_LIMIT`). Without the feature: `RECORDING_UNAVAILABLE`.
-Effective fps is capped by the 15 fps windowless frame rate.
+Effective fps of page paints is capped by the 15 fps windowless frame rate.
+
+## Output folders (spec 019)
+
+### `artifacts` (no space, no lease)
+
+`action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`: absolute folders)
+/ `reset` (`kinds?`, default all) / `setDefaults` (`format`/`codec`, or `reset:true`).
+
+```json
+{"method":"artifacts","params":{"action":"dirs"}}
+{"method":"artifacts","params":{"action":"setDirs","recordings":"/home/me/Videos/nautaz","screenshots":"/home/me/Pictures/nautaz"}}
+{"method":"artifacts","params":{"action":"reset","kinds":["recordings"]}}
+{"method":"artifacts","params":{"action":"setDefaults","format":"mp4","codec":"vp9"}}
+{"method":"artifacts","params":{"action":"setDefaults","reset":true}}
+```
+
+```jsonc
+{"dirs":{"recordings":{"path":"/home/me/Videos/nautaz","via":"config","saved":"/home/me/Videos/nautaz",
+  "overriddenBy":null,"flag":"--recordings-dir","env":"NAUTAZ_RECORDINGS_DIR","default":"/…/artifacts/recordings"},
+  "screenshots":{…},"pdf":{…},"evidence":{…}},
+ "base":"/…/artifacts","config":"/home/me/.config/nautaz/artifacts.json",
+ "recordingDefaults":{"format":"mp4","codec":"vp9","via":"config"},"perCommandPaths":false,"changed":["recordings"]}
+```
+
+Precedence per kind: `--<kind>-dir` flag > `NAUTAZ_<KIND>_DIR` > saved (`setDirs`, in
+`<config>/artifacts.json`; `NAUTAZ_CONFIG_DIR`, `$XDG_CONFIG_HOME/nautaz`) > under
+`NAUTAZ_ARTIFACTS` > preconfigured layout. Changes apply at once (no restart) for the next
+file. A folder is refused (`ARTIFACT_DIR_REFUSED`) when it is a system folder (`/etc`, `/usr`,
+`/proc`, `/sys`, `/dev`, `/boot`, `/run`, `/var/lib`…), a shared root (`/`, `/home`, `/tmp`…),
+inside the browser profile, a symlink or not a folder; `ARTIFACT_DIR_UNWRITABLE` when it
+cannot be created (0700) or written; relative/`..` → `INVALID_ARGUMENT`. Commands never take
+an output path: agents only write into these folders. Quotas and `nautaz artifacts prune`
+work over the effective folders; in a folder the user chose only Nautaz names
+(`<uuid>.png`, `<uuid>.mp4`…) are counted or pruned. MCP: `inspect` `action:"artifacts"`
+(read-only).
 
 ## Desktop layout
 

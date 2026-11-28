@@ -133,6 +133,9 @@ env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.s
 | `NAUTAZ_HEADLESS` | display mode override (above) |
 | `NAUTAZ_PROFILE` | persistent profile dir |
 | `NAUTAZ_ARTIFACTS` | screenshots, `evidence/`, `recordings/` and the default `downloads/`/`uploads/` roots. Default: `$XDG_DATA_HOME/nautaz/artifacts` (else `~/.local/share/nautaz/artifacts`, dirs 0700); `./artifacts` of the daemon cwd only for a source build run from Cargo's `target/` |
+| `NAUTAZ_SCREENSHOTS_DIR` / `--screenshots-dir`, `NAUTAZ_RECORDINGS_DIR` / `--recordings-dir`, `NAUTAZ_PDF_DIR` / `--pdf-dir`, `NAUTAZ_EVIDENCE_DIR` / `--evidence-dir` | spec 019 output folder of one kind; precedence flag > env > saved (`artifacts setDirs`, `<config>/artifacts.json`) > `NAUTAZ_ARTIFACTS` > default. Change it at runtime with `nautaz cli artifacts '{"action":"setDirs","recordings":"/home/me/Videos/nautaz"}'` (no restart) |
+| `NAUTAZ_CONFIG_DIR` | folder of `artifacts.json`/`cookies.json`/`desktop.json` (default `$XDG_CONFIG_HOME/nautaz`, else `~/.config/nautaz`) |
+| `NAUTAZ_FFMPEG` | absolute path of the system `ffmpeg` used for `record` `codec:"h264"` (default: `ffmpeg` in `PATH`; never bundled) |
 | `NAUTAZ_CONNECT_TIMEOUT` | client connect retry budget in seconds (default 10, `0` = off); `--connect-timeout` wins |
 | `NAUTAZ_DOWNLOADS` / `--downloads-dir` | download root (default `<artifacts>/downloads`); files go to `<root>/<space>/` |
 | `NAUTAZ_UPLOADS` / `--uploads-dir` | the only directory `upload` may read (default `<artifacts>/uploads`) |
@@ -156,6 +159,17 @@ nautaz artifacts usage
 nautaz artifacts usage --dir /path/to/artifacts
 nautaz artifacts prune --max-age-hours 24 --max-bytes 1073741824 --dry-run
 nautaz artifacts prune --max-age-secs 3600
+```
+
+Without `--dir` the command scans the effective folders (spec 019: env, the saved setting, the
+artifacts base); in a folder the user chose only Nautaz names (`<uuid>.png`, `<uuid>.mp4`…)
+are counted or pruned, so the user's own files there are never touched. `--dir D` keeps the
+preconfigured layout under `D`. The output lists `dirs` per category.
+
+```bash
+nautaz cli artifacts '{"action":"dirs"}'
+nautaz cli artifacts '{"action":"setDirs","recordings":"/home/me/Videos/nautaz"}'
+nautaz cli artifacts '{"action":"setDefaults","format":"mp4"}'
 ```
 
 `prune` needs `--max-age-hours`, `--max-age-secs` or `--max-bytes`; it deletes units older than

@@ -3,6 +3,7 @@
   "canGoForward": false,
   "consentEvents": [],
   "consentEventsDropped": 0,
+  "cookieSessions": [],
   "cursor": null,
   "dialog": null,
   "dialogEvents": [],

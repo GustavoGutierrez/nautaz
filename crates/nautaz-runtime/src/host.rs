@@ -5,7 +5,7 @@
 //! socket, desktop) gets the same checks and the CEF adapter stays unchanged.
 
 use crate::BrowserEngine;
-use crate::retention::{Category, QuotaPolicy, Usage, check_quota, scan};
+use crate::retention::{Category, Layout, QuotaPolicy, Usage, check_quota, scan_layout};
 use nautaz_protocol::{
     ActivityLog, ActivityQuery, ActivitySource, Command, CommandError, DEFAULT_RECORD_MAX_BYTES,
     MAX_ACTIVITY_LIMIT, PlanStep,
@@ -57,6 +57,9 @@ pub struct HostEngine<E> {
     facts: serde_json::Map<String, Value>,
     /// Spec 014: commands answered and page events per space (`activity`).
     activity: ActivityLog,
+    /// Spec 019: measure and answer `artifacts` with the process folders
+    /// (`artifact_dirs`) instead of the preconfigured layout under `artifacts`.
+    live_dirs: bool,
 }
 
 /// Wire method and target space of a command (`navigate` + `params.space`).
@@ -75,6 +78,23 @@ impl<E: BrowserEngine> HostEngine<E> {
             artifacts,
             facts: serde_json::Map::new(),
             activity: ActivityLog::default(),
+            live_dirs: false,
+        }
+    }
+
+    /// Spec 019: use the process folders (`artifact_dirs`) for quotas, `capabilities` and
+    /// the `artifacts` command. Without it the layout under `artifacts` is measured and
+    /// `artifacts` is answered by the same process registry.
+    pub fn with_live_dirs(mut self) -> Self {
+        self.live_dirs = true;
+        self
+    }
+
+    fn layout(&self) -> Layout {
+        if self.live_dirs {
+            crate::artifact_dirs::layout()
+        } else {
+            Layout::under(&self.artifacts)
         }
     }
 
@@ -115,7 +135,7 @@ impl<E: BrowserEngine> HostEngine<E> {
     }
 
     fn usage(&self) -> Usage {
-        Usage::of(&scan(&self.artifacts))
+        Usage::of(&scan_layout(&self.layout()))
     }
 
     /// Spec 014: the activity log (the desktop inspector reads it).
@@ -220,10 +240,15 @@ impl<E: BrowserEngine> HostEngine<E> {
                     "usage": self.usage().to_json(),
                     "retention": {"mode": "opt-in", "command": "nautaz artifacts prune", "inUseGuardMs": crate::retention::IN_USE_GUARD.as_millis() as u64},
                     "quotaError": "QUOTA_EXCEEDED",
+                    // Spec 019: effective folder per kind and the `artifacts` command.
+                    "folders": if self.live_dirs { crate::artifact_dirs::view() } else { Value::Null },
+                    "command": "artifacts",
+                    "actions": ["dirs", "setDirs", "reset", "setDefaults"],
                 }),
             );
             if let Some(commands) = object.get_mut("commands").and_then(Value::as_array_mut) {
                 commands.push(json!("activity"));
+                commands.push(json!("artifacts"));
             }
             object.insert("activity".into(), activity_capability());
         }
@@ -271,6 +296,10 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
             command.validate()?;
             let query = ActivityQuery::new(*limit, *since, kinds.clone())?;
             return self.activity(space, &query);
+        }
+        // Spec 019: output folders are host state, never the engine's.
+        if let Command::Artifacts(query) = &command {
+            return crate::artifact_dirs::execute(query);
         }
         let (method, space) = method_and_space(&command);
         let started = std::time::Instant::now();

@@ -378,13 +378,14 @@ pub fn tool_definitions() -> Value {
     }
     let act = tool(
         "act",
-        "Mutate the page (navigation, keyboard, mouse, touch, scroll) or the Canopy overlay (action canopy: grid, rulers, drawings, highlights, X-Ray; overlays never intercept input and are excluded from snapshot/text). Lease-gated when a lease is active.",
+        "Mutate the page (navigation, keyboard, mouse, touch, scroll) or the Canopy overlay (action canopy: grid, rulers, drawings, highlights, X-Ray; overlays never intercept input and are excluded from snapshot/text), or the space cookies (action cookies: import from an installed Chromium-based browser profile with explicit domains, clear by session/domain/all, setDefault). Lease-gated when a lease is active.",
         json!({
             "action": {"type": "string", "enum": [
                 "click","type","fill","clear","press","select","hover","drag","touch","mouseMove",
-                "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload","dialog","upload","canopy"
+                "wheel","scroll","scrollTo","scrollBy","navigate","back","forward","reload","dialog","upload","canopy","cookies"
             ]},
             "canopy": canopy_schema(),
+            "cookies": cookies_schema(),
             "files": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
             "gesture": gesture_schema(),
             "dialogAction": {"type": "string", "enum": ["accept","dismiss"]},
@@ -443,10 +444,11 @@ pub fn tool_definitions() -> Value {
     );
     let inspect = tool(
         "inspect",
-        "Inspect capabilities, status, navigation events, observability, local lab metrics, the space activity log (commands answered with method/outcome/source/duration and page events; never parameters), process memory (app total once per process + per space; PSS, process scope, shared processes labelled) or the evidence timeline (start/stop/status/export; export is a visual replay plus a re-execution plan that never runs automatically), or Canopy reads (action canopy: inspect an element's box model/styles/contrast, measure distances, real rendered color, rendered font, find, X-Ray-free summaries, breakpoints, viewport, technologies and palette).",
+        "Inspect capabilities, status, navigation events, observability, local lab metrics, the space activity log (commands answered with method/outcome/source/duration and page events; never parameters), process memory (app total once per process + per space; PSS, process scope, shared processes labelled) or the evidence timeline (start/stop/status/export; export is a visual replay plus a re-execution plan that never runs automatically), or Canopy reads (action canopy: inspect an element's box model/styles/contrast, measure distances, real rendered color, rendered font, find, X-Ray-free summaries, breakpoints, viewport, technologies and palette), or cookies reads (action cookies: sources, default, list; never values), or the output folders of screenshots/recordings/pdf/evidence and the default recording format (action artifacts; read-only).",
         json!({
-            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames","evidence","memory","activity","canopy"]},
+            "action": {"type": "string", "enum": ["capabilities","status","navigation","profile","resources","console","assets","metrics","frames","evidence","memory","activity","canopy","cookies","artifacts"]},
             "canopy": canopy_schema(),
+            "cookies": cookies_schema(),
             "kinds": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": nautaz_protocol::ACTIVITY_KINDS}},
             "evidenceAction": {"type": "string", "enum": ["start","stop","status","export"]},
             "captureFrames": {"type": "boolean"},
@@ -984,9 +986,70 @@ fn canopy_schema() -> Value {
     })
 }
 
+/// Spec 017: `cookies` through `act` (import, clear, setDefault) or `inspect` (sources,
+/// default, list). The cookies parameters travel in one `cookies` object; `space`/`lease`
+/// stay top-level.
+fn map_cookies(args: &Map<String, Value>, mutating: bool) -> Result<DaemonCall, CommandError> {
+    let allowed: &[&str] = if mutating {
+        &["action", "space", "lease", "cookies"]
+    } else {
+        &["action", "space", "cookies"]
+    };
+    ensure_allowed(args, allowed)?;
+    let mut params = args
+        .get("cookies")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| {
+            invalid("cookies (object with the cookies action and its parameters) is required")
+        })?;
+    if params.contains_key("space") || params.contains_key("lease") {
+        return Err(invalid(
+            "put space and lease at the top level, not inside cookies",
+        ));
+    }
+    copy(args, &mut params, &["space", "lease"]);
+    let query: nautaz_protocol::CookiesQuery =
+        serde_json::from_value(Value::Object(params.clone()))
+            .map_err(|error| invalid(format!("cookies: {error}")))?;
+    query.validate()?;
+    let changes = matches!(
+        query.action,
+        nautaz_protocol::CookiesAction::Import
+            | nautaz_protocol::CookiesAction::Clear
+            | nautaz_protocol::CookiesAction::SetDefault
+    );
+    if changes != mutating {
+        return Err(invalid(if mutating {
+            "this cookies action only reads; call it through inspect"
+        } else {
+            "this cookies action changes state; call it through act"
+        }));
+    }
+    Ok(DaemonCall {
+        method: "cookies",
+        params: Some(Value::Object(params)),
+    })
+}
+
+fn cookies_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Spec 017 cookies, as the cookies command takes them (see references/commands.md). act: import {from?:{browser|userDataDir, profile}, domains:[..] | allDomains:true, includeSession, allowSensitive?: true | [google, microsoft, apple, social, email, identity, commerce, banking] (sensitive sites are skipped unless opted in; only when the user explicitly asks; cf_clearance/__cf_bm are never imported)}, clear {session | domains | allDomains:true}, setDefault {from | reset:true}. inspect: sources, default, list {domains, limit}. Omit from to use the user's default source. Values are never returned.",
+        "properties": {
+            "action": {"type": "string", "enum": ["sources","default","setDefault","import","list","clear"]}
+        },
+        "required": ["action"],
+        "additionalProperties": true
+    })
+}
+
 fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     if args.get("action").and_then(Value::as_str) == Some("canopy") {
         return map_canopy(args, true);
+    }
+    if args.get("action").and_then(Value::as_str) == Some("cookies") {
+        return map_cookies(args, true);
     }
     const ALL: &[&str] = &[
         "action",
@@ -1268,6 +1331,9 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     if action == "canopy" {
         return map_canopy(args, false);
     }
+    if action == "cookies" {
+        return map_cookies(args, false);
+    }
     let mut params = Map::new();
     let method = match action {
         "capabilities" | "profile" => {
@@ -1327,6 +1393,13 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             ensure_allowed(args, &["action", "space"])?;
             copy(args, &mut params, &["space"]);
             "memory"
+        }
+        // Spec 019: effective output folders and recording defaults (read-only here;
+        // changing them is the user's decision: `nautaz cli artifacts` or the window).
+        "artifacts" => {
+            ensure_allowed(args, &["action"])?;
+            params.insert("action".into(), json!("dirs"));
+            "artifacts"
         }
         "activity" => {
             ensure_allowed(args, &["action", "space", "since", "limit", "kinds"])?;
@@ -1635,10 +1708,48 @@ mod tests {
             )
             .is_err()
         );
+        // Spec 017: cookies reads through inspect, changes through act.
+        let sources = map_tool_call(
+            "inspect",
+            &json!({"action":"cookies","cookies":{"action":"sources"}}),
+        )
+        .unwrap();
+        assert_eq!(sources.method, "cookies");
+        let import = map_tool_call(
+            "act",
+            &json!({"action":"cookies","space":"s","lease":"t",
+            "cookies":{"action":"import","domains":["gumroad.com"]}}),
+        )
+        .unwrap();
+        assert_eq!(import.params.as_ref().unwrap()["space"], "s");
+        assert_eq!(import.params.as_ref().unwrap()["lease"], "t");
+        assert!(map_tool_call("inspect", &json!({"action":"cookies","space":"s","cookies":{"action":"import","allDomains":true}})).is_err());
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"cookies","space":"s","cookies":{"action":"list"}})
+            )
+            .is_err()
+        );
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"cookies","space":"s","cookies":{"action":"import"}})
+            )
+            .is_err()
+        );
+        assert!(map_tool_call("act", &json!({"action":"cookies","cookies":{"action":"import","space":"s","allDomains":true}})).is_err());
         // Spec 011: app + per-space memory, optional space filter.
         let all = map_tool_call("inspect", &json!({"action":"memory"})).unwrap();
         assert_eq!(all.method, "memory");
         assert_eq!(all.params, Some(json!({})));
+        // Spec 019: read-only output folders.
+        let dirs = map_tool_call("inspect", &json!({"action":"artifacts"})).unwrap();
+        assert_eq!(dirs.method, "artifacts");
+        assert_eq!(dirs.params.as_ref().unwrap()["action"], "dirs");
+        assert!(
+            map_tool_call("inspect", &json!({"action":"artifacts","recordings":"/x"})).is_err()
+        );
         let one = map_tool_call("inspect", &json!({"action":"memory","space":"s"})).unwrap();
         assert_eq!(one.params, Some(json!({"space":"s"})));
         assert!(map_tool_call("inspect", &json!({"action":"memory","level":"x"})).is_err());

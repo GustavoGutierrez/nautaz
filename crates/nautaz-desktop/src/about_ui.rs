@@ -82,7 +82,7 @@ pub fn open_store_link() -> Result<(), String> {
     open_fixed_url(CANOPY_STORE_URL)
 }
 
-fn spawn_detached(program: &str, args: &[&str]) -> std::io::Result<()> {
+pub(crate) fn spawn_detached(program: &str, args: &[&str]) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(program)
         .args(args)
