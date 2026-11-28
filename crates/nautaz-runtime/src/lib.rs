@@ -19,6 +19,7 @@ pub mod options;
 pub mod profile;
 pub mod retention;
 pub mod scheduler;
+pub mod shutdown_watch;
 pub mod signals;
 pub mod spaces;
 pub mod transport;

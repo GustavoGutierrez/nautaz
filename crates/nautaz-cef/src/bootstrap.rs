@@ -314,11 +314,11 @@ fn run_with(
         };
         if let Some(listener) = listener {
             let window = serde_json::json!({"present": false, "control": "socket"});
-            serve(host(engine, window), listener, cancel, shutdown);
+            serve(host(engine, window), listener, cancel, || {
+                watched_shutdown("serve")
+            });
             drop(socket_file);
-            if let Err(error) = profile.finish() {
-                tracing::warn!(error = %error, "profile shutdown failed");
-            }
+            finish_profile(profile);
             return Ok(());
         }
         let (tx, rx) = mpsc::sync_channel(32);
@@ -364,18 +364,16 @@ fn run_with(
                 listener.stop();
             }
             drop(window_socket.file);
-            shutdown();
-            if let Err(error) = profile.finish() {
-                tracing::warn!(error = %error, "profile shutdown failed");
-            }
+            watched_shutdown("window");
+            finish_profile(profile);
             return result;
         }
         tracing::info!("stdin service mode");
         let window = serde_json::json!({"present": false, "control": "stdin"});
-        service(host(engine, window), rx, output, shutdown);
-        if let Err(error) = profile.finish() {
-            tracing::warn!(error = %error, "profile shutdown failed");
-        }
+        service(host(engine, window), rx, output, || {
+            watched_shutdown("service")
+        });
+        finish_profile(profile);
         Ok(())
     }
 }
@@ -500,4 +498,29 @@ fn output(value: &impl Serialize) {
     let _ = serde_json::to_writer(&mut stdout, value);
     let _ = writeln!(stdout);
     let _ = stdout.flush();
+}
+
+/// CEF teardown with slow-shutdown evidence on stderr (`shutdown_watch`, armed until the
+/// process exits, so it also covers the profile cleanup).
+fn watched_shutdown(context: &'static str) {
+    nautaz_runtime::shutdown_watch::arm(context);
+    let started = std::time::Instant::now();
+    shutdown();
+    tracing::info!(
+        context,
+        ms = started.elapsed().as_millis() as u64,
+        "cef shutdown done"
+    );
+}
+
+/// Releases the profile lock and removes a temporary profile, timed.
+fn finish_profile(profile: ProfileGuard) {
+    let started = std::time::Instant::now();
+    if let Err(error) = profile.finish() {
+        tracing::warn!(error = %error, "profile shutdown failed");
+    }
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        "profile cleanup done"
+    );
 }
