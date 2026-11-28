@@ -4303,3 +4303,89 @@ fn spec014_activity_command_is_read_only_and_validated() {
         .is_err()
     );
 }
+
+#[test]
+fn ref_scroll_settle_waits_for_frames_painted_after_the_scroll() {
+    // The scroll happened while the frame generation was 10, the point was (500, 600).
+    let mut settle = ScrollSettle::new(10, (500, 600), 0);
+    // No frame painted after the scroll yet: nothing to probe.
+    assert!(!settle.wants_probe(10));
+    assert_eq!(settle.waiting(10, 20), None);
+    // A second fresh frame with the same point: the browser has the new layout.
+    assert!(settle.wants_probe(12));
+    assert_eq!(
+        settle.probed((500, 600), 12, 140),
+        Some(ScrollSettled {
+            point: (500, 600),
+            stable: true,
+            probes: 2
+        })
+    );
+    // A single fresh frame could still be one composited before the scroll: it counts only
+    // once no newer frame followed for the quiet window (a static page paints once).
+    let mut settle = ScrollSettle::new(10, (500, 600), 0);
+    assert!(settle.wants_probe(11));
+    assert_eq!(settle.probed((500, 600), 11, 70), None);
+    assert!(!settle.wants_probe(11), "same frame: no new probe");
+    assert_eq!(settle.waiting(11, 70 + SCROLL_SETTLE_QUIET_MS - 1), None);
+    assert_eq!(
+        settle.waiting(11, 70 + SCROLL_SETTLE_QUIET_MS),
+        Some(ScrollSettled {
+            point: (500, 600),
+            stable: true,
+            probes: 2
+        })
+    );
+}
+
+#[test]
+fn ref_scroll_settle_follows_a_layout_shift_until_the_point_holds() {
+    let mut settle = ScrollSettle::new(0, (500, 600), 0);
+    // Lazy content above moved the target: not settled, wait for newer frames.
+    assert!(settle.wants_probe(2));
+    assert_eq!(settle.probed((500, 640), 2, 100), None);
+    assert!(!settle.wants_probe(2), "same frame: no new probe");
+    assert!(settle.wants_probe(3));
+    assert_eq!(
+        settle.probed((500, 640), 3, 160),
+        Some(ScrollSettled {
+            point: (500, 640),
+            stable: true,
+            probes: 3
+        })
+    );
+}
+
+#[test]
+fn ref_scroll_settle_is_bounded() {
+    // A page that keeps moving the target: the latest point is used at the bound.
+    let mut settle = ScrollSettle::new(0, (0, 0), 0);
+    let mut generation = 1;
+    let mut now = 0;
+    let outcome = loop {
+        generation += 1;
+        now += 50;
+        assert!(settle.wants_probe(generation));
+        if let Some(outcome) = settle.probed((0, now as i32), generation, now) {
+            break outcome;
+        }
+        assert!(now < 10_000, "never settled");
+    };
+    assert!(!outcome.stable);
+    assert_eq!(outcome.point, (0, now as i32));
+    assert!(
+        (SCROLL_SETTLE_MAX_MS..SCROLL_SETTLE_MAX_MS + 100).contains(&now),
+        "{now}"
+    );
+    // No frame at all after the scroll: the original point at the bound.
+    let idle = ScrollSettle::new(5, (7, 8), 0);
+    assert_eq!(idle.waiting(5, SCROLL_SETTLE_MAX_MS - 1), None);
+    assert_eq!(
+        idle.waiting(5, SCROLL_SETTLE_MAX_MS),
+        Some(ScrollSettled {
+            point: (7, 8),
+            stable: false,
+            probes: 1
+        })
+    );
+}

@@ -6,6 +6,10 @@
   hanging long-poll (tolerated only through an explicit `maxInflight`), `act` and `plan`.
 - B06/F23 scroll-into-view: a ref outside the viewport is scrolled to the centre before the
   click/hover instead of failing with "Point outside viewport".
+- Ref click after scroll-into-view waits for frames painted after the scroll: a row link
+  (anchor with a `::before` overlay, last row of a long table) that sits, before the scroll,
+  where a cross-origin iframe was must get the click and navigate on the first try (before
+  the fix the browser routed the input into the iframe with the pre-scroll frame).
 - B16 request ids: two concurrent socket requests with the same id each get their own reply.
 - Benchmark findings (docs/benchmarks-s2.md): E1 snapshot marks cut `value`/`name`
   (`valueTruncated`/`valueLength`/`nameTruncated`, `fieldsTruncated`) and `valueMaxChars`
@@ -70,6 +74,23 @@ FIELDS = f"""<!doctype html><meta charset="utf-8"><title>Fields</title>
 <input id="pw" type="password" aria-label="Password" value="{'s' * 700}">"""
 
 
+def rowlink_page(frame_url):
+    rows = "".join(
+        f"<tr><td class='cell'><a class='ov' href='/dest?i={i}'><h4>Product {i}</h4></a></td><td>$ {i}</td></tr>"
+        for i in range(40))
+    return f"""<!doctype html><meta charset="utf-8"><title>Rows</title>
+<style>html{{scroll-behavior:smooth}} body{{margin:0;font:16px sans-serif}} table{{border-collapse:collapse;width:100%}}
+td{{padding:12px;border-bottom:1px solid #ddd}} .cell{{position:relative}} .ov{{text-decoration:none}}
+.ov::before{{content:'';position:absolute;inset:0}} h4{{margin:0}}</style>
+<iframe src="{frame_url}" style="display:block;width:100%;height:900px;border:0"></iframe>
+<table><tbody>{rows}</tbody></table>
+<script>document.addEventListener('click', e => fetch('/report?tag=rowclick&value=' + (e.target.closest('a') ? 'a' : e.target.tagName)), true);</script>"""
+
+
+def dest(_handler, query):
+    return 200, {"Content-Type": "text/html; charset=utf-8"}, f"<!doctype html><title>dest {query.get('i')}</title><p>dest"
+
+
 def slow(_handler, query):
     time.sleep(int(query.get("ms", "500")) / 1000)
     return 200, {"Content-Type": "text/plain", "Cache-Control": "no-store"}, "ok " + query.get("tag", "")
@@ -99,7 +120,12 @@ def ref_of(d, space, name):
 
 def body(session, r):
     fx = Fixture({"/net": NET, "/longpoll": LONGPOLL, "/long": LONG, "/slow": slow,
-                  "/fields": FIELDS})
+                  "/fields": FIELDS, "/dest": dest})
+    frame_base = fx.base.replace("127.0.0.1", "localhost")
+    fx.pages["/frame"] = ("<!doctype html><body style='background:#eef'><p>frame</p><script>"
+                          "document.addEventListener('click', () => fetch('" + fx.base
+                          + "/report?tag=frameclick&value=x', {mode: 'no-cors'}));</script>")
+    fx.pages["/rows"] = rowlink_page(frame_base + "/frame")
     d = Daemon(session)
     assert d.ready(), d.stderr_path.read_text()
     try:
@@ -203,6 +229,25 @@ def body(session, r):
                 stuck)
         point = d.call("click", {"space": space, "x": 900, "y": 10}, ok=False)
         r.check("E3 click by point outside the viewport -> OUT_OF_VIEWPORT", point["code"] == "OUT_OF_VIEWPORT", point)
+
+        # --- ref click after scroll-into-view over a (pre-scroll) cross-origin iframe -----
+        for attempt in range(3):
+            d.goto(space, fx.base + "/rows")
+            snap = d.call("snapshot", {"space": space, "limit": 400})
+            row = next((n for n in snap["nodes"] if n.get("tag") == "a" and "Product 39" in (n.get("name") or "")), None)
+            before = len(fx.hits("/dest"))
+            frame_clicks = len(fx.events("frameclick"))
+            started = time.monotonic()
+            clicked = d.call("click", {"space": space, "ref": row["ref"]})
+            took_ms = (time.monotonic() - started) * 1000
+            navigated = wait_until(lambda: len(fx.hits("/dest")) > before, 5)
+            r.check(f"scrolled row link navigates on the first click (#{attempt + 1})",
+                    bool(navigated) and clicked["target"].get("scrolledIntoView") is True
+                    and clicked["target"].get("scrollSettled") is True
+                    and len(fx.events("frameclick")) == frame_clicks,
+                    {"click": clicked, "frameClicks": fx.events("frameclick"), "ms": round(took_ms)})
+            print(f"  row click after scroll: {took_ms:.0f} ms, navigated={bool(navigated)}, "
+                  f"iframe clicks={len(fx.events('frameclick')) - frame_clicks}", flush=True)
 
         # --- E1 truncated snapshot fields -------------------------------------------
         d.goto(space, fx.base + "/fields")

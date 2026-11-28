@@ -20,8 +20,8 @@ use nautaz_protocol::{
 };
 use nautaz_protocol::{EVIDENCE_SCHEMA, EvidenceConfig, EvidenceRecorder, evidence_viewer_html};
 use nautaz_protocol::{
-    FRAME_MAX_SETTLE_MS, FrameSettle, SecretValues, check_ref_hit, plan_result_variables,
-    plan_secret_inputs,
+    FRAME_MAX_SETTLE_MS, FrameSettle, ScrollSettle, SecretValues, check_ref_hit,
+    plan_result_variables, plan_secret_inputs,
 };
 use nautaz_protocol::{
     FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, RefCheck, frame_id, frame_origin,
@@ -1917,14 +1917,21 @@ fn resolve_ref_point(
         .replace("__REF__", &target_frame.literal())
         .replace("__EXPECT__", &target_frame.expect())
         .replace("__REVISION__", "ensureRegistry().revision");
-    let value = run_probe(
-        &page.shared,
-        &target_frame.frame,
-        &body,
-        Duration::from_secs(2),
-    )?;
-    if let Some(error) = probe_error(&value) {
-        return Err(error);
+    let probe = || -> Result<Value, CommandError> {
+        let value = run_probe(
+            &page.shared,
+            &target_frame.frame,
+            &body,
+            Duration::from_secs(2),
+        )?;
+        match probe_error(&value) {
+            Some(error) => Err(error),
+            None => Ok(value),
+        }
+    };
+    let mut value = probe()?;
+    if value.get("scrolledIntoView").and_then(Value::as_bool) == Some(true) {
+        value = settle_scrolled_ref(page, value, target_frame.offset, probe)?;
     }
     let (mut target, mut focus) = parse_click_probe(&value)?;
     if let Some(node) = target.as_mut() {
@@ -1941,6 +1948,9 @@ fn resolve_ref_point(
     };
     if value.get("scrolledIntoView").and_then(Value::as_bool) == Some(true) {
         target["scrolledIntoView"] = Value::Bool(true);
+        if let Some(settled) = value.get("scrollSettled").and_then(Value::as_bool) {
+            target["scrollSettled"] = Value::Bool(settled);
+        }
     }
     // Wrapped inline targets: which line-box fragment the input point was taken from.
     if let (Some(count), Some(index)) = (
@@ -1975,6 +1985,77 @@ fn resolve_ref_point(
         focus,
         revision,
     ))
+}
+
+fn probe_point(value: &Value) -> Option<(i32, i32)> {
+    let point = value.get("point")?;
+    Some((
+        point.get("x")?.as_i64()? as i32,
+        point.get("y")?.as_i64()? as i32,
+    ))
+}
+
+/// After scroll-into-view the browser still routes input with its last composited frame
+/// (with out-of-process iframes, viz hit-testing sends it to whatever frame was at the point
+/// before the scroll). Wait for frames painted after the scroll and probe again until the
+/// point holds (`ScrollSettle`, bounded); the latest probe answers. Points left outside the
+/// viewport are not waited for: they fail with `OUT_OF_VIEWPORT` right after.
+fn settle_scrolled_ref(
+    page: &Page,
+    first: Value,
+    offset: (i32, i32),
+    probe: impl Fn() -> Result<Value, CommandError>,
+) -> Result<Value, CommandError> {
+    let Some(point) = probe_point(&first) else {
+        return Ok(first);
+    };
+    let (baseline, inside) = {
+        let surface = page.shared.lock().unwrap();
+        let inside = surface
+            .state
+            .point(point.0 + offset.0, point.1 + offset.1)
+            .is_ok();
+        (surface.frame.generation, inside)
+    };
+    if !inside {
+        return Ok(first);
+    }
+    let started = Instant::now();
+    let mut settle = ScrollSettle::new(baseline, point, 0);
+    let mut latest = first;
+    loop {
+        crate::pump::wait_pump();
+        let (generation, crashed) = {
+            let surface = page.shared.lock().unwrap();
+            (surface.frame.generation, surface.state.renderer_crashed())
+        };
+        if let Some(error) = crashed {
+            return Err(error);
+        }
+        let now_ms = started.elapsed().as_millis() as u64;
+        let outcome = if settle.wants_probe(generation) {
+            let value = probe()?;
+            let Some(point) = probe_point(&value) else {
+                return Ok(value);
+            };
+            latest = value;
+            settle.probed(point, generation, now_ms)
+        } else {
+            settle.waiting(generation, now_ms)
+        };
+        if let Some(outcome) = outcome {
+            latest["scrolledIntoView"] = Value::Bool(true);
+            latest["scrollSettled"] = Value::Bool(outcome.stable);
+            tracing::debug!(
+                probes = outcome.probes,
+                stable = outcome.stable,
+                ms = now_ms,
+                "ref scroll settled"
+            );
+            return Ok(latest);
+        }
+        crate::pump::pause(Duration::from_millis(10));
+    }
 }
 
 fn focus_ref(

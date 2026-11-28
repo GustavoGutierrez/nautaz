@@ -170,3 +170,94 @@ impl FrameSettle {
         })
     }
 }
+
+/// Ref input after scroll-into-view: the browser routes input with its last composited
+/// frame (with out-of-process iframes, viz hit-testing picks the frame that was at the point
+/// before the scroll), so input waits for frames painted after the scroll. Two fresh frames
+/// with the target in place settle it.
+pub const SCROLL_SETTLE_FRAMES: u64 = 2;
+/// One fresh frame settles it once no newer frame followed for this long: a static page
+/// paints once after a scroll, and a frame composited before the scroll is always followed
+/// by the post-scroll one within a frame interval (15 fps windowless rate = 67 ms).
+pub const SCROLL_SETTLE_QUIET_MS: u64 = 100;
+/// Ref input after scroll-into-view: upper bound of the wait; the latest point is used then.
+pub const SCROLL_SETTLE_MAX_MS: u64 = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollSettled {
+    /// Input point (top-level CSS px) from the latest probe.
+    pub point: (i32, i32),
+    /// `false` when accepted at [`SCROLL_SETTLE_MAX_MS`] (no fresh frame, or the target
+    /// kept moving).
+    pub stable: bool,
+    /// Probe runs, counting the one that scrolled.
+    pub probes: u32,
+}
+
+/// Settle of a ref target after scroll-into-view. The probe that scrolled gives the first
+/// point at frame generation `baseline`; each frame painted after it is probed (once) and
+/// the target is settled when the point holds on [`SCROLL_SETTLE_FRAMES`] fresh frames, or
+/// on one fresh frame followed by [`SCROLL_SETTLE_QUIET_MS`] without another.
+#[derive(Debug, Clone)]
+pub struct ScrollSettle {
+    baseline: u64,
+    started_ms: u64,
+    point: (i32, i32),
+    probed_at: u64,
+    probed_ms: u64,
+    held: bool,
+    probes: u32,
+}
+impl ScrollSettle {
+    pub fn new(baseline: u64, point: (i32, i32), now_ms: u64) -> Self {
+        Self {
+            baseline,
+            started_ms: now_ms,
+            point,
+            probed_at: baseline,
+            probed_ms: now_ms,
+            held: false,
+            probes: 1,
+        }
+    }
+    /// Whether a frame painted after the scroll has not been probed yet.
+    pub fn wants_probe(&self, generation: u64) -> bool {
+        generation > self.probed_at
+    }
+    /// A probe at `generation` found the target at `point`.
+    pub fn probed(
+        &mut self,
+        point: (i32, i32),
+        generation: u64,
+        now_ms: u64,
+    ) -> Option<ScrollSettled> {
+        self.probes += 1;
+        self.held = point == self.point && generation > self.baseline;
+        self.point = point;
+        self.probed_at = self.probed_at.max(generation);
+        self.probed_ms = now_ms;
+        if self.held && generation >= self.baseline.saturating_add(SCROLL_SETTLE_FRAMES) {
+            return Some(self.outcome(true));
+        }
+        self.waiting(generation, now_ms)
+    }
+    /// No probe this turn (no new frame): settled after the quiet window, else only at the
+    /// bound.
+    pub fn waiting(&self, generation: u64, now_ms: u64) -> Option<ScrollSettled> {
+        if self.held
+            && generation == self.probed_at
+            && now_ms.saturating_sub(self.probed_ms) >= SCROLL_SETTLE_QUIET_MS
+        {
+            return Some(self.outcome(true));
+        }
+        (now_ms.saturating_sub(self.started_ms) >= SCROLL_SETTLE_MAX_MS)
+            .then(|| self.outcome(false))
+    }
+    fn outcome(&self, stable: bool) -> ScrollSettled {
+        ScrollSettled {
+            point: self.point,
+            stable,
+            probes: self.probes,
+        }
+    }
+}

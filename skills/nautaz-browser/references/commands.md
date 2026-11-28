@@ -366,7 +366,10 @@ it (not redacted). Plan step: `{"op":"pdf",…}` with the same params (no `space
 
 All input commands are lease-gated. Ref actions hit-test first: covered → `TARGET_OBSCURED`
 (`details.obscuredBy`), off-screen main-frame refs are scrolled into view
-(`target.scrolledIntoView:true`).
+(`target.scrolledIntoView:true`); the input then waits (≤ 1 s) for frames painted after the
+scroll and re-probes the target, so it is not routed with the pre-scroll frame (e.g. into a
+cross-origin iframe that was at that point): `target.scrollSettled` is `true` when the point
+held, `false` when sent at the bound.
 
 | Method | Params (defaults) | Result |
 | --- | --- | --- |
