@@ -149,7 +149,7 @@ pub fn execute(
             if config.codec == RecordCodec::H264 {
                 let info = nautaz_runtime::ffmpeg::detect();
                 if !info.available {
-                    return Err(codec_unavailable(info));
+                    return Err(codec_unavailable(&info));
                 }
             }
             let active = surfaces

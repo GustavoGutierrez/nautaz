@@ -10,14 +10,16 @@ use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const ENV_FFMPEG: &str = "NAUTAZ_FFMPEG";
 /// Preferred H.264 encoders, first wins. VAAPI/V4L2/OMX need device setup and filters
 /// and are not used.
 pub const H264_PREFERENCE: [&str; 4] = ["libopenh264", "libx264", "h264_nvenc", "h264_qsv"];
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// `ffmpeg -encoders` can take several seconds on a loaded machine (6.4 s measured at
+/// load 14); a timeout is reported as transient and probed again later.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// `name` in `path_var` (colon-separated), the first entry where `is_executable` holds.
 pub fn find_in_path(
@@ -65,6 +67,9 @@ pub struct FfmpegInfo {
     /// Why H.264 is not available, when it is not.
     pub reason: Option<String>,
     pub source: &'static str,
+    /// The probe failed for a reason that may go away (timeout): not cached.
+    #[serde(skip)]
+    pub transient: bool,
 }
 impl FfmpegInfo {
     fn missing(reason: impl Into<String>, source: &'static str) -> Self {
@@ -75,35 +80,48 @@ impl FfmpegInfo {
             version: None,
             reason: Some(reason.into()),
             source,
+            transient: false,
         }
     }
 }
 
+/// Why a probe run failed.
+enum ProbeError {
+    Timeout(String),
+    Failed(String),
+}
+
 /// Runs `program args` with a timeout and returns its stdout.
-fn run_probe(program: &Path, args: &[&str]) -> Result<String, String> {
+fn run_probe(program: &Path, args: &[&str], timeout: Duration) -> Result<String, ProbeError> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("cannot run {}: {error}", program.display()))?;
+        .map_err(|error| {
+            ProbeError::Failed(format!("cannot run {}: {error}", program.display()))
+        })?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > PROBE_TIMEOUT => {
+            Ok(None) if started.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{} did not answer in time", program.display()));
+                return Err(ProbeError::Timeout(format!(
+                    "{} did not answer in time ({} s)",
+                    program.display(),
+                    timeout.as_secs_f32()
+                )));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(ProbeError::Failed(error.to_string())),
         }
     }
     let output = child
         .wait_with_output()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ProbeError::Failed(error.to_string()))?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -122,6 +140,15 @@ fn is_executable(path: &Path) -> bool {
 
 /// Probe the given environment (uncached).
 pub fn probe(env_ffmpeg: Option<&OsStr>, path_var: Option<&OsStr>) -> FfmpegInfo {
+    probe_with_timeout(env_ffmpeg, path_var, PROBE_TIMEOUT)
+}
+
+/// [`probe`] with an explicit per-run timeout.
+pub fn probe_with_timeout(
+    env_ffmpeg: Option<&OsStr>,
+    path_var: Option<&OsStr>,
+    timeout: Duration,
+) -> FfmpegInfo {
     let (path, source) = match env_ffmpeg.filter(|value| !value.is_empty()) {
         Some(value) => {
             let path = PathBuf::from(value);
@@ -143,15 +170,20 @@ pub fn probe(env_ffmpeg: Option<&OsStr>, path_var: Option<&OsStr>) -> FfmpegInfo
             }
         },
     };
-    let encoders = match run_probe(&path, &["-hide_banner", "-encoders"]) {
+    let encoders = match run_probe(&path, &["-hide_banner", "-encoders"], timeout) {
         Ok(listing) => parse_h264_encoders(&listing),
         Err(error) => {
-            let mut info = FfmpegInfo::missing(error, source);
+            let (reason, transient) = match error {
+                ProbeError::Timeout(reason) => (reason, true),
+                ProbeError::Failed(reason) => (reason, false),
+            };
+            let mut info = FfmpegInfo::missing(reason, source);
             info.path = Some(path.display().to_string());
+            info.transient = transient;
             return info;
         }
     };
-    let version = run_probe(&path, &["-hide_banner", "-version"])
+    let version = run_probe(&path, &["-hide_banner", "-version"], timeout)
         .ok()
         .and_then(|text| text.lines().next().map(str::to_string));
     let encoder = choose_h264(&encoders);
@@ -167,14 +199,32 @@ pub fn probe(env_ffmpeg: Option<&OsStr>, path_var: Option<&OsStr>) -> FfmpegInfo
         encoder,
         version,
         source,
+        transient: false,
     }
 }
 
-static DETECTED: OnceLock<FfmpegInfo> = OnceLock::new();
+/// Caches a definitive probe result; transient failures (timeouts) are probed again.
+#[derive(Default)]
+pub struct DetectCache(Mutex<Option<FfmpegInfo>>);
+impl DetectCache {
+    pub fn get_or_probe(&self, probe: impl FnOnce() -> FfmpegInfo) -> FfmpegInfo {
+        let mut slot = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(info) = slot.as_ref() {
+            return info.clone();
+        }
+        let info = probe();
+        if !info.transient {
+            *slot = Some(info.clone());
+        }
+        info
+    }
+}
 
-/// This process's ffmpeg (probed once).
-pub fn detect() -> &'static FfmpegInfo {
-    DETECTED.get_or_init(|| {
+static DETECTED: std::sync::LazyLock<DetectCache> = std::sync::LazyLock::new(DetectCache::default);
+
+/// This process's ffmpeg (cached once the probe gives a definitive answer).
+pub fn detect() -> FfmpegInfo {
+    DETECTED.get_or_probe(|| {
         probe(
             std::env::var_os(ENV_FFMPEG).as_deref(),
             std::env::var_os("PATH").as_deref(),
@@ -303,6 +353,70 @@ mod tests {
         assert!(info.reason.unwrap().contains("not found"));
         let relative = probe(Some(OsStr::new("ffmpeg")), None);
         assert!(!relative.available && relative.source == "env");
+    }
+
+    #[cfg(unix)]
+    fn fake_ffmpeg(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("ffmpeg");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn s019_slow_probe_is_transient_and_not_cached() {
+        let dir = std::env::temp_dir().join(format!("nautaz-ffmpeg-slow-{}", std::process::id()));
+        let slow = fake_ffmpeg(&dir, "sleep 2");
+        let info = probe_with_timeout(Some(slow.as_os_str()), None, Duration::from_millis(200));
+        assert!(!info.available);
+        assert!(info.transient, "a timeout must be marked transient");
+        assert!(info.reason.unwrap().contains("did not answer in time"));
+
+        let cache = DetectCache::default();
+        let mut calls = 0;
+        let first = cache.get_or_probe(|| {
+            calls += 1;
+            FfmpegInfo {
+                transient: true,
+                ..FfmpegInfo::missing("slow", "path")
+            }
+        });
+        assert!(!first.available);
+        let second = cache.get_or_probe(|| {
+            calls += 1;
+            FfmpegInfo {
+                available: true,
+                encoder: Some("libx264".into()),
+                ..FfmpegInfo::missing("", "path")
+            }
+        });
+        assert!(second.available, "a transient failure must be probed again");
+        let third = cache.get_or_probe(|| {
+            calls += 1;
+            FfmpegInfo::missing("unused", "path")
+        });
+        assert!(third.available, "a definitive result is cached");
+        assert_eq!(calls, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn s019_probe_within_timeout_finds_the_encoder() {
+        let dir = std::env::temp_dir().join(format!("nautaz-ffmpeg-ok-{}", std::process::id()));
+        let listing = LISTING.replace('\n', "\\n");
+        let ok = fake_ffmpeg(&dir, &format!("printf '{listing}'"));
+        let info = probe_with_timeout(Some(ok.as_os_str()), None, Duration::from_secs(10));
+        assert!(info.available && !info.transient);
+        assert_eq!(info.encoder.as_deref(), Some("libx264"));
+        assert!(
+            PROBE_TIMEOUT >= Duration::from_secs(20),
+            "loaded machines need a generous probe timeout"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
