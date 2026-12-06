@@ -150,6 +150,27 @@ pub const DARK: Theme = Theme {
     inverse_surface: SAL,
 };
 
+/// Spec 032: colors of the «Red simulada» badge of a panel header (icon + label + outline;
+/// the state is never carried by color alone).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimulatedNetworkBadge {
+    pub background: Rgb,
+    pub border: Rgb,
+    pub icon: Rgb,
+    pub text: Rgb,
+}
+
+/// Spec 032: the badge uses the theme's warning role for the glyph and the outline over the
+/// muted surface, with the regular text color for the label.
+pub const fn simulated_network_badge(theme: &Theme) -> SimulatedNetworkBadge {
+    SimulatedNetworkBadge {
+        background: theme.surface_muted,
+        border: theme.warning,
+        icon: theme.warning,
+        text: theme.text,
+    }
+}
+
 /// Roles of the Abisal signature bar. It is the same in light and dark mode,
 /// so its controls use these roles instead of the light/dark `Theme`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,6 +388,23 @@ mod tests {
         let white = Rgb::new(255, 255, 255);
         for ink in [overlay.palette.primary, overlay.palette.accent] {
             assert!(ink.contrast(white) >= 4.5, "{ink:?}");
+        }
+    }
+
+    #[test]
+    fn s032_r7_simulated_network_badge_contrast() {
+        for theme in [LIGHT, DARK] {
+            let badge = simulated_network_badge(&theme);
+            // Semantic roles only: no new color for the badge.
+            assert_eq!(badge.background, theme.surface_muted);
+            assert_eq!(badge.icon, theme.warning);
+            assert_eq!(badge.text, theme.text);
+            // WCAG AA: the label is normal text (4.5:1); the glyph and the outline are
+            // non-text graphics that carry the state (3:1) on the badge and on the header.
+            assert!(badge.text.contrast(badge.background) >= 4.5);
+            assert!(badge.icon.contrast(badge.background) >= 3.0);
+            assert!(badge.border.contrast(theme.surface) >= 3.0);
+            assert!(badge.border.contrast(badge.background) >= 3.0);
         }
     }
 }
