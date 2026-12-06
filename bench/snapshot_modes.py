@@ -10,11 +10,17 @@ measures the daemon result of:
 - `delta`: `snapshot mode:"ax", interactiveOnly:true, delta:true` after one small page
   change (a button toggles one element)
 - `find`: `find {role:"button", name:...}` for one element
+- `dom-100`/`ax-100`: latency with `limit:100` (spec 030 R1: `ax` within 2x `dom`)
+
+Spec 030 R2/P6: `order` compares the document order of the `ax` + `interactiveOnly` nodes
+with a paint/box order (top-to-bottom, then left-to-right, like browser-use): how many
+nodes change place and the share of inverted pairs. The bytes do not depend on the order.
 
 and the MCP compact view of the same call (`nautaz mcp`, `observe`, default
 `detail:"compact"`). Bytes are the compact JSON; tokens use `bench/tokenizers.py`
 (`tiktoken:o200k_base` by default, a proxy, not Claude's tokenizer). Latency is the median
-wall-clock of --runs calls. Prints one JSON document on stdout.
+wall-clock of --runs calls (`medianMs`) and of the daemon's own `duration_ms`
+(`engineMedianMs`, spec 030). Prints one JSON document on stdout.
 
 Headless, never a window:
   export LD_LIBRARY_PATH=$PWD/target/debug
@@ -135,10 +141,13 @@ def main():
                 "dom": {"limit": 500},
                 "ax": {"mode": "ax", "limit": 500},
                 "ax-interactive": {"mode": "ax", "interactiveOnly": True, "limit": 500},
+                "dom-100": {"limit": 100},
+                "ax-100": {"mode": "ax", "limit": 100},
             }
             rows = {}
             for label, params in calls.items():
                 rows[label] = measure(daemon, mcp, tokenizer, "snapshot", {"space": space, **params}, args.runs)
+            order = box_order(rows["ax-interactive"]["_result"]["nodes"])
             # delta: baseline, one small change, delta against it (one run: it mutates).
             base = daemon.call("snapshot", {"space": space, "mode": "ax", "interactiveOnly": True, "limit": 500})
             toggle = daemon.call("find", {"space": space, "locator": {"role": "button", "name": "Toggle notice"}})
@@ -158,7 +167,7 @@ def main():
                 row.pop("_result", None)
             report["fixtures"][name] = {"nodes": {"dom": rows["dom"].pop("total"), "ax": rows["ax"].pop("total"),
                                                   "ax-interactive": rows["ax-interactive"].pop("total")},
-                                        "modes": rows}
+                                        "modes": rows, "order": order}
             for row in rows.values():
                 row.pop("total", None)
         mcp.close()
@@ -169,13 +178,35 @@ def main():
     print(json.dumps(report, indent=2))
 
 
+def box_order(nodes):
+    """Document order vs paint/box order (y, then x) of the same nodes."""
+    document = [node["ref"] for node in nodes]
+    boxed = [node["ref"] for node in sorted(nodes, key=lambda node: (node["rect"]["y"], node["rect"]["x"]))]
+    position = {ref: index for index, ref in enumerate(boxed)}
+    ranks = [position[ref] for ref in document]
+    pairs = len(ranks) * (len(ranks) - 1) // 2
+    inversions = sum(1 for i in range(len(ranks)) for j in range(i + 1, len(ranks)) if ranks[i] > ranks[j])
+    return {
+        "nodes": len(document),
+        "moved": sum(1 for index, ref in enumerate(document) if boxed[index] != ref),
+        "invertedPairs": round(inversions / pairs, 4) if pairs else 0.0,
+    }
+
+
 def measure(daemon, mcp, tokenizer, method, params, runs):
     latencies = []
+    engine = []
     result = None
     for _ in range(runs):
         started = time.perf_counter()
-        result = daemon.call(method, params)
+        reply = daemon.raw(method, params)
         latencies.append((time.perf_counter() - started) * 1000)
+        assert reply.get("ok") is True, (method, reply)
+        result = reply["result"]
+        # Spec 030: the daemon's own execution time, without the socket polling tick that
+        # rounds the wall clock of a fast command up to ~10/20 ms.
+        if isinstance(reply.get("duration_ms"), (int, float)):
+            engine.append(reply["duration_ms"])
     raw = json.dumps(result, separators=(",", ":"), ensure_ascii=False)
     tool = {"action": method, **{k: v for k, v in params.items() if k != "locator"}}
     if method == "find":
@@ -192,6 +223,7 @@ def measure(daemon, mcp, tokenizer, method, params, runs):
         "mcpCompactBytes": None if error else len(compact_text.encode()),
         "mcpCompactTokens": None if error else tokenizer.count_text(compact_text),
         "medianMs": round(statistics.median(latencies), 1),
+        "engineMedianMs": round(statistics.median(engine), 1) if engine else None,
         "total": result.get("total"),
         "_result": result,
     }
