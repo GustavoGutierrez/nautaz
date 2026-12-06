@@ -10,7 +10,9 @@ use crate::gherkin::args::{FormValue, StepArgument, inject_plan_secrets, plan_se
 use crate::gherkin::expr::Capture;
 use crate::gherkin::messages::{self, MessageInput, PickleRun};
 use crate::gherkin::params::canonical_secret_name;
-use crate::gherkin::steps::{Resolved, registry};
+#[cfg(test)]
+use crate::gherkin::steps::registry;
+use crate::gherkin::steps::{Registry, Resolved, registry_for};
 use crate::gherkin::suggest;
 use gherkin::{Feature, GherkinEnv, Scenario, Step};
 use nautaz_protocol::{CommandError, ElementState, MAX_TIMEOUT_MS, is_interactive_role};
@@ -677,10 +679,16 @@ fn definition_key(id: &str, lang: &str) -> String {
     format!("{id}/{lang}")
 }
 
-/// Resolve a step: registry match, typed parameters, declared argument.
+/// Resolve a step against the built-in registry (tests).
+#[cfg(test)]
 fn prepare(step: &Step) -> Prepared<'_> {
+    prepare_with(step, registry())
+}
+
+/// Resolve a step: registry match, typed parameters, declared argument.
+fn prepare_with<'a>(step: &'a Step, registry: Result<&Registry, CommandError>) -> Prepared<'a> {
     let argument = StepArgument::from_step(step);
-    let (resolved, definitions) = match registry() {
+    let (resolved, definitions) = match registry {
         Ok(registry) => {
             let definitions = registry
                 .matching(&step.value)
@@ -752,6 +760,8 @@ fn candidates(matches: &[Value]) -> Value {
 }
 
 struct Runner {
+    /// Built-in steps plus the `--steps` aliases (spec 031 R1).
+    registry: &'static Registry,
     socket: std::path::PathBuf,
     base_url: Option<Url>,
     secrets: SecretStore,
@@ -800,7 +810,10 @@ impl Runner {
             .iter()
             .chain(scenario.steps.iter())
             .collect();
-        let prepared: Vec<Prepared> = all.iter().map(|step| prepare(step)).collect();
+        let prepared: Vec<Prepared> = all
+            .iter()
+            .map(|step| prepare_with(step, Ok(self.registry)))
+            .collect();
         let mut steps: Vec<StepResult> = Vec::new();
         let mut error = None;
         // Load errors (unknown, ambiguous, bad parameter or argument) fail the scenario
@@ -1198,6 +1211,20 @@ impl Runner {
             StepAction::WaitMs { ms } => {
                 std::thread::sleep(Duration::from_millis(*ms));
             }
+            StepAction::Alias { steps, .. } => {
+                for (number, step) in steps.iter().enumerate() {
+                    self.execute_step(space, &step.action)
+                        .map_err(|error| CommandError {
+                            message: format!(
+                                "alias step {} ({:?}): {}",
+                                number + 1,
+                                step.text,
+                                error.message
+                            ),
+                            ..error
+                        })?;
+                }
+            }
             StepAction::Capture => {
                 self.call("screenshot", json!({"space": space, "mode": "viewport"}))?;
             }
@@ -1294,17 +1321,24 @@ pub fn timeout_slices(total_ms: u64) -> Vec<u64> {
     }
 }
 
-fn scenario_viewport(prepared: &[Prepared]) -> (u32, u32) {
-    for item in prepared {
-        if let Ok(Resolved {
-            action: StepAction::CleanSpace { width, height },
-            ..
-        }) = &item.resolved
-        {
-            return (*width, *height);
-        }
+fn clean_space(action: &StepAction) -> Option<(u32, u32)> {
+    match action {
+        StepAction::CleanSpace { width, height } => Some((*width, *height)),
+        StepAction::Alias { steps, .. } => steps.iter().find_map(|step| clean_space(&step.action)),
+        _ => None,
     }
-    (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
+}
+
+fn scenario_viewport(prepared: &[Prepared]) -> (u32, u32) {
+    prepared
+        .iter()
+        .find_map(|item| {
+            item.resolved
+                .as_ref()
+                .ok()
+                .and_then(|resolved| clean_space(&resolved.action))
+        })
+        .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT))
 }
 
 /// A loaded feature: parsed, expanded and filtered by tags.
@@ -1359,6 +1393,7 @@ pub struct Execution {
     started: std::time::SystemTime,
     finished: std::time::SystemTime,
     secrets: SecretStore,
+    registry: &'static Registry,
 }
 
 pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
@@ -1366,9 +1401,11 @@ pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
 }
 
 fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
+    let registry = registry_for(options.steps.as_deref())?;
     let loaded = load(options)?;
     let secrets = SecretStore::from_cli(&options.secrets)?;
     let runner = Runner {
+        registry,
         socket: options.socket.clone(),
         base_url: base_url(options)?,
         secrets,
@@ -1397,12 +1434,14 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
         started: started_at,
         finished: std::time::SystemTime::now(),
         secrets: runner.secrets,
+        registry,
     })
 }
 
 /// Spec 025 `--dry-run`: resolve every selected step without the daemon. Secrets are
 /// checked by name only; output text is redacted with the `--secret` values given.
 pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> {
+    let registry = registry_for(options.steps.as_deref())?;
     let loaded = load(options)?;
     let secrets = SecretStore::from_cli(&options.secrets)?;
     let mut ok = true;
@@ -1415,7 +1454,7 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
                 .iter()
                 .chain(scenario.steps.iter())
                 .map(|step| {
-                    let item = prepare(step);
+                    let item = prepare_with(step, Ok(registry));
                     let mut entry = json!({
                         "line": step.position.line,
                         "keyword": step.keyword.trim(),
@@ -1430,6 +1469,13 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
                             );
                             if let Some(argument) = StepArgument::from_step(step) {
                                 entry["argument"] = json!(argument.kind().as_str());
+                            }
+                            // Spec 031 R1: an alias shows its expanded steps.
+                            if let StepAction::Alias { steps, .. } = &resolved.action {
+                                entry["alias"] = json!({
+                                    "source": resolved.def.alias.map(|index| registry.aliases[index].source.clone()),
+                                    "steps": steps.iter().map(|step| step.text.as_str()).collect::<Vec<_>>(),
+                                });
                             }
                             // Spec 031 R4: secret names of a plan, never their values.
                             if let StepAction::RunPlan { params } = &resolved.action {
@@ -1474,6 +1520,7 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
 
 fn message_input<'a>(execution: &'a Execution, uri: &'a str) -> MessageInput<'a> {
     MessageInput {
+        registry: execution.registry,
         uri,
         source: &execution.loaded_source,
         feature: &execution.loaded_feature,
@@ -1506,7 +1553,7 @@ fn print_json(value: &Value) {
 
 pub fn run(options: &GherkinOptions) -> i32 {
     match &options.mode {
-        GherkinMode::ListSteps => match registry() {
+        GherkinMode::ListSteps => match registry_for(options.steps.as_deref()) {
             Ok(registry) => {
                 print_json(&registry.list());
                 0
@@ -1516,7 +1563,7 @@ pub fn run(options: &GherkinOptions) -> i32 {
                 2
             }
         },
-        GherkinMode::Suggest(text) => match registry() {
+        GherkinMode::Suggest(text) => match registry_for(options.steps.as_deref()) {
             Ok(registry) => {
                 let suggestions = suggest::suggest(text, &registry.defs, suggest::MAX_SUGGESTIONS);
                 print_json(&json!({
@@ -1989,6 +2036,7 @@ Feature: Messages <demo>
         let results: Vec<ScenarioResult> = scenarios.iter().map(simulate).collect();
         let secrets = SecretStore::from_cli(&[format!("TOKEN={secret}")]).unwrap();
         let input = MessageInput {
+            registry: registry().unwrap(),
             uri: "features/demo.feature",
             source: S025_FEATURE,
             feature: &feature,
@@ -2129,6 +2177,7 @@ Feature: Messages <demo>
     #[test]
     fn s025_load_error_fails_the_scenario_before_any_daemon_call() {
         let runner = Runner {
+            registry: registry().unwrap(),
             socket: std::path::PathBuf::from("/nonexistent/nautaz-s025.sock"),
             base_url: None,
             secrets: SecretStore::from_cli(&[]).unwrap(),

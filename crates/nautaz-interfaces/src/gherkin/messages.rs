@@ -2,7 +2,7 @@
 //! official JSON Schemas of `cucumber/messages` 35.0.0 (copied as test fixtures under
 //! `tests/fixtures/cucumber-messages-35.0.0/`). Ids are deterministic counters.
 
-use super::steps::registry;
+use super::steps::Registry;
 use super::suggest;
 use crate::gherkin_runner::{ExpandedScenario, ScenarioResult, StepResult};
 use gherkin::{Background, Examples, Feature, LineCol, Scenario, Step, StepType};
@@ -20,6 +20,8 @@ pub struct PickleRun<'a> {
 }
 
 pub struct MessageInput<'a> {
+    /// The run's registry (built-in steps plus `--steps` aliases).
+    pub registry: &'a Registry,
     pub uri: &'a str,
     pub source: &'a str,
     pub feature: &'a Feature,
@@ -349,17 +351,27 @@ pub fn envelopes(input: &MessageInput) -> Vec<Value> {
 
     // Step definitions: the whole registry, ids `id/lang/n`.
     let mut definition_ids: HashMap<String, Vec<String>> = HashMap::new();
-    if let Ok(registry) = registry() {
-        for (index, def) in registry.defs.iter().enumerate() {
-            let key = format!("{}/{}", def.id, def.lang.as_str());
-            let id = format!("{key}/{index}");
-            definition_ids.entry(key).or_default().push(id.clone());
-            out.push(json!({"stepDefinition": {
-                "id": id,
-                "pattern": {"source": def.expression, "type": "CUCUMBER_EXPRESSION"},
-                "sourceReference": {"uri": "nautaz:gherkin/steps"},
-            }}));
-        }
+    let registry = input.registry;
+    for (index, def) in registry.defs.iter().enumerate() {
+        let key = format!("{}/{}", def.id, def.lang.as_str());
+        let id = format!("{key}/{index}");
+        definition_ids.entry(key).or_default().push(id.clone());
+        // Spec 031 R1: an alias points at its steps file and line.
+        let reference = match def
+            .alias
+            .map(|alias| registry.aliases[alias].source.as_str())
+        {
+            Some(source) => {
+                let (uri, line) = source.rsplit_once(':').unwrap_or((source, "1"));
+                json!({"uri": uri, "location": {"line": line.parse::<u64>().unwrap_or(1)}})
+            }
+            None => json!({"uri": "nautaz:gherkin/steps"}),
+        };
+        out.push(json!({"stepDefinition": {
+            "id": id,
+            "pattern": {"source": def.expression, "type": "CUCUMBER_EXPRESSION"},
+            "sourceReference": reference,
+        }}));
     }
 
     let run_id = ids.next();
@@ -453,7 +465,7 @@ pub fn envelopes(input: &MessageInput) -> Vec<Value> {
                 let snippets = if snippets.is_empty() {
                     suggest::suggest(
                         &step.text,
-                        &registry().map(|r| r.defs.clone()).unwrap_or_default(),
+                        &registry.defs,
                         1,
                     )
                     .iter()

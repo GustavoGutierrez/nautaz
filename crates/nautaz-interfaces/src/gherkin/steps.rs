@@ -3,6 +3,7 @@
 //! `UNKNOWN_STEP` (with suggestions) / `AMBIGUOUS_STEP`. The overlap check runs on a
 //! canonical corpus at load time and in tests.
 
+use super::aliases::{self, Alias};
 use super::args::{self, ArgKind, FormRow, StepArgument};
 use super::expr::{self, Capture, Compiled};
 use super::params::{self, Arg, PARAM_TYPES};
@@ -137,6 +138,18 @@ pub enum StepAction {
     RunPlan {
         params: Map<String, Value>,
     },
+    /// Spec 031 R1: a declarative alias, already expanded into built-in steps.
+    Alias {
+        id: String,
+        steps: Vec<AliasStep>,
+    },
+}
+
+/// One expanded step of an alias: the phrase with its parameters filled, resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasStep {
+    pub text: String,
+    pub action: StepAction,
 }
 
 /// Converted parameters plus the step argument handed to a definition's builder.
@@ -198,6 +211,8 @@ pub struct StepDef {
     pub expression: &'static str,
     pub argument: ArgKind,
     pub build: Build,
+    /// Spec 031 R1: index into `Registry::aliases` for an alias definition.
+    pub alias: Option<usize>,
 }
 
 impl std::fmt::Debug for StepDef {
@@ -254,7 +269,16 @@ fn def(
         expression,
         argument,
         build,
+        alias: None,
     }
+}
+
+/// Never called: alias actions are built by the registry from the alias file.
+fn alias_build(_: &Args) -> Result<StepAction, CommandError> {
+    Err(CommandError::new(
+        "GHERKIN_REGISTRY",
+        "alias definitions are expanded by the registry",
+    ))
 }
 
 /// The vocabulary, in a stable order (`--list-steps` keeps it).
@@ -659,10 +683,24 @@ pub const EXTRA_PHRASES: [&str; 14] = [
     "the checkbox \"Terms\" is checked",
 ];
 
-/// A definition list compiled once.
+/// A definition list compiled once: the built-in steps, then the aliases of `--steps`.
 pub struct Registry {
     pub defs: Vec<StepDef>,
     compiled: Vec<Compiled>,
+    /// `defs[..builtins]` are built-in steps; the rest are aliases.
+    builtins: usize,
+    pub aliases: Vec<Alias>,
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Registry({} steps, {} aliases)",
+            self.builtins,
+            self.aliases.len()
+        )
+    }
 }
 
 /// One phrase of the corpus that does not match exactly one definition.
@@ -670,6 +708,8 @@ pub struct Registry {
 pub struct Overlap {
     pub phrase: String,
     pub matches: Vec<String>,
+    /// Indexes of the matching definitions.
+    pub indexes: Vec<usize>,
 }
 
 /// A step that matched exactly one definition, with typed values.
@@ -688,7 +728,100 @@ impl Registry {
             .iter()
             .map(|def| expr::compile(def.expression, &custom))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { defs, compiled })
+        let builtins = defs.len();
+        Ok(Self {
+            defs,
+            compiled,
+            builtins,
+            aliases: Vec::new(),
+        })
+    }
+
+    /// Spec 031 R1: the built-in registry plus `aliases`. Every alias sub-step must match
+    /// exactly one built-in step (never an alias: one level) with the argument it declares,
+    /// and the combined corpus must stay free of overlaps.
+    pub fn with_aliases(aliases: Vec<Alias>) -> Result<Self, CommandError> {
+        let mut registry = Self::compile(definitions())
+            .map_err(|error| CommandError::new("GHERKIN_REGISTRY", error))?;
+        let custom = params::custom_regexes();
+        for (index, alias) in aliases.iter().enumerate() {
+            let id: &'static str = Box::leak(alias.id.clone().into_boxed_str());
+            let expression: &'static str = Box::leak(alias.expression.clone().into_boxed_str());
+            registry.compiled.push(
+                expr::compile(expression, &custom)
+                    .map_err(|error| aliases::steps_error(&alias.source, error))?,
+            );
+            registry.defs.push(StepDef {
+                id,
+                lang: alias.lang,
+                expression,
+                argument: ArgKind::None,
+                build: alias_build,
+                alias: Some(index),
+            });
+        }
+        registry.aliases = aliases;
+        for alias in &registry.aliases {
+            let (in_text, plain) = aliases::example_texts(&alias.expression, alias.lang);
+            for (number, step) in alias.steps.iter().enumerate() {
+                let (text, argument) = step.instantiate(&in_text, &plain);
+                let context = |message: String| {
+                    aliases::steps_error(
+                        &alias.source,
+                        format!("alias {:?} step {}: {message}", alias.id, number + 1),
+                    )
+                };
+                if let Some(called) = registry
+                    .matching(&text)
+                    .into_iter()
+                    .find(|index| *index >= registry.builtins)
+                {
+                    return Err(context(format!(
+                        "calls the alias {:?}; an alias can only use built-in steps",
+                        registry.defs[called].id
+                    )));
+                }
+                let matches = registry.matching_builtins(&text);
+                let [index] = matches.as_slice() else {
+                    let code = if matches.is_empty() {
+                        "UNKNOWN_STEP"
+                    } else {
+                        "AMBIGUOUS_STEP"
+                    };
+                    return Err(context(format!(
+                        "{code}: {text:?} does not match exactly one step"
+                    )));
+                };
+                check_argument(&registry.defs[*index], argument.as_ref())
+                    .map_err(|error| context(format!("{}: {}", error.code, error.message)))?;
+            }
+        }
+        if let Some(overlap) = registry.overlaps_with_aliases().into_iter().next() {
+            let alias = overlap
+                .indexes
+                .iter()
+                .find_map(|index| registry.defs[*index].alias)
+                .map(|index| &registry.aliases[index]);
+            let message = format!(
+                "the phrase {:?} matches {} definitions: {}",
+                overlap.phrase,
+                overlap.matches.len(),
+                overlap.matches.join(", ")
+            );
+            return Err(match alias {
+                Some(alias) => aliases::steps_error(
+                    &alias.source,
+                    format!("alias {:?} overlaps: {message}", alias.id),
+                ),
+                None => CommandError::new("INVALID_STEPS_FILE", message),
+            });
+        }
+        Ok(registry)
+    }
+
+    /// Spec 031 R1: overlaps of the built-in corpus plus one phrase per alias.
+    pub fn overlaps_with_aliases(&self) -> Vec<Overlap> {
+        self.overlaps(&EXTRA_PHRASES)
     }
 
     /// Indexes of the definitions whose expression matches the whole text.
@@ -699,6 +832,14 @@ impl Registry {
             .enumerate()
             .filter(|(_, compiled)| compiled.captures(text).is_some())
             .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Like [`Self::matching`], built-in steps only (alias sub-steps).
+    fn matching_builtins(&self, text: &str) -> Vec<usize> {
+        self.matching(text)
+            .into_iter()
+            .filter(|index| *index < self.builtins)
             .collect()
     }
 
@@ -724,6 +865,7 @@ impl Registry {
                         .iter()
                         .map(|index| format!("{:?}", self.defs[*index]))
                         .collect(),
+                    indexes: matches,
                     phrase,
                 })
             })
@@ -788,40 +930,14 @@ impl Registry {
             .zip(&found)
             .map(|(name, capture)| params::convert(name, capture))
             .collect::<Result<Vec<_>, _>>()?;
-        match (def.argument, argument) {
-            (ArgKind::None, Some(given)) => {
-                return Err(CommandError::new(
-                    "UNEXPECTED_STEP_ARGUMENT",
-                    format!(
-                        "step {:?} takes no argument but has a {}",
-                        def.id,
-                        given.kind().as_str()
-                    ),
-                ));
-            }
-            (expected, Some(given)) if expected != given.kind() => {
-                return Err(CommandError::new(
-                    "UNEXPECTED_STEP_ARGUMENT",
-                    format!(
-                        "step {:?} takes a {} but has a {}",
-                        def.id,
-                        expected.as_str(),
-                        given.kind().as_str()
-                    ),
-                ));
-            }
-            (ArgKind::Table | ArgKind::DocString, None) => {
-                return Err(CommandError::new(
-                    "MISSING_STEP_ARGUMENT",
-                    format!("step {:?} needs a {}", def.id, def.argument.as_str()),
-                ));
-            }
-            _ => {}
-        }
-        let action = (def.build)(&Args {
-            values: values.clone(),
-            argument,
-        })?;
+        check_argument(&def, argument)?;
+        let action = match def.alias {
+            Some(index) => self.expand_alias(index, &names, &found)?,
+            None => (def.build)(&Args {
+                values: values.clone(),
+                argument,
+            })?,
+        };
         Ok(Resolved {
             def,
             action,
@@ -830,16 +946,87 @@ impl Registry {
         })
     }
 
-    /// `--list-steps`: the vocabulary and the parameter types, in registry order.
+    /// Spec 031 R1: an alias step, its sub-steps filled with the captured texts and
+    /// resolved against the built-in steps (typed values checked here, at resolve time).
+    fn expand_alias(
+        &self,
+        index: usize,
+        names: &[String],
+        found: &[Capture],
+    ) -> Result<StepAction, CommandError> {
+        let alias = &self.aliases[index];
+        let (in_text, plain): (Vec<String>, Vec<String>) = names
+            .iter()
+            .zip(found)
+            .map(|(name, capture)| aliases::capture_texts(name, capture))
+            .unzip();
+        let mut steps = Vec::new();
+        for (number, step) in alias.steps.iter().enumerate() {
+            let (text, argument) = step.instantiate(&in_text, &plain);
+            let matches = self.matching_builtins(&text);
+            let context = |error: CommandError| {
+                let message = format!(
+                    "alias {:?} step {} ({text:?}): {}",
+                    alias.id,
+                    number + 1,
+                    error.message
+                );
+                CommandError { message, ..error }
+            };
+            let [sub] = matches.as_slice() else {
+                return Err(context(CommandError::new(
+                    "UNKNOWN_STEP",
+                    "the expanded step does not match exactly one built-in step",
+                )));
+            };
+            let def = self.defs[*sub];
+            let captures = self.compiled[*sub]
+                .captures(text.trim())
+                .expect("matching definition captures");
+            let values = self.compiled[*sub]
+                .params()
+                .iter()
+                .zip(&captures)
+                .map(|(name, capture)| params::convert(name, capture))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(context)?;
+            check_argument(&def, argument.as_ref()).map_err(context)?;
+            let action = (def.build)(&Args {
+                values,
+                argument: argument.as_ref(),
+            })
+            .map_err(context)?;
+            steps.push(AliasStep { text, action });
+        }
+        Ok(StepAction::Alias {
+            id: alias.id.clone(),
+            steps,
+        })
+    }
+
+    /// `--list-steps`: the vocabulary and the parameter types, in registry order. Aliases
+    /// (spec 031) carry `alias: true`, their source and their step templates.
     pub fn list(&self) -> Value {
         json!({
-            "steps": self.defs.iter().zip(&self.compiled).map(|(def, compiled)| json!({
-                "id": def.id,
-                "lang": def.lang.as_str(),
-                "expression": def.expression,
-                "params": compiled.params(),
-                "argument": def.argument.as_str(),
-            })).collect::<Vec<_>>(),
+            "steps": self.defs.iter().zip(&self.compiled).map(|(def, compiled)| {
+                let mut entry = json!({
+                    "id": def.id,
+                    "lang": def.lang.as_str(),
+                    "expression": def.expression,
+                    "params": compiled.params(),
+                    "argument": def.argument.as_str(),
+                });
+                if let Some(index) = def.alias {
+                    let alias = &self.aliases[index];
+                    entry["alias"] = json!(true);
+                    entry["source"] = json!(alias.source);
+                    entry["steps"] = json!(alias.steps.iter().map(|step| step.text.as_str()).collect::<Vec<_>>());
+                    if let Some(description) = &alias.description {
+                        entry["description"] = json!(description);
+                    }
+                }
+                entry
+            }).collect::<Vec<_>>(),
             "parameterTypes": PARAM_TYPES.iter().map(|param| json!({
                 "name": param.name,
                 "regex": param.regex,
@@ -848,6 +1035,47 @@ impl Registry {
             "roles": params::known_roles().collect::<Vec<_>>(),
         })
     }
+}
+
+/// A step argument against what the definition declares.
+fn check_argument(def: &StepDef, argument: Option<&StepArgument>) -> Result<(), CommandError> {
+    match (def.argument, argument) {
+        (ArgKind::None, Some(given)) => Err(CommandError::new(
+            "UNEXPECTED_STEP_ARGUMENT",
+            format!(
+                "step {:?} takes no argument but has a {}",
+                def.id,
+                given.kind().as_str()
+            ),
+        )),
+        (expected, Some(given)) if expected != given.kind() => Err(CommandError::new(
+            "UNEXPECTED_STEP_ARGUMENT",
+            format!(
+                "step {:?} takes a {} but has a {}",
+                def.id,
+                expected.as_str(),
+                given.kind().as_str()
+            ),
+        )),
+        (ArgKind::Table | ArgKind::DocString, None) => Err(CommandError::new(
+            "MISSING_STEP_ARGUMENT",
+            format!("step {:?} needs a {}", def.id, def.argument.as_str()),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Spec 031 R1: the registry of a run: the built-in one, or built-in plus the aliases of
+/// `--steps FILE` (compiled once per process and kept for its lifetime).
+pub fn registry_for(steps: Option<&std::path::Path>) -> Result<&'static Registry, CommandError> {
+    let Some(path) = steps else {
+        return registry();
+    };
+    let shown = path.display().to_string();
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| aliases::steps_error(&shown, format!("could not read: {error}")))?;
+    let registry = Registry::with_aliases(aliases::parse_steps_file(&text, &shown)?)?;
+    Ok(Box::leak(Box::new(registry)))
 }
 
 /// An expression with each parameter replaced by its example value.
