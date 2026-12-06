@@ -624,7 +624,15 @@
       out.push(Object.assign(describe(el), { index: out.length + 1, name: name.slice(0, 80), rect: rectJson(toDoc(vr)), viewport: rectJson(vr), visible, inViewport, el }));
     };
     const roots = opts.frames ? H().deepRoots(document) : [document];
-    if (opts.selector !== undefined) {
+    if (opts.refs !== undefined) {
+      // Spec 030 R5: the host matched with the core `find` probe; resolve its refs.
+      for (const ref of opts.refs) {
+        let el = null;
+        try { el = H().resolveRef(ref, null); } catch (_) { el = null; }
+        push(el);
+      }
+      if (opts.scanTruncated) total = Math.max(total, out.length + 1);
+    } else if (opts.selector !== undefined) {
       try { document.createDocumentFragment().querySelector(opts.selector); } catch (_) { throw new Error('INVALID_SELECTOR:' + opts.selector); }
       for (const root of roots) for (const el of root.querySelectorAll(opts.selector)) push(el);
     } else if (opts.text !== undefined) {
