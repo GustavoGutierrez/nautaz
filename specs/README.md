@@ -15,7 +15,6 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
-| 025 | [Gherkin determinista con Cucumber Expressions](025-gherkin-determinista-cucumber-expressions.md) | in-progress (2026-12-06): implementada y verificada en Linux (localizadores unificados, 65 pasos tipados ES/EN, tablas/DocStrings, `--list-steps`/`--dry-run`/`suggest`, NDJSON 35.0.0; `e2e_s3_gherkin025.py` 23/23); abierta por avisos de `cargo deny` ajenos (R14) |
 
 
 ## Done
@@ -45,6 +44,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 021 | [MCP 2026-07-28 y respuestas más eficientes](done/021-mcp-2026.md) | Spec | Hosts reales: Claude Code 2.1.337 (2026-07-28) y SDK oficial TS 1.32.2 (2025-11-25); `nautaz mcp` de doble era (2025-11-25 con `initialize` intacto; 2026-07-28 sin handshake: `server/discover`, `_meta` por petición, `resultType`, caché, `-32022`), anotaciones, `structuredContent` en 2026-07-28, catálogo −42 %, snapshot compacto −57 % (`detail:"full"` para el JSON completo), captura como imagen MCP con `inline:true`; `e2e_s2_mcp.py --headless` 51/51, 506 tests |
 | 023 | [`expect`: aserciones deterministas con reintento y diferencia visual](done/023-expect-aserciones-deterministas.md) | Spec | `expect` (texto, URL, título, conteo, estado, valor, atributo, `not`, reintento) y diferencia visual con referencias y máscaras; `e2e_s3_expect.py` 77/0/0, 559 tests; seguimiento en la 029 |
 | 024 | [Snapshot de accesibilidad (AX), `find` y snapshots incrementales](done/024-snapshot-ax-find-y-delta.md) | Spec | `snapshot mode:"ax"` con las mismas refs que DOM, `interactiveOnly`, `scopeRef`, `delta` (con `moved`) y `find`; `e2e_s3_snapshot_ax.py` 84/0/0, 589 tests; `find` 0,5–1,7 % y `delta` 2–6 % de un snapshot; seguimiento en la 030 |
+| 025 | [Gherkin determinista con Cucumber Expressions](done/025-gherkin-determinista-cucumber-expressions.md) | Spec | Registro de 65 pasos ES/EN con Cucumber Expressions y parámetros tipados, localizador unificado (023/024), DataTables, DocStrings, `--list-steps`, `--dry-run`, `suggest`, NDJSON (Messages 35.0.0); `e2e_s3_gherkin025.py` 23/23, 619 tests, `audit.sh` limpio; seguimiento en la 031 |
 
 > La documentación operativa vive en [Operación y evidencia](../docs/operacion-y-evidencia.md) y no consume ID de spec.
 
@@ -59,8 +59,9 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 028 | [Windows y macOS: escritorio, firma, notarización y actualización](backlog/028-windows-y-macos.md) | Separada de la 004 (2026-12-06); F40, F41, F46 Windows/macOS, firma y notarización, workflow `platforms`; bloqueada por máquinas, CI y certificados |
 | 029 | [Seguimiento de `expect`: iframes cross-origin, máscaras animadas y referencias](backlog/029-expect-seguimiento.md) | Creada al cerrar la 023: localizadores en OOPIF, máscara sobre contenido animado, `e2e_s2_mcp.py`, P6 antialias/SSIM, P7 carpeta de referencias, poda de `diffs/` |
 | 030 | [Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto](backlog/030-snapshot-ax-seguimiento.md) | Creada al cerrar la 024: latencia `ax` ≤ 2×, `interactiveOnly` en formularios, E2E de `AX_UNAVAILABLE`, AX de OOPIF, un solo `find`, líneas base y modo por defecto |
+| 031 | [Seguimiento de Gherkin: alias, espacio por `Rule`, tiempos y `suggest`](backlog/031-gherkin-seguimiento.md) | Creada al cerrar la 025: alias declarativos, espacio compartido por `Rule`, `--step-timeout`, secretos en `plan.run`, `suggest` con roles, `contenteditable` |
 
-Siguiente ID libre: **031**.
+Siguiente ID libre: **032**.
 
 ### Mapa de capacidades pendientes (2026-12-06)
 

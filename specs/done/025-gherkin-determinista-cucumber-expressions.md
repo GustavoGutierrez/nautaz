@@ -1,10 +1,11 @@
 # 025 — Gherkin determinista con Cucumber Expressions
 
-> **Estado:** in-progress — 2026-12-06 — implementada y verificada en Linux (R1–R13 con
-> evidencia; ver «Implementación»). Queda abierta solo por R14: `scripts/audit.sh` marca
-> `advisories FAILED` por avisos ajenos a esta spec (`curve25519-dalek`, `url`,
-> `pin-project-lite` *yanked*); licencias, *bans* y fuentes en verde. Depende de la 023 (hecha);
-> usa la 024 (hecha).
+> **Estado:** done — 2026-12-06 — implementada y verificada en Linux con evidencia automática
+> (R1–R14; ver «Implementación»): `e2e_s3_gherkin025.py` 23/23, `e2e_s2_gherkin.py` 14/14,
+> regresiones en verde, 619 tests. R14 cerrado tras actualizar `curve25519-dalek`, `url` y
+> `pin-project-lite` (`840aebe`): `scripts/audit.sh` limpio. Lo pendiente (P2–P5, `suggest`
+> con `{role}` literal, `contenteditable` sin rol) pasa a la spec 031
+> ([`backlog/031-gherkin-seguimiento.md`](../backlog/031-gherkin-seguimiento.md)).
 
 ## Problema
 
@@ -289,7 +290,7 @@ compartido después de usarlo (carrera entre tests en paralelo), corregido.
 | R11 | hecho | `s025_r11_messages_envelopes_validate_against_schemas` + E2E (`jsonschema`, 0 errores; también con fallos: `FAILED`/`UNDEFINED`/`suggestion`) |
 | R12 | hecho | `s025_r12_dry_run_and_messages_redact_secrets`; E2E: secreto ausente de NDJSON, JSON, JUnit, stdout/stderr y logs del daemon |
 | R13 | hecho | el runner solo habla con el socket; las dependencias nuevas no hacen red ni E/S |
-| R14 | parcial | tamaño medido (arriba); `audit.sh` con `advisories FAILED` ajenos a la 025 |
+| R14 | hecho | tamaño medido (arriba); `audit.sh` limpio tras `840aebe` (advisories, bans, licencias y fuentes) |
 
 Desviaciones respecto al diseño:
 
