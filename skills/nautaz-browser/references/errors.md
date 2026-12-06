@@ -74,7 +74,7 @@ timed-out mutation as possibly applied (inspect the page).
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `NO_DIALOG` ✓ | `dialog` with nothing pending | Check `status.dialog` first |
-| `INVALID_EMULATION` | Bad emulation value or `reset` combined with fields | Fix ranges (`commands.md`) |
+| `INVALID_EMULATION` | Bad emulation value or `reset` combined with fields; also `geolocation` without `permissions.geolocation:"grant"` (or a grant without coordinates), latitude outside -90–90, longitude outside -180–180, accuracy ≤ 0 | Fix ranges (`commands.md`); set coordinates and the grant together |
 | `UNSUPPORTED_EMULATION` | This CEF build rejected a field | Do not fake it; report |
 | `INVALID_CONSENT_TARGET` | Bad action, not exactly one target, or target not a visible enabled button/link | Pick one precise target |
 | `CONSENT_TARGET_NOT_FOUND` ✓ | No element for the selector/text | Snapshot the banner |
@@ -86,6 +86,14 @@ timed-out mutation as possibly applied (inspect the page).
 | `POLICY_DENY`, `FILE_TOO_LARGE`, `NAME_COLLISION`, `DOWNLOAD_DIR_UNAVAILABLE` | Download record `reason` in `status.downloads` | `policy` `downloads:"allow"` and limits; check the downloads dir |
 | `NOT_ARMED`, `UNSUPPORTED_MODE`, `MULTIPLE_NOT_ALLOWED` | `fileChooserEvents[].reason`: chooser opened without `upload`, folder/save chooser, several files for a single input | Arm with `upload` before clicking; match the input's `multiple` |
 | `POLICY_BLOCK`, `BLANK_POPUP`, `UNSUPPORTED_URL`, `SPACE_LIMIT` | `popupEvents[].reason` for a refused popup | Change `policy.popups`, close spaces |
+| `POLICY_DENY` (on `route add`) | Interception is off for the space (`policy.routes` deny, the default) | `policy` `routes:"allow"` (lease), only when the task needs mocks |
+| `ROUTE_LIMIT` | Already 32 rules in the space | `route remove`/`clear` |
+| `ROUTE_NOT_FOUND` | `route remove` with an unknown id | `route list` |
+| `INVALID_ARGUMENT` (route rule) | Not exactly one of `url`/`urlRegex` or of `abort`/`fulfill`/`continue`, bad status, header with CR/LF, body > 1 MiB, navigation fulfill without `contentType` | Fix the rule (`commands.md` § route) |
+| `TRACE_BUSY` | A trace already runs (one per process, any space) | `trace status`/`stop` it first |
+| `TRACE_NOT_STARTED` | `trace stop` without a running trace in that space | `trace start` |
+| `TRACE_FAILED` | DevTools refused tracing or the stream could not be read | Report; retry once |
+| `HAR_FAILED`, `ARTIFACT_WRITE_FAILED` | The HAR/trace file could not be written | Check the evidence folder (`artifacts dirs`) and disk |
 | `METRICS_UNAVAILABLE` | Performance APIs did not answer | Report the gap; never invent metrics |
 | `INVALID_METRIC_SCOPE` | `scope` not page/resources/all | Fix it |
 | `CRUX_NO_API_KEY` ✓ | `NAUTAZ_CRUX_API_KEY` unset | Ask the user for a key; never hardcode it |

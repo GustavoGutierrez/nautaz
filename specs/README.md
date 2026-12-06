@@ -15,7 +15,7 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
-| 026 | [Red y entorno: interceptación, emulación ampliada, MCP, HAR y traza](026-red-y-entorno.md) | in-progress (2026-12-06): `route` opt-in, red/CPU/geolocalización/permisos, `emulation`/`policy`/`record`/`route`/`har`/`trace` por MCP |
+| 026 | [Red y entorno: interceptación, emulación ampliada, MCP, HAR y traza](026-red-y-entorno.md) | in-progress (2026-12-06): implementada en Linux — `route` opt-in (abort/fulfill/continue), red/CPU/geolocalización/permisos por espacio, `har`, `trace` (una por proceso), MCP D6 y distintivo «Red simulada»; `e2e_s3_network.py` 56/0/1, ventana 6/6; pendientes pasos de plan (D5), MCP `claim`/`release` (P7) |
 
 
 ## Done
