@@ -932,6 +932,20 @@ fn map_environment(
             }));
         }
     }
+    // Spec 033 (R3): state files only by name inside the user's state folder; never an
+    // absolute path from an agent.
+    if command == "state" {
+        if params.contains_key("path") {
+            return Err(invalid(
+                "state over MCP takes name (a file in the state folder, see artifacts dirs), never path; absolute paths are for the user's `nautaz cli state`",
+            ));
+        }
+        if !params.contains_key("name") {
+            return Err(invalid(
+                "state over MCP needs name (a file name such as tienda.json in the state folder)",
+            ));
+        }
+    }
     if command == "route" {
         let reads = params.get("action").and_then(Value::as_str) == Some("list");
         if reads == mutating {
@@ -960,7 +974,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         Some("route") => return map_environment(args, "route", true),
         Some("storage") => return map_environment(args, "storage", true),
         Some("evaluate") => return map_environment(args, "evaluate", true),
-        Some("state") => return Err(state_not_over_mcp()),
+        Some("state") => return map_environment(args, "state", true),
         Some("consent") => return map_consent(args),
         _ => {}
     }
@@ -1229,9 +1243,7 @@ fn map_consent(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
 
 /// Spec 027 (D5): state files hold credentials in the user's folders; only the CLI.
 fn state_not_over_mcp() -> CommandError {
-    invalid(
-        "state is not available over MCP (state files hold credentials): the user runs `nautaz cli state`",
-    )
+    invalid("state saves or loads files with credentials; call it through act with name")
 }
 
 fn map_run(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
@@ -2237,17 +2249,13 @@ mod tests {
             .unwrap_err();
             assert!(error.message.contains("MCP"), "{}", error.message);
         }
-        // No state over MCP (files with credentials): only the CLI.
+        // Spec 033: state over MCP only by name in the state folder (s033_r3_* below).
         let error = map_tool_call(
             "act",
             &json!({"action":"state","space":"s","state":{"action":"save","path":"/tmp/x.json","allDomains":true}}),
         )
         .unwrap_err();
-        assert!(
-            error.message.contains("nautaz cli state"),
-            "{}",
-            error.message
-        );
+        assert!(error.message.contains("name"), "{}", error.message);
         assert!(map_tool_call("inspect", &json!({"action":"state","space":"s"})).is_err());
         // Plans through MCP never carry evaluate.
         assert!(
@@ -2266,6 +2274,74 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn s033_r3_state_over_mcp_only_by_name_in_the_state_folder() {
+        let save = map_tool_call(
+            "act",
+            &json!({"action":"state","space":"s","lease":"t",
+                "state":{"action":"save","name":"tienda.json","domains":["tienda.example.test"],
+                "encrypt":true,"overwrite":true}}),
+        )
+        .unwrap();
+        assert_eq!(save.method, "state");
+        let params = save.params.unwrap();
+        assert_eq!(params["name"], "tienda.json");
+        assert_eq!(params["space"], "s");
+        assert_eq!(params["lease"], "t");
+        assert!(params.get("path").is_none());
+        let load = map_tool_call(
+            "act",
+            &json!({"action":"state","space":"s2",
+                "state":{"action":"load","name":"tienda.json","allDomains":true}}),
+        )
+        .unwrap();
+        assert_eq!(load.params.unwrap()["action"], "load");
+        // Never an absolute path, a folder, .. or a symlink-looking escape over MCP.
+        for bad in [
+            json!({"action":"save","path":"/home/me/.auth/t.json","allDomains":true}),
+            json!({"action":"save","name":"../t.json","allDomains":true}),
+            json!({"action":"save","name":"/abs/t.json","allDomains":true}),
+            json!({"action":"save","name":"sub/t.json","allDomains":true}),
+            json!({"action":"save","name":"t.json","path":"/x/t.json","allDomains":true}),
+            json!({"action":"save","name":"t.json"}),
+            json!({"action":"load","name":"t.json","allDomains":true,"space":"x"}),
+        ] {
+            assert!(
+                map_tool_call(
+                    "act",
+                    &json!({"action":"state","space":"s","state":bad.clone()})
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+        // state changes files and the space: act only.
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"state","space":"s","state":{"action":"save","name":"t.json","allDomains":true}})
+            )
+            .is_err()
+        );
+        // The policies stay user-only.
+        for (key, value) in [("state", "deny"), ("state", "allow"), ("evaluate", "main")] {
+            assert!(
+                map_tool_call(
+                    "act",
+                    &json!({"action":"policy","space":"s","policy":{key: value}})
+                )
+                .is_err()
+            );
+        }
+        // evaluate may name the world; the engine checks the three keys.
+        let main = map_tool_call(
+            "act",
+            &json!({"action":"evaluate","space":"s","evaluate":{"expression":"1","world":"main"}}),
+        )
+        .unwrap();
+        assert_eq!(main.params.unwrap()["world"], "main");
     }
 
     #[test]
@@ -2447,7 +2523,8 @@ mod tests {
         // cap is the measured size rounded up to the next 500 bytes: 14 000. Spec 027 (storage
         // and evaluate in act/inspect) adds 322: 13 911 bytes, still under the cap. Spec 032
         // (workspace claim/release, act consent, run route/emulation steps) adds 447 over the
-        // 13 919 measured before it: 14 366 bytes, so the cap rises to 14 500.
+        // 13 919 measured before it: 14 366 bytes, so the cap rises to 14 500. Spec 033 (state
+        // save/load by name in act) adds 71: 14 437 bytes, still under the cap.
         assert!(legacy <= 14_500, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()

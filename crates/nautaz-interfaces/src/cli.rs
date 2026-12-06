@@ -110,6 +110,7 @@ pub fn parse_invocation(
             let mut uploads_dir = None;
             let mut headless = false;
             let mut allow_evaluate = false;
+            let mut allow_evaluate_main_world = false;
             let mut cookie_source = None;
             let mut artifact_dirs = Vec::new();
             let mut index = 1;
@@ -122,6 +123,11 @@ pub fn parse_invocation(
                 }
                 if arg == nautaz_protocol::ALLOW_EVALUATE_FLAG {
                     allow_evaluate = true;
+                    index += 1;
+                    continue;
+                }
+                if arg == nautaz_protocol::ALLOW_EVALUATE_MAIN_WORLD_FLAG {
+                    allow_evaluate_main_world = true;
                     index += 1;
                     continue;
                 }
@@ -178,6 +184,13 @@ pub fn parse_invocation(
                 };
                 *slot = Some(PathBuf::from(value));
             }
+            if allow_evaluate_main_world && !allow_evaluate {
+                return Err(invalid(format!(
+                    "{} needs {} on the same command line",
+                    nautaz_protocol::ALLOW_EVALUATE_MAIN_WORLD_FLAG,
+                    nautaz_protocol::ALLOW_EVALUATE_FLAG
+                )));
+            }
             let socket = resolve_socket_path(socket.as_deref(), xdg_runtime, user)?;
             Ok(Invocation::Serve(ServeOptions {
                 socket,
@@ -186,6 +199,7 @@ pub fn parse_invocation(
                 uploads_dir,
                 headless,
                 allow_evaluate,
+                allow_evaluate_main_world,
                 cookie_source: cookie_source.map(|value: PathBuf| value.display().to_string()),
                 artifact_dirs,
             }))
@@ -632,6 +646,48 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "INVALID_ARGUMENT");
+    }
+
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
+    #[test]
+    fn s033_r4_main_world_is_a_separate_user_only_switch() {
+        let serve = |extra: &[&str]| {
+            let mut all = vec!["serve", "--socket=/tmp/e.sock"];
+            all.extend_from_slice(extra);
+            parse_invocation(&args(&all), None, None)
+        };
+        match serve(&["--allow-evaluate", "--allow-evaluate-main-world"]).unwrap() {
+            Invocation::Serve(options) => {
+                assert!(options.allow_evaluate && options.allow_evaluate_main_world)
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // Off by default; --allow-evaluate alone never opens the main world.
+        match serve(&["--allow-evaluate"]).unwrap() {
+            Invocation::Serve(options) => assert!(!options.allow_evaluate_main_world),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // The main-world switch needs the evaluate switch on the same command line.
+        assert_eq!(
+            serve(&["--allow-evaluate-main-world"]).unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+        assert!(serve(&["--allow-evaluate", "--allow-evaluate-main-world=1"]).is_err());
+        // Clients cannot carry it.
+        assert!(
+            parse_invocation(
+                &args(&[
+                    "cli",
+                    "evaluate",
+                    r#"{"space":"s","expression":"1"}"#,
+                    "--allow-evaluate-main-world"
+                ]),
+                None,
+                None
+            )
+            .is_err()
+        );
     }
 
     #[cfg(unix)]
