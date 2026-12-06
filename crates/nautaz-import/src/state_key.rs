@@ -96,7 +96,7 @@ pub fn open_state(
         .open_in_place(
             Nonce::assume_unique_for_key(nonce),
             Aad::from(envelope.aad()),
-            &mut *buffer,
+            &mut buffer,
         )
         .map_err(|_| state_file_invalid())?;
     Ok(Zeroizing::new(plain.to_vec()))

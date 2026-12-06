@@ -64,7 +64,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 022 | [Navegador agéntico con API JavaScript programable](backlog/022-api-javascript.md) | Propuesta (2026-10-21) pendiente de revisión contra el código actual; solapa con `plan`/`run`, refs y MCP |
 | 034 | [Windows y macOS: ejecución real, firma, notarización y actualización](backlog/034-windows-y-macos-ejecucion-y-firma.md) | Creada al redefinir la 028 (2026-12-06): F40/F41 con los gates de `bootstrap.rs` quitados solo con evidencia, firma y notarización, F46 sin symlinks, `platforms`, render; bloqueada por máquinas y certificados |
 | 036 | [Snapshot AX: modo por defecto, coste fijo y OOPIF anidados](backlog/036-snapshot-ax-modo-por-defecto.md) | Creada al cerrar la 030: decisión del usuario sobre `ax` por defecto (P1), `ax` ≤ 2× `dom` en páginas pequeñas, OOPIF anidados y `scopeRef` cross-origin con árbol AX, bench con varios iframes |
-| 039 | [Archivos de estado: historial tras `load`, claves, ventana y otras plataformas](backlog/039-estado-seguimiento.md) | Creada al cerrar la 033: historial de Chromium tras la siembra (sin medir), gestión de la clave del Secret Service, carpeta `state` en Preferencias, cifrado en Windows/macOS tras la 034 |
+| 039 | [Archivos de estado: historial tras `load`, claves, ventana y otras plataformas](backlog/039-estado-seguimiento.md) | Creada al cerrar la 033: historial de Chromium tras la siembra (`back` vuelve a la página de siembra), gestión de la clave del Secret Service, carpeta `state` en Preferencias, cifrado en Windows/macOS tras la 034 |
 
 Siguiente ID libre: **035** (la 031 se cerró sin seguimiento y no usó la 037; la 032 tampoco necesitó la 038).
 
