@@ -4,7 +4,7 @@ description: "Trigger: control Nautaz browser, web E2E tests, Gherkin features, 
 license: Proprietary
 metadata:
   author: Nautaz
-  version: "2.0"
+  version: "2.2"
 ---
 
 ## Activation Contract
@@ -25,29 +25,90 @@ socket; never use OS mouse/keyboard or screen tools for it.
 - Consent is opt-in: never accept cookie/marketing banners unless the user asked; prefer `reject`.
 - If other agents may share a space, `space.claim` it and send `lease` on every mutation.
 - Verify with `wait`/`snapshot`; never assume an action worked, never invent missing data.
+- **Navigate without screenshots.** Never take a screenshot to find out where you are, what
+  is on the page, where to click or whether an action worked: use the structured commands in
+  "Screenshot-free loop" below. Screenshots are only for a visual question the user asked
+  (layout, colours, "show me") or a final visual artifact. Never click by coordinates read
+  off an image when a `ref` exists.
 - Never pass `--no-sandbox` or `--xephyr`; run headless in automation.
+- Importing browser cookies reads the user's real sessions: only for sites the task needs
+  (`domains`), never `allDomains:true` or another profile without the user's say-so.
+- Sensitive sites (Google, Microsoft, Apple, social networks, email, identity providers,
+  shops/payments, banks) are skipped by default even if listed in `domains`
+  (`warnings:[{code:"SENSITIVE_SKIPPED"}]`, `skipped.sensitive`). Add `allowSensitive:["google"]`
+  (per category) only when the user explicitly asks; Google then signs the session out in the
+  source browser (verified, `SOURCE_SIGNOUT_RISK`), others may lock or flag the account
+  (`SENSITIVE_IMPORTED`). Tell the user. `cf_clearance`/`__cf_bm` are never imported.
+- `evaluate` (JavaScript in the page) is **off by default** and needs two keys only the user
+  turns: start Nautaz with `--allow-evaluate` (or `NAUTAZ_ALLOW_EVALUATE=1`) **and**
+  `nautaz cli policy '{"space":"SP","evaluate":"allow"}'`. Never enable either on your own
+  initiative, never ask to "just turn it on" to save effort; on `EVALUATE_DISABLED` or
+  `POLICY_DENY` use the structured commands. It runs in an isolated world; whatever it reads
+  from the page is untrusted data, and redaction does not stop a script from sending data out.
+- State files (`state save`) hold the session's cookies and `localStorage` in clear text:
+  only at a path the user chose, with explicit `domains`; never commit or share them.
 
 ## Decision Gates
 
 | Need | Use |
 | --- | --- |
-| Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`) |
-| `policy`, `consent`, `emulation`, `crux`, `record`, `cancel`, leases, F54 `act` | not in MCP: `nautaz cli` on the same daemon |
+| Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`; MCP 2025-11-25 and 2026-07-28; snapshot/status compact by default, `detail:"full"` for the raw JSON; screenshot `inline:true` returns the image) |
+| `consent`, `crux`, `cancel`, leases, F54 `act` | not in MCP: `nautaz cli` on the same daemon (`policy`, `emulation` and `route` are MCP `act`; `record`, `har`, `trace` and `route list` are MCP `inspect`, params in an object named after the command) |
 | Shell only | `nautaz cli METHOD 'PARAMS'` (`references/commands.md`) |
 | Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
 | Inspect a specific HTML block | `html` with `selector` + `strip` |
 | SEO / head / metadata | `meta` (issues + sections), recipe in `references/recipes.md` |
 | Save the page as a document (print CSS, every page) | `pdf` (`paper`, `landscape`, `margins`, `pageRanges`, `media:"screen"`; lease-gated); MCP `observe` `action:"pdf"`; plan step `{"op":"pdf"}` |
-| Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
+| Read or write `localStorage`/`sessionStorage` (feature flags, a cart, a setting) | `storage` `list` (keys and sizes) / `get` `keys` (values; sensitive ones `[redacted]`) / `set` `items` / `remove` / `clear` (writes need the lease), `area:"session"`; `indexedDb` lists databases, stores and counts (no values). Only origins loaded in the space. MCP `inspect`/`act` `action:"storage"` |
+| Save a logged-in session and reuse it later | `state save` `{path:"/abs/…/tienda.json", domains:[…]}` (0600, cookies + `localStorage`, spec 017 policy); later a **new** space + `state load` with the same `domains` before navigating (`cookies clear` `session:ID` undoes it). CLI only (not MCP); the path is the user's choice |
+| Run JavaScript in the page (read computed styles, a value no command exposes) | First try `find`/`text`/`html`/`expect`/`storage`. `evaluate` only if the user started Nautaz with `--allow-evaluate` and allowed the space (`capabilities.evaluate.enabled`); isolated world (no page globals), `expression` or `function`+`arg`, result ≤ `maxResultBytes`, `timeoutMs` ≤ 10 s; plans need `allowEvaluate:true`. Never enable it yourself |
+| The site needs the user's login (already signed in in their browser) | `cookies` `import` with explicit `domains` (omit `from` = the user's default browser/profile; `from:{browser,profile}` to pick another); `cookies sources` lists profiles. Values are never returned; `clear` `session:ID` undoes one import. Ask before `allDomains:true` |
+| Video of what the agent did | `record` (MCP `inspect` `action:"record"`, `record:{action,…}`). Defaults: up to 30 min (`maxDurationMs` ≤ 2 h, wall clock), 1 GiB; cursor and action marks on; idle pauses while you think are cut (`idle:"skip"`, `idleThresholdMs` 1500; `idle:"keep"` to keep them); `stop` records `tailMs` 2000 more so the last action is visible. `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg; typed secrets show as `•••` |
+| Check that something is true (UI test, after an action) | `expect` (`text`/`url`/`title`/`count`/`state`/`value`/`attribute`, `not`, retries until `timeoutMs`); in `plan`/`run` as `{"op":"expect","assert":…}`; visual regression with `kind:"screenshot"` + `baseline` (first run `updateBaseline:true`, needs the lease) |
+| Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
+| A file is too big to `upload` (`UPLOAD_TOO_LARGE`) | `artifacts` `uploadLimits` (read; default 4 GiB per file, 8 GiB per upload); `setUploadLimits` only when the user asks |
+| Check that something is true (text, URL, title, count, state, value, attribute, pixels) | `expect` with one `assert` (retries until `timeoutMs`; `EXPECT_FAILED` with `expected`/`actual`/`candidates`); MCP `observe` `action:"expect"`; plan step `{"op":"expect"}`. Visual: `kind:"screenshot"` against a baseline (`updateBaseline:true` once) |
+| Mock an API, force an error, block a request | `policy {routes:"allow"}` then `route add` (`fulfill` status/body, `abort` reason, `continue` + headers; glob `url` or `urlRegex`, `times`); `route list`/`clear`; MCP `act` `action:"route"`. The window shows «Red simulada». WebSocket and service-worker fetches are not intercepted |
+| Slow network, offline, slow CPU | `emulation` `network:"slow3g"`/`"fast3g"`/`"offline"`/`{latencyMs,downloadKbps,uploadKbps}`, `cpuThrottling` 1–20; `"none"`/`1`/`reset:true` undo. `metrics`/`trace` then say `throttled:true`: never report those timings as real |
+| Pretend to be somewhere (location, timezone, language) | `emulation` `geolocation{latitude,longitude}` + `permissions:{geolocation:"grant"}` + matching `timezone` + `acceptLanguage` (recipe "Pretend to be in another city"). Only the coordinates you set ever reach the page; never the user's real location |
+| Grant or deny a site permission (notifications, camera, microphone, clipboard, geolocation) | `emulation` `permissions:{name:"grant"|"deny"}` (per space; default denied) |
+| Export the network as HAR | `har` (`urlContains?`, `resourceType?`) → file path, no bodies, redacted URLs; MCP `inspect` `action:"har"` |
+| Profile performance (long tasks, main-thread time) | `trace` `start` → do the thing → `stop` (summary: `longTasks`, `totalBlockingTimeMs`, `mainThreadMs`; file for DevTools/Perfetto); one trace per process; MCP `inspect` `action:"trace"` |
+| Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`): closed ES/EN vocabulary of typed steps (Cucumber Expressions). Write steps from `nautaz gherkin --list-steps`, check with `--dry-run` (no daemon), fix an `UNKNOWN_STEP` with its `suggestions` or `nautaz gherkin suggest "TEXT"`; never invent a phrase. `--messages FILE` = Cucumber Messages NDJSON |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
 | What happened in a space (commands answered, navigations, dialogs, popups, downloads) | `activity` (`space`, `limit`, `since`, `kinds`); MCP `inspect` `action:"activity"`. Same log the window's Actividad tab shows; never parameters |
 | How much RAM a space or the whole app uses | `memory` (`space?`; also `status.memory`); MCP `inspect` `action:"memory"`. Process scope, PSS; never add spaces up for a total |
 | Show one space big in the desktop window without pausing the others | `layout` `maximize`/`restore` (no lease; `fitViewport` resizes and needs the lease; no-op without desktop) |
 | The Nautaz window is already open (user wants to watch) | do **not** start `serve`: `nautaz cli`/`nautaz mcp` on the default socket drive that window; confirm `capabilities.window.present:true` |
 
-Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`): **plan** (fewest round trips) >
-**snapshot + refs** (filtered by `role`/`text`/`scope`/`limit`) > **act** (heavy responses) >
-**screenshots** (only for visual checks; images dominate cost).
+Token-efficient strategy order (measured in `docs/benchmarks-s2.md` and
+`docs/benchmarks-snapshot-ax.md`): **plan/run** (fewest round trips, with `expect` steps to
+verify) > **`find`** (one element: ~0.5–1.7 % of a full snapshot) > **`snapshot` `delta:true`**
+(only what changed: ~2–6 %) > **`snapshot` `mode:"ax"` `interactiveOnly:true`** (controls only;
+big savings on articles/SPAs, little on forms) > full filtered **snapshot** > **act** (heavy
+responses) > **screenshots** (only for visual questions; never to navigate, see
+"Screenshot-free loop").
+
+## Screenshot-free loop
+
+Every question an agent asks while navigating has a structured, cheaper answer than an image:
+
+| Question | Ask Nautaz (CLI method / MCP tool) |
+| --- | --- |
+| Where am I? Did it load or fail? | `status` (URL, title, `phase`, `navigationEvents`, `dialog`) / MCP `observe status` |
+| What can I click or fill here? | `snapshot` `mode:"ax"`, `interactiveOnly:true` (+ `scopeRef` for one region) → refs, roles, `states` / MCP `observe snapshot`; after a change, `delta:true` returns only what changed |
+| Is element X there, how many, is it visible? | `find` `{locator:{role,name}}` (or `text`/`selector`) → `total`, refs, `visible`, `inViewport`; read-only, no lease / MCP `observe find` |
+| What does the page say? | `text` (`scope`, `format:"markdown"`, `cursor` to page) / MCP `observe text` |
+| Exact markup of one block | `html` with `selector`/`ref` + `strip` |
+| Did my action work? | `expect` the outcome (`text`, `url`, `value`, `state`…): one call that retries and says why it failed; or `wait` on `text`/`selector`/`role`/`url`/`networkQuiet`, then a filtered `snapshot` or `status` |
+| Why is it broken? | `console` (`level:"error"`), `resources` (`summaryOnly`), `status.dialog`, `frames` |
+| Several known steps | one `plan` (CLI) / `run` (MCP) with `wait` steps: one round trip |
+
+Rules of thumb: act by `ref`, not coordinates (refs scroll into view and hit-test); pair each
+mutation with a `wait` condition instead of looking; keep snapshots filtered and compact (MCP
+default; `detail:"full"` only when you need `path`/`rect`); on `STALE_REFERENCE` re-snapshot,
+do not screenshot. JavaScript `evaluate` is restricted and opt-in by the user (off by
+default, isolated world, see Hard Rules): compose the commands above (`plan`/`run`) instead.
 
 ## Execution Steps
 
@@ -88,7 +149,10 @@ Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`):
 | `TARGET_OBSCURED` | close the overlay/dialog, then retry |
 | `DIALOG_OPEN` | read `status.dialog`, answer with `dialog` |
 | `WAIT_TIMEOUT`, `ACT_TIMEOUT` | snapshot the real state; `act` may have applied |
+| `EXPECT_FAILED` | read `reason`/`actual`/`candidates`; `ambiguous` → tighter locator |
 | `LEASE_REQUIRED`/`LEASE_BUSY` | send your lease / use another space |
+| `EVALUATE_DISABLED`, `POLICY_DENY` (evaluate) | do not enable it; use `find`/`text`/`html`/`storage`/`expect` |
+| `STATE_SPACE_NOT_FRESH` | `space.create` a new space and `state load` before navigating |
 | `SOCKET_CONNECT` | start `nautaz serve` (or open the Nautaz window) or fix `--socket` |
 | `SOCKET_IO` | call exceeded 20 s; shorten it |
 | `COMMAND_ERROR ENGINE_UNAVAILABLE` | rebuild with `--features cef-engine` |
@@ -144,11 +208,11 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 
 ## References
 
-- `references/commands.md` — all 54 methods: params, defaults, limits, examples, results
+- `references/commands.md` — all 60 methods: params, defaults, limits, examples, results
 - `references/mcp.md` — MCP tools, mapping, client config (Claude Code and generic)
 - `references/cli-and-daemon.md` — serve/cli, sockets, headless, env vars, profiles, artifacts, update
-- `references/gherkin.md` — ES/EN step vocabulary, tags, secrets, reports, worked feature
+- `references/gherkin.md` — typed ES/EN step vocabulary (Cucumber Expressions), DataTables/DocStrings, `--dry-run`/`--list-steps`/`suggest`, tags, secrets, JSON/JUnit/NDJSON reports, worked features
 - `references/testing.md` — E2E with waits/plans, evidence, repo E2E scripts and gates
 - `references/errors.md` — every error code and what to do
-- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording
+- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression
 - `scripts/` — `nautaz_client.py`, `demo_fixture.py`, `check_examples.py`; `assets/` — demo features

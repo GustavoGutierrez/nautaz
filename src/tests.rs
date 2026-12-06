@@ -694,6 +694,11 @@ fn f21_snapshot_command_serde_and_validation() {
             cursor: 0,
             cross_origin_frames: false,
             value_max_chars: DEFAULT_SNAPSHOT_VALUE_CHARS,
+            mode: SnapshotMode::Dom,
+            interactive_only: false,
+            scope_ref: None,
+            delta: false,
+            since: None,
         }
         .validate()
         .unwrap_err();
@@ -742,7 +747,10 @@ fn snapshot_node(
         name_truncated: false,
         value_truncated: false,
         value_length: None,
+        states: None,
+        derivation: None,
         sensitive,
+        focusable: false,
     }
 }
 
@@ -1788,6 +1796,7 @@ fn f19_plan_schema_defaults_and_validation() {
         as_var: None,
     };
     let too_many = Command::Plan {
+        allow_evaluate: false,
         space: "s".into(),
         lease: None,
         deadline_ms: DEFAULT_PLAN_DEADLINE_MS,
@@ -1798,6 +1807,7 @@ fn f19_plan_schema_defaults_and_validation() {
     assert_eq!(too_many.validate().unwrap_err().code, "INVALID_ARGUMENT");
     for deadline in [0, MAX_PLAN_DEADLINE_MS + 1] {
         let plan = Command::Plan {
+            allow_evaluate: false,
             space: "s".into(),
             lease: None,
             deadline_ms: deadline,
@@ -1813,6 +1823,7 @@ fn f19_plan_schema_defaults_and_validation() {
     let mut variables = BTreeMap::new();
     variables.insert("bad-name".into(), "x".into());
     let plan = Command::Plan {
+        allow_evaluate: false,
         space: "s".into(),
         lease: None,
         deadline_ms: DEFAULT_PLAN_DEADLINE_MS,
@@ -2234,6 +2245,7 @@ fn resource_record(
         x_robots_tag: None,
         is_navigation: false,
         completed: true,
+        route: None,
     }
 }
 
@@ -2447,6 +2459,7 @@ fn f29_emulation_patch_validation_and_merge() {
         color_scheme: Some("dark".into()),
         reduced_motion: Some("reduce".into()),
         touch: Some(true),
+        ..Default::default()
     };
     validate_emulation_patch(&patch, false).unwrap();
     let mut state = EmulationState::default();
@@ -2959,7 +2972,8 @@ fn f36_page_events_are_bounded_and_visible_in_status() {
         json!({
             "dialogs":"manual","dialogTimeoutMs":30000,"popups":"child",
             "downloads":"deny","downloadMaxBytes":DEFAULT_DOWNLOAD_MAX_BYTES,
-            "downloadQuotaBytes":DEFAULT_DOWNLOAD_QUOTA_BYTES
+            "downloadQuotaBytes":DEFAULT_DOWNLOAD_QUOTA_BYTES,
+            "routes":"deny","evaluate":"deny","state":"allow"
         })
     );
 }
@@ -3102,8 +3116,11 @@ fn f35_upload_paths_stay_under_the_authorized_directory() {
     std::os::unix::fs::symlink(&base, root.join("escape")).unwrap();
     let files = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let canonical_root = root.canonicalize().unwrap();
+    let defaults = UploadLimits::default();
+    let resolve =
+        |root: &std::path::Path, list: &[String]| resolve_upload_files(root, list, defaults);
 
-    let ok = resolve_upload_files(&root, &files(&["a.txt", "sub/b.txt"])).unwrap();
+    let ok = resolve(&root, &files(&["a.txt", "sub/b.txt"])).unwrap();
     assert_eq!(
         ok,
         vec![
@@ -3113,12 +3130,12 @@ fn f35_upload_paths_stay_under_the_authorized_directory() {
     );
     let absolute = root.join("a.txt").display().to_string();
     assert_eq!(
-        resolve_upload_files(&root, &[absolute]).unwrap(),
+        resolve(&root, &[absolute]).unwrap(),
         vec![canonical_root.join("a.txt")]
     );
     // A symlink that stays inside resolves to its target.
     assert_eq!(
-        resolve_upload_files(&root, &files(&["inner-link.txt"])).unwrap(),
+        resolve(&root, &files(&["inner-link.txt"])).unwrap(),
         vec![canonical_root.join("a.txt")]
     );
 
@@ -3136,44 +3153,54 @@ fn f35_upload_paths_stay_under_the_authorized_directory() {
         "/nonexistent-root/x",
     ] {
         assert_eq!(
-            resolve_upload_files(&root, &files(&[bad]))
-                .unwrap_err()
-                .code,
+            resolve(&root, &files(&[bad])).unwrap_err().code,
             "PATH_NOT_ALLOWED",
             "{bad}"
         );
     }
     assert_eq!(
-        resolve_upload_files(&root, &files(&["missing.txt"]))
-            .unwrap_err()
-            .code,
+        resolve(&root, &files(&["missing.txt"])).unwrap_err().code,
         "UPLOAD_NOT_FOUND"
     );
     assert_eq!(
-        resolve_upload_files(&root, &files(&["sub"]))
-            .unwrap_err()
-            .code,
+        resolve(&root, &files(&["sub"])).unwrap_err().code,
         "UPLOAD_NOT_FOUND"
     );
     let too_many = vec!["a.txt".to_string(); MAX_UPLOAD_FILES + 1];
     assert_eq!(
-        resolve_upload_files(&root, &too_many).unwrap_err().code,
+        resolve(&root, &too_many).unwrap_err().code,
         "INVALID_ARGUMENT"
     );
     assert_eq!(
-        resolve_upload_files(&base.join("absent"), &files(&["a.txt"]))
+        resolve(&base.join("absent"), &files(&["a.txt"]))
             .unwrap_err()
             .code,
         "UPLOADS_UNAVAILABLE"
     );
+    // Heavy attachments (> 200 MB) are accepted: CEF streams them from disk.
+    let heavy = std::fs::File::create(root.join("heavy.bin")).unwrap();
+    heavy.set_len(250 * 1024 * 1024).unwrap();
+    assert!(resolve(&root, &files(&["heavy.bin"])).is_ok());
     let big = std::fs::File::create(root.join("big.bin")).unwrap();
     big.set_len(MAX_UPLOAD_FILE_BYTES + 1).unwrap();
     assert_eq!(
-        resolve_upload_files(&root, &files(&["big.bin"]))
-            .unwrap_err()
-            .code,
+        resolve(&root, &files(&["big.bin"])).unwrap_err().code,
         "UPLOAD_TOO_LARGE"
     );
+    // Configured limits apply: per file and per set, with the limit in the error.
+    const MIB: u64 = 1024 * 1024;
+    let small = UploadLimits::new(MIB, 300 * MIB).unwrap();
+    let error = resolve_upload_files(&root, &files(&["heavy.bin"]), small).unwrap_err();
+    assert_eq!(error.code, "UPLOAD_TOO_LARGE");
+    assert_eq!(error.details.as_ref().unwrap()["limit"], "maxFileBytes");
+    assert!(error.message.contains("1 MiB"), "{}", error.message);
+    assert!(resolve_upload_files(&root, &files(&["a.txt"]), small).is_ok());
+    let per_set = UploadLimits::new(250 * MIB, 300 * MIB).unwrap();
+    assert!(resolve_upload_files(&root, &files(&["heavy.bin"]), per_set).is_ok());
+    let error =
+        resolve_upload_files(&root, &files(&["heavy.bin", "heavy.bin"]), per_set).unwrap_err();
+    assert_eq!(error.code, "UPLOAD_TOO_LARGE");
+    assert_eq!(error.details.unwrap()["limit"], "maxTotalBytes");
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -4301,5 +4328,91 @@ fn spec014_activity_command_is_read_only_and_validated() {
             r#"{"id":"1","method":"activity","params":{"space":"s","params":true}}"#
         )
         .is_err()
+    );
+}
+
+#[test]
+fn ref_scroll_settle_waits_for_frames_painted_after_the_scroll() {
+    // The scroll happened while the frame generation was 10, the point was (500, 600).
+    let mut settle = ScrollSettle::new(10, (500, 600), 0);
+    // No frame painted after the scroll yet: nothing to probe.
+    assert!(!settle.wants_probe(10));
+    assert_eq!(settle.waiting(10, 20), None);
+    // A second fresh frame with the same point: the browser has the new layout.
+    assert!(settle.wants_probe(12));
+    assert_eq!(
+        settle.probed((500, 600), 12, 140),
+        Some(ScrollSettled {
+            point: (500, 600),
+            stable: true,
+            probes: 2
+        })
+    );
+    // A single fresh frame could still be one composited before the scroll: it counts only
+    // once no newer frame followed for the quiet window (a static page paints once).
+    let mut settle = ScrollSettle::new(10, (500, 600), 0);
+    assert!(settle.wants_probe(11));
+    assert_eq!(settle.probed((500, 600), 11, 70), None);
+    assert!(!settle.wants_probe(11), "same frame: no new probe");
+    assert_eq!(settle.waiting(11, 70 + SCROLL_SETTLE_QUIET_MS - 1), None);
+    assert_eq!(
+        settle.waiting(11, 70 + SCROLL_SETTLE_QUIET_MS),
+        Some(ScrollSettled {
+            point: (500, 600),
+            stable: true,
+            probes: 2
+        })
+    );
+}
+
+#[test]
+fn ref_scroll_settle_follows_a_layout_shift_until_the_point_holds() {
+    let mut settle = ScrollSettle::new(0, (500, 600), 0);
+    // Lazy content above moved the target: not settled, wait for newer frames.
+    assert!(settle.wants_probe(2));
+    assert_eq!(settle.probed((500, 640), 2, 100), None);
+    assert!(!settle.wants_probe(2), "same frame: no new probe");
+    assert!(settle.wants_probe(3));
+    assert_eq!(
+        settle.probed((500, 640), 3, 160),
+        Some(ScrollSettled {
+            point: (500, 640),
+            stable: true,
+            probes: 3
+        })
+    );
+}
+
+#[test]
+fn ref_scroll_settle_is_bounded() {
+    // A page that keeps moving the target: the latest point is used at the bound.
+    let mut settle = ScrollSettle::new(0, (0, 0), 0);
+    let mut generation = 1;
+    let mut now = 0;
+    let outcome = loop {
+        generation += 1;
+        now += 50;
+        assert!(settle.wants_probe(generation));
+        if let Some(outcome) = settle.probed((0, now as i32), generation, now) {
+            break outcome;
+        }
+        assert!(now < 10_000, "never settled");
+    };
+    assert!(!outcome.stable);
+    assert_eq!(outcome.point, (0, now as i32));
+    assert!(
+        (SCROLL_SETTLE_MAX_MS..SCROLL_SETTLE_MAX_MS + 100).contains(&now),
+        "{now}"
+    );
+    // No frame at all after the scroll: the original point at the bound.
+    let idle = ScrollSettle::new(5, (7, 8), 0);
+    assert_eq!(idle.waiting(5, SCROLL_SETTLE_MAX_MS - 1), None);
+    assert_eq!(
+        idle.waiting(5, SCROLL_SETTLE_MAX_MS),
+        Some(ScrollSettled {
+            point: (7, 8),
+            stable: false,
+            probes: 1
+        })
     );
 }

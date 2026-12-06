@@ -432,6 +432,56 @@ def main():
             (missing, too_many),
         )
 
+        # configurable upload size limits (artifacts setUploadLimits), applied at once
+        mib = 1024 * 1024
+        with open(uploads / "big.bin", "wb") as handle:
+            handle.truncate(3 * mib)
+        with open(uploads / "mid.bin", "wb") as handle:
+            handle.truncate(3 * mib // 2)
+        defaults = call("artifacts", {"action": "uploadLimits"})["uploadLimits"]
+        check(
+            "upload limits default to 4 GiB per file and 8 GiB per upload",
+            defaults["maxFileBytes"] == 4 * 1024 * mib and defaults["maxTotalBytes"] == 8 * 1024 * mib
+            and defaults["via"] == {"maxFileBytes": "default", "maxTotalBytes": "default"}
+            and caps["uploads"]["maxFileBytes"] == defaults["maxFileBytes"]
+            and caps["uploads"]["configure"] == "artifacts setUploadLimits",
+            (defaults, caps["uploads"]),
+        )
+        accepted = call("upload", {"space": space, "files": ["big.bin"]})
+        call("upload", {"space": space, "files": []})
+        small = call("artifacts", {"action": "setUploadLimits", "maxFileBytes": 2 * mib, "maxTotalBytes": 2 * mib})
+        too_big = call("upload", {"space": space, "files": ["big.bin"]}, ok=False)
+        too_many_bytes = call("upload", {"space": space, "files": ["mid.bin", "mid.bin"]}, ok=False)
+        caps_small = call("capabilities")["uploads"]
+        check(
+            "a lower limit applies to the next upload with UPLOAD_TOO_LARGE naming it",
+            accepted["count"] == 1
+            and small["uploadLimits"]["via"]["maxFileBytes"] == "config"
+            and too_big["code"] == "UPLOAD_TOO_LARGE"
+            and too_big["limit"] == "maxFileBytes"
+            and too_big["maxFileBytes"] == 2 * mib
+            and "setUploadLimits" in too_big["message"]
+            and too_many_bytes["code"] == "UPLOAD_TOO_LARGE"
+            and too_many_bytes["limit"] == "maxTotalBytes"
+            and caps_small["maxFileBytes"] == 2 * mib
+            and status(space)["uploadArmed"] == [],
+            (small.get("uploadLimits"), too_big, too_many_bytes, caps_small),
+        )
+        invalid = call("artifacts", {"action": "setUploadLimits", "maxFileBytes": 10}, ok=False)
+        below = call("artifacts", {"action": "setUploadLimits", "maxTotalBytes": mib}, ok=False)
+        reset = call("artifacts", {"action": "setUploadLimits", "reset": True})
+        again = call("upload", {"space": space, "files": ["big.bin"]})
+        call("upload", {"space": space, "files": []})
+        saved = (session / "home" / ".config" / "nautaz" / "artifacts.json").read_text()
+        check(
+            "out-of-range limits are refused, reset restores the defaults and accepts again",
+            invalid["code"] == "INVALID_ARGUMENT" and below["code"] == "INVALID_ARGUMENT"
+            and reset["uploadLimits"]["saved"] is None
+            and reset["uploadLimits"]["maxFileBytes"] == 4 * 1024 * mib
+            and again["count"] == 1 and "uploads" not in saved,
+            (invalid, below, reset.get("uploadLimits"), again, saved),
+        )
+
         # chooser with nothing armed: cancelled, recorded, never hangs
         before = status(space)["title"]
         started = time.monotonic()

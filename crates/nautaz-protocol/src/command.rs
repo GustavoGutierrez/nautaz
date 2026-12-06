@@ -366,6 +366,16 @@ pub enum Command {
         download_max_bytes: Option<u64>,
         #[serde(rename = "downloadQuotaBytes", default)]
         download_quota_bytes: Option<u64>,
+        /// Spec 026: `deny` (default) | `allow` network interception (`route`).
+        #[serde(default)]
+        routes: Option<String>,
+        /// Spec 027: `deny` (default) | `allow` restricted `evaluate`; `allow` needs the
+        /// process switch `--allow-evaluate`. Never settable over MCP.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evaluate: Option<String>,
+        /// Spec 027: `allow` (default) | `deny` `state save/load`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -378,13 +388,16 @@ pub enum Command {
         #[serde(default)]
         lease: Option<String>,
     },
-    /// F31: on-demand WebM recording of one space (`start`/`stop`/`status`).
+    /// F31: on-demand recording of one space (`start`/`stop`/`status`); spec 019 adds
+    /// `format` (webm/mp4), H.264 through the system ffmpeg and the action overlay.
     #[serde(rename = "record")]
     Record {
         space: String,
         action: String,
         #[serde(default)]
         fps: Option<u32>,
+        #[serde(default)]
+        format: Option<String>,
         #[serde(default)]
         codec: Option<String>,
         #[serde(rename = "maxDurationMs", default)]
@@ -393,6 +406,16 @@ pub enum Command {
         max_bytes: Option<u64>,
         #[serde(default)]
         cursor: Option<bool>,
+        #[serde(default)]
+        actions: Option<bool>,
+        /// Spec 019: `skip` (default) cuts idle pauses from the video, `keep` keeps them.
+        #[serde(default)]
+        idle: Option<String>,
+        #[serde(rename = "idleThresholdMs", default)]
+        idle_threshold_ms: Option<u64>,
+        /// Spec 019: recording continues this long after `stop` (start default, stop override).
+        #[serde(rename = "tailMs", default)]
+        tail_ms: Option<u64>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -413,6 +436,15 @@ pub enum Command {
         reduced_motion: Option<String>,
         #[serde(default)]
         touch: Option<bool>,
+        /// Spec 026: `"offline"|"slow3g"|"fast3g"|"none"` or explicit conditions.
+        #[serde(default)]
+        network: Option<NetworkSpec>,
+        #[serde(rename = "cpuThrottling", default)]
+        cpu_throttling: Option<f64>,
+        #[serde(default)]
+        geolocation: Option<Geolocation>,
+        #[serde(default)]
+        permissions: Option<BTreeMap<String, String>>,
         #[serde(default)]
         reset: bool,
         #[serde(default)]
@@ -471,7 +503,22 @@ pub enum Command {
         cross_origin_frames: bool,
         #[serde(rename = "valueMaxChars", default = "default_snapshot_value_chars")]
         value_max_chars: u32,
+        /// Spec 024: `dom` (default) or `ax`.
+        #[serde(default)]
+        mode: SnapshotMode,
+        #[serde(rename = "interactiveOnly", default)]
+        interactive_only: bool,
+        #[serde(rename = "scopeRef", default)]
+        scope_ref: Option<String>,
+        #[serde(default)]
+        delta: bool,
+        #[serde(default)]
+        since: Option<String>,
     },
+    /// Spec 024: refs of the elements a locator matches (role + name, text or selector),
+    /// without a full snapshot. Read-only.
+    #[serde(rename = "find")]
+    Find(FindElementsQuery),
     /// Full visible text of a scope (plain or Markdown), paged by character offset.
     #[serde(rename = "text")]
     Text(TextQuery),
@@ -484,9 +531,38 @@ pub enum Command {
     /// Spec 008: print the whole document to `<artifacts>/pdf/<uuid>.pdf` (print pipeline).
     #[serde(rename = "pdf")]
     Pdf(PdfQuery),
+    /// Spec 023: one deterministic assertion, retried until `timeoutMs`.
+    #[serde(rename = "expect")]
+    Expect(Box<ExpectQuery>),
     /// Spec 015: Canopy design tools (inspect, measure, rulers, grid, X-Ray, drawings…).
     #[serde(rename = "canopy")]
     Canopy(Box<CanopyQuery>),
+    /// Spec 017: import cookies from an installed Chromium-based browser; list/clear the
+    /// space's cookies (never values) and manage the default source.
+    #[serde(rename = "cookies")]
+    Cookies(Box<CookiesQuery>),
+    /// Spec 019: output folders of screenshots/recordings/pdf/evidence and the default
+    /// recording format, read and changed at runtime (host-level, no space, no lease).
+    #[serde(rename = "artifacts")]
+    Artifacts(Box<ArtifactsQuery>),
+    /// Spec 026: per-space network interception rules (opt-in by `policy.routes`).
+    #[serde(rename = "route")]
+    Route(Box<RouteQuery>),
+    /// Spec 026: HAR 1.2 export of the space's `resources` buffer (no bodies).
+    #[serde(rename = "har")]
+    Har(Box<HarQuery>),
+    /// Spec 026: Chromium performance trace of one space with a summary.
+    #[serde(rename = "trace")]
+    Trace(Box<TraceQuery>),
+    /// Spec 027: `localStorage`/`sessionStorage` of one origin and the IndexedDB listing.
+    #[serde(rename = "storage")]
+    Storage(Box<StorageQuery>),
+    /// Spec 027: save or load a portable `nautaz.state/v1` file (cookies + localStorage).
+    #[serde(rename = "state")]
+    State(Box<StateQuery>),
+    /// Spec 027: restricted JavaScript in an isolated world (double key, deny by default).
+    #[serde(rename = "evaluate")]
+    Evaluate(Box<EvaluateQuery>),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -527,6 +603,13 @@ pub enum Command {
         #[serde(default)]
         variables: BTreeMap<String, String>,
         steps: Vec<PlanStep>,
+        /// Spec 027: opt-in for `evaluate` steps (the space policy must allow it too).
+        #[serde(
+            rename = "allowEvaluate",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        allow_evaluate: bool,
     },
     #[serde(rename = "act")]
     Act {
@@ -695,27 +778,14 @@ impl Command {
                     ));
                 }
             }
-            Self::Snapshot {
-                scope,
-                role,
-                text,
-                limit,
-                max_depth,
-                value_max_chars,
-                ..
-            } => {
-                SnapshotQuery {
-                    scope: scope.clone(),
-                    role: role.clone(),
-                    text: text.clone(),
-                    limit: *limit,
-                    max_depth: *max_depth,
-                    include_values: false,
-                    cursor: 0,
-                    cross_origin_frames: false,
-                    value_max_chars: *value_max_chars,
+            Self::Snapshot { .. } => {
+                if let Some(query) = self.snapshot_query() {
+                    query.validate()?;
                 }
-                .validate()?;
+            }
+            Self::Find(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
             }
             Self::Text(query) => {
                 require_command_space(&query.space, &query.as_var)?;
@@ -733,7 +803,22 @@ impl Command {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
+            Self::Expect(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
             Self::Canopy(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Cookies(query) => query.validate()?,
+            Self::Artifacts(query) => query.validate()?,
+            Self::Route(query) => query.validate()?,
+            Self::Har(query) => query.validate()?,
+            Self::Trace(query) => query.validate()?,
+            Self::Storage(query) => query.validate()?,
+            Self::State(query) => query.validate()?,
+            Self::Evaluate(query) => {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
@@ -865,15 +950,38 @@ impl Command {
                 downloads,
                 download_max_bytes,
                 download_quota_bytes,
+                routes,
+                evaluate,
+                state,
                 ..
-            } => validate_policy_patch(
-                dialogs.as_deref(),
-                *dialog_timeout_ms,
-                popups.as_deref(),
-                downloads.as_deref(),
-                *download_max_bytes,
-                *download_quota_bytes,
-            )?,
+            } => {
+                if let Some(routes) = routes {
+                    RoutePolicy::parse(routes)?;
+                }
+                if let Some(evaluate) = evaluate {
+                    EvaluatePolicy::parse(evaluate)?;
+                }
+                if let Some(state) = state {
+                    StatePolicy::parse(state)?;
+                }
+                let only_routes = (routes.is_some() || evaluate.is_some() || state.is_some())
+                    && dialogs.is_none()
+                    && dialog_timeout_ms.is_none()
+                    && popups.is_none()
+                    && downloads.is_none()
+                    && download_max_bytes.is_none()
+                    && download_quota_bytes.is_none();
+                if !only_routes {
+                    validate_policy_patch(
+                        dialogs.as_deref(),
+                        *dialog_timeout_ms,
+                        popups.as_deref(),
+                        downloads.as_deref(),
+                        *download_max_bytes,
+                        *download_quota_bytes,
+                    )?;
+                }
+            }
             Self::Upload { files, .. } => validate_upload_request(files)?,
             Self::Evidence {
                 action,
@@ -889,23 +997,9 @@ impl Command {
                 *max_frames,
                 *max_frame_bytes,
             )?,
-            Self::Record {
-                action,
-                fps,
-                codec,
-                max_duration_ms,
-                max_bytes,
-                cursor,
-                ..
-            } => {
-                parse_record_request(
-                    action,
-                    *fps,
-                    codec.as_deref(),
-                    *max_duration_ms,
-                    *max_bytes,
-                    *cursor,
-                )?;
+            Self::Record { action, .. } => {
+                // Built-in defaults: the saved ones are applied by the engine (spec 019).
+                parse_record_request(action, self.record_params(), RecordDefaults::default())?;
             }
             Self::Emulation {
                 dpr,
@@ -915,20 +1009,33 @@ impl Command {
                 color_scheme,
                 reduced_motion,
                 touch,
+                network,
+                cpu_throttling,
+                geolocation,
+                permissions,
                 reset,
                 ..
-            } => validate_emulation_patch(
-                &EmulationState {
-                    dpr: *dpr,
-                    user_agent: user_agent.clone(),
-                    accept_language: accept_language.clone(),
-                    timezone: timezone.clone(),
-                    color_scheme: color_scheme.clone(),
-                    reduced_motion: reduced_motion.clone(),
-                    touch: *touch,
-                },
-                *reset,
-            )?,
+            } => {
+                validate_emulation_request(
+                    &EmulationState {
+                        dpr: *dpr,
+                        user_agent: user_agent.clone(),
+                        accept_language: accept_language.clone(),
+                        timezone: timezone.clone(),
+                        color_scheme: color_scheme.clone(),
+                        reduced_motion: reduced_motion.clone(),
+                        touch: *touch,
+                        ..Default::default()
+                    },
+                    &EnvironmentPatch {
+                        network: network.clone(),
+                        cpu_throttling: *cpu_throttling,
+                        geolocation: *geolocation,
+                        permissions: permissions.clone(),
+                    },
+                    *reset,
+                )?;
+            }
             Self::Resources {
                 limit,
                 resource_type,
@@ -1050,8 +1157,19 @@ impl Command {
                 stop_on_error: _,
                 variables,
                 steps,
+                allow_evaluate,
                 ..
             } => {
+                // Spec 027 R13: evaluate steps only with the plan's explicit opt-in.
+                if let Some(index) = steps
+                    .iter()
+                    .position(|step| matches!(step, PlanStep::Evaluate(_)))
+                    && !allow_evaluate
+                {
+                    return Err(CommandError::invalid_argument(format!(
+                        "plan step {index} is evaluate: set allowEvaluate:true on the plan (the space policy and the process switch must allow evaluate too)"
+                    )));
+                }
                 if !(1..=MAX_PLAN_DEADLINE_MS).contains(deadline_ms) {
                     return Err(CommandError::invalid_argument(format!(
                         "plan deadlineMs must be 1..={MAX_PLAN_DEADLINE_MS}"
@@ -1094,6 +1212,44 @@ impl Command {
         }
         Ok(())
     }
+    /// Spec 024: the query of a `snapshot` command (`None` for other commands).
+    pub fn snapshot_query(&self) -> Option<SnapshotQuery> {
+        match self {
+            Self::Snapshot {
+                scope,
+                role,
+                text,
+                limit,
+                max_depth,
+                include_values,
+                cursor,
+                cross_origin_frames,
+                value_max_chars,
+                mode,
+                interactive_only,
+                scope_ref,
+                delta,
+                since,
+                ..
+            } => Some(SnapshotQuery {
+                scope: scope.clone(),
+                role: role.clone(),
+                text: text.clone(),
+                limit: *limit,
+                max_depth: *max_depth,
+                include_values: *include_values,
+                cursor: *cursor,
+                cross_origin_frames: *cross_origin_frames,
+                value_max_chars: *value_max_chars,
+                mode: *mode,
+                interactive_only: *interactive_only,
+                scope_ref: scope_ref.clone(),
+                delta: *delta,
+                since: since.clone(),
+            }),
+            _ => None,
+        }
+    }
     /// Mutating commands are gated only when a lease is active. Claim/release and read-only
     /// commands are never gated.
     pub fn requires_lease(&self) -> bool {
@@ -1108,12 +1264,14 @@ impl Command {
                 | Self::Crux { .. }
                 | Self::Memory { .. }
                 | Self::Activity { .. }
+                | Self::Artifacts(_)
                 | Self::Metrics { .. }
                 | Self::Resources { .. }
                 | Self::Console { .. }
                 | Self::Assets { .. }
                 | Self::Frames { .. }
                 | Self::Snapshot { .. }
+                | Self::Find(_)
                 | Self::Text(_)
                 | Self::Html(_)
                 | Self::Meta(_)
@@ -1125,6 +1283,42 @@ impl Command {
             && !matches!(self, Self::Layout { action, fit_viewport, .. }
                 if !layout_requires_lease(action, *fit_viewport))
             && !matches!(self, Self::Canopy(query) if !query.requires_lease())
+            && !matches!(self, Self::Expect(query) if !query.requires_lease())
+            && !matches!(self, Self::Cookies(query) if !query.requires_lease())
+            && !matches!(self, Self::Route(query) if !query.requires_lease())
+            && !matches!(self, Self::Trace(query) if !query.requires_lease())
+            && !matches!(self, Self::Har(_))
+            && !matches!(self, Self::Storage(query) if !query.requires_lease())
+    }
+    /// Spec 019: the wire options of a `record` command (`None` for other commands).
+    pub fn record_params(&self) -> RecordParams<'_> {
+        match self {
+            Self::Record {
+                fps,
+                format,
+                codec,
+                max_duration_ms,
+                max_bytes,
+                cursor,
+                actions,
+                idle,
+                idle_threshold_ms,
+                tail_ms,
+                ..
+            } => RecordParams {
+                fps: *fps,
+                format: format.as_deref(),
+                codec: codec.as_deref(),
+                max_duration_ms: *max_duration_ms,
+                max_bytes: *max_bytes,
+                cursor: *cursor,
+                actions: *actions,
+                idle: idle.as_deref(),
+                idle_threshold_ms: *idle_threshold_ms,
+                tail_ms: *tail_ms,
+            },
+            _ => RecordParams::default(),
+        }
     }
     pub fn lease_token(&self) -> Option<&str> {
         match self {
@@ -1159,7 +1353,14 @@ impl Command {
             | Self::Act { lease, .. }
             | Self::Layout { lease, .. } => lease.as_deref(),
             Self::Pdf(query) => query.lease.as_deref(),
+            Self::Expect(query) => query.lease.as_deref(),
             Self::Canopy(query) => query.lease.as_deref(),
+            Self::Cookies(query) => query.lease.as_deref(),
+            Self::Route(query) => query.lease.as_deref(),
+            Self::Trace(query) => query.lease.as_deref(),
+            Self::Storage(query) => query.lease.as_deref(),
+            Self::State(query) => query.lease.as_deref(),
+            Self::Evaluate(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1207,11 +1408,20 @@ fn require_command_space(space: &str, as_var: &Option<String>) -> Result<(), Com
 /// The space of a per-space command, from its wire shape.
 pub fn content_command_space(command: &Command) -> Option<&str> {
     match command {
+        Command::Find(query) => Some(&query.space),
         Command::Text(query) => Some(&query.space),
         Command::Html(query) => Some(&query.space),
         Command::Meta(query) => Some(&query.space),
         Command::Pdf(query) => Some(&query.space),
+        Command::Expect(query) => Some(&query.space),
         Command::Canopy(query) => Some(&query.space),
+        Command::Cookies(query) => query.space.as_deref(),
+        Command::Route(query) => Some(&query.space),
+        Command::Har(query) => Some(&query.space),
+        Command::Trace(query) => Some(&query.space),
+        Command::Storage(query) => Some(&query.space),
+        Command::State(query) => Some(&query.space),
+        Command::Evaluate(query) => Some(&query.space),
         _ => None,
     }
 }

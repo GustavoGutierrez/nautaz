@@ -20,24 +20,27 @@ necesita display. El fixture server es externo; `--base-url` es la base para
 
 ## Pasos soportados
 
-- `un espacio limpio de {width} por {height}`
-- `la aplicación de fixture en "..."` / `the fixture app at "..."`
-- `navego a "..."` / `I navigate to "..."`
-- `completo el campo "..." con "..."` / `I fill "..." with "..."`
-- `completo el campo "..." con el secreto "..."` (secreto por `--secret` o `NAUTAZ_SECRET_<NAME>`)
-- `pulso el botón "..."` / `I click the button "..."`
-- `hago clic en "..."` / `I click "..."`
-- `escribo "..."` / `I type "..."`
-- `pulso {key}` / `I press {key}`
-- `aparece "..."` / `I see "..."`
-- `la URL contiene "..."` / `the URL contains "..."`
-- `espero {int} ms` / `I wait {int} ms`
-- `capturo evidencia` / `I capture evidence`
-- `no hay errores JavaScript no permitidos` / `there are no unexpected JavaScript errors`
+Vocabulario cerrado y tipado (spec 025, Cucumber Expressions) en español e inglés; la lista
+completa, con ids, tipos de parámetro y argumentos, la da `nautaz gherkin --list-steps` y está
+documentada en `skills/nautaz-browser/references/gherkin.md`. Los 14 pasos originales de F32
+siguen igual (`completo el campo "..." con "..."`, `pulso el botón "..."`, `aparece "..."`…).
 
-Los pasos de campo y clic resuelven el nombre accesible mediante `snapshot` y
-usan `ref`+`revision`; no adivinan coordenadas. Un elemento ausente o ambiguo
-falla con un error preciso. `--allow-console-error` acepta substrings para
+```bash
+./target/debug/nautaz gherkin examples/features/s025_vocabulary.feature --dry-run   # sin daemon
+./target/debug/nautaz gherkin --list-steps
+./target/debug/nautaz gherkin suggest 'pulso el boton "Entrar"'
+```
+
+- `login.feature`: muestra de F32 (Outline, Background, secreto, consola).
+- `s025_vocabulary.feature` / `s025_vocabulario.feature`: todo el vocabulario nuevo (pasos
+  tipados, tabla de formulario, DocString, plan JSON, ratón, adjuntos, filas). Su fixture vive
+  en `examples/e2e_s3_gherkin025.py`.
+
+Los pasos de elemento buscan con `find` por rol y nombre accesible exacto, reintentando hasta
+5 s (un elemento que aparece tarde se espera) y usan refs por identidad (las mutaciones del DOM
+no las invalidan). Ausente → `ELEMENT_NOT_FOUND` con candidatos cercanos; varios →
+`AMBIGUOUS_ELEMENT` con los candidatos. Las comprobaciones son aserciones `expect`
+(`EXPECT_FAILED` con `expected`/`actual`). `--allow-console-error` acepta substrings para
 errores de consola esperados.
 
 ## Hooks y tags
@@ -61,6 +64,8 @@ y `~@tag` excluye. Por ejemplo:
 - `2`: error de parseo o configuración.
 
 `--json-report` y `--junit` incluyen feature, escenario y pasos con estado,
-duración, tags y errores. Los valores de secretos se redactan y no se escriben
-en stdout, JSON, JUnit ni logs. El parser acepta Gherkin completo, pero el runner
-solo ejecuta el vocabulario finito anterior; no se inventan pasos ni resultados.
+duración, tags, definición casada y errores (`code`/`details`). `--messages` escribe
+Cucumber Messages NDJSON (esquemas 35.0.0). Los valores de secretos se redactan y no se
+escriben en stdout, JSON, JUnit, NDJSON ni logs. El parser acepta Gherkin completo, pero el
+runner solo ejecuta el vocabulario cerrado; un paso desconocido falla con `UNKNOWN_STEP` y
+sugerencias, nunca se inventan pasos ni resultados.

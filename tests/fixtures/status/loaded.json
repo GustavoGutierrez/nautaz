@@ -15,6 +15,7 @@
     }
   ],
   "consentEventsDropped": 0,
+  "cookieSessions": [],
   "cursor": [
     120,
     280
@@ -28,7 +29,11 @@
   "emulation": {
     "acceptLanguage": null,
     "colorScheme": "dark",
+    "cpuThrottling": null,
     "dpr": 2.0,
+    "geolocation": null,
+    "network": null,
+    "permissions": null,
     "reducedMotion": null,
     "timezone": null,
     "touch": null,
@@ -77,7 +82,10 @@
     "downloadMaxBytes": 52428800,
     "downloadQuotaBytes": 209715200,
     "downloads": "deny",
-    "popups": "child"
+    "evaluate": "deny",
+    "popups": "child",
+    "routes": "deny",
+    "state": "allow"
   },
   "popupEvents": [],
   "popupEventsDropped": 0,
@@ -86,6 +94,13 @@
     "https://example.test/moved"
   ],
   "requestedUrl": "https://example.test/start",
+  "routeEvents": [],
+  "routeEventsDropped": 0,
+  "routes": {
+    "active": 0,
+    "hits": 0,
+    "policy": "deny"
+  },
   "title": "Loaded page",
   "uploadArmed": [],
   "url": "https://example.test/final",

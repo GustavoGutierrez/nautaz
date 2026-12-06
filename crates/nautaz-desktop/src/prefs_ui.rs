@@ -625,6 +625,28 @@ impl Viewer {
             section_label(ui, tr(locale, Key::PrefsWindow), palette);
             self.monitor_rows(ctx, ui, locale, palette);
         }
+        // Spec 018: default browser profile of cookie imports (`cookies setDefault`).
+        section_label(ui, tr(locale, Key::PrefsCookieDefault), palette);
+        let mut row = |ui: &mut Ui, id: egui::Id, title: &str, subtitle: &str, selected: bool| {
+            choice_row(
+                ui,
+                id,
+                Icon::Globe,
+                title,
+                subtitle,
+                None,
+                selected,
+                palette,
+            )
+            .clicked()
+        };
+        self.session_default_rows(ui, locale, palette, &mut row);
+        // Spec 019: output folders and the default recording format (`artifacts`).
+        section_label(ui, tr(locale, Key::ArtifactsSection), palette);
+        self.artifacts_rows(ui, locale, palette);
+        // Upload size limits (`artifacts setUploadLimits`).
+        section_label(ui, tr(locale, Key::UploadsSection), palette);
+        self.upload_limit_rows(ui, locale, palette);
         // View: the workspace preferences the toolbar and the list also change.
         section_label(ui, tr(locale, Key::PrefsView), palette);
         let mut workspace = self.prefs.settings().workspace;

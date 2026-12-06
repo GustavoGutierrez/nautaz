@@ -1,4 +1,10 @@
 //! CEF bootstrap, profile selection and transport/desktop mode wiring.
+// Windows/macOS keep the explicit runtime gate in `run_with` (spec 028/034): the Linux path
+// below is compiled out there, so its imports and parameters are unused.
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(unused_imports, unused_variables, dead_code)
+)]
 
 use crate::engine::{Engine, FileRoots};
 use cef::{
@@ -20,9 +26,35 @@ use nautaz_runtime::{
 };
 use serde::Serialize;
 use std::{
+    ffi::c_void,
     io::{self, Write},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicPtr, Ordering},
+        mpsc,
+    },
 };
+
+/// Spec 028: Windows `sandbox_info` handed over by CEF's `bootstrap.exe`/`bootstrapc.exe`
+/// through `RunWinMain`/`RunConsoleMain`; `execute_process`/`initialize` receive it. Never set
+/// on Linux/macOS, where it stays null as before.
+static SANDBOX_INFO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Spec 028: stores the bootstrap's sandbox info (Windows) before `run*` is called.
+pub fn set_sandbox_info(info: *mut c_void) {
+    SANDBOX_INFO.store(info, Ordering::Release);
+}
+
+fn sandbox_info() -> *mut c_void {
+    SANDBOX_INFO.load(Ordering::Acquire)
+}
+
+/// CEF version this build was compiled against: (major, minor, patch).
+pub const CEF_VERSION: (i32, i32, i32) = (
+    sys::CEF_VERSION_MAJOR,
+    sys::CEF_VERSION_MINOR,
+    sys::CEF_VERSION_PATCH,
+);
 
 #[derive(Debug, Clone)]
 enum RunMode {
@@ -136,12 +168,15 @@ fn resolve_display(headless_flag: bool, desktop_ui: bool) -> Result<DisplayResol
 }
 
 pub fn run_serve(options: ServeOptions) -> Result<(), String> {
+    // Spec 028/034: the browser engine (and so `serve`) is gated outside Linux.
     #[cfg(not(target_os = "linux"))]
     {
         let _ = options;
-        return Err(
-            "serve over Unix sockets is implemented for Linux first; this target is gated".into(),
-        );
+        Err(
+            "UNSUPPORTED_PLATFORM: `serve` needs the browser engine, which is only enabled on \
+Linux for now (Windows/macOS: spec 034)."
+                .into(),
+        )
     }
     #[cfg(target_os = "linux")]
     {
@@ -163,10 +198,21 @@ fn run_with(
     desktop: Option<(DesktopRunner, Option<std::path::PathBuf>)>,
     headless_flag: bool,
 ) -> Result<(), String> {
-    #[cfg(target_os="windows")]
- return Err("Windows sandbox bootstrap integration is pending. Do not disable sandbox to bypass this gate.".into());
+    // Spec 028 builds and packages Windows/macOS; running CEF there is spec 034. These gates
+    // stay until that spec has real-machine evidence. Never disable the sandbox to pass them.
+    #[cfg(target_os = "windows")]
+    return Err(
+        "UNSUPPORTED_PLATFORM: the Nautaz browser engine is not enabled on Windows yet \
+(Windows sandbox bootstrap integration is pending, spec 034). Do not disable the sandbox to \
+bypass this gate."
+            .into(),
+    );
     #[cfg(target_os = "macos")]
-    return Err("macOS app/helper bundle and NSApplication integration are pending.".into());
+    return Err(
+        "UNSUPPORTED_PLATFORM: the Nautaz browser engine is not enabled on macOS yet \
+(app/helper bundle loading and NSApplication integration are pending, spec 034)."
+            .into(),
+    );
     #[cfg(target_os = "linux")]
     {
         // No insecure example flags: no remote-debugging port, no --no-sandbox,
@@ -180,7 +226,7 @@ fn run_with(
         let exit = execute_process(
             Some(args.as_main_args()),
             Some(&mut subprocess),
-            std::ptr::null_mut(),
+            sandbox_info().cast(),
         );
         if exit >= 0 {
             std::process::exit(exit)
@@ -252,7 +298,7 @@ fn run_with(
             Some(args.as_main_args()),
             Some(&settings),
             Some(&mut app),
-            std::ptr::null_mut(),
+            sandbox_info().cast(),
         ) != 1
         {
             return Err(format!(
@@ -269,19 +315,55 @@ fn run_with(
             Some(files) => files,
             None => (path_arg("--downloads-dir")?, path_arg("--uploads-dir")?),
         };
+        // Spec 019: per-kind output folders (`--recordings-dir`, `--screenshots-dir`,
+        // `--pdf-dir`, `--evidence-dir`) over env, the saved setting and the base.
+        let mut dir_flags = std::collections::BTreeMap::new();
+        for kind in nautaz_protocol::ArtifactKind::ALL {
+            if let Some(dir) = path_arg(kind.flag())? {
+                dir_flags.insert(kind, dir);
+            }
+        }
+        if let Some(warning) =
+            nautaz_runtime::artifact_dirs::init(dir_flags, Some(profile.path().to_path_buf()))
+        {
+            tracing::warn!(%warning, "artifacts settings");
+        }
         // Default artifacts dir (XDG data dir for installed bundles), private to the user.
         let artifacts = artifacts_dir();
         if let Err(error) = create_private_dir(&artifacts) {
             tracing::warn!(dir = %artifacts.display(), error = %error, "cannot create artifacts dir");
         }
         tracing::info!(dir = %artifacts.display(), "artifacts dir");
-        let engine = Engine::new(
+        // Spec 017: `--cookie-source <browser>[:<profile>]` (serve, stdin and window).
+        let cookie_flag = match string_arg(nautaz_import::defaults::FLAG)? {
+            Some(spec) => Some(
+                nautaz_import::defaults::parse_source_spec(&spec, false)
+                    .map_err(|error| error.to_string())?,
+            ),
+            None => None,
+        };
+        let mut engine = Engine::new(
             profile_info,
             cancel.clone(),
             FileRoots::resolve(downloads, uploads),
         );
+        engine.set_cookie_source_flag(cookie_flag);
+        // Spec 027: the process half of the evaluate double key (user command line or env).
+        let allow_evaluate = nautaz_protocol::process_allows_evaluate(
+            flag(nautaz_protocol::ALLOW_EVALUATE_FLAG),
+            std::env::var(nautaz_protocol::ENV_ALLOW_EVALUATE)
+                .ok()
+                .as_deref(),
+        );
+        if allow_evaluate {
+            tracing::warn!(
+                "evaluate enabled for this process (--allow-evaluate); each space still needs policy evaluate:allow"
+            );
+        }
+        engine.set_allow_evaluate(allow_evaluate);
         let host = |engine, window: serde_json::Value| {
             HostEngine::new(engine, quotas, artifacts.clone())
+                .with_live_dirs()
                 .with_fact("window", window)
                 .with_fact("display", resolution.to_json())
                 .with_fact(
@@ -291,11 +373,11 @@ fn run_with(
         };
         if let Some(listener) = listener {
             let window = serde_json::json!({"present": false, "control": "socket"});
-            serve(host(engine, window), listener, cancel, shutdown);
+            serve(host(engine, window), listener, cancel, || {
+                watched_shutdown("serve")
+            });
             drop(socket_file);
-            if let Err(error) = profile.finish() {
-                tracing::warn!(error = %error, "profile shutdown failed");
-            }
+            finish_profile(profile);
             return Ok(());
         }
         let (tx, rx) = mpsc::sync_channel(32);
@@ -341,18 +423,16 @@ fn run_with(
                 listener.stop();
             }
             drop(window_socket.file);
-            shutdown();
-            if let Err(error) = profile.finish() {
-                tracing::warn!(error = %error, "profile shutdown failed");
-            }
+            watched_shutdown("window");
+            finish_profile(profile);
             return result;
         }
         tracing::info!("stdin service mode");
         let window = serde_json::json!({"present": false, "control": "stdin"});
-        service(host(engine, window), rx, output, shutdown);
-        if let Err(error) = profile.finish() {
-            tracing::warn!(error = %error, "profile shutdown failed");
-        }
+        service(host(engine, window), rx, output, || {
+            watched_shutdown("service")
+        });
+        finish_profile(profile);
         Ok(())
     }
 }
@@ -445,6 +525,13 @@ fn profile_arg() -> Result<Option<std::path::PathBuf>, String> {
     Ok(None)
 }
 
+/// `--flag <value>` / `--flag=<value>` (any mode; the value must be non-empty).
+fn string_arg(flag: &str) -> Result<Option<String>, String> {
+    Ok(path_arg(flag)
+        .map_err(|_| format!("INVALID_ARGUMENT: {flag} requires a value"))?
+        .map(|path| path.display().to_string()))
+}
+
 /// `--downloads-dir <dir>` / `--uploads-dir=<dir>` for stdin/desktop mode.
 fn path_arg(flag: &str) -> Result<Option<std::path::PathBuf>, String> {
     let mut args = std::env::args().skip(1);
@@ -470,4 +557,29 @@ fn output(value: &impl Serialize) {
     let _ = serde_json::to_writer(&mut stdout, value);
     let _ = writeln!(stdout);
     let _ = stdout.flush();
+}
+
+/// CEF teardown with slow-shutdown evidence on stderr (`shutdown_watch`, armed until the
+/// process exits, so it also covers the profile cleanup).
+fn watched_shutdown(context: &'static str) {
+    nautaz_runtime::shutdown_watch::arm(context);
+    let started = std::time::Instant::now();
+    shutdown();
+    tracing::info!(
+        context,
+        ms = started.elapsed().as_millis() as u64,
+        "cef shutdown done"
+    );
+}
+
+/// Releases the profile lock and removes a temporary profile, timed.
+fn finish_profile(profile: ProfileGuard) {
+    let started = std::time::Instant::now();
+    if let Err(error) = profile.finish() {
+        tracing::warn!(error = %error, "profile shutdown failed");
+    }
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        "profile cleanup done"
+    );
 }

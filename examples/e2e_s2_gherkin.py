@@ -8,7 +8,10 @@ reports, exit codes and unknown steps. No secrets are printed.
 
 Usage:
   export LD_LIBRARY_PATH=$PWD/target/debug
-  python3 examples/e2e_s2_gherkin.py $PWD/target/debug/nautaz --xephyr :9
+  env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s2_gherkin.py $PWD/target/debug/nautaz
+  python3 examples/e2e_s2_gherkin.py $PWD/target/debug/nautaz --display :1
+
+Without a display `serve` runs the native headless mode (spec 004).
 """
 import argparse
 import http.server
@@ -144,7 +147,7 @@ def main():
 
     def env(with_display=True):
         value = os.environ.copy()
-        if with_display:
+        if with_display and display:
             value["DISPLAY"] = display
         else:
             value.pop("DISPLAY", None)
@@ -192,7 +195,7 @@ def main():
             xephyr = start_xephyr(args.xephyr, session)
             display = args.xephyr
         if not display:
-            raise SystemExit("no display: use --xephyr or --display")
+            print("no display: serve runs headless")
 
         with open(session / "serve.stdout", "wb") as stdout, open(
             session / "serve.stderr", "wb"

@@ -11,4 +11,12 @@ pub struct ServeOptions {
     pub uploads_dir: Option<PathBuf>,
     /// F43: `--headless` forces the headless Ozone platform (no X/Wayland).
     pub headless: bool,
+    /// Spec 027: `--allow-evaluate`, the process half of the `evaluate` double key. Only
+    /// the user's command line sets it (never a socket/MCP request).
+    pub allow_evaluate: bool,
+    /// Spec 017: `--cookie-source <browser>[:<profile>]`, the default import source.
+    pub cookie_source: Option<String>,
+    /// Spec 019: `--recordings-dir`, `--screenshots-dir`, `--pdf-dir`, `--evidence-dir`
+    /// (the engine reads them from the process arguments; kept here for validation).
+    pub artifact_dirs: Vec<(nautaz_protocol::ArtifactKind, PathBuf)>,
 }

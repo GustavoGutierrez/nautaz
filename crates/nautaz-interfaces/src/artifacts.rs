@@ -6,7 +6,7 @@
 
 use nautaz_protocol::CommandError;
 use nautaz_runtime::retention::{
-    IN_USE_GUARD, RetentionPolicy, Usage, apply_prune, artifacts_dir, plan_prune, scan,
+    IN_USE_GUARD, Layout, RetentionPolicy, Usage, apply_prune, plan_prune, scan_layout,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -92,13 +92,23 @@ pub fn parse(args: &[String]) -> Result<ArtifactsOptions, CommandError> {
 
 /// Run the command; prints one JSON line and returns the exit code.
 pub fn run(options: &ArtifactsOptions) -> i32 {
-    let dir = options.dir.clone().unwrap_or_else(artifacts_dir);
-    let units = scan(&dir);
+    // `--dir D`: the preconfigured layout under D. Otherwise spec 019's effective folders
+    // (env, saved setting, artifacts base), where only Nautaz names are units in a folder
+    // the user chose.
+    let (dir, layout) = match &options.dir {
+        Some(dir) => (dir.clone(), Layout::under(dir)),
+        None => {
+            let layout = nautaz_runtime::artifact_dirs::layout();
+            (nautaz_runtime::retention::artifacts_dir(), layout)
+        }
+    };
+    let scan = |layout: &Layout| scan_layout(layout);
+    let units = scan(&layout);
     let before = Usage::of(&units);
     if options.action == ArtifactsAction::Usage {
         println!(
             "{}",
-            json!({"ok": true, "dir": dir, "units": units.len(), "usage": before.to_json()})
+            json!({"ok": true, "dir": dir, "dirs": dirs_json(&layout), "units": units.len(), "usage": before.to_json()})
         );
         return 0;
     }
@@ -113,7 +123,7 @@ pub fn run(options: &ArtifactsOptions) -> i32 {
     } else {
         apply_prune(&plan)
     };
-    let after = Usage::of(&scan(&dir));
+    let after = Usage::of(&scan(&layout));
     let deleted: Vec<_> = plan
         .delete
         .iter()
@@ -124,6 +134,7 @@ pub fn run(options: &ArtifactsOptions) -> i32 {
         json!({
             "ok": failures.is_empty(),
             "dir": dir,
+            "dirs": dirs_json(&layout),
             "dryRun": options.dry_run,
             "deleted": deleted,
             "freedBytes": plan.freed_bytes(),
@@ -134,6 +145,21 @@ pub fn run(options: &ArtifactsOptions) -> i32 {
         })
     );
     if failures.is_empty() { 0 } else { 1 }
+}
+
+/// Folders scanned, per category.
+fn dirs_json(layout: &Layout) -> serde_json::Value {
+    layout
+        .dirs
+        .iter()
+        .map(|(category, dir, strict)| {
+            (
+                category.as_str().to_string(),
+                json!({"path": dir, "nautazNamesOnly": strict}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 #[cfg(test)]

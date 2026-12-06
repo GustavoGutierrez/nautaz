@@ -48,6 +48,7 @@ Transitions:
 3. All acceptance criteria and tests/evidence pass -> move to `specs/done/` and set `done`.
 4. Blocked mid-execution -> keep it in `specs/` with the blocker, or return it to `backlog/` if work stops. Never mark it done with open blockers.
 5. A completed spec is not reopened in place. A new scope gets a new ID; the old spec stays in `done/`.
+6. **Audit `specs/` whenever specs are touched** (and when asked): `specs/` holds only work really in progress. For each spec there, close it if every acceptance criterion has evidence, **even if its banner still says `in-progress`** — the banner is not the source of truth, the evidence is. If the only thing left is a manual check by the user (real profile, mouse/keyboard review, real MCP host, watching a video), ask the user whether it was done: on a yes, record "verificado manualmente por el usuario (YYYY-MM-DD)" in the banner/evidence and move it to `done/`; on a no, keep it with that blocker named. If the remaining work is a separate platform or scope (e.g. Windows/macOS), split it into a new spec in `backlog/` and close the verified part, instead of leaving the whole spec open indefinitely.
 
 ## Definition of Ready
 

@@ -7,7 +7,9 @@ file with ffprobe/ffmpeg: WebM container, VP8 (and VP9 opt-in), frame count equa
 timestamps and a clean decode. Also covers drop accounting, the maxBytes quota and the
 maxDurationMs autostop, RECORDING_ACTIVE/NO_RECORDING/RECORDING_LIMIT, lease gating,
 finalization on space close and shutdown, and engine responsiveness while encoding
-(status latency and process CPU). Requires a binary built with
+(status latency and process CPU). Spec 019: the agent cursor and action marks are on by
+default (`cursor:false`/`actions:false` disable them); synthesized frames are accounted.
+Requires a binary built with
 `--features cef-engine,recording` and `ffprobe`/`ffmpeg` in PATH. Runs on the existing
 display with --service (no window); never pass --xephyr in automated runs.
 
@@ -177,10 +179,12 @@ def main():
 
     try:
         display = args.display or os.environ.get("DISPLAY")
-        if not display:
-            raise SystemExit("no display: export DISPLAY or pass --display")
         env = os.environ.copy()
-        env["DISPLAY"] = display
+        if display:
+            env["DISPLAY"] = display
+        else:
+            # Spec 004 F43: without a display the binary runs native headless.
+            env.pop("WAYLAND_DISPLAY", None)
         env["LD_LIBRARY_PATH"] = str(binary.parent) + (
             ":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else ""
         )
@@ -259,7 +263,8 @@ def main():
         check(
             "capabilities advertise record with VP8 default, VP9 opt-in and limits",
             "record" in caps["commands"] and rcaps.get("available") is True
-            and rcaps.get("codecs") == ["vp8", "vp9"] and rcaps.get("defaultCodec") == "vp8"
+            # Spec 019: h264 is listed too when the system ffmpeg has an H.264 encoder.
+            and rcaps.get("codecs", [])[:2] == ["vp8", "vp9"] and rcaps.get("defaultCodec") == "vp8"
             and rcaps["fps"] == {"min": 1, "max": 30, "default": 10}
             and rcaps.get("container") == "webm" and rcaps.get("dir") == str(recordings),
             rcaps,
@@ -333,9 +338,11 @@ def main():
         title = call("status", {"space": space})["title"]
         check("actions reached the page during recording", title.startswith("clicked:"), title)
 
-        stopped = record(space, "stop")["recording"]
+        # Spec 019: no tail here, the checks below measure the real ~4 s timeline.
+        stopped = record(space, "stop", tailMs=0)["recording"]
         path = pathlib.Path(stopped.get("path") or "/nonexistent")
-        accounted = stopped["encoded"] + stopped["droppedQueue"] + stopped["droppedLimit"]
+        # Spec 019: frames repeated for the overlay animation are encoded too.
+        accounted = stopped["encoded"] + stopped["droppedQueue"] + stopped["droppedLimit"] - stopped["synthesized"]
         check(
             "stop returns path, counters, duration, bytes and sha256",
             stopped["state"] == "stopped" and stopped["stopReason"] == "requested"
@@ -463,6 +470,8 @@ def main():
         time.sleep(0.5)
         call("space.close", {"space": second})
         closed_sidecar = recordings / f"{closing_id}.json"
+        # Closing waits at most 2 s for the worker; on a loaded machine it ends just after.
+        wait_until(closed_sidecar.exists, 15)
         check("closing a recording space finalizes it (spaceClosed)",
               closed_sidecar.exists()
               and json.loads(closed_sidecar.read_text())["stopReason"] == "spaceClosed"

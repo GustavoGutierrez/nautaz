@@ -9,3 +9,5 @@ description = "Nautaz wire protocol, validation and pure operations"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+# Spec 023: `expect` regex matching (already in the tree; linear-time engine).
+regex = "1"

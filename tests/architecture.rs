@@ -31,7 +31,12 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     ("nautaz-theme", &["nautaz-protocol"]),
     (
         "nautaz-cef",
-        &["nautaz-protocol", "nautaz-runtime", "nautaz-theme"],
+        &[
+            "nautaz-import",
+            "nautaz-protocol",
+            "nautaz-runtime",
+            "nautaz-theme",
+        ],
     ),
     ("nautaz-interfaces", &["nautaz-protocol", "nautaz-runtime"]),
     (
@@ -40,6 +45,8 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     ),
     // F46: leaf crate; verifies and installs local files only.
     ("nautaz-update", &[]),
+    // Spec 017: reads browser profiles; only the wire types of the protocol.
+    ("nautaz-import", &["nautaz-protocol"]),
 ];
 
 /// Crates that must never appear as a normal dependency of the given workspace crate.
@@ -62,6 +69,19 @@ const FORBIDDEN: &[(&str, &[&str])] = &[
         &[
             "cef",
             "eframe",
+            "ureq",
+            "wgpu",
+            "nautaz-cef",
+            "nautaz-runtime",
+        ],
+    ),
+    // Spec 017: local files and the session bus only; no HTTP, no engine, no UI.
+    (
+        "nautaz-import",
+        &[
+            "cef",
+            "eframe",
+            "gherkin",
             "ureq",
             "wgpu",
             "nautaz-cef",

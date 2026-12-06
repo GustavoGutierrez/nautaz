@@ -81,6 +81,12 @@ pub struct PagePolicies {
     pub downloads: DownloadPolicy,
     pub download_max_bytes: u64,
     pub download_quota_bytes: u64,
+    /// Spec 026: network interception (`route`), `deny` by default.
+    pub routes: RoutePolicy,
+    /// Spec 027: restricted `evaluate`, `deny` by default (also needs the process switch).
+    pub evaluate: EvaluatePolicy,
+    /// Spec 027: `state save/load`, `allow` by default (lease-gated).
+    pub state: StatePolicy,
 }
 impl Default for PagePolicies {
     fn default() -> Self {
@@ -91,6 +97,9 @@ impl Default for PagePolicies {
             downloads: DownloadPolicy::Deny,
             download_max_bytes: DEFAULT_DOWNLOAD_MAX_BYTES,
             download_quota_bytes: DEFAULT_DOWNLOAD_QUOTA_BYTES,
+            routes: RoutePolicy::Deny,
+            evaluate: EvaluatePolicy::Deny,
+            state: StatePolicy::Allow,
         }
     }
 }

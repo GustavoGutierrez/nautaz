@@ -18,6 +18,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `UNSUPPORTED_FORMAT` | Screenshot format other than png | Use png |
 | `USE_PRESS` ✓ | Control character (`\n`, `\t`…) in `type`/`fill` text | Split text and send `press` `Enter`/`Tab` |
 | `INVALID_KEY` ✓ | Unknown key or chord | Use the key names in `commands.md` § Input |
+| `AX_UNAVAILABLE` | `snapshot`/`find` `mode:"ax"`: a DevTools step failed (`details.step`) | Retry once, or use `mode:"dom"` |
 
 ## Targets, refs and focus (nothing sent)
 
@@ -41,7 +42,10 @@ timed-out mutation as possibly applied (inspect the page).
 | --- | --- | --- |
 | `WAIT_TIMEOUT` ✓ | Condition not met in `timeoutMs` | Snapshot to see the real state; raise the timeout only with a reason |
 | `ACT_TIMEOUT` ✓ | `act` wait/frame not reached; `actionApplied:true` | The action was sent: inspect before repeating |
-| `CANCELLED` | `cancel` hit a running `wait`/`act` (`cancelledAt`, `effectsMayHaveApplied`, `actionCompleted`) | Inspect the page |
+| `CANCELLED` | `cancel` hit a running `wait`/`act`/`expect` (`cancelledAt`, `effectsMayHaveApplied`, `actionCompleted`) | Inspect the page |
+| `EXPECT_FAILED` | `expect` assertion not met in `timeoutMs`; details `reason` (`mismatch`/`noMatch`/`ambiguous`/`sizeMismatch`/`environmentMismatch`), `expected`, `actual` (sensitive values `[redacted]`), `attempts`, `candidates?`, `lastProbeError?`; visual failures add `actualPath`/`diffPath` | Read `actual` and `candidates`; `ambiguous` → tighten the locator; `noMatch` → pick a candidate; do not just raise the timeout |
+| `EXPECT_BASELINE_MISSING` | Visual `expect` without `<screenshots>/baselines/<baseline>.png` (`path` in details) | Create it once with `updateBaseline:true` (needs the lease if the space is claimed) |
+| `EXPECT_BASELINE_INVALID` | The baseline file is not a readable PNG | Recreate it with `updateBaseline:true` |
 | `PLAN_TIMEOUT` ✓ | Plan deadline exceeded (inside `planError`) | Read `steps`; resume from `stoppedAt` |
 | `PLAN_CANCELLED` | Plan cancelled (`cancelled`, `completedSteps`, `effectsMayHaveApplied`) | Inspect the page |
 | `PLAN_VARIABLE_MISSING` ✓ | `${name}` not defined | Add it to `variables` or produce it with `as` |
@@ -70,18 +74,40 @@ timed-out mutation as possibly applied (inspect the page).
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `NO_DIALOG` ✓ | `dialog` with nothing pending | Check `status.dialog` first |
-| `INVALID_EMULATION` | Bad emulation value or `reset` combined with fields | Fix ranges (`commands.md`) |
+| `INVALID_EMULATION` | Bad emulation value or `reset` combined with fields; also `geolocation` without `permissions.geolocation:"grant"` (or a grant without coordinates), latitude outside -90–90, longitude outside -180–180, accuracy ≤ 0 | Fix ranges (`commands.md`); set coordinates and the grant together |
 | `UNSUPPORTED_EMULATION` | This CEF build rejected a field | Do not fake it; report |
 | `INVALID_CONSENT_TARGET` | Bad action, not exactly one target, or target not a visible enabled button/link | Pick one precise target |
 | `CONSENT_TARGET_NOT_FOUND` ✓ | No element for the selector/text | Snapshot the banner |
 | `CONSENT_MARKETING_NOT_CONFIRMED` ✓ | `accept` without `acceptMarketing:true`; no click | Prefer `reject`; accept only when the user explicitly wants it |
 | `PATH_NOT_ALLOWED` ✓ | Upload path outside the uploads dir (`..`, `\`, symlink out) | Copy the file under `NAUTAZ_UPLOADS` and pass a relative path |
 | `UPLOAD_NOT_FOUND` | Not a readable regular file | Check the path |
-| `UPLOAD_TOO_LARGE` | > 50 MiB per file or > 100 MiB total | Smaller files |
+| `UPLOAD_TOO_LARGE` | Over the upload limit (default 4 GiB per file, 8 GiB total); `details.limit` is `maxFileBytes` or `maxTotalBytes` with the configured values | Smaller files, or (only if the user asks) `artifacts setUploadLimits` / Preferences > Attachments |
 | `UPLOADS_UNAVAILABLE` | Uploads dir missing/unusable | Create it or set `--uploads-dir` |
 | `POLICY_DENY`, `FILE_TOO_LARGE`, `NAME_COLLISION`, `DOWNLOAD_DIR_UNAVAILABLE` | Download record `reason` in `status.downloads` | `policy` `downloads:"allow"` and limits; check the downloads dir |
 | `NOT_ARMED`, `UNSUPPORTED_MODE`, `MULTIPLE_NOT_ALLOWED` | `fileChooserEvents[].reason`: chooser opened without `upload`, folder/save chooser, several files for a single input | Arm with `upload` before clicking; match the input's `multiple` |
 | `POLICY_BLOCK`, `BLANK_POPUP`, `UNSUPPORTED_URL`, `SPACE_LIMIT` | `popupEvents[].reason` for a refused popup | Change `policy.popups`, close spaces |
+| `POLICY_DENY` (on `route add`) | Interception is off for the space (`policy.routes` deny, the default) | `policy` `routes:"allow"` (lease), only when the task needs mocks |
+| `ROUTE_LIMIT` | Already 32 rules in the space | `route remove`/`clear` |
+| `ROUTE_NOT_FOUND` | `route remove` with an unknown id | `route list` |
+| `INVALID_ARGUMENT` (route rule) | Not exactly one of `url`/`urlRegex` or of `abort`/`fulfill`/`continue`, bad status, header with CR/LF, body > 1 MiB, navigation fulfill without `contentType` | Fix the rule (`commands.md` § route) |
+| `TRACE_BUSY` | A trace already runs (one per process, any space) | `trace status`/`stop` it first |
+| `TRACE_NOT_STARTED` | `trace stop` without a running trace in that space | `trace start` |
+| `TRACE_FAILED` | DevTools refused tracing or the stream could not be read | Report; retry once |
+| `HAR_FAILED`, `ARTIFACT_WRITE_FAILED` | The HAR/trace file could not be written | Check the evidence folder (`artifacts dirs`) and disk |
+| `STORAGE_ORIGIN_NOT_LOADED` | `storage` on an origin without a document in the space (`details.loaded` lists the reachable ones), or a space that has not navigated | Navigate there first, or pass one of `loaded` |
+| `STORAGE_FAILED` | DevTools refused the storage call | Report; retry once |
+| `STATE_PATH_INVALID` | `state` path relative, with `.`/`..`, folder missing, a symlink, not a regular file, inside a Nautaz folder (artifacts, evidence, downloads, profile), or (load) no such file | Ask the user for an absolute path in their own folder |
+| `STATE_EXISTS` | `state save` onto an existing file | `overwrite:true` only if the user wants to replace it |
+| `STATE_FORMAT` | Not a `nautaz.state/v1` file (version, shape, size > 32 MiB); never echoes values | Save the state again with this Nautaz |
+| `STATE_SPACE_NOT_FRESH` | `state load` into a space that already navigated | `space.create`, load, then `navigate` |
+| `STATE_FAILED` | The file could not be written/read, or seeding `localStorage` failed (`effectsMayHaveApplied`, `cookieSession`) | Check the folder and disk; clear the session and retry in a new space |
+| `POLICY_DENY` (on `state`) | `policy.state` is `deny` for the space | Only the user re-enables it |
+| `EVALUATE_DISABLED` | The process was not started with `--allow-evaluate` (also refuses `policy {evaluate:"allow"}`) | Do not enable it; use `find`/`text`/`html`/`storage`/`expect` |
+| `POLICY_DENY` (on `evaluate`) | The space policy is `deny` (default) | Same: only the user allows it, with the `policy` command from the CLI |
+| `EVALUATE_TIMEOUT` | Code ran past `timeoutMs` (stopped; `effectsMayHaveApplied:true`) or its promise never settled | Make it shorter; check the page state |
+| `EVALUATE_EXCEPTION` | The code threw (first line of the message) | Fix the code |
+| `EVALUATE_RESULT_TOO_LARGE` | Result JSON over `maxResultBytes` (`bytes`, `maxResultBytes`) | Return less (a count, a slice) or raise `maxResultBytes` (≤ 256 KiB) |
+| `EVALUATE_FAILED` | DevTools could not create the isolated world or run the code | Report; retry once |
 | `METRICS_UNAVAILABLE` | Performance APIs did not answer | Report the gap; never invent metrics |
 | `INVALID_METRIC_SCOPE` | `scope` not page/resources/all | Fix it |
 | `CRUX_NO_API_KEY` ✓ | `NAUTAZ_CRUX_API_KEY` unset | Ask the user for a key; never hardcode it |
@@ -126,16 +152,27 @@ timed-out mutation as possibly applied (inspect the page).
 
 ## Gherkin runner
 
+Step errors are resolved before the scenario's space exists (`--dry-run` shows them without a
+daemon). Each failing step in the JSON report has `code` and redacted `details`.
+
 | Code | Exit | Meaning |
 | --- | --- | --- |
-| `UNKNOWN_STEP` ✓ | 1 | Step text matches no pattern |
-| `AMBIGUOUS_STEP` | 1 | Step matches several patterns |
-| `ELEMENT_NOT_FOUND` | 1 | No visible node with that exact name (and kind) |
-| `AMBIGUOUS_ELEMENT` ✓ | 1 | Several nodes share the name |
+| `UNKNOWN_STEP` ✓ | 1 | Step text matches no definition; `details.suggestions` has up to 3 closest (`id`, `lang`, `expression`, `template`, `distance`). Same list: `nautaz gherkin suggest TEXT` |
+| `AMBIGUOUS_STEP` | 1 | Step matches several definitions; `details.definitions` (`id/lang`) |
+| `INVALID_STEP_PARAMETER` ✓ | 1 | A typed parameter is out of its domain (unknown `{role}`, `{duration}` over 60000 ms, bad `{state}`, viewport out of range) |
+| `UNEXPECTED_STEP_ARGUMENT` ✓ | 1 | DataTable/DocString on a step that takes none |
+| `MISSING_STEP_ARGUMENT` ✓ | 1 | `I fill the form:`/`I see the rows:`/`I type:`/`I run the plan:` without its table or DocString |
+| `INVALID_STEP_TABLE` | 1 | Form table header is not `field`+`value`/`secret` (`campo`+`valor`/`secreto`), empty name, over 64 rows |
+| `INVALID_STEP_DOCSTRING` | 1 | DocString over 64 KiB, or the plan JSON is invalid / sets `space` or `lease` |
+| `ELEMENT_NOT_FOUND` ✓ | 1 | No element with that role/name within 5 s; `details.candidates` lists up to 5 near names |
+| `AMBIGUOUS_ELEMENT` ✓ | 1 | Several elements share the role/name; `details.candidates` (`ref`, `role`, `name`) |
+| `EXPECT_FAILED` ✓ | 1 | An assertion step failed after 5 s; `details` has `reason`, `expected`, `actual` |
+| `PLAN_FAILED` | 1 | `I run the plan:` did not complete; `details.planError`, `stoppedAt`, `failedSteps` |
 | `MISSING_BASE_URL` ✓ | 1 | Fixture/relative URL without `--base-url` |
 | `SECRET_NOT_FOUND` ✓ | 1 | Secret not given by flag or env |
 | `JAVASCRIPT_ERROR` | 1 | Console error not in the allowlist |
-| `WAIT_TIMEOUT` | 1 | `I see` / URL / load wait failed |
+| `WAIT_TIMEOUT` | 1 | Navigation/load wait failed |
+| `GHERKIN_REGISTRY` | 1 | Internal: two step definitions overlap; every step fails with it (a build defect, never a feature problem) |
 | `GHERKIN_IO` ✓, `GHERKIN_PARSE`, `INVALID_FEATURE`, `INVALID_TAG` ✓, `INVALID_SECRET` ✓, `GHERKIN_DAEMON`, `GHERKIN_REPORT` | 2 | Cannot read/parse the feature, bad Examples, bad tag or secret flag, daemon problem, report not written |
 
 ## Updates and artifacts (`nautaz update`, `nautaz artifacts`)

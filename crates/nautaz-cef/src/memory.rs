@@ -30,6 +30,8 @@ wrap_render_process_handler! {
 }
 
 /// Renderer process only: publish the Chromium child id as the main-thread name.
+// Unused outside Linux while the Windows/macOS engine stays gated (spec 034).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn mark_renderer() {
     let Some(command_line) = command_line_get_global() else {
         return;

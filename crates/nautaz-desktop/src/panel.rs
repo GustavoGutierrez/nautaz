@@ -756,15 +756,42 @@ impl Viewer {
             None
         };
         let canopy_error = self.canopy_error_for(&space.id);
+        let offset = self.clock_offset;
+        let sessions = &mut self.sessions;
         let shown = egui::Popup::menu(&menu_button)
             .open_memory(set)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .width(300.0)
-            .show(|ui| space_menu(ui, space, canopy_error.as_deref(), locale, palette));
+            .width(340.0)
+            .show(|ui| {
+                // Long sections (Canopy + Sesión) scroll inside the window.
+                // Area sizes start from egui's default (400 px): ask for the room left
+                // below the button so the whole menu shows when the window is tall enough.
+                let room =
+                    (ui.ctx().content_rect().bottom() - ui.max_rect().top() - 24.0).max(240.0);
+                egui::ScrollArea::vertical()
+                    .max_height(room)
+                    .min_scrolled_height(room)
+                    .show(ui, |ui| {
+                        space_menu(
+                            ui,
+                            space,
+                            canopy_error.as_deref(),
+                            sessions,
+                            offset,
+                            locale,
+                            palette,
+                        )
+                    })
+                    .inner
+            });
         if let Some(shown) = shown {
             self.view.menu_open = Some((space.id.clone(), shown.response.rect));
-            if let Some(action) = shown.inner {
+            let (canopy, session) = shown.inner;
+            if let Some(action) = canopy {
                 actions.canopy = Some((space.id.clone(), action));
+            }
+            if session.is_some() {
+                actions.session = session;
             }
         }
 
@@ -811,6 +838,51 @@ impl Viewer {
                 palette,
             );
             right_limit = chip.left() - 8.0;
+        }
+        // Spec 026: «Red simulada» while an agent intercepts this space's network.
+        if let Some(badge) = crate::network_ui::badge(locale, &space.routes) {
+            let full = crate::canopy_ui::chip_width(ui, &badge.label);
+            let compact = right_limit - (row.left() + 34.0) - full < 120.0;
+            let shown = crate::canopy_ui::CanopyIndicator {
+                label: if compact { String::new() } else { badge.label },
+                tooltip: badge.tooltip,
+            };
+            let chip = crate::canopy_ui::paint_chip(
+                ui,
+                base.with("network-chip"),
+                right_limit,
+                mid,
+                &shown,
+                palette,
+            );
+            right_limit = chip.left() - 8.0;
+        }
+        // Spec 018: session chip (connected imports); click opens the "…" menu.
+        if let Some(chip) =
+            crate::session_model::chip(locale, &space.cookie_sessions, &self.sessions.picker)
+        {
+            let full = crate::session_ui::chip_width(ui, &chip.label);
+            let compact = right_limit - (row.left() + 34.0) - full < 120.0;
+            let shown = if compact {
+                crate::session_model::SessionChip {
+                    label: String::new(),
+                    tooltip: chip.tooltip.clone(),
+                }
+            } else {
+                chip
+            };
+            let response = crate::session_ui::paint_chip(
+                ui,
+                base.with("session-chip"),
+                right_limit,
+                mid,
+                &shown,
+                palette,
+            );
+            if response.clicked() {
+                self.view.menu_request = Some((space.id.clone(), true));
+            }
+            right_limit = response.rect.left() - 8.0;
         }
         // State = icon + label, after the title.
         let mut extra = 16.0 + state.size().x + 10.0;
@@ -1057,9 +1129,14 @@ fn space_menu(
     ui: &mut Ui,
     space: &SpaceView,
     canopy_error: Option<&str>,
+    sessions: &mut crate::session_ui::SessionUi,
+    offset: i64,
     locale: Locale,
     palette: &theme::Theme,
-) -> Option<crate::canopy_ui::CanopyAction> {
+) -> (
+    Option<crate::canopy_ui::CanopyAction>,
+    Option<crate::session_ui::SessionAction>,
+) {
     let muted = fill(palette.text_muted);
     ui.label(RichText::new(&space.title).family(family(FAMILY_SEMIBOLD)));
     ui.label(
@@ -1084,6 +1161,17 @@ fn space_menu(
         ui.ctx().copy_text(space.url.clone());
         ui.close();
     }
+    // Spec 018: imported browser sessions of this space (through the engine, `source:"ui"`).
+    ui.separator();
+    let session = crate::session_ui::menu_section(
+        ui,
+        &space.id,
+        &space.cookie_sessions,
+        sessions,
+        offset,
+        locale,
+        palette,
+    );
     ui.separator();
     ui.label(
         RichText::new(format!(
@@ -1111,7 +1199,8 @@ fn space_menu(
     ui.label(RichText::new(&space.memory_tooltip).size(12.0).color(muted));
     // Spec 015: Canopy layers of this space (through the engine, `source:"ui"`).
     ui.separator();
-    crate::canopy_ui::menu_section(ui, &space.canopy, canopy_error, locale, palette)
+    let canopy = crate::canopy_ui::menu_section(ui, &space.canopy, canopy_error, locale, palette);
+    (canopy, session)
 }
 
 /// Security icons of the URL row, 12 × 12, stroked in the given brand role.

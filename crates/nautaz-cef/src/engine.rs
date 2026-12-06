@@ -20,9 +20,10 @@ use nautaz_protocol::{
 };
 use nautaz_protocol::{EVIDENCE_SCHEMA, EvidenceConfig, EvidenceRecorder, evidence_viewer_html};
 use nautaz_protocol::{
-    FRAME_MAX_SETTLE_MS, FrameSettle, SecretValues, check_ref_hit, plan_result_variables,
-    plan_secret_inputs,
+    FRAME_MAX_SETTLE_MS, FrameSettle, ScrollSettle, SecretValues, check_ref_hit,
+    plan_result_variables, plan_secret_inputs,
 };
+use nautaz_protocol::{FindElementsQuery, SnapshotMode};
 use nautaz_protocol::{
     FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, RefCheck, frame_id, frame_origin,
     frame_reference, is_cross_origin, match_frame_hosts, parse_reference, qualify_frame_nodes,
@@ -187,6 +188,14 @@ const PROBE_TEMPLATE: &str = r#"
     if (tag === 'details') return 'group';
     if (tag === 'summary') return 'button';
     return '';
+  };
+  // Spec 025: the one locator matching rule (host side: `nautaz_protocol::name_matches`).
+  // `exact` = equal after collapsing whitespace (case-sensitive); otherwise a
+  // case-insensitive substring. Shared by the `find` and `expect` probes.
+  const normText = (text) => String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  const nameMatches = (candidate, wanted, exact) => {
+    const c = normText(candidate), w = normText(wanted);
+    return exact ? c === w : c.toLowerCase().includes(w.toLowerCase());
   };
   // E1: the full accessible name; `info` cuts it at 200 and marks `nameTruncated`.
   const nameOf = (el) => {
@@ -445,6 +454,16 @@ const PROBE_TEMPLATE: &str = r#"
     }
     return false;
   };
+  // Spec 024: the AX tree exposes elements inside closed shadow roots, which a hit test
+  // can only see as their host. A hit on such a host counts as a hit on the element.
+  const behindClosedHost = (el, hit) => {
+    if (!hit || hit.shadowRoot) return false;
+    for (let root = el.getRootNode(), level = 0; root && root.host && level < 32; level++) {
+      if (root.host === hit) return true;
+      root = root.host.getRootNode();
+    }
+    return false;
+  };
   // Deepest element at a point of `el`'s own document, descending open shadow roots.
   const deepHit = (doc, x, y) => {
     let hit = doc.elementFromPoint(x, y);
@@ -517,9 +536,16 @@ const options = {
   includeValues: __INCLUDE_VALUES__,
   valueMaxChars: __VALUE_MAX_CHARS__,
   skip: __SKIP__,
-  take: __TAKE__
+  take: __TAKE__,
+  interactiveOnly: __INTERACTIVE_ONLY__,
+  interactiveRoles: __INTERACTIVE_ROLES__,
+  scopeRef: __SCOPE_REF__,
+  scopeCheck: __SCOPE_CHECK__
 };
-const root = options.scope ? document.querySelector(options.scope) : document.body;
+// Spec 024: `scopeRef` resolves like any ref (identity or strict), STALE_REFERENCE otherwise.
+const root = options.scopeRef !== null
+  ? resolveRef(options.scopeRef, options.scopeCheck)
+  : (options.scope ? document.querySelector(options.scope) : document.body);
 if (!root) {
   send({ error: 'SCOPE_NOT_FOUND: ' + options.scope });
 } else {
@@ -544,7 +570,11 @@ if (!root) {
       const textOk = !wantText || node.name.toLowerCase().includes(wantText);
       const semantic = node.role !== '' || el.hasAttribute('role') || el.hasAttribute('aria-label')
         || ['input','textarea','select','button','a'].includes(node.tag);
-      if (roleOk && textOk && (semantic || wantText || wantRole)) {
+      // Spec 024: same rule as the host (`snapshot_node_is_interactive`).
+      const focusable = el.hasAttribute('tabindex') && el.tabIndex >= 0;
+      const interactiveOk = !options.interactiveOnly || focusable || node.editable
+        || options.interactiveRoles.includes(node.role.toLowerCase());
+      if (roleOk && textOk && interactiveOk && (semantic || wantText || wantRole || options.interactiveOnly)) {
         matched += 1;
         // Window [skip, skip + take): pages past the first ones stay reachable.
         if (matched > options.skip && nodes.length < options.take) {
@@ -556,6 +586,7 @@ if (!root) {
             shadow: shadow,
             visible: true,
             sensitive: isSensitiveField(el),
+            focusable,
             ...safeValue(el, options.includeValues, options.valueMaxChars)
           });
         }
@@ -911,7 +942,7 @@ if (!actionable(el)) {
   // own document and, for same-origin iframes, the hosting <iframe> in every ancestor.
   const hitAt = (localX, localY) => {
     let hit = deepHit(el.ownerDocument, localX, localY);
-    let ok = !!hit && composedContains(el, hit);
+    let ok = !!hit && (composedContains(el, hit) || behindClosedHost(el, hit));
     let view = el.ownerDocument.defaultView;
     for (let level = 0; ok && level < 8 && view && view !== window; level++) {
       let frame = null;
@@ -1482,9 +1513,25 @@ fn json_literal(value: &Option<String>) -> String {
     serde_json::to_string(value).expect("option string serializes")
 }
 
-fn snapshot_probe_body(query: &SnapshotQuery) -> String {
+/// The DOM snapshot probe for `query`. `scope_ref` is the page-local ref the probe resolves
+/// as the root (already split from its frame) with its check literal.
+fn snapshot_probe_body(query: &SnapshotQuery, scope_ref: Option<(&str, &str)>) -> String {
     let (skip, take) = query.probe_window();
+    let (scope_ref, scope_check) = match scope_ref {
+        Some((reference, check)) => (
+            serde_json::to_string(reference).expect("ref serializes"),
+            check.to_string(),
+        ),
+        None => ("null".to_string(), "null".to_string()),
+    };
     SNAPSHOT_PROBE_BODY
+        .replace("__INTERACTIVE_ONLY__", &query.interactive_only.to_string())
+        .replace(
+            "__INTERACTIVE_ROLES__",
+            &serde_json::to_string(&nautaz_protocol::AX_INTERACTIVE_ROLES).expect("roles"),
+        )
+        .replace("__SCOPE_REF__", &scope_ref)
+        .replace("__SCOPE_CHECK__", &scope_check)
         .replace("__SKIP__", &skip.to_string())
         .replace("__TAKE__", &take.to_string())
         .replace("__SCOPE__", &json_literal(&query.scope))
@@ -1917,14 +1964,21 @@ fn resolve_ref_point(
         .replace("__REF__", &target_frame.literal())
         .replace("__EXPECT__", &target_frame.expect())
         .replace("__REVISION__", "ensureRegistry().revision");
-    let value = run_probe(
-        &page.shared,
-        &target_frame.frame,
-        &body,
-        Duration::from_secs(2),
-    )?;
-    if let Some(error) = probe_error(&value) {
-        return Err(error);
+    let probe = || -> Result<Value, CommandError> {
+        let value = run_probe(
+            &page.shared,
+            &target_frame.frame,
+            &body,
+            Duration::from_secs(2),
+        )?;
+        match probe_error(&value) {
+            Some(error) => Err(error),
+            None => Ok(value),
+        }
+    };
+    let mut value = probe()?;
+    if value.get("scrolledIntoView").and_then(Value::as_bool) == Some(true) {
+        value = settle_scrolled_ref(page, value, target_frame.offset, probe)?;
     }
     let (mut target, mut focus) = parse_click_probe(&value)?;
     if let Some(node) = target.as_mut() {
@@ -1941,6 +1995,9 @@ fn resolve_ref_point(
     };
     if value.get("scrolledIntoView").and_then(Value::as_bool) == Some(true) {
         target["scrolledIntoView"] = Value::Bool(true);
+        if let Some(settled) = value.get("scrollSettled").and_then(Value::as_bool) {
+            target["scrollSettled"] = Value::Bool(settled);
+        }
     }
     // Wrapped inline targets: which line-box fragment the input point was taken from.
     if let (Some(count), Some(index)) = (
@@ -1975,6 +2032,77 @@ fn resolve_ref_point(
         focus,
         revision,
     ))
+}
+
+fn probe_point(value: &Value) -> Option<(i32, i32)> {
+    let point = value.get("point")?;
+    Some((
+        point.get("x")?.as_i64()? as i32,
+        point.get("y")?.as_i64()? as i32,
+    ))
+}
+
+/// After scroll-into-view the browser still routes input with its last composited frame
+/// (with out-of-process iframes, viz hit-testing sends it to whatever frame was at the point
+/// before the scroll). Wait for frames painted after the scroll and probe again until the
+/// point holds (`ScrollSettle`, bounded); the latest probe answers. Points left outside the
+/// viewport are not waited for: they fail with `OUT_OF_VIEWPORT` right after.
+fn settle_scrolled_ref(
+    page: &Page,
+    first: Value,
+    offset: (i32, i32),
+    probe: impl Fn() -> Result<Value, CommandError>,
+) -> Result<Value, CommandError> {
+    let Some(point) = probe_point(&first) else {
+        return Ok(first);
+    };
+    let (baseline, inside) = {
+        let surface = page.shared.lock().unwrap();
+        let inside = surface
+            .state
+            .point(point.0 + offset.0, point.1 + offset.1)
+            .is_ok();
+        (surface.frame.generation, inside)
+    };
+    if !inside {
+        return Ok(first);
+    }
+    let started = Instant::now();
+    let mut settle = ScrollSettle::new(baseline, point, 0);
+    let mut latest = first;
+    loop {
+        crate::pump::wait_pump();
+        let (generation, crashed) = {
+            let surface = page.shared.lock().unwrap();
+            (surface.frame.generation, surface.state.renderer_crashed())
+        };
+        if let Some(error) = crashed {
+            return Err(error);
+        }
+        let now_ms = started.elapsed().as_millis() as u64;
+        let outcome = if settle.wants_probe(generation) {
+            let value = probe()?;
+            let Some(point) = probe_point(&value) else {
+                return Ok(value);
+            };
+            latest = value;
+            settle.probed(point, generation, now_ms)
+        } else {
+            settle.waiting(generation, now_ms)
+        };
+        if let Some(outcome) = outcome {
+            latest["scrolledIntoView"] = Value::Bool(true);
+            latest["scrollSettled"] = Value::Bool(outcome.stable);
+            tracing::debug!(
+                probes = outcome.probes,
+                stable = outcome.stable,
+                ms = now_ms,
+                "ref scroll settled"
+            );
+            return Ok(latest);
+        }
+        crate::pump::pause(Duration::from_millis(10));
+    }
 }
 
 fn focus_ref(
@@ -2076,6 +2204,11 @@ pub struct Surface {
     pub favicon: nautaz_protocol::FaviconState,
     /// Spec 012: SSL facts of the last loaded URL (`None` until a load ends).
     pub security: Option<nautaz_protocol::SslFacts>,
+    /// Spec 026: (requesting, top-level) origins given content settings, reset later.
+    pub permission_origins: std::collections::BTreeSet<(String, String)>,
+    /// Spec 027: `state load` is writing `localStorage`: only the seed document is served
+    /// (by Nautaz) and every other request is aborted.
+    pub state_seed: bool,
 }
 
 /// F24: where a cross-origin frame is hosted: the probe root that owns its `<iframe>`
@@ -2320,7 +2453,7 @@ wrap_render_handler! {
    // Bound dimensions before slicing and copy before returning to CEF.
    let bytes=unsafe{std::slice::from_raw_parts(buffer,(width as usize)*(height as usize)*4)};
    let mut s=self.shared.lock().unwrap();
-   if s.frame.replace(width as u32,height as u32,bytes).is_ok(){let cursor=s.state.cursor;s.recording.on_paint(bytes,width as u32,height as u32,cursor);}
+   if s.frame.replace(width as u32,height as u32,bytes).is_ok(){s.recording.on_paint(bytes,width as u32,height as u32);}
   }
  }
 }
@@ -2452,15 +2585,21 @@ wrap_request_handler! {
     x_robots_tag:None,
     is_navigation:is_navigation!=0,
     completed:false,
+    route:None,
    };
    let mut record=record;
    let mut surface=self.shared.lock().unwrap();
+   // Spec 027: while `state load` seeds localStorage only Nautaz answers (no network).
+   let route=if surface.state_seed {Some(state::seed_route(&record.url))} else {
+   // Spec 026: first matching `route` rule (raw URL; the event is redacted).
+   network::route_request(&mut surface,&record.url,&record.method,&record.resource_type,record.is_navigation)};
+   record.route=route.as_ref().map(network::route_mark);
    record.url=surface.state.secrets.scrub(&record.url);
    record.initiator=record.initiator.map(|value|surface.state.secrets.scrub(&value));
    surface.state.network.start(record.id,record.started_at_ms);
    surface.state.resources.start(record);
    drop(surface);
-   Some(ResourcePolicy::new(self.shared.clone()))
+   Some(ResourcePolicy::new(self.shared.clone(),route.map(|decision|decision.action)))
   }
   // B7: the renderer died (crash, kill, OOM): reflect it instead of staying `loaded`.
   fn on_render_process_terminated(&self,_browser:Option<&mut Browser>,status:TerminationStatus,error_code:i32,_error_string:Option<&CefString>){
@@ -2471,10 +2610,12 @@ wrap_request_handler! {
    surface.state.observe_renderer_terminated(&format!("{kind} ({error_code})"));
    tracing::warn!(space=%surface.state.id,status=kind,code=error_code,"renderer process terminated");
   }
-  fn on_before_browse(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,_gesture:i32,redirect:i32)->i32 {
+  fn on_before_browse(&self,browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,_gesture:i32,redirect:i32)->i32 {
    let Some(r)=request else{return 1};let value=CefString::from(&r.url()).to_string();
    if value=="about:blank" {return 0}
    match url::Url::parse(&value){Ok(u) if ["http","https"].contains(&u.scheme())=>{},_=>return 1}
+   // Spec 026: the space's permissions for this origin before any script runs.
+   if let (Some(browser),Some(frame))=(browser,frame.as_deref()){network::permissions_for_navigation(&self.shared,browser,frame,&value);}
    if frame.map(|f|f.is_main()!=0).unwrap_or(false){
     let mut s=self.shared.lock().unwrap();
     if redirect!=0{s.state.observe_redirect(&value);}else{s.state.mark_navigation_requested();s.state.network.reset(monotonic_ms());}
@@ -2484,9 +2625,14 @@ wrap_request_handler! {
  }
 }
 wrap_resource_request_handler! {
- struct ResourcePolicy {shared:Shared,}
+ struct ResourcePolicy {shared:Shared,route:Option<nautaz_protocol::RouteAction>,}
  impl ResourceRequestHandler {
-  fn on_before_resource_load(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_request:Option<&mut cef::Request>,_callback:Option<&mut Callback>)->ReturnValue{ReturnValue::CONTINUE}
+  fn on_before_resource_load(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,_callback:Option<&mut Callback>)->ReturnValue{
+   if let Some(request)=request{network::apply_continue_headers(&self.route,request);}
+   ReturnValue::CONTINUE
+  }
+  // Spec 026: `fulfill`/`abort` rules answer with our own handler (no network).
+  fn resource_handler(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_request:Option<&mut cef::Request>)->Option<ResourceHandler>{network::route_resource_handler(&self.route)}
   fn on_resource_redirect(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,response:Option<&mut Response>,new_url:Option<&mut CefString>){
    let Some(request)=request else{return};
    let id=request.identifier();
@@ -2728,9 +2874,10 @@ fn update_download(shared: &Shared, item: &DownloadItem) -> DownloadAction {
     DownloadAction::Continue
 }
 wrap_permission_handler! {
- struct PermissionPolicy;
+ struct PermissionPolicy {shared:Shared,}
  impl PermissionHandler {
-  fn on_request_media_access_permission(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_origin:Option<&CefString>,_permissions:u32,callback:Option<&mut MediaAccessCallback>)->i32{if let Some(c)=callback{c.cont(0);}1}
+  // Spec 026: camera/microphone only when the space granted them (`emulation permissions`).
+  fn on_request_media_access_permission(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_origin:Option<&CefString>,permissions:u32,callback:Option<&mut MediaAccessCallback>)->i32{if let Some(c)=callback{c.cont(network::media_access_mask(&self.shared,permissions));}1}
   fn on_show_permission_prompt(&self,_browser:Option<&mut Browser>,_id:u64,_origin:Option<&CefString>,_permissions:u32,callback:Option<&mut PermissionPromptCallback>)->i32{if let Some(c)=callback{c.cont(PermissionRequestResult::DENY);}1}
  }
 }
@@ -2778,7 +2925,12 @@ fn choose_files(shared: &Shared, mode: ChooserMode) -> Option<Vec<PathBuf>> {
                 .flatten()
                 .map(|p| p.display().to_string())
                 .collect();
-            resolve_upload_files(&s.uploads_root, &inputs).map_err(|error| error.code)
+            resolve_upload_files(
+                &s.uploads_root,
+                &inputs,
+                nautaz_runtime::artifact_dirs::upload_limits(),
+            )
+            .map_err(|error| error.code)
         });
     let (result, files, reason) = match decision {
         Ok(files) => {
@@ -2805,7 +2957,7 @@ wrap_client! {
  impl Client {
   fn request_handler(&self)->Option<RequestHandler>{Some(NavigationPolicy::new(self.shared.clone()))}
   fn download_handler(&self)->Option<DownloadHandler>{Some(DownloadGate::new(self.shared.clone()))}
-  fn permission_handler(&self)->Option<PermissionHandler>{Some(PermissionPolicy::new())}
+  fn permission_handler(&self)->Option<PermissionHandler>{Some(PermissionPolicy::new(self.shared.clone()))}
   fn dialog_handler(&self)->Option<DialogHandler>{Some(FileChooserGate::new(self.shared.clone()))}
   fn jsdialog_handler(&self)->Option<JsdialogHandler>{Some(JsDialogPolicy::new(self.shared.clone()))}
 
@@ -2818,7 +2970,8 @@ wrap_client! {
 #[derive(Clone)]
 struct Page {
     browser: Browser,
-    _context: RequestContext,
+    /// The space's in-memory request context (spec 017: its cookie manager).
+    context: RequestContext,
     shared: Shared,
 }
 
@@ -2904,6 +3057,7 @@ fn perform_click(
         s.state.point(point_x, point_y)?;
     }
     let host = page.browser.host().ok_or("Missing host")?;
+    glide_cursor(page, point_x, point_y);
     let event = mouse_event(point_x, point_y, modifiers);
     host.set_focus(1);
     host.send_mouse_move_event(Some(&event), 0);
@@ -2913,6 +3067,15 @@ fn perform_click(
         s.state.cursor = Some((point_x, point_y));
         s.state.pointer = Some((point_x, point_y));
     }
+    mark_input(
+        page,
+        nautaz_protocol::InputMark::Click {
+            x: point_x,
+            y: point_y,
+            button,
+            count: click_count,
+        },
+    );
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
     let focus_after = focus_after_in(&page.shared, click_frame.as_ref(), &frame);
     Ok(json!({
@@ -2940,6 +3103,7 @@ fn perform_type(
         (require_editable_focus(&page.shared, &frame)?, None)
     };
     remember_if_sensitive(page, &target, text);
+    mark_typing(page, &target, text);
     send_text(&host, text);
     let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
     Ok(json!({
@@ -2957,6 +3121,7 @@ fn perform_press(page: &Page, key: &str) -> Result<Value, CommandError> {
     let focus_before = probe_focus(&page.shared, &frame, Duration::from_secs(1))
         .ok()
         .flatten();
+    mark_caption(page, |_| nautaz_protocol::key_caption(key));
     send_chord(&host, chord);
     let focus_after = focus_after(&page.shared, &frame);
     Ok(json!({
@@ -2980,6 +3145,7 @@ fn perform_fill(
         (require_editable_focus(&page.shared, &frame)?, None)
     };
     remember_if_sensitive(page, &target, text);
+    mark_typing(page, &target, text);
     select_all(&host);
     send_text(&host, text);
     let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
@@ -3003,6 +3169,7 @@ fn perform_clear(
     } else {
         (require_editable_focus(&page.shared, &frame)?, None)
     };
+    mark_caption(page, nautaz_protocol::clear_caption);
     select_all(&host);
     backspace(&host);
     let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
@@ -3072,6 +3239,7 @@ fn perform_hover(
         s.state.point(point_x, point_y)?;
     }
     let host = page.browser.host().ok_or("Missing host")?;
+    glide_cursor(page, point_x, point_y);
     host.send_mouse_move_event(
         Some(&mouse_event(point_x, point_y, KeyModifiers::default())),
         0,
@@ -3089,6 +3257,56 @@ fn note_pointer(page: &Page, x: i32, y: i32) {
     page.shared.lock().unwrap().state.pointer = Some((x, y));
 }
 
+/// Spec 019: while the space records with the cursor on, glide the drawn cursor to the
+/// point before the input is sent (bounded, 180-400 ms), pumping CEF so the page keeps
+/// painting. A no-op when not recording.
+fn glide_cursor(page: &Page, x: i32, y: i32) {
+    let wait = page.shared.lock().unwrap().recording.glide_to(x, y);
+    let Some(wait) = wait else {
+        return;
+    };
+    let started = Instant::now();
+    while started.elapsed() < wait {
+        crate::pump::wait_pump();
+        crate::pump::pause(
+            wait.saturating_sub(started.elapsed())
+                .min(Duration::from_millis(10)),
+        );
+    }
+}
+
+/// Spec 019: one agent input for the recording overlay (no-op when not recording).
+fn mark_input(page: &Page, mark: nautaz_protocol::InputMark) {
+    page.shared.lock().unwrap().recording.note(mark);
+}
+
+/// Spec 019: caption of typed text. A sensitive target or a tracked secret is always
+/// `•••`; without a known target only the count is shown.
+fn mark_typing(page: &Page, target: &Value, text: &str) {
+    let mut surface = page.shared.lock().unwrap();
+    let Some(locale) = surface.recording.caption_locale() else {
+        return;
+    };
+    let sensitive = target.get("sensitive") == Some(&Value::Bool(true));
+    let secret = surface.state.secrets.scrub(text) != text;
+    let reveal = nautaz_protocol::typed_reveal(target.is_object(), sensitive, secret);
+    let text = nautaz_protocol::typing_caption(locale, text, reveal);
+    surface
+        .recording
+        .note(nautaz_protocol::InputMark::Caption { text });
+}
+
+/// Spec 019: caption of a key chord or a field clear.
+fn mark_caption(page: &Page, caption: impl FnOnce(nautaz_protocol::CaptionLocale) -> String) {
+    let mut surface = page.shared.lock().unwrap();
+    if let Some(locale) = surface.recording.caption_locale() {
+        let text = caption(locale);
+        surface
+            .recording
+            .note(nautaz_protocol::InputMark::Caption { text });
+    }
+}
+
 fn perform_mouse_move(
     page: &Page,
     x: i32,
@@ -3100,6 +3318,7 @@ fn perform_mouse_move(
         s.state.point(x, y)?;
     }
     let host = page.browser.host().ok_or("Missing host")?;
+    glide_cursor(page, x, y);
     host.send_mouse_move_event(Some(&mouse_event(x, y, modifiers)), 0);
     note_pointer(page, x, y);
     Ok(json!({"accepted":true,"point":{"x":x,"y":y}}))
@@ -3118,8 +3337,18 @@ fn perform_wheel(
         s.state.point(x, y)?;
     }
     let host = page.browser.host().ok_or("Missing host")?;
+    glide_cursor(page, x, y);
     host.send_mouse_wheel_event(Some(&mouse_event(x, y, modifiers)), delta_x, delta_y);
     note_pointer(page, x, y);
+    mark_input(
+        page,
+        nautaz_protocol::InputMark::Wheel {
+            x,
+            y,
+            dx: delta_x,
+            dy: delta_y,
+        },
+    );
     Ok(json!({
         "accepted":true,
         "point":{"x":x,"y":y},
@@ -3163,10 +3392,19 @@ fn perform_drag(
     }
     let host = page.browser.host().ok_or("Missing host")?;
     let button = mouse_button_type(button);
+    glide_cursor(page, from_x, from_y);
     host.set_focus(1);
     host.send_mouse_move_event(Some(&mouse_event(from_x, from_y, modifiers)), 0);
     host.send_mouse_click_event(Some(&mouse_event(from_x, from_y, modifiers)), button, 0, 1);
     let steps = steps.max(1);
+    mark_input(
+        page,
+        nautaz_protocol::InputMark::Drag {
+            from: (from_x, from_y),
+            to: (to_x, to_y),
+            duration_ms: u64::from(steps) * 25,
+        },
+    );
     for index in 1..=steps {
         let numerator = index as f64 / steps as f64;
         let x = (from_x as f64 + (to_x - from_x) as f64 * numerator).round() as i32;
@@ -3420,6 +3658,7 @@ fn perform_touch(
         .unwrap_or(false);
     let host = page.browser.host().ok_or("Missing host")?;
     host.set_focus(1);
+    mark_input(page, touch_mark(&resolved));
     let started = Instant::now();
     let sent = play_touch_frames(&host, &frames, cancel)?;
     let main = page.browser.main_frame().ok_or("Missing frame")?;
@@ -3443,6 +3682,50 @@ fn perform_touch(
         json!({"before":focus_before,"after":focus_after}),
     );
     Ok(geometry)
+}
+
+/// Spec 019: the recording mark of a resolved touch gesture.
+fn touch_mark(resolved: &ResolvedTouch) -> nautaz_protocol::InputMark {
+    use nautaz_protocol::{InputMark, TouchMarkKind};
+    match resolved {
+        ResolvedTouch::Tap { at } => InputMark::Touch {
+            gesture: TouchMarkKind::Tap,
+            x: at.0,
+            y: at.1,
+            to: None,
+            duration_ms: 0,
+        },
+        ResolvedTouch::LongPress { at, ms } => InputMark::Touch {
+            gesture: TouchMarkKind::LongPress,
+            x: at.0,
+            y: at.1,
+            to: None,
+            duration_ms: *ms,
+        },
+        ResolvedTouch::Swipe {
+            from,
+            to,
+            duration_ms,
+            ..
+        } => InputMark::Touch {
+            gesture: TouchMarkKind::Swipe,
+            x: from.0,
+            y: from.1,
+            to: Some(*to),
+            duration_ms: *duration_ms,
+        },
+        ResolvedTouch::Pinch {
+            center,
+            duration_ms,
+            ..
+        } => InputMark::Touch {
+            gesture: TouchMarkKind::Pinch,
+            x: center.0,
+            y: center.1,
+            to: None,
+            duration_ms: *duration_ms,
+        },
+    }
 }
 
 fn scroll_metrics(result: &Value) -> Result<Value, CommandError> {
@@ -3541,6 +3824,23 @@ fn perform_scroll_by(page: &Page, dx: i32, dy: i32) -> Result<Value, CommandErro
     if let Some(error) = probe_error(&result) {
         return Err(error);
     }
+    // Spec 019: scrollBy is shown like a wheel at the viewport center (Y down = deltaY < 0).
+    let (cx, cy) = {
+        let s = page.shared.lock().unwrap();
+        (
+            (s.state.viewport.width / 2) as i32,
+            (s.state.viewport.height / 2) as i32,
+        )
+    };
+    mark_input(
+        page,
+        nautaz_protocol::InputMark::Wheel {
+            x: cx,
+            y: cy,
+            dx: -dx,
+            dy: -dy,
+        },
+    );
     scroll_metrics(&result)
 }
 
@@ -3647,16 +3947,18 @@ fn capture_frame(
 }
 
 fn write_capture_png(image: &CaptureImage) -> Result<std::path::PathBuf, CommandError> {
-    let dir = artifacts_dir();
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    // Spec 019: the effective screenshots folder (flag > env > saved > artifacts base).
+    let dir = nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Screenshots);
+    nautaz_runtime::retention::create_private_dir(&dir).map_err(|error| error.to_string())?;
     let path = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
     write_png(image, &path)?;
     Ok(path)
 }
 
-/// `<artifacts>/evidence/<session>`: one self-contained bundle per evidence session.
+/// `<evidence folder>/<session>`: one self-contained bundle per evidence session (spec 019:
+/// the folder is configurable, by default `<artifacts>/evidence`).
 fn evidence_dir(session: &str) -> PathBuf {
-    artifacts_dir().join("evidence").join(session)
+    nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Evidence).join(session)
 }
 
 /// `NAUTAZ_ARTIFACTS`, `./artifacts` for Cargo `target/` builds, else the XDG data dir.
@@ -3763,12 +4065,20 @@ fn capture_clip(page: &Page, clip: &CaptureClip, cursor: bool) -> Result<Value, 
     Ok(response)
 }
 
-fn capture_element(
+/// F30 element capture without writing it: the cropped image of a top-level ref (scrolled
+/// into view), its frame generation, viewport rect and the probe's revision.
+struct ElementImage {
+    image: CaptureImage,
+    generation: u64,
+    rect: CaptureClip,
+    revision: Value,
+}
+
+fn element_image(
     page: &Page,
     reference: &str,
     revision: Option<u64>,
-    cursor: bool,
-) -> Result<Value, CommandError> {
+) -> Result<ElementImage, CommandError> {
     require_top_level_ref(reference, "screenshot element")?;
     check_ref(page, reference, revision)?;
     let before = capture_metrics(page)?;
@@ -3819,13 +4129,34 @@ fn capture_element(
             ),
         ));
     }
-    let clip = CaptureClip {
+    let rect = CaptureClip {
         x,
         y,
         width,
         height,
     };
-    let mut cropped = image.crop(&clip)?;
+    let image = image.crop(&rect)?;
+    Ok(ElementImage {
+        image,
+        generation,
+        rect,
+        revision: value.get("revision").cloned().unwrap_or(Value::Null),
+    })
+}
+
+fn capture_element(
+    page: &Page,
+    reference: &str,
+    revision: Option<u64>,
+    cursor: bool,
+) -> Result<Value, CommandError> {
+    let ElementImage {
+        image: mut cropped,
+        generation,
+        rect,
+        revision,
+    } = element_image(page, reference, revision)?;
+    let (x, y, width, height) = (rect.x, rect.y, rect.width, rect.height);
     let cursor_pos = page.shared.lock().unwrap().state.cursor;
     let cursor_included = cursor && cursor_relative(cursor_pos, &mut cropped, x, y);
     let path = write_capture_png(&cropped)?;
@@ -3837,7 +4168,7 @@ fn capture_element(
         cursor_included,
     );
     response["ref"] = json!(reference);
-    response["revision"] = value.get("revision").cloned().unwrap_or(Value::Null);
+    response["revision"] = revision;
     response["rect"] = json!({"x":x,"y":y,"width":width,"height":height});
     Ok(response)
 }
@@ -3986,11 +4317,17 @@ fn ssl_facts(browser: &Browser) -> Option<nautaz_protocol::SslFacts> {
             content_status: 0,
         });
     };
+    // CEF bitflag enums are `i32` on windows-msvc and `u32` elsewhere.
+    #[allow(clippy::unnecessary_cast)]
+    let (cert_status, content_status) = (
+        ssl.cert_status().get_raw() as u32,
+        ssl.content_status().get_raw() as u32,
+    );
     Some(nautaz_protocol::SslFacts {
         url,
         secure: ssl.is_secure_connection() != 0,
-        cert_status: ssl.cert_status().get_raw(),
-        content_status: ssl.content_status().get_raw(),
+        cert_status,
+        content_status,
     })
 }
 
@@ -4098,7 +4435,7 @@ fn take_pdf(
             return Err(CommandError::dialog_open(&dialog.kind));
         }
     }
-    let dir = artifacts_dir().join("pdf");
+    let dir = nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Pdf);
     nautaz_runtime::retention::create_private_dir(&dir).map_err(|error| {
         CommandError::new(
             "PDF_FAILED",
@@ -4851,10 +5188,36 @@ fn request_status_name(status: UrlrequestStatus) -> &'static str {
     }
 }
 
-fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandError> {
-    query.validate()?;
+/// Spec 024: the nodes one snapshot mode collected, before paging and deltas.
+struct SnapshotCollection {
+    nodes: Vec<SnapshotNode>,
+    scan: SnapshotScan,
+    revision: u64,
+    frames: Option<Value>,
+    /// The nodes come from the top-level document probe: its revision backs strict refs.
+    top_level: bool,
+}
+
+/// DOM-mode collection: the probe of the top document (or of the cross-origin frame that
+/// owns `scopeRef`), plus the F24 cross-origin merge when asked.
+fn collect_dom_snapshot(
+    page: &Page,
+    query: &SnapshotQuery,
+) -> Result<SnapshotCollection, CommandError> {
+    if let Some(reference) = &query.scope_ref
+        && parse_reference(reference)?.0.is_some()
+    {
+        return collect_frame_scoped_snapshot(page, query, reference);
+    }
+    let check = match &query.scope_ref {
+        Some(reference) => {
+            check_ref(page, reference, None)?;
+            Some(ref_check(reference, None, None)?.js_literal())
+        }
+        None => None,
+    };
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let body = snapshot_probe_body(query);
+    let body = snapshot_probe_body(query, query.scope_ref.as_deref().zip(check.as_deref()));
     let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(5))?;
     if let Some(error) = probe_error(&value) {
         return Err(error);
@@ -4863,12 +5226,12 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
         .get("nodes")
         .cloned()
         .ok_or_else(|| CommandError::probe_failed("snapshot probe missing nodes"))?;
-    let nodes: Vec<SnapshotNode> = serde_json::from_value(nodes)
+    let mut nodes: Vec<SnapshotNode> = serde_json::from_value(nodes)
         .map_err(|error| CommandError::probe_failed(format!("invalid snapshot nodes: {error}")))?;
     let mut scan = SnapshotScan::from_probe(&value);
     let revision = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
-    let mut nodes = nodes;
-    let frames = if query.cross_origin_frames && query.scope.is_none() {
+    let frames = if query.cross_origin_frames && query.scope.is_none() && query.scope_ref.is_none()
+    {
         let merged = snapshot_cross_origin_frames(page, query)?;
         // Frames are merged host-side: paginate the merged list here, not in the probe.
         scan = scan.unpaged(nodes.len());
@@ -4879,24 +5242,175 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
     } else {
         None
     };
-    let mut snapshot = build_snapshot_window(nodes, query, scan, MAX_SNAPSHOT_BYTES);
-    let navigation_id = {
-        let mut shared = page.shared.lock().unwrap();
-        shared.state.record_snapshot(revision);
-        shared.state.navigation_id
+    Ok(SnapshotCollection {
+        nodes,
+        scan,
+        revision,
+        frames,
+        top_level: true,
+    })
+}
+
+/// `scopeRef` `f<n>:r<m>`: the DOM probe runs in that cross-origin frame (both modes: the
+/// AX tree of an OOPIF is not reachable from the main session) and its nodes are qualified.
+fn collect_frame_scoped_snapshot(
+    page: &Page,
+    query: &SnapshotQuery,
+    reference: &str,
+) -> Result<SnapshotCollection, CommandError> {
+    check_ref(page, reference, None)?;
+    let target = ref_target(page, reference, None)?;
+    let check = target.expect();
+    let dom_query = SnapshotQuery {
+        mode: SnapshotMode::Dom,
+        cross_origin_frames: false,
+        ..query.clone()
     };
-    snapshot["revision"] = json!(revision);
-    snapshot["navigationId"] = json!(navigation_id);
-    if let Some(frames) = frames {
-        snapshot["frames"] = frames["list"].clone();
-        if frames["errors"]
-            .as_array()
-            .is_some_and(|errors| !errors.is_empty())
-        {
-            snapshot["frameErrors"] = frames["errors"].clone();
+    let body = snapshot_probe_body(&dom_query, Some((&target.local, &check)));
+    let value = run_probe(&page.shared, &target.frame, &body, Duration::from_secs(5))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let mut raw = value["nodes"].as_array().cloned().unwrap_or_default();
+    for node in &mut raw {
+        target.qualify(node);
+        node["crossOrigin"] = json!(true);
+        if query.mode == SnapshotMode::Ax {
+            node["derivation"] = json!("dom-js");
         }
     }
-    Ok(snapshot)
+    let nodes: Vec<SnapshotNode> = serde_json::from_value(Value::Array(raw))
+        .map_err(|error| CommandError::probe_failed(format!("invalid snapshot nodes: {error}")))?;
+    let mut scan = SnapshotScan::from_probe(&value);
+    if query.mode == SnapshotMode::Ax {
+        // AX pages are windowed by the host: hand it the probe's window as unpaged.
+        scan = scan.unpaged(nodes.len());
+    }
+    Ok(SnapshotCollection {
+        nodes,
+        scan,
+        revision: value.get("revision").and_then(Value::as_u64).unwrap_or(0),
+        frames: None,
+        top_level: false,
+    })
+}
+
+fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    // A delta needs every match: collect the first MAX_SNAPSHOT_LIMIT and page afterwards.
+    let collect_query = if query.delta {
+        SnapshotQuery {
+            limit: MAX_SNAPSHOT_LIMIT,
+            cursor: 0,
+            ..query.clone()
+        }
+    } else {
+        query.clone()
+    };
+    let collection = match query.mode {
+        SnapshotMode::Dom => collect_dom_snapshot(page, &collect_query)?,
+        SnapshotMode::Ax => ax::collect_ax_snapshot(page, &collect_query)?,
+    };
+    let full = build_snapshot_window(
+        collection.nodes.clone(),
+        &collect_query,
+        collection.scan,
+        MAX_SNAPSHOT_BYTES,
+    );
+    // The nodes as returned (filtered, windowed and redacted) are what a baseline holds.
+    let returned: Vec<SnapshotNode> =
+        serde_json::from_value(full["nodes"].clone()).unwrap_or_default();
+    let complete = collect_query.cursor == 0 && full["truncated"] == json!(false);
+    let fingerprint = nautaz_protocol::snapshot_fingerprint(query);
+    let (id, navigation_id, delta) = {
+        let mut shared = page.shared.lock().unwrap();
+        if collection.top_level {
+            shared.state.record_snapshot(collection.revision);
+        }
+        let navigation_id = shared.state.navigation_id;
+        let baselines = &mut shared.state.snapshot_baselines;
+        let id = baselines.next_id(navigation_id);
+        let since = match &query.since {
+            Some(since) => Some(nautaz_protocol::SnapshotId::parse(since)?),
+            None => None,
+        };
+        let delta = query.delta.then(|| {
+            if !complete {
+                // More matches than one collection holds: removals cannot be proven.
+                return Err("incomplete");
+            }
+            baselines
+                .baseline_for(since, navigation_id, &fingerprint)
+                .map(|baseline| {
+                    (
+                        baseline.id,
+                        nautaz_protocol::diff_snapshots(baseline, &returned, query.include_values),
+                    )
+                })
+        });
+        baselines.store(nautaz_protocol::SnapshotBaseline::from_nodes(
+            id,
+            fingerprint,
+            complete,
+            &returned,
+            query.include_values,
+        ));
+        (id, navigation_id, delta)
+    };
+    let envelope = |mut snapshot: Value| {
+        snapshot["snapshotId"] = json!(id.to_string());
+        snapshot["revision"] = json!(collection.revision);
+        snapshot["navigationId"] = json!(navigation_id);
+        if let Some(frames) = &collection.frames {
+            snapshot["frames"] = frames["list"].clone();
+            if frames["errors"]
+                .as_array()
+                .is_some_and(|errors| !errors.is_empty())
+            {
+                snapshot["frameErrors"] = frames["errors"].clone();
+            }
+        }
+        snapshot
+    };
+    let fallback = |reason: &str| {
+        // Never a wrong delta: the full page, as without `delta`, says why.
+        let mut snapshot = if query.delta {
+            build_snapshot_window(
+                collection.nodes.clone(),
+                query,
+                SnapshotScan {
+                    offset: 0,
+                    matched: Some(full["total"].as_u64().unwrap_or(0) as u32),
+                    ..collection.scan
+                },
+                MAX_SNAPSHOT_BYTES,
+            )
+        } else {
+            full.clone()
+        };
+        if query.delta {
+            snapshot["delta"] = json!({"baseline": "missing", "reason": reason});
+        }
+        envelope(snapshot)
+    };
+    match delta {
+        None => Ok(fallback("")),
+        Some(Err(reason)) => Ok(fallback(reason)),
+        Some(Ok((since, delta))) => {
+            let snapshot = json!({
+                "derivation": query.mode.derivation(),
+                "since": since.to_string(),
+                "delta": delta.to_json(),
+                "unchanged": delta.unchanged,
+                "total": full["total"].clone(),
+            });
+            if serde_json::to_vec(&snapshot).map_or(true, |bytes| bytes.len() > MAX_SNAPSHOT_BYTES)
+            {
+                return Ok(fallback("tooLarge"));
+            }
+            Ok(envelope(snapshot))
+        }
+    }
 }
 
 /// Where a `text`/`html` probe runs: the main frame, or the frame owning a ref (`f<n>:r<m>`
@@ -5072,6 +5586,10 @@ fn snapshot_cross_origin_frames(
     // Each frame probe returns its first matches unpaged; the host paginates the merge.
     let frame_query = SnapshotQuery {
         scope: None,
+        scope_ref: None,
+        mode: SnapshotMode::Dom,
+        delta: false,
+        since: None,
         cross_origin_frames: false,
         cursor: 0,
         limit: MAX_SNAPSHOT_LIMIT,
@@ -5181,7 +5699,7 @@ fn snapshot_cross_origin_frames(
         let value = run_probe(
             &page.shared,
             &frame,
-            &snapshot_probe_body(&frame_query),
+            &snapshot_probe_body(&frame_query, None),
             Duration::from_secs(5),
         )
         .unwrap_or_else(|error| json!({"error": error.message}));
@@ -5500,19 +6018,6 @@ fn perform_act(
     }
     Ok(response)
 }
-fn plan_step_may_have_effects(step: &PlanStep) -> bool {
-    !matches!(
-        step,
-        PlanStep::Wait { .. }
-            | PlanStep::Snapshot { .. }
-            | PlanStep::Text(_)
-            | PlanStep::Html(_)
-            | PlanStep::Meta(_)
-            | PlanStep::Pdf(_)
-            | PlanStep::Screenshot { .. }
-    ) && !matches!(step, PlanStep::Canopy(query) if !query.requires_lease())
-}
-
 fn completed_plan_steps(step_results: &[Value]) -> usize {
     step_results
         .iter()
@@ -5555,8 +6060,17 @@ impl CancelContext {
     }
 }
 
+mod ax;
 mod canopy;
+mod cookies;
+mod devtools;
+mod evaluate;
+mod expect;
+mod find;
 mod layout;
+mod network;
+mod state;
+mod storage;
 
 /// Spec 016 D1b: input that only needs its own page (`mouseMove`, `hover`, `click`,
 /// `wheel`, `scrollBy`, `touch`), run with cloned handles so the window can interleave it with another space's
@@ -5703,6 +6217,12 @@ pub struct Engine {
     memory: crate::memory::MemoryState,
     /// Spec 015: Canopy overlay state per space (host-owned; the page only renders it).
     canopy: BTreeMap<String, canopy::CanopySpace>,
+    /// Spec 017: `--cookie-source` (highest configured default import source).
+    cookie_flag: Option<nautaz_protocol::ImportSource>,
+    /// Spec 026: the one running trace (Chromium traces the whole browser).
+    trace: Option<network::TraceSession>,
+    /// Spec 027: process switch of `evaluate` (`--allow-evaluate`); never set over a socket.
+    allow_evaluate: bool,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -5717,12 +6237,16 @@ impl Engine {
             layout_source: nautaz_protocol::LayoutSource::Agent,
             memory: crate::memory::MemoryState::start(),
             canopy: BTreeMap::new(),
+            cookie_flag: None,
+            trace: None,
+            allow_evaluate: false,
         }
     }
     pub fn tick(&mut self) {
         do_message_loop_work();
         self.process_page_events();
         self.canopy_tick();
+        self.trace_tick();
         self.refresh_memory();
         for page in self.pages.values() {
             // A dead renderer paints nothing more: finalize instead of recording a frozen tail.
@@ -5827,6 +6351,7 @@ impl Engine {
         }
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
+        self.trace_space_closed(space);
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
         self.canopy.remove(space);
@@ -5839,6 +6364,8 @@ impl Engine {
             let mut surface = p.shared.lock().unwrap();
             surface.state.phase = Phase::Closing;
             surface.state.secrets.clear();
+            // Spec 017: imported cookies die with the context; forget their sessions.
+            surface.state.cookie_sessions.clear();
         }
         p.browser
             .host()
@@ -5983,7 +6510,7 @@ impl Engine {
                 Err(error) => {
                     if error.code == "CANCELLED" {
                         let completed_before = completed_plan_steps(&step_results);
-                        let effects = index > 0 || plan_step_may_have_effects(step);
+                        let effects = index > 0 || nautaz_protocol::plan_step_has_effects(step);
                         let at = error
                             .details
                             .as_ref()
@@ -5998,7 +6525,7 @@ impl Engine {
                             "index":index,
                             "op":step.op_name(),
                             "ok":false,
-                            "error":{"code":error.code,"message":error.message},
+                            "error":nautaz_protocol::plan_step_error(&error),
                             "durationMs":duration_ms
                         }));
                         plan_error = Some(json!({
@@ -6012,11 +6539,12 @@ impl Engine {
                         break;
                     }
                     failed += 1;
+                    // Spec 023 R11: the step keeps its (already redacted) error details.
                     step_results.push(json!({
                         "index":index,
                         "op":step.op_name(),
                         "ok":false,
-                        "error":{"code":error.code,"message":error.message},
+                        "error":nautaz_protocol::plan_step_error(&error),
                         "durationMs":duration_ms
                     }));
                     if started.elapsed() >= deadline {
@@ -6033,11 +6561,9 @@ impl Engine {
                     }
                     if should_stop_plan(true, stop_on_error) {
                         stopped_at = Some(index);
-                        plan_error = Some(json!({
-                            "code":error.code,
-                            "message":error.message,
-                            "step":index
-                        }));
+                        let mut stop = nautaz_protocol::plan_step_error(&error);
+                        stop["step"] = json!(index);
+                        plan_error = Some(stop);
                         break;
                     }
                 }
@@ -6093,6 +6619,8 @@ impl Engine {
             recording: Default::default(),
             favicon: Default::default(),
             security: None,
+            permission_origins: Default::default(),
+            state_seed: false,
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
@@ -6125,7 +6653,7 @@ impl Engine {
             id.clone(),
             Page {
                 browser,
-                _context: context,
+                context,
                 shared,
             },
         );
@@ -6302,6 +6830,20 @@ impl Engine {
             started_mono,
             started_unix,
         );
+        // Spec 023 R13: assertions keep their (redacted) expected/actual in the timeline.
+        if let Some(seq) = seq
+            && op == "expect"
+            && let Some(assertion) = nautaz_protocol::expect_evidence_assertion(result.as_ref())
+        {
+            recorder.record_assertion(seq, assertion);
+        }
+        // Spec 027: evaluate keeps size + hash, state path + counts + hash (never contents).
+        if let Some(seq) = seq
+            && let Ok(value) = result.as_ref()
+            && let Some(data) = nautaz_protocol::evidence_result_data(&op, value)
+        {
+            recorder.record_data(seq, data);
+        }
         if let Some(seq) = seq
             && result.is_ok()
             && nautaz_protocol::evidence_command_has_effects(&op, &wire["params"])
@@ -6477,9 +7019,10 @@ impl Engine {
         c.validate()?;
         match c {
             Command::Capabilities => {
-                Ok(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
-                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","text","html","meta","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"maxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
-                )))))
+                let upload_limits = nautaz_runtime::artifact_dirs::upload_limits();
+                Ok(self.storage_state_capabilities(network::with_capabilities(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
+                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"axCrossOriginFrames":"dom-fallback","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability()}),
+                ))))))))
             }
             Command::Memory { space } => {
                 if let Some(space) = &space
@@ -6571,7 +7114,11 @@ impl Engine {
             } => {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
                 let scope = validate_metric_scope(&scope)?;
-                take_metrics(page, scope, limit, since)
+                let mut metrics = take_metrics(page, scope, limit, since)?;
+                // Spec 026: emulated network/CPU timings are labelled, never mixed up.
+                metrics["emulation"] =
+                    network::throttling_view(&page.shared.lock().unwrap().state.emulation);
+                Ok(metrics)
             }
             Command::Consent {
                 space,
@@ -6636,6 +7183,9 @@ impl Engine {
                 downloads,
                 download_max_bytes,
                 download_quota_bytes,
+                routes,
+                evaluate,
+                state,
                 lease,
             } => {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
@@ -6662,7 +7212,30 @@ impl Engine {
                 if let Some(quota) = download_quota_bytes {
                     policies.download_quota_bytes = quota;
                 }
-                Ok(json!({"policies": *policies}))
+                if let Some(routes) = routes {
+                    policies.routes = nautaz_protocol::RoutePolicy::parse(&routes)?;
+                }
+                // Spec 027: `evaluate:allow` only in a process started with the switch.
+                let evaluate = evaluate
+                    .map(|evaluate| {
+                        nautaz_protocol::evaluate_policy_change(self.allow_evaluate, &evaluate)
+                    })
+                    .transpose()?;
+                let state = state
+                    .map(|state| nautaz_protocol::StatePolicy::parse(&state))
+                    .transpose()?;
+                if let Some(evaluate) = evaluate {
+                    policies.evaluate = evaluate;
+                }
+                if let Some(state) = state {
+                    policies.state = state;
+                }
+                let policies = *policies;
+                // Spec 026: turning interception off drops every rule.
+                if policies.routes == nautaz_protocol::RoutePolicy::Deny {
+                    surface.state.routes.clear();
+                }
+                Ok(json!({"policies": policies}))
             }
             Command::Upload {
                 space,
@@ -6677,7 +7250,11 @@ impl Engine {
                 let armed = if files.is_empty() {
                     None
                 } else {
-                    Some(resolve_upload_files(&surface.uploads_root, &files)?)
+                    Some(resolve_upload_files(
+                        &surface.uploads_root,
+                        &files,
+                        nautaz_runtime::artifact_dirs::upload_limits(),
+                    )?)
                 };
                 let paths: Vec<String> = armed
                     .iter()
@@ -6694,6 +7271,7 @@ impl Engine {
                 stop_on_error,
                 variables,
                 steps,
+                ..
             } => self.run_plan(space, lease, deadline_ms, stop_on_error, variables, steps),
             Command::Resources {
                 space,
@@ -6761,6 +7339,14 @@ impl Engine {
             ),
             command @ Command::Layout { .. } => self.execute_layout(command),
             Command::Canopy(query) => self.execute_canopy(*query),
+            Command::Expect(query) => self.execute_expect(*query),
+            Command::Cookies(query) => self.execute_cookies(*query),
+            Command::Route(query) => self.execute_route(*query),
+            Command::Har(query) => self.execute_har(*query),
+            Command::Trace(query) => self.execute_trace(*query),
+            Command::Storage(query) => self.execute_storage(*query),
+            Command::State(query) => self.execute_state(*query),
+            Command::Evaluate(query) => self.execute_evaluate(*query),
             command @ Command::Screenshot {
                 hide_overlays: true,
                 ..
@@ -6817,6 +7403,7 @@ impl Engine {
                     | Command::ScrollBy { space, .. }
                     | Command::Screenshot { space, .. }
                     | Command::Snapshot { space, .. }
+                    | Command::Find(FindElementsQuery { space, .. })
                     | Command::Text(TextQuery { space, .. })
                     | Command::Html(HtmlQuery { space, .. })
                     | Command::Meta(MetaQuery { space, .. })
@@ -6883,11 +7470,16 @@ impl Engine {
                         color_scheme,
                         reduced_motion,
                         touch,
+                        network,
+                        cpu_throttling,
+                        geolocation,
+                        permissions,
                         reset,
                         ..
                     } => {
                         if reset {
                             reset_emulation(&host)?;
+                            network::reset_environment(p)?;
                             settle_devtools();
                             p.shared.lock().unwrap().state.emulation.reset();
                         } else {
@@ -6899,11 +7491,34 @@ impl Engine {
                                 color_scheme,
                                 reduced_motion,
                                 touch,
+                                ..Default::default()
                             };
                             let viewport = p.shared.lock().unwrap().state.viewport.clone();
                             apply_emulation(&host, &patch, viewport)?;
-                            settle_devtools();
                             merge_emulation(&mut p.shared.lock().unwrap().state.emulation, &patch);
+                            let own_agent = p
+                                .shared
+                                .lock()
+                                .unwrap()
+                                .state
+                                .emulation
+                                .user_agent
+                                .is_none();
+                            if let Some(language) = patch.accept_language.as_deref()
+                                && own_agent
+                            {
+                                network::align_navigator_language(p, language)?;
+                            }
+                            network::apply_environment(
+                                p,
+                                nautaz_protocol::EnvironmentPatch {
+                                    network,
+                                    cpu_throttling,
+                                    geolocation,
+                                    permissions,
+                                },
+                            )?;
+                            settle_devtools();
                         }
                         let emulation = p.shared.lock().unwrap().state.emulation.clone();
                         Ok(json!({"accepted":true,"emulation":emulation}))
@@ -6996,31 +7611,11 @@ impl Engine {
                         ..
                     } => perform_scroll_to(p, x, y, reference.as_deref(), edge, revision),
                     Command::ScrollBy { dx, dy, .. } => perform_scroll_by(p, dx, dy),
-                    Command::Snapshot {
-                        scope,
-                        role,
-                        text,
-                        limit,
-                        max_depth,
-                        include_values,
-                        cursor,
-                        cross_origin_frames,
-                        value_max_chars,
-                        ..
-                    } => {
-                        let query = SnapshotQuery {
-                            scope,
-                            role,
-                            text,
-                            limit,
-                            max_depth,
-                            include_values,
-                            cursor,
-                            cross_origin_frames,
-                            value_max_chars,
-                        };
+                    command @ Command::Snapshot { .. } => {
+                        let query = command.snapshot_query().expect("snapshot query");
                         take_snapshot(p, &query)
                     }
+                    Command::Find(query) => find::take_find(p, &query),
                     Command::Text(query) => take_text(p, &query),
                     Command::Html(query) => take_html(p, &query),
                     Command::Meta(query) => take_meta(p, &query),
@@ -7069,6 +7664,15 @@ impl Engine {
                         };
                         drop(s);
                         host.send_mouse_wheel_event(Some(&event), 0, delta_y);
+                        mark_input(
+                            p,
+                            nautaz_protocol::InputMark::Wheel {
+                                x: event.x,
+                                y: event.y,
+                                dx: 0,
+                                dy: delta_y,
+                            },
+                        );
                         Ok(json!({"accepted":true,"positiveDelta":"up"}))
                     }
                     Command::Screenshot {

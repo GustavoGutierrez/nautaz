@@ -23,8 +23,9 @@ pub const ENV_QUOTA_ARTIFACTS: &str = "NAUTAZ_QUOTA_ARTIFACTS_BYTES";
 pub const ENV_QUOTA_RECORDINGS: &str = "NAUTAZ_QUOTA_RECORDINGS_BYTES";
 pub const ENV_QUOTA_EVIDENCE: &str = "NAUTAZ_QUOTA_EVIDENCE_BYTES";
 
-pub const DEFAULT_QUOTA_ARTIFACTS: u64 = 2 * 1024 * 1024 * 1024;
-pub const DEFAULT_QUOTA_RECORDINGS: u64 = 1024 * 1024 * 1024;
+/// Spec 019: room for one maximum-length recording (4 GiB) plus other artifacts.
+pub const DEFAULT_QUOTA_ARTIFACTS: u64 = 6 * 1024 * 1024 * 1024;
+pub const DEFAULT_QUOTA_RECORDINGS: u64 = 4 * 1024 * 1024 * 1024;
 pub const DEFAULT_QUOTA_EVIDENCE: u64 = 512 * 1024 * 1024;
 /// Units modified this recently are never pruned: they may still be written.
 pub const IN_USE_GUARD: Duration = Duration::from_secs(60);
@@ -203,6 +204,38 @@ pub fn check_quota(
         "reserveBytes": reserve,
         "limitBytes": limit,
     })))
+}
+
+/// Spec 019: size budget of a `record start`. An explicit `maxBytes` is reserved strictly
+/// (`QUOTA_EXCEEDED` when it does not fit). Without one, the default size is lowered to
+/// what is left of the artifacts and recordings quotas (`Some(bytes)`; `None` = keep the
+/// default) and only refused when less than the minimum recording size is left.
+pub fn record_budget(
+    policy: &QuotaPolicy,
+    usage: &Usage,
+    explicit: Option<u64>,
+) -> Result<Option<u64>, CommandError> {
+    use nautaz_protocol::{DEFAULT_RECORD_MAX_BYTES, MIN_RECORD_BYTES};
+    if let Some(bytes) = explicit {
+        check_quota(policy, usage, Category::Recordings, bytes)?;
+        return Ok(None);
+    }
+    let left = |used: u64, limit: u64| (limit != 0).then(|| limit.saturating_sub(used));
+    let remaining = [
+        left(usage.total(), policy.artifacts),
+        left(usage.recordings, policy.recordings),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    match remaining {
+        Some(left) if left < MIN_RECORD_BYTES => {
+            check_quota(policy, usage, Category::Recordings, MIN_RECORD_BYTES)?;
+            Ok(None)
+        }
+        Some(left) if left < DEFAULT_RECORD_MAX_BYTES => Ok(Some(left)),
+        _ => Ok(None),
+    }
 }
 
 /// Opt-in retention: prune units older than `max_age`, then the oldest until the
@@ -395,85 +428,159 @@ fn dir_unit(path: &Path) -> (u64, SystemTime) {
     (bytes, newest)
 }
 
-/// List the prunable units under `root`. A missing directory is empty.
+/// Where each category lives. The preconfigured layout ([`Layout::under`]) keeps every
+/// category under one artifacts base; spec 019 lets each one move to its own folder.
+/// A *strict* folder (one the user chose: flag, env or saved setting) may hold other
+/// files, so only Nautaz's own names (`<uuid>.png`, `<uuid>.webm`...) are units there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub dirs: Vec<(Category, PathBuf, bool)>,
+}
+
+impl Layout {
+    /// `<root>/*.png`, `<root>/pdf`, `<root>/recordings`, `<root>/evidence`, not strict.
+    pub fn under(root: &Path) -> Self {
+        Self {
+            dirs: vec![
+                (Category::Screenshots, root.to_path_buf(), false),
+                (Category::Pdf, root.join("pdf"), false),
+                (Category::Recordings, root.join("recordings"), false),
+                (Category::Evidence, root.join("evidence"), false),
+            ],
+        }
+    }
+
+    pub fn dir(&self, category: Category) -> Option<&Path> {
+        self.dirs
+            .iter()
+            .find(|(c, _, _)| *c == category)
+            .map(|(_, dir, _)| dir.as_path())
+    }
+}
+
+/// `true` for a Nautaz-generated name: a UUID (`8-4-4-4-12` hex) before the first dot.
+pub fn is_nautaz_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default();
+    stem.len() == 36 && uuid::Uuid::parse_str(stem).is_ok()
+}
+
+fn has_extension(path: &Path, wanted: &[&str]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| wanted.iter().any(|w| ext.eq_ignore_ascii_case(w)))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// List the prunable units under `root` (preconfigured layout). A missing directory is
+/// empty.
 pub fn scan(root: &Path) -> Vec<Unit> {
+    scan_layout(&Layout::under(root))
+}
+
+/// List the prunable units of every category of `layout`. A path is counted once even
+/// when two categories share a folder.
+pub fn scan_layout(layout: &Layout) -> Vec<Unit> {
     let mut units = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_png = path
-                .extension()
-                .map(|ext| ext.eq_ignore_ascii_case("png"))
-                .unwrap_or(false);
-            if is_png && let Some((bytes, modified)) = file_meta(&path) {
-                units.push(Unit {
-                    category: Category::Screenshots,
-                    paths: vec![path],
-                    bytes,
-                    modified,
-                });
-            }
+    for (category, dir, strict) in &layout.dirs {
+        match category {
+            Category::Screenshots => scan_files(dir, *strict, &["png"], *category, &mut units),
+            Category::Pdf => scan_files(dir, *strict, &["pdf"], *category, &mut units),
+            Category::Recordings => scan_recordings(dir, *strict, &mut units),
+            Category::Evidence => scan_evidence(dir, *strict, &mut units),
         }
     }
-    if let Ok(entries) = std::fs::read_dir(root.join("pdf")) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_pdf = path
-                .extension()
-                .map(|ext| ext.eq_ignore_ascii_case("pdf"))
-                .unwrap_or(false);
-            if is_pdf && let Some((bytes, modified)) = file_meta(&path) {
-                units.push(Unit {
-                    category: Category::Pdf,
-                    paths: vec![path],
-                    bytes,
-                    modified,
-                });
-            }
+    let mut seen = std::collections::BTreeSet::new();
+    units.retain(|unit| unit.paths.iter().all(|path| seen.insert(path.clone())));
+    units
+}
+
+fn scan_files(
+    dir: &Path,
+    strict: bool,
+    extensions: &[&str],
+    category: Category,
+    units: &mut Vec<Unit>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !has_extension(&path, extensions) || (strict && !is_nautaz_name(&file_name(&path))) {
+            continue;
         }
-    }
-    let mut stems: BTreeMap<String, Unit> = BTreeMap::new();
-    if let Ok(entries) = std::fs::read_dir(root.join("recordings")) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some((bytes, modified)) = file_meta(&path) else {
-                continue;
-            };
-            let stem = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let unit = stems.entry(stem).or_insert_with(|| Unit {
-                category: Category::Recordings,
-                paths: Vec::new(),
-                bytes: 0,
-                modified: SystemTime::UNIX_EPOCH,
-            });
-            unit.paths.push(path);
-            unit.paths.sort();
-            unit.bytes += bytes;
-            unit.modified = unit.modified.max(modified);
-        }
-    }
-    units.extend(stems.into_values());
-    if let Ok(entries) = std::fs::read_dir(root.join("evidence")) {
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if !kind.is_dir() {
-                continue;
-            }
-            let (bytes, modified) = dir_unit(&entry.path());
+        if let Some((bytes, modified)) = file_meta(&path) {
             units.push(Unit {
-                category: Category::Evidence,
-                paths: vec![entry.path()],
+                category,
+                paths: vec![path],
                 bytes,
                 modified,
             });
         }
     }
-    units
+}
+
+fn scan_recordings(dir: &Path, strict: bool, units: &mut Vec<Unit>) {
+    let mut stems: BTreeMap<String, Unit> = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = file_name(&path);
+        if strict
+            && (!is_nautaz_name(&name) || !has_extension(&path, &["webm", "mp4", "json", "part"]))
+        {
+            continue;
+        }
+        let Some((bytes, modified)) = file_meta(&path) else {
+            continue;
+        };
+        let stem = if strict {
+            name.split('.').next().unwrap_or_default().to_string()
+        } else {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        let unit = stems.entry(stem).or_insert_with(|| Unit {
+            category: Category::Recordings,
+            paths: Vec::new(),
+            bytes: 0,
+            modified: SystemTime::UNIX_EPOCH,
+        });
+        unit.paths.push(path);
+        unit.paths.sort();
+        unit.bytes += bytes;
+        unit.modified = unit.modified.max(modified);
+    }
+    units.extend(stems.into_values());
+}
+
+fn scan_evidence(dir: &Path, strict: bool, units: &mut Vec<Unit>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || (strict && !is_nautaz_name(&file_name(&entry.path()))) {
+            continue;
+        }
+        let (bytes, modified) = dir_unit(&entry.path());
+        units.push(Unit {
+            category: Category::Evidence,
+            paths: vec![entry.path()],
+            bytes,
+            modified,
+        });
+    }
 }
 
 /// Delete the planned units. Returns the paths that could not be removed.
@@ -608,7 +715,10 @@ mod tests {
     fn f47_quota_policy_defaults_env_and_errors() {
         let policy = QuotaPolicy::from_env_values(None, None, None).unwrap();
         assert_eq!(policy, QuotaPolicy::default());
-        assert_eq!(policy.artifacts, 2 * GIB);
+        // Spec 019: one maximum-length recording (4 GiB) fits the default quotas.
+        assert_eq!(policy.artifacts, 6 * GIB);
+        assert_eq!(policy.recordings, 4 * GIB);
+        assert!(policy.recordings >= nautaz_protocol::MAX_RECORD_BYTES);
         let policy = QuotaPolicy::from_env_values(Some("100"), Some("0"), Some(" 7 ")).unwrap();
         assert_eq!(
             (policy.artifacts, policy.recordings, policy.evidence),
@@ -618,6 +728,53 @@ mod tests {
             QuotaPolicy::from_env_values(Some("-1"), None, None)
                 .unwrap_err()
                 .starts_with("INVALID_ARGUMENT")
+        );
+    }
+
+    #[test]
+    fn s019_record_budget_clamps_the_default_size_to_the_quota_left() {
+        use nautaz_protocol::{DEFAULT_RECORD_MAX_BYTES, MIN_RECORD_BYTES};
+        let policy = QuotaPolicy {
+            artifacts: 6 * GIB,
+            recordings: 4 * GIB,
+            evidence: 0,
+        };
+        let usage = |recordings: u64, screenshots: u64| Usage {
+            recordings,
+            screenshots,
+            ..Usage::default()
+        };
+        // Plenty left: the default stays.
+        assert_eq!(record_budget(&policy, &usage(0, 0), None).unwrap(), None);
+        // 3.5 GiB already recorded: the default size shrinks to the 0.5 GiB left.
+        assert_eq!(
+            record_budget(&policy, &usage(3 * GIB + GIB / 2, 0), None).unwrap(),
+            Some(GIB / 2)
+        );
+        // The global artifacts quota counts too.
+        assert_eq!(
+            record_budget(&policy, &usage(0, 6 * GIB - 300 * 1024 * 1024), None).unwrap(),
+            Some(300 * 1024 * 1024)
+        );
+        // Less than the minimum recording left: refused.
+        let full = record_budget(&policy, &usage(4 * GIB - MIN_RECORD_BYTES + 1, 0), None);
+        assert_eq!(full.unwrap_err().code, "QUOTA_EXCEEDED");
+        // An explicit maxBytes keeps the strict reservation (never silently shrunk).
+        assert_eq!(
+            record_budget(&policy, &usage(0, 0), Some(DEFAULT_RECORD_MAX_BYTES)).unwrap(),
+            None
+        );
+        let strict = record_budget(&policy, &usage(3 * GIB + GIB / 2, 0), Some(GIB));
+        assert_eq!(strict.unwrap_err().code, "QUOTA_EXCEEDED");
+        // Unlimited quotas never clamp.
+        let unlimited = QuotaPolicy {
+            artifacts: 0,
+            recordings: 0,
+            evidence: 0,
+        };
+        assert_eq!(
+            record_budget(&unlimited, &usage(100 * GIB, 0), None).unwrap(),
+            None
         );
     }
 
@@ -813,6 +970,55 @@ mod tests {
         assert!(!root.join("evidence/s1").exists());
         assert!(root.join("downloads/space/big.bin").exists());
         assert!(root.join("uploads/in.pdf").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s019_strict_folders_only_count_nautaz_names() {
+        let root = std::env::temp_dir().join(format!("nautaz-layout-{}", uuid::Uuid::new_v4()));
+        let shots = root.join("Pictures");
+        let videos = root.join("Videos");
+        std::fs::create_dir_all(&shots).unwrap();
+        std::fs::create_dir_all(&videos).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::write(shots.join(format!("{id}.png")), [0u8; 10]).unwrap();
+        std::fs::write(shots.join("holiday.png"), [0u8; 99]).unwrap();
+        std::fs::write(videos.join(format!("{id}.mp4")), [0u8; 20]).unwrap();
+        std::fs::write(videos.join(format!("{id}.json")), [0u8; 3]).unwrap();
+        std::fs::write(videos.join("movie.mp4"), [0u8; 99]).unwrap();
+        std::fs::write(videos.join(format!("{id}.txt")), [0u8; 99]).unwrap();
+        let layout = Layout {
+            dirs: vec![
+                (Category::Screenshots, shots.clone(), true),
+                (Category::Recordings, videos.clone(), true),
+                // The same folder twice is still counted once.
+                (Category::Pdf, shots.clone(), true),
+            ],
+        };
+        let units = scan_layout(&layout);
+        let usage = Usage::of(&units);
+        assert_eq!(
+            (usage.screenshots, usage.recordings, usage.pdf),
+            (10, 23, 0)
+        );
+        let plan = PrunePlan {
+            delete: units,
+            keep: Vec::new(),
+            protected: 0,
+        };
+        assert!(apply_prune(&plan).is_empty());
+        assert!(
+            shots.join("holiday.png").exists(),
+            "user files are never pruned"
+        );
+        assert!(videos.join("movie.mp4").exists());
+        assert!(!videos.join(format!("{id}.mp4")).exists());
+        assert!(is_nautaz_name(&format!("{id}.webm.part")));
+        assert!(!is_nautaz_name("r1.webm"));
+        assert_eq!(
+            Layout::under(&root).dir(Category::Pdf),
+            Some(root.join("pdf").as_path())
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

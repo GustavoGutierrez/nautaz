@@ -150,17 +150,40 @@ pub enum PlanStep {
         include_values: bool,
         #[serde(default)]
         cursor: u32,
+        #[serde(rename = "crossOriginFrames", default)]
+        cross_origin_frames: bool,
+        #[serde(rename = "valueMaxChars", default = "default_snapshot_value_chars")]
+        value_max_chars: u32,
+        /// Spec 024: `dom` (default) or `ax`.
+        #[serde(default)]
+        mode: SnapshotMode,
+        #[serde(rename = "interactiveOnly", default)]
+        interactive_only: bool,
+        /// Accepts `${name}` like other refs.
+        #[serde(rename = "scopeRef", default)]
+        scope_ref: Option<String>,
+        #[serde(default)]
+        delta: bool,
+        #[serde(default)]
+        since: Option<String>,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
     /// Read-only `text`/`html`/`meta`; `scope`/`selector`/`ref` accept `${name}`.
     Text(TextQuery),
+    /// Spec 024: read-only `find`; its matches (refs) can feed later steps through `as`.
+    Find(FindElementsQuery),
     Html(HtmlQuery),
     Meta(MetaQuery),
     /// Spec 008: print to PDF with the plan's space and lease.
     Pdf(PdfQuery),
     /// Spec 015: Canopy tools with the plan's space and lease.
     Canopy(Box<CanopyQuery>),
+    /// Spec 023: one read-only assertion; texts, names, selectors and refs accept `${name}`.
+    Expect(Box<ExpectQuery>),
+    /// Spec 027: restricted `evaluate` with the plan's space and lease. Only with the plan's
+    /// `allowEvaluate:true`; the code is never interpolated (`${}` is JavaScript syntax).
+    Evaluate(Box<EvaluateQuery>),
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -209,10 +232,13 @@ impl PlanStep {
             Self::ScrollBy { .. } => "scrollBy",
             Self::Snapshot { .. } => "snapshot",
             Self::Text(_) => "text",
+            Self::Find(_) => "find",
             Self::Html(_) => "html",
             Self::Meta(_) => "meta",
             Self::Pdf(_) => "pdf",
             Self::Canopy(_) => "canopy",
+            Self::Expect(_) => "expect",
+            Self::Evaluate(_) => "evaluate",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -236,10 +262,13 @@ impl PlanStep {
             | Self::Screenshot { as_var, .. }
             | Self::Layout { as_var, .. } => as_var.as_deref(),
             Self::Text(query) => query.as_var.as_deref(),
+            Self::Find(query) => query.as_var.as_deref(),
             Self::Html(query) => query.as_var.as_deref(),
             Self::Meta(query) => query.as_var.as_deref(),
             Self::Pdf(query) => query.as_var.as_deref(),
             Self::Canopy(query) => query.as_var.as_deref(),
+            Self::Expect(query) => query.as_var.as_deref(),
+            Self::Evaluate(query) => query.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -248,10 +277,13 @@ impl PlanStep {
         }
         let step_space = match self {
             Self::Text(query) => Some(&query.space),
+            Self::Find(query) => Some(&query.space),
             Self::Html(query) => Some(&query.space),
             Self::Meta(query) => Some(&query.space),
             Self::Pdf(query) => Some(&query.space),
             Self::Canopy(query) => Some(&query.space),
+            Self::Expect(query) => Some(&query.space),
+            Self::Evaluate(query) => Some(&query.space),
             _ => None,
         };
         if step_space.is_some_and(|space| !space.is_empty()) {
@@ -261,6 +293,8 @@ impl PlanStep {
         }
         if matches!(self, Self::Pdf(query) if query.lease.is_some())
             || matches!(self, Self::Canopy(query) if query.lease.is_some())
+            || matches!(self, Self::Expect(query) if query.lease.is_some())
+            || matches!(self, Self::Evaluate(query) if query.lease.is_some())
         {
             return Err(CommandError::invalid_argument(
                 "plan steps use the plan's lease; remove `lease` from the step",
@@ -303,8 +337,11 @@ impl PlanStep {
                 ..query.clone()
             }),
             Self::Meta(query) => Self::Meta(query.clone()),
+            Self::Find(query) => Self::Find(query.clone()),
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
+            Self::Expect(query) => Self::Expect(Box::new(neutralize_expect(query))),
+            Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: if url.contains("${") {
                     "http://placeholder".into()
@@ -450,25 +487,16 @@ impl PlanStep {
                 dy: *dy,
                 as_var: as_var.clone(),
             },
-            Self::Snapshot {
-                scope,
-                role,
-                text,
-                limit,
-                max_depth,
-                include_values,
-                cursor,
-                as_var,
-            } => Self::Snapshot {
-                scope: scope.clone(),
-                role: role.clone(),
-                text: text.clone(),
-                limit: *limit,
-                max_depth: *max_depth,
-                include_values: *include_values,
-                cursor: *cursor,
-                as_var: as_var.clone(),
-            },
+            Self::Snapshot { scope_ref, .. } => {
+                let mut step = self.clone();
+                if let Self::Snapshot {
+                    scope_ref: slot, ..
+                } = &mut step
+                {
+                    *slot = reference(scope_ref);
+                }
+                step
+            }
             Self::Screenshot {
                 mode,
                 reference: value,
@@ -517,6 +545,11 @@ impl PlanStep {
                 as_var: None,
                 ..query.clone()
             }),
+            Self::Find(query) => Command::Find(FindElementsQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
             Self::Html(query) => Command::Html(HtmlQuery {
                 space: space.to_string(),
                 as_var: None,
@@ -539,6 +572,23 @@ impl PlanStep {
                 as_var: None,
                 ..query.clone()
             }),
+            Self::Evaluate(query) => Command::Evaluate(Box::new(EvaluateQuery {
+                space: space.to_string(),
+                lease: lease(),
+                as_var: None,
+                ..(**query).clone()
+            })),
+            Self::Expect(query) => {
+                let timeout_ms = effective_wait_timeout(query.timeout_ms, remaining_ms)
+                    .ok_or_else(|| CommandError::plan_timeout(0, remaining_ms))?;
+                Command::Expect(Box::new(ExpectQuery {
+                    space: space.to_string(),
+                    lease: query.requires_lease().then(lease).flatten(),
+                    as_var: None,
+                    timeout_ms: Some(timeout_ms),
+                    ..(**query).clone()
+                }))
+            }
             Self::Navigate { url, .. } => Command::Navigate {
                 space: space.to_string(),
                 url: url.clone(),
@@ -699,6 +749,13 @@ impl PlanStep {
                 max_depth,
                 include_values,
                 cursor,
+                cross_origin_frames,
+                value_max_chars,
+                mode,
+                interactive_only,
+                scope_ref,
+                delta,
+                since,
                 ..
             } => Command::Snapshot {
                 space: space.to_string(),
@@ -709,8 +766,13 @@ impl PlanStep {
                 max_depth: *max_depth,
                 include_values: *include_values,
                 cursor: *cursor,
-                cross_origin_frames: false,
-                value_max_chars: DEFAULT_SNAPSHOT_VALUE_CHARS,
+                cross_origin_frames: *cross_origin_frames,
+                value_max_chars: *value_max_chars,
+                mode: *mode,
+                interactive_only: *interactive_only,
+                scope_ref: scope_ref.clone(),
+                delta: *delta,
+                since: since.clone(),
             },
             Self::Screenshot {
                 mode,
@@ -763,8 +825,22 @@ impl PlanStep {
                 ..query.clone()
             }),
             Self::Meta(query) => Self::Meta(query.clone()),
+            Self::Find(query) => {
+                let mut query = query.clone();
+                for value in [
+                    &mut query.locator.role,
+                    &mut query.locator.name,
+                    &mut query.locator.text,
+                    &mut query.locator.selector,
+                ] {
+                    *value = optional(value)?;
+                }
+                Self::Find(query)
+            }
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
+            Self::Expect(query) => Self::Expect(Box::new(interpolate_expect(query, variables)?)),
+            Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: text(url)?,
                 as_var: as_var.clone(),
@@ -905,21 +981,31 @@ impl PlanStep {
                 scope,
                 role,
                 text: filter,
-                limit,
-                max_depth,
-                include_values,
-                cursor,
-                as_var,
-            } => Self::Snapshot {
-                scope: optional(scope)?,
-                role: optional(role)?,
-                text: optional(filter)?,
-                limit: *limit,
-                max_depth: *max_depth,
-                include_values: *include_values,
-                cursor: *cursor,
-                as_var: as_var.clone(),
-            },
+                scope_ref,
+                ..
+            } => {
+                let (scope, role, filter, scope_ref) = (
+                    optional(scope)?,
+                    optional(role)?,
+                    optional(filter)?,
+                    optional(scope_ref)?,
+                );
+                let mut step = self.clone();
+                if let Self::Snapshot {
+                    scope: scope_slot,
+                    role: role_slot,
+                    text: text_slot,
+                    scope_ref: ref_slot,
+                    ..
+                } = &mut step
+                {
+                    *scope_slot = scope;
+                    *role_slot = role;
+                    *text_slot = filter;
+                    *ref_slot = scope_ref;
+                }
+                step
+            }
             Self::Screenshot {
                 mode,
                 reference: value,
@@ -944,6 +1030,163 @@ impl PlanStep {
             Self::Layout { .. } => self.clone(),
         })
     }
+}
+
+fn neutral(value: &str, with: &str) -> String {
+    if value.contains("${") {
+        with.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn map_expect(
+    query: &ExpectQuery,
+    text: &dyn Fn(&str, &str) -> Result<String, CommandError>,
+    locator: &dyn Fn(&Locator) -> Result<Locator, CommandError>,
+) -> Result<ExpectQuery, CommandError> {
+    let optional = |value: &Option<String>, with: &str| -> Result<Option<String>, CommandError> {
+        value.as_deref().map(|value| text(value, with)).transpose()
+    };
+    let assertion = match &query.assertion {
+        Assertion::Text {
+            text: expected,
+            mode,
+            ignore_case,
+            locator: element,
+        } => Assertion::Text {
+            text: text(expected, "text")?,
+            mode: *mode,
+            ignore_case: *ignore_case,
+            locator: element.as_ref().map(locator).transpose()?,
+        },
+        Assertion::Url { url, mode } => Assertion::Url {
+            url: text(url, "http://placeholder")?,
+            mode: *mode,
+        },
+        Assertion::Title { title, mode } => Assertion::Title {
+            title: text(title, "title")?,
+            mode: *mode,
+        },
+        Assertion::Count {
+            locator: element,
+            equals,
+            min,
+            max,
+        } => Assertion::Count {
+            locator: locator(element)?,
+            equals: *equals,
+            min: *min,
+            max: *max,
+        },
+        Assertion::State {
+            locator: element,
+            state,
+        } => Assertion::State {
+            locator: locator(element)?,
+            state: *state,
+        },
+        Assertion::Value {
+            locator: element,
+            value,
+            mode,
+        } => Assertion::Value {
+            locator: locator(element)?,
+            value: text(value, "value")?,
+            mode: *mode,
+        },
+        Assertion::Attribute {
+            locator: element,
+            name,
+            value,
+            mode,
+        } => Assertion::Attribute {
+            locator: locator(element)?,
+            name: text(name, "name")?,
+            value: optional(value, "value")?,
+            mode: *mode,
+        },
+        Assertion::Screenshot {
+            baseline,
+            mode,
+            reference,
+            revision,
+            clip,
+            threshold,
+            max_diff_pixels,
+            max_diff_ratio,
+            mask,
+            update_baseline,
+        } => Assertion::Screenshot {
+            baseline: text(baseline, "baseline")?,
+            mode: *mode,
+            reference: optional(reference, "r1")?,
+            revision: *revision,
+            clip: clip.clone(),
+            threshold: *threshold,
+            max_diff_pixels: *max_diff_pixels,
+            max_diff_ratio: *max_diff_ratio,
+            mask: mask
+                .iter()
+                .map(|area| {
+                    Ok(MaskArea {
+                        reference: optional(&area.reference, "r1")?,
+                        ..area.clone()
+                    })
+                })
+                .collect::<Result<Vec<_>, CommandError>>()?,
+            update_baseline: *update_baseline,
+        },
+    };
+    Ok(ExpectQuery {
+        assertion,
+        ..query.clone()
+    })
+}
+
+fn neutralize_expect(query: &ExpectQuery) -> ExpectQuery {
+    map_expect(query, &|value, with| Ok(neutral(value, with)), &|locator| {
+        Ok(locator.neutralized())
+    })
+    .unwrap_or_else(|_| query.clone())
+}
+
+fn interpolate_expect(
+    query: &ExpectQuery,
+    variables: &BTreeMap<String, String>,
+) -> Result<ExpectQuery, CommandError> {
+    map_expect(
+        query,
+        &|value, _| interpolate(value, variables),
+        &|locator| locator.interpolate(variables),
+    )
+}
+
+/// Whether a plan step may change page or space state (cancellation reports it). Reads
+/// (`wait`, `snapshot`, `find`, `text`, `expect`…) never do.
+pub fn plan_step_has_effects(step: &PlanStep) -> bool {
+    !matches!(
+        step,
+        PlanStep::Wait { .. }
+            | PlanStep::Snapshot { .. }
+            | PlanStep::Find(_)
+            | PlanStep::Text(_)
+            | PlanStep::Html(_)
+            | PlanStep::Meta(_)
+            | PlanStep::Pdf(_)
+            | PlanStep::Screenshot { .. }
+            | PlanStep::Expect(_)
+    ) && !matches!(step, PlanStep::Canopy(query) if !query.requires_lease())
+}
+
+/// The `error` object of a failed plan step: code, message and, when present, the
+/// (already redacted) `details` such as `EXPECT_FAILED` expected/actual.
+pub fn plan_step_error(error: &CommandError) -> serde_json::Value {
+    let mut value = serde_json::json!({"code": error.code, "message": error.message});
+    if let Some(details) = &error.details {
+        value["details"] = details.clone();
+    }
+    value
 }
 
 pub fn valid_variable_name(name: &str) -> bool {

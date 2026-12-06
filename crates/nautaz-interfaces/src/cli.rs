@@ -39,9 +39,24 @@ pub struct McpOptions {
     pub connect_timeout: Option<Duration>,
 }
 
+/// Spec 025: what `nautaz gherkin` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GherkinMode {
+    /// Run the feature through the daemon.
+    Run,
+    /// `--dry-run`: resolve every step without the daemon.
+    DryRun,
+    /// `--list-steps`: print the vocabulary (no feature, no daemon).
+    ListSteps,
+    /// `suggest "TEXT"`: closest definitions for a step text.
+    Suggest(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GherkinOptions {
+    pub mode: GherkinMode,
     pub socket: PathBuf,
+    /// Empty for `--list-steps` and `suggest`.
     pub feature: PathBuf,
     pub base_url: Option<String>,
     pub secrets: Vec<String>,
@@ -49,6 +64,8 @@ pub struct GherkinOptions {
     pub tags: Vec<String>,
     pub json_report: Option<PathBuf>,
     pub junit_report: Option<PathBuf>,
+    /// `--messages FILE`: Cucumber Messages NDJSON.
+    pub messages: Option<PathBuf>,
     pub connect_timeout: Option<Duration>,
 }
 
@@ -88,11 +105,19 @@ pub fn parse_invocation(
             let mut downloads_dir = None;
             let mut uploads_dir = None;
             let mut headless = false;
+            let mut allow_evaluate = false;
+            let mut cookie_source = None;
+            let mut artifact_dirs = Vec::new();
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
                 if arg == "--headless" {
                     headless = true;
+                    index += 1;
+                    continue;
+                }
+                if arg == nautaz_protocol::ALLOW_EVALUATE_FLAG {
+                    allow_evaluate = true;
                     index += 1;
                     continue;
                 }
@@ -105,7 +130,34 @@ pub fn parse_invocation(
                     "--profile" => &mut profile,
                     "--downloads-dir" => &mut downloads_dir,
                     "--uploads-dir" => &mut uploads_dir,
-                    _ => return Err(invalid(format!("unknown serve option {arg:?}"))),
+                    "--cookie-source" => &mut cookie_source,
+                    other => match nautaz_protocol::ArtifactKind::ALL
+                        .into_iter()
+                        .find(|kind| kind.flag() == other)
+                    {
+                        // Spec 019: per-kind output folders.
+                        Some(kind) => {
+                            let value = match inline {
+                                Some(value) => {
+                                    index += 1;
+                                    value
+                                }
+                                None => {
+                                    let value = args.get(index + 1).ok_or_else(|| {
+                                        invalid(format!("{arg} requires a directory"))
+                                    })?;
+                                    index += 2;
+                                    value.clone()
+                                }
+                            };
+                            if value.is_empty() {
+                                return Err(invalid(format!("{arg} requires a directory")));
+                            }
+                            artifact_dirs.push((kind, PathBuf::from(value)));
+                            continue;
+                        }
+                        None => return Err(invalid(format!("unknown serve option {arg:?}"))),
+                    },
                 };
                 let value = match inline {
                     Some(value) => {
@@ -129,6 +181,9 @@ pub fn parse_invocation(
                 downloads_dir,
                 uploads_dir,
                 headless,
+                allow_evaluate,
+                cookie_source: cookie_source.map(|value: PathBuf| value.display().to_string()),
+                artifact_dirs,
             }))
         }
         Some("mcp") => {
@@ -163,7 +218,28 @@ pub fn parse_invocation(
                 connect_timeout,
             }))
         }
+        Some("gherkin") if args.get(1).map(String::as_str) == Some("suggest") => {
+            let text = match &args[2..] {
+                [text] => text.clone(),
+                _ => return Err(invalid("gherkin suggest takes exactly one step text")),
+            };
+            Ok(Invocation::Gherkin(GherkinOptions {
+                mode: GherkinMode::Suggest(text),
+                socket: PathBuf::new(),
+                feature: PathBuf::new(),
+                base_url: None,
+                secrets: Vec::new(),
+                allow_console_errors: Vec::new(),
+                tags: Vec::new(),
+                json_report: None,
+                junit_report: None,
+                messages: None,
+                connect_timeout: None,
+            }))
+        }
         Some("gherkin") => {
+            let mut mode = GherkinMode::Run;
+            let mut messages = None;
             let mut socket = None;
             let mut feature = None;
             let mut base_url = None;
@@ -221,6 +297,24 @@ pub fn parse_invocation(
                     index += 2;
                     continue;
                 }
+                if arg == "--messages" {
+                    messages = Some(PathBuf::from(take_value("--messages")?));
+                    index += 2;
+                    continue;
+                }
+                if arg == "--dry-run" || arg == "--list-steps" {
+                    let wanted = if arg == "--dry-run" {
+                        GherkinMode::DryRun
+                    } else {
+                        GherkinMode::ListSteps
+                    };
+                    if mode != GherkinMode::Run && mode != wanted {
+                        return Err(invalid("--dry-run and --list-steps are exclusive"));
+                    }
+                    mode = wanted;
+                    index += 1;
+                    continue;
+                }
                 if let Some(value) = arg.strip_prefix("--socket=") {
                     socket = Some(PathBuf::from(value));
                 } else if let Some(value) = arg.strip_prefix("--base-url=") {
@@ -235,6 +329,8 @@ pub fn parse_invocation(
                     json_report = Some(PathBuf::from(value));
                 } else if let Some(value) = arg.strip_prefix("--junit=") {
                     junit_report = Some(PathBuf::from(value));
+                } else if let Some(value) = arg.strip_prefix("--messages=") {
+                    messages = Some(PathBuf::from(value));
                 } else if arg.starts_with('-') {
                     return Err(invalid(format!("unknown gherkin option {arg:?}")));
                 } else if feature.is_some() {
@@ -244,11 +340,31 @@ pub fn parse_invocation(
                 }
                 index += 1;
             }
+            if mode != GherkinMode::Run
+                && (messages.is_some() || json_report.is_some() || junit_report.is_some())
+            {
+                return Err(invalid(
+                    "--messages, --json-report and --junit need a run (not --dry-run/--list-steps)",
+                ));
+            }
+            if mode == GherkinMode::ListSteps {
+                if feature.is_some() {
+                    return Err(invalid("--list-steps takes no feature file"));
+                }
+                feature = Some(PathBuf::new());
+            }
             let Some(feature) = feature else {
                 return Err(invalid("gherkin requires a feature file"));
             };
-            let socket = resolve_socket_path(socket.as_deref(), xdg_runtime, user)?;
+            // Only a run talks to the daemon: --dry-run/--list-steps never need a socket.
+            let socket = if mode == GherkinMode::Run {
+                resolve_socket_path(socket.as_deref(), xdg_runtime, user)?
+            } else {
+                socket.unwrap_or_default()
+            };
             Ok(Invocation::Gherkin(GherkinOptions {
+                mode,
+                messages,
                 socket,
                 feature,
                 base_url,
@@ -430,6 +546,47 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    #[test]
+    fn s027_r9_allow_evaluate_is_a_user_only_process_switch() {
+        // serve: boolean switch, off by default.
+        match parse_invocation(
+            &args(&["serve", "--allow-evaluate", "--socket=/tmp/e.sock"]),
+            None,
+            None,
+        )
+        .unwrap()
+        {
+            Invocation::Serve(options) => assert!(options.allow_evaluate),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        match parse_invocation(&args(&["serve", "--socket=/tmp/e.sock"]), None, None).unwrap() {
+            Invocation::Serve(options) => assert!(!options.allow_evaluate),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // No value form: it is a switch the user types, not a setting.
+        assert!(
+            parse_invocation(
+                &args(&["serve", "--allow-evaluate=1", "--socket=/tmp/e.sock"]),
+                None,
+                None
+            )
+            .is_err()
+        );
+        // A client (cli/mcp) cannot carry it to the daemon.
+        let error = parse_invocation(
+            &args(&[
+                "cli",
+                "evaluate",
+                r#"{"space":"s","expression":"1"}"#,
+                "--allow-evaluate",
+            ]),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+    }
+
     #[cfg(unix)]
     #[test]
     fn f16_socket_defaults_and_overrides() {
@@ -478,6 +635,53 @@ mod tests {
             Invocation::Serve(options) => {
                 assert_eq!(options.socket, Path::new("/tmp/nautaz.sock"));
                 assert_eq!(options.profile.as_deref(), Some(Path::new("/tmp/profile")));
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // Spec 017: `--cookie-source <browser>[:<profile>]` (validated by the engine).
+        match parse_invocation(
+            &args(&[
+                "serve",
+                "--cookie-source",
+                "chrome:Profile 1",
+                "--socket=/tmp/c.sock",
+            ]),
+            None,
+            None,
+        )
+        .unwrap()
+        {
+            Invocation::Serve(options) => {
+                assert_eq!(options.cookie_source.as_deref(), Some("chrome:Profile 1"));
+                // Spec 019: per-kind output folders, both spellings.
+                let serve = parse_invocation(
+                    &args(&[
+                        "serve",
+                        "--recordings-dir",
+                        "/v/rec",
+                        "--screenshots-dir=/v/shots",
+                        "--socket=/tmp/c.sock",
+                    ]),
+                    None,
+                    None,
+                )
+                .unwrap();
+                let Invocation::Serve(dirs) = serve else {
+                    panic!("serve expected");
+                };
+                assert_eq!(
+                    dirs.artifact_dirs,
+                    vec![
+                        (
+                            nautaz_protocol::ArtifactKind::Recordings,
+                            PathBuf::from("/v/rec")
+                        ),
+                        (
+                            nautaz_protocol::ArtifactKind::Screenshots,
+                            PathBuf::from("/v/shots")
+                        ),
+                    ]
+                );
             }
             other => panic!("unexpected invocation: {other:?}"),
         }
@@ -643,6 +847,49 @@ mod tests {
             parse_invocation(&args(&[]), None, None).unwrap(),
             Invocation::Native
         ));
+    }
+
+    #[test]
+    fn s025_cli_gherkin_list_steps_dry_run_messages_and_suggest() {
+        let mode = |list: &[&str]| match parse_invocation(&args(list), None, None) {
+            Ok(Invocation::Gherkin(options)) => Ok(options),
+            Ok(other) => panic!("unexpected invocation: {other:?}"),
+            Err(error) => Err(error),
+        };
+        let list = mode(&["gherkin", "--list-steps"]).unwrap();
+        assert_eq!(list.mode, GherkinMode::ListSteps);
+        let dry = mode(&["gherkin", "f.feature", "--dry-run"]).unwrap();
+        assert_eq!(dry.mode, GherkinMode::DryRun);
+        assert_eq!(dry.feature, Path::new("f.feature"));
+        let run = mode(&[
+            "gherkin",
+            "f.feature",
+            "--socket",
+            "/tmp/g.sock",
+            "--messages",
+            "m.ndjson",
+        ])
+        .unwrap();
+        assert_eq!(run.mode, GherkinMode::Run);
+        assert_eq!(run.messages.as_deref(), Some(Path::new("m.ndjson")));
+        let suggest = mode(&["gherkin", "suggest", "I clik \"x\""]).unwrap();
+        assert_eq!(suggest.mode, GherkinMode::Suggest("I clik \"x\"".into()));
+        for bad in [
+            &["gherkin", "--list-steps", "f.feature"][..],
+            &["gherkin", "f.feature", "--dry-run", "--list-steps"],
+            &["gherkin", "suggest"],
+            &["gherkin", "suggest", "a", "b"],
+            &["gherkin", "--dry-run"],
+            &[
+                "gherkin",
+                "f.feature",
+                "--dry-run",
+                "--messages=/tmp/m.ndjson",
+            ],
+            &["gherkin", "--list-steps", "--junit", "r.xml"],
+        ] {
+            assert_eq!(mode(bad).unwrap_err().code, "INVALID_ARGUMENT", "{bad:?}");
+        }
     }
 
     #[cfg(unix)]

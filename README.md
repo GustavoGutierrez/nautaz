@@ -20,8 +20,8 @@
 <p align="center">
   <img alt="Version 0.1.3" src="https://img.shields.io/badge/version-0.1.3-236F7A?style=flat-square">
   <img alt="Platform: Native Linux" src="https://img.shields.io/badge/platform-Native%20Linux-103E48?style=flat-square&logo=linux&logoColor=white">
-  <img alt="Windows: planned" src="https://img.shields.io/badge/Windows-planned-lightgrey?style=flat-square">
-  <img alt="macOS: planned" src="https://img.shields.io/badge/macOS-planned-lightgrey?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Windows: preview package" src="https://img.shields.io/badge/Windows-preview%20package-lightgrey?style=flat-square">
+  <img alt="macOS: preview package" src="https://img.shields.io/badge/macOS-preview%20package-lightgrey?style=flat-square&logo=apple&logoColor=white">
   <img alt="Interface: 2 languages" src="https://img.shields.io/badge/interface-2%20languages-285F99?style=flat-square">
   <img alt="Rust 2024 edition" src="https://img.shields.io/badge/Rust-2024%20edition-172A30?style=flat-square&logo=rust&logoColor=white">
   <img alt="Chromium via CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
@@ -75,21 +75,28 @@ More captures: [`docs/screenshots/`](docs/screenshots/).
 
 ### Agent control
 
-- **One protocol, several transports.** JSON commands (50+) over a local Unix socket (`nautaz serve` daemon or the open window), `nautaz cli`, stdin JSONL (`--service`) and **MCP** stdio (`nautaz mcp`, five tools: `workspace`, `observe`, `act`, `run`, `inspect`).
+- **One protocol, several transports.** JSON commands (50+) over a local Unix socket (`nautaz serve` daemon or the open window), `nautaz cli`, stdin JSONL (`--service`) and **MCP** stdio (`nautaz mcp`, five tools: `workspace`, `observe`, `act`, `run`, `inspect`; MCP revisions 2025-11-25 and 2026-07-28, compact snapshots, tool annotations).
 - **Isolated spaces.** Up to 8 spaces per process, each with its own browser context; temporary or persistent profile with a lock; opt-in leases so several agents can share a daemon.
 - **Precise input.** `click`, `type`, `fill`, `press`, `select`, `hover`, `drag`, scroll, full mouse (buttons, double click, modifiers, wheel) and real touch (`tap`, `longPress`, `swipe`, `pinch`).
 - **Stable refs.** `snapshot` returns a bounded, redacted DOM with refs bound to the element itself; they survive unrelated mutations and cross same-origin iframes, open shadow DOM and cross-origin frames (OOPIF).
+- **Accessibility snapshot, `find` and deltas.** `snapshot mode:"ax"` reads Chromium's accessibility tree (computed roles, names and states such as `checked`/`expanded`/`disabled`) with the same refs as the DOM mode; `interactiveOnly`, `scopeRef` and `delta`/`since` return only what an agent can act on or what changed; `find` returns the refs of a `role`+`name`, `text` or `selector` locator without a snapshot.
 - **Composites.** `wait` (load, selector, text, role, URL, network quiet), `act` (action + wait + observation) and typed `plan` (1–64 steps, variables, deadline). Priority `cancel` from any process.
-- **Gherkin.** `nautaz gherkin` runs `.feature` files (ES/EN steps) over the socket, with secrets, tags, JSON/JUnit reports.
+- **Assertions.** `expect` checks one thing (text, URL, title, count, state, value, attribute or a screenshot against a baseline), retrying until `timeoutMs`; a failure is `EXPECT_FAILED` with `expected`, `actual` (sensitive values redacted) and up to 5 candidates when the locator is ambiguous or matches nothing. Visual diffs write the actual and diff PNGs. Also as a `plan`/`run` step and MCP `observe` `action:"expect"`. In progress (spec 023).
+- **Gherkin.** `nautaz gherkin` runs `.feature` files over the socket with a closed, typed ES/EN vocabulary written as Cucumber Expressions: role+name element lookup that waits for late elements, `expect`-based assertions, form tables, multi-line text and embedded plans. `--dry-run` and `--list-steps` need no daemon, `nautaz gherkin suggest` proposes the closest steps for a typo, and reports are JSON, JUnit or Cucumber Messages NDJSON (schema 35.0.0); secrets stay redacted. Spec 025 is in progress.
+- **Reuse your browser session (Linux).** `cookies import` copies the cookies of explicit domains from an installed Chrome, Brave, Chromium, Edge or Vivaldi profile (or any user data dir) into a space, so a site you are signed in to works without logging in again. Values never appear in any output; each import is tracked in `status.cookieSessions` and can be undone (`cookies clear`). The default source follows `--cookie-source`, `NAUTAZ_COOKIE_SOURCE`, `cookies setDefault` or your system browser. In progress (spec 017): verified with synthetic profiles; the real-profile check is pending. Sensitive sites (Google, Microsoft, Apple, social networks, email, identity providers, shops/payments, a few banks; a short curated list) are skipped unless the request opts in per category with `allowSensitive` (`warnings: SENSITIVE_SKIPPED`); listing the domain is not enough. Opted-in Google still warns `SOURCE_SIGNOUT_RISK` (Google signs the session out in the source browser once it sees it in Nautaz too). Cloudflare's device-bound `cf_clearance`/`__cf_bm` are never imported. In the desktop window (spec 018, in progress) each panel's «…» menu has a «Sesión» section (browser/profile picker, domains, sensitive categories as unticked checkboxes, explicit confirmation for all domains or a ticked category, Connect/Disconnect with a summary of what was left out), the panel header shows a session chip, and Preferences set the default profile.
 - **Page handling.** Dialog and popup policies, downloads and uploads with no system dialogs, explicit cookie consent, per-space emulation (DPR, UA, language, timezone, color scheme, touch).
+- **Network and environment (spec 026).** `route` mocks or breaks requests per space (`fulfill` with your status and body, `abort` with a network error, `continue` with extra headers; glob or regex, `times`), off until `policy routes:"allow"`, recorded in `resources`, `status` and evidence, and shown as «Red simulada» on the window's panel. `emulation` adds network profiles and offline (`slow3g`, `fast3g`, custom), CPU throttling, a fake geolocation and per-site permissions (notifications, camera, microphone, clipboard): a page only ever gets the coordinates you set, never your real location. `har` exports the network as HAR 1.2 (no bodies, redacted URLs) and `trace` records a Chrome performance trace with a long-task summary. WebSocket and service-worker fetches are not intercepted.
+- **Storage, state files and restricted JavaScript (spec 027, in progress).** `storage` reads and writes `localStorage`/`sessionStorage` of the origins loaded in a space and lists IndexedDB databases and counts; credential-looking keys and values are always `[redacted]` without their length. `state save` writes a portable `nautaz.state/v1` file (cookies + `localStorage`, explicit domains, mode 0600, the same sensitive-site rules as `cookies import`) and `state load` reuses it in a new space as a clearable cookie session, without any network request. `evaluate` runs JavaScript in an isolated world of the page, off by default behind two keys only the user turns: the `--allow-evaluate` process switch and the space's `policy evaluate:"allow"` (neither reachable over MCP); results are bounded and redacted, and evidence keeps the code but never the result.
 
 ### Observation and evidence
 
 - **Capture.** `screenshot` in viewport, full page, element or clip mode; **PDF export** of the whole document through Chromium's print pipeline (`@media print` and `@page` apply).
 - **Reading.** `text` (plain or Markdown, paged), `html` (one block, stripped) and `meta` (SEO/head with heuristic issues).
-- **Diagnostics.** `console`, `resources` (network), `assets`, `activity` (commands answered and engine events, never parameters), local lab `metrics` (LCP, CLS, FCP, TTFB, INP) and Google CrUX field data (`crux`, opt-in key).
+- **Diagnostics.** `console`, `resources` (network), `assets`, `activity` (commands answered and engine events, never parameters), local lab `metrics` (LCP, CLS, FCP, TTFB, INP; labelled `throttled` under network/CPU emulation), `har`, `trace` and Google CrUX field data (`crux`, opt-in key).
 - **Memory.** Real RAM per space and app total (PSS from `/proc`, cross-origin iframes included).
-- **Evidence and recording.** `evidence` timeline with redacted arguments and optional frames, exported as a static bundle plus a re-execution plan; `record` WebM video (VP8/VP9) with the `recording` feature.
+- **Evidence and recording.** `evidence` timeline with redacted arguments and optional frames, exported as a static bundle plus a re-execution plan; `record` video with the `recording` feature: WebM (VP8/VP9) or MP4 (VP9 built in; H.264 through your system `ffmpeg` when it has an encoder). Since spec 019 (in progress) the video shows the agent's cursor gliding between targets, click ripples (double and right click distinguishable), drag paths, wheel arrows, touch marks and a key/typing caption; text typed into sensitive fields or containing a tracked secret is shown as `•••` (`cursor:false`/`actions:false` turn it off). Recordings last up to 2 h (30 min by default, wall clock; 1 GiB by default, 4 GiB at most), pauses without activity are cut from the video by default (`idle:"keep"` keeps them) and `record stop` keeps recording 2 s more (`tailMs`) so the last action is visible.
+- **Your folders.** Screenshots, recordings, PDFs and evidence each go to a folder you choose (`--recordings-dir`, `NAUTAZ_RECORDINGS_DIR`, the `artifacts` command or Preferences › «Grabaciones y capturas»), changed at runtime without a restart; agents can only write there. `nautaz artifacts prune` never touches your own files in those folders.
+- **Attachment limits.** `upload` accepts up to 4 GB per file and 8 GB per upload by default (Chromium streams the files from disk); change them from Preferences › «Archivos adjuntos», `artifacts setUploadLimits` or `NAUTAZ_UPLOAD_MAX_FILE_BYTES`/`NAUTAZ_UPLOAD_MAX_TOTAL_BYTES`, without a restart.
 - **Secrets stay out.** Values typed into sensitive fields and sensitive plan variables are redacted from every output.
 
 ### Canopy design tools
@@ -152,6 +159,7 @@ nautaz cli navigate   '{"space":"'"$SP"'","url":"https://example.com"}'
 nautaz cli wait       '{"space":"'"$SP"'","condition":{"kind":"load"}}'
 nautaz cli screenshot '{"space":"'"$SP"'","mode":"fullPage"}'   # PNG under the artifacts directory
 nautaz cli pdf        '{"space":"'"$SP"'"}'                     # whole document, print CSS
+nautaz cli expect     '{"space":"'"$SP"'","assert":{"kind":"title","title":"Example Domain"}}'
 ```
 
 Without a window (servers, CI, containers):
@@ -183,8 +191,8 @@ The distributable skill [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser
 | Platform | Status |
 | --- | --- |
 | Linux x86_64 | Verified with real Chromium: window, headless, packages (Ubuntu 22.04/24.04 containers; built for 20.04+, 20.04 smoke in CI) and signed updates. |
-| Windows | Planned. Named Pipe transport compiles; the CEF bootstrap returns an explicit error. |
-| macOS | Planned. Unix socket transport compiles; the CEF bootstrap returns an explicit error. |
+| Windows x86_64 | Builds and packages (per-user installer and portable zip, unsigned) in the release workflow: `nautaz.dll` loaded by CEF's bootstrap. The browser engine still reports `UNSUPPORTED_PLATFORM`; `cli`, `mcp`, `gherkin` and `update verify` work. Real runtime and signing: spec 034. |
+| macOS Apple Silicon | Builds and packages (`.dmg`, ad hoc signature, not notarized) in the release workflow. The browser engine still reports `UNSUPPORTED_PLATFORM`; real runtime, signing and notarization: spec 034. |
 
 Nautaz never passes `--no-sandbox` and never runs as root.
 
@@ -197,7 +205,7 @@ Requires stable Rust (edition 2024) and the native toolchain CEF needs. CEF is p
 | `cargo build --locked` | Diagnostic build without a browser (`browserAvailable:false`, `ENGINE_UNAVAILABLE`); no simulated pages. |
 | `cargo build --locked --features cef-engine` | Real engine: daemon, CLI, MCP, headless. |
 | `cargo build --locked --features desktop` | Engine plus the desktop window. |
-| `cargo build --locked --features desktop,recording` | Plus WebM recording (static libvpx). This is the packaged set. |
+| `cargo build --locked --features desktop,recording` | Plus WebM/MP4 recording (static libvpx; H.264 uses the system `ffmpeg` at runtime, never bundled). This is the packaged set. |
 | `cargo check --locked --features cef-check,desktop` | Types only; never evidence of runtime behavior. |
 
 ```bash
@@ -213,7 +221,7 @@ cargo test --locked                # neutral suite: protocol, runtime, interface
 cargo test --workspace --locked    # also nautaz-cef and nautaz-desktop (heavy)
 ```
 
-End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_canopy.py` and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
+End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_expect.py` (headless), `e2e_s3_gherkin025.py` (headless), `e2e_s3_canopy.py`, `e2e_s3_cookies.py`, `e2e_s3_recording019.py` (headless), `e2e_s3_network.py` (headless), `e2e_s3_session_ui.py` (window) and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
 
 ## Documentation
 
@@ -222,6 +230,7 @@ End-to-end scripts in [`examples/`](examples/) run against real Chromium with `-
 | [`AGENTS.md`](AGENTS.md) | Code map, commands and verified state (Spanish) |
 | [`specs/README.md`](specs/README.md) | Spec index: 001–014 done, 004 (platforms and release) in progress |
 | [`docs/release-linux.md`](docs/release-linux.md) | Build, packages, sandbox, SBOM, licenses, signed updates, branch and release flow |
+| [`docs/release-windows-macos.md`](docs/release-windows-macos.md) | Windows (DLL + CEF bootstrap, NSIS, zip, cross build with cargo-xwin) and macOS (`.app`, `.dmg`) packages |
 | [`docs/operacion-y-evidencia.md`](docs/operacion-y-evidencia.md) | Real operation, persistent driver, fixed defects and limits |
 | [`docs/arquitectura/`](docs/arquitectura/) | Architecture diagnosis, target design and ADRs |
 | [`docs/benchmarks-s2.md`](docs/benchmarks-s2.md), [`docs/benchmarks-s3-perf.md`](docs/benchmarks-s3-perf.md), [`docs/benchmarks-desktop-render.md`](docs/benchmarks-desktop-render.md) | Token cost, latency/CPU/RSS and window rendering measurements |
@@ -239,4 +248,4 @@ Nautaz Browser is proprietary software: Copyright (c) 2026 Ing. Gustavo Gutiérr
 
 Third-party components keep their own licenses: credits in [`ATTRIBUTION.md`](ATTRIBUTION.md) and legal notices in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Manrope is distributed under the [SIL OFL 1.1](docs/manual-marca/assets/OFL-Manrope.txt). Contributions are by invitation only: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Platform: native Linux (x86_64) today; Windows and macOS are planned.
+Platform: native Linux (x86_64) today; Windows and macOS packages are built as unsigned previews whose browser engine is not enabled yet (spec 034).

@@ -12,7 +12,9 @@ Opens the real desktop window briefly on the existing display and drives it with
   - W6 a second window on the same (busy) socket still opens, warns on stderr, reports
     `socket.status:"busy"`, and does not break the first window's socket.
   - W1 `--no-socket` keeps a window stdin-only (`socket.status:"disabled"`).
-  - W7 `shutdown` by CLI closes the window and removes the socket; SIGTERM and closing the
+  - W7 `shutdown` by CLI closes the window and removes the socket, and the process exits in
+    < 5 s after the session of the slow-shutdown report (cookies import from a synthetic
+    source, snapshot/text/html/screenshot, Preferences open); SIGTERM and closing the
     window (WM_DELETE_WINDOW, like the title-bar X; needs xwininfo) too; stdin `shutdown`
     closes a window quickly (timed).
 
@@ -357,11 +359,34 @@ def main():
         r.check("W1 --no-socket window shuts down", quiet.wait_exit(15))
         r.check("W1 --no-socket binds nothing", not quiet_sock.exists())
 
+        # W7 setup: the session of the slow-shutdown report (0.1.6: ~60 s from `shutdown` to
+        # exit): cookies imported from a synthetic source (v10, no keyring), reads, a
+        # screenshot and the Preferences panel (polls cookie sources and artifact folders).
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import e2e_s3_cookies as cookies_fx
+        source = work / "cookie-source"
+        cookies_fx.write_user_data_dir(source, {"Default": ("Synthetic", [
+            cookies_fx.cookie("127.0.0.1", f"c{i}", f"{cookies_fx.SECRET_MARK}{i}") for i in range(5)])})
+        imported = cli("cookies", {"action": "import", "space": space, "from": {"userDataDir": str(source)},
+                                   "allDomains": True})
+        r.check("W7 setup: cookies import into the window space",
+                imported.get("ok") and imported["result"]["imported"] == 5, imported)
+        reads = [cli(method, params) for method, params in (
+            ("snapshot", {"space": space}), ("text", {"space": space}),
+            ("html", {"space": space, "selector": "body"}), ("screenshot", {"space": space}))]
+        r.check("W7 setup: snapshot/text/html/screenshot", all(x.get("ok") for x in reads),
+                [x for x in reads if not x.get("ok")])
+        prefs = main_window.raw("ui.view", {"prefs": {"open": True}})
+        r.check("W7 setup: preferences open", prefs.get("ok"), prefs)
+        time.sleep(2)
+
         # W7: shutdown by CLI closes the window and removes the socket.
         started = time.monotonic()
         bye = cli("shutdown")
         closed = main_window.wait_exit(15)
-        print(f"cli shutdown -> exit: {time.monotonic() - started:.2f}s", flush=True)
+        cli_shutdown_s = time.monotonic() - started
+        print(f"cli shutdown -> exit: {cli_shutdown_s:.2f}s", flush=True)
+        r.check("W7 cli shutdown exits in < 5 s", closed and cli_shutdown_s < 5.0, round(cli_shutdown_s, 2))
         r.check("W7 cli shutdown answers", bye.get("ok"), bye)
         r.check("W7 cli shutdown closes the window", closed and main_window.process.returncode == 0,
                 main_window.process.returncode)

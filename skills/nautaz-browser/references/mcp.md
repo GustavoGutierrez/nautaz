@@ -35,10 +35,14 @@ claude mcp list
 }
 ```
 
-Generic clients: launch `nautaz mcp --socket <path>` as a stdio server, send `initialize`, then
-`notifications/initialized`, then `tools/list` / `tools/call`.
+Generic clients: launch `nautaz mcp --socket <path>` as a stdio server. A 2025-11-25 client sends
+`initialize`, then `notifications/initialized`, then `tools/list` / `tools/call`. A 2026-07-28
+client sends no handshake: every request carries its version and capabilities in `_meta`
+(below). Both work in the same process (dual-era server, spec 021).
 
 ## Protocol
+
+2025-11-25 (legacy, `initialize` handshake):
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"my-agent","version":"1"}}}
@@ -47,19 +51,61 @@ Generic clients: launch `nautaz mcp --socket <path>` as a stdio server, send `in
 {"jsonrpc":"2.0","id":3,"method":"tools/list"}
 ```
 
+2026-07-28 (modern, stateless, no `initialize`; `server/discover` is the optional probe):
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"my-agent","version":"1"}}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"list"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
 - `initialize` → `{protocolVersion:"2025-11-25", capabilities:{tools:{listChanged:false}},
-  serverInfo:{name:"nautaz", version}}`. `ping` → `{}`.
+  serverInfo:{name:"nautaz", version}}` (also when the client asks for 2026-07-28: that revision
+  has no `initialize`). `ping` → `{}` (2025-11-25 only; removed in 2026-07-28 → `-32601`).
+- `server/discover` (2026-07-28) → `{resultType:"complete", supportedVersions:["2026-07-28",
+  "2025-11-25"], capabilities:{tools:{}}, instructions, ttlMs, cacheScope:"public",
+  _meta:{"io.modelcontextprotocol/serverInfo":{name,version}}}`.
+- Era per request: `_meta` version `2026-07-28` (with `clientCapabilities` object) → modern;
+  `2025-11-25` or no `_meta` version → legacy; any other version → `-32022` with
+  `data:{supported:["2026-07-28","2025-11-25"], requested}`; modern request without
+  `clientCapabilities`, or `server/discover` without a version → `-32602`.
 - Notifications (`notifications/initialized`, `notifications/cancelled`, any message without
   `id`) get no response.
 - `tools/call` → `{content:[{type:"text", text:"<result JSON>"}], isError}`. Daemon errors set
   `isError:true` and the text is `{"error":{"code","message"}}` (codes as in `errors.md`).
+  2026-07-28 adds `resultType:"complete"`, `_meta.serverInfo` and `structuredContent` (the same
+  JSON as the text: an object, or an array for `workspace list`); errors carry no
+  `structuredContent`. 2026-07-28 `tools/list` adds `ttlMs`/`cacheScope` and a minimal
+  `outputSchema` per tool.
 - JSON-RPC errors: `-32700` parse error, `-32600` invalid request, `-32601` unknown method,
-  `-32602` unknown tool, unknown argument or invalid params (mapped before the daemon is called).
+  `-32602` unknown tool or malformed `tools/call`. Unknown action/argument (checked before the
+  daemon is called): `-32602` in 2025-11-25; in 2026-07-28 an `isError:true` result with code
+  `INVALID_ARGUMENT`, so the model can fix the call.
+- Annotations (hints, not authorization): `observe` `readOnlyHint:true`, local; `act` and `run`
+  write, destructive, not idempotent, open world (they can submit forms); `workspace` (closes
+  spaces) and `inspect` (`console clear`, `evidence`) write and are destructive, local.
 - Sequential: one call at a time, client timeout 20 s per call, no streaming. It cannot read
   `notifications/cancelled` while a call is running; cancel with `nautaz cli cancel '{"space":"SP"}'` from another
   process. Unix-first.
-- The catalog (`tools/list`) is ~12 KB of JSON (~2.3k tokens), much smaller than loading every
-  reference here.
+- The catalog (`tools/list`) is ~12.6 KB of JSON (~3k tokens; 21.7 KB before spec 021), much
+  smaller than loading every reference here. Plan steps list their field names only: they
+  take the fields of the `act`/`observe` action of the same name.
+
+### Compact results
+
+- `observe snapshot` is compact by default: per node `ref`, `role`, `name`, `depth`,
+  `rect:[x,y,width,height]`, `tag` only without a specific role, flags only when not default
+  (`editable:true`, `visible:false`, `sensitive`…), `value`/frame fields when present; no
+  `path`/`childCount`; container names cut to 80 chars (`nameTruncated`). The result says
+  `detail:"compact"` and, when truncated, a `hint` with the next `cursor`. About 57 % smaller.
+  AX `states` stay; a `delta` keeps `removed`, compacts `added` nodes and `changed` rects.
+- `observe find` is compact by default: `rect` as an array, `visible`/`inViewport` only when false.
+- `status` (`observe`, `workspace`, `inspect status`/`navigation`) drops `null`, empty lists
+  and `…Dropped: 0` counters.
+- `detail:"full"` (MCP-only argument, never sent to the daemon) returns the daemon JSON
+  unchanged; use it when a script needs `path` or `rect.x`.
+- `observe screenshot` returns the PNG path; `inline:true` also returns the image as MCP
+  `image` content (`image/png`, ≤ 2 MiB; above that `inlineSkipped` says why: use `clip`/`element`).
 
 ## Tools and their mapping
 
@@ -73,7 +119,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `create` | `viewport?` | `space.create` |
 | `list` | — | `space.list` |
 | `close` | `space`, `lease?` | `space.close` |
-| `status` | `space` | `status` |
+| `status` | `space`, `detail?` | `status` |
 | `maximize` | `space`, `fitViewport?`, `lease?` | `layout` (`action:"maximize"`) |
 | `restore` | — | `layout` (`action:"restore"`) |
 | `layout` | — | `layout` (`action:"status"`) |
@@ -82,14 +128,16 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 
 | `action` | Arguments | Daemon command |
 | --- | --- | --- |
-| `snapshot` | `space`, `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `valueMaxChars`, `cursor`, `crossOriginFrames` | `snapshot` |
+| `snapshot` | `space`, `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `valueMaxChars`, `cursor`, `crossOriginFrames`, `mode` (`dom`/`ax`), `interactiveOnly`, `scopeRef`, `delta`, `since`, `detail` | `snapshot` |
+| `find` | `space`, `role`, `name`, `exact`, `text`, `selector` (one locator: they become `locator`), `mode`, `limit`, `includeHidden`, `detail` | `find` |
 | `wait` | `space`, `condition` (required), `timeoutMs`, `pollMs` | `wait` |
-| `status` | `space` | `status` |
-| `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration`, `hideOverlays` | `screenshot` |
+| `status` | `space`, `detail` | `status` |
+| `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration`, `hideOverlays`, `inline` | `screenshot` |
 | `text` | `space`, `scope`, `ref`, `revision`, `cursor`, `maxChars`, `format` (`plain`/`markdown`), `links`, `exclude`, `includeHidden`, `frames` | `text` |
 | `html` | `space`, `selector`, `ref`, `revision`, `all`, `index`, `mode` (`outer`/`inner`), `cursor`, `maxChars`, `pretty`, `strip`, `maxDepth`, `frames` | `html` |
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
 | `pdf` | `space`, `media`, `paper`, `paperWidth`, `paperHeight`, `landscape`, `preferCssPageSize`, `margins`, `scale`, `printBackground`, `pageRanges`, `headerFooter`, `tagged`, `outline`, `lease` | `pdf` |
+| `expect` | `space`, `assert` (required object, see `commands.md` § expect), `not`, `timeoutMs`, `pollMs`, `lease` (only `updateBaseline`) | `expect` |
 
 ### `act` (direct commands, not the F54 `act` command)
 
@@ -113,18 +161,33 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `dialog` | `dialogAction` (`accept`/`dismiss`, sent as `action`), `promptText` | `dialog` |
 | `upload` | `files` (array, ≤ 8) | `upload` |
 | `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, and `inspect`/`find`/`measure`/`breakpoints` with `highlight`/`draw`) | `canopy` |
+| `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
+| `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, … or `reset:true` | `emulation` |
+| `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate` and `state` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI) | `policy` |
+| `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
+| `storage` | `storage` (object: `action` `set` + `items`, `remove` + `keys`, or `clear`; `origin?`, `area?`) — `list`/`get`/`indexedDb` go to `inspect` | `storage` |
+| `evaluate` | `evaluate` (object: `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?`). Announced always; answers `EVALUATE_DISABLED` unless the user started Nautaz with `--allow-evaluate`, and `POLICY_DENY` unless the user allowed the space. Never ask to enable it | `evaluate` |
+
+The parameters of `emulation`, `policy`, `route`, `storage`, `evaluate`, `record`, `har` and `trace` travel in one
+object named after the command (as with `canopy`/`cookies`); `space`/`lease` stay top-level and
+are rejected inside it. The arguments are validated like the daemon does before it is called
+(`-32602` for an invalid value, `route list` sent to `act` or `route add` sent to `inspect`).
 
 ### `run`
 
 `space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
-only) → `plan`. Same step ops as `commands.md` § plan.
+only) → `plan`. Same step ops as `commands.md` § plan (including `expect`), except `evaluate`:
+a `run` with an `evaluate` step (or `allowEvaluate`) is rejected with `-32602`.
+
+A failed `expect` (`EXPECT_FAILED`, `EXPECT_BASELINE_*`) is `isError:true` and its text keeps
+the details: `{"error":{"code","message","details":{"reason","expected","actual","candidates"?…}}}`.
 
 ### `inspect`
 
 | `action` | Arguments | Daemon command |
 | --- | --- | --- |
 | `capabilities`, `profile` | — | `capabilities` |
-| `status`, `navigation` | `space` | `status` |
+| `status`, `navigation` | `space`, `detail` | `status` |
 | `resources` | `space`, `since`, `limit`, `type`, `status`, `urlContains` | `resources` with `summaryOnly:true` forced (no records, no `cursor`) |
 | `console` | `space`, `since`, `limit`, `level`, `clear` | `console` |
 | `assets`, `frames` | `space` | `assets`, `frames` |
@@ -133,6 +196,13 @@ only) → `plan`. Same step ops as `commands.md` § plan.
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
 | `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
 | `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `ruler list`, `draw list`) | `canopy` (no lease) |
+| `cookies` | `space?`, `cookies` (object: cookies `action` + parameters) — only reads (`sources`, `default`, `list`) | `cookies` (no lease) |
+| `route` | `space`, `route` (object: `{"action":"list"}`) | `route` (no lease) |
+| `record` | `space`, `lease`, `record` (object: `action` `start`/`stop`/`status` + options) | `record` (like `evidence`: an artifact, the page is untouched) |
+| `har` | `space`, `har?` (object: `since`, `urlContains`, `resourceType`) | `har` (file path; no bodies) |
+| `trace` | `space`, `lease`, `trace` (object: `action` `start`/`stop`/`status`, `categories`) | `trace` (one per process) |
+| `storage` | `space`, `storage` (object: `action` `list`/`get` + `keys`/`indexedDb`, `origin?`, `area?`, `cursor?`, `limit?`) | `storage` (no lease; sensitive values `[redacted]`) |
+| `artifacts` | — | `artifacts` `action:"dirs"` (spec 019: effective output folders and the default recording format; read-only — changing them is the user's call, through the CLI/socket `artifacts` command) |
 
 A Canopy read sent to `act`, or an overlay change sent to `inspect`, is rejected with `-32602`
 before the daemon is called; `space`/`lease` inside the `canopy` object are rejected too. In a
@@ -141,9 +211,14 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 
 ### Not exposed over MCP
 
-`act` (F54 composite), `policy`, `consent`, `emulation`, `crux`, `record`, `cancel`,
-`space.claim`/`space.release`, `shutdown`, and resource record listings. Use `nautaz cli` (or the
-socket) for those; they work on the same spaces because both talk to the same daemon.
+`state` (state files hold credentials in the user's folders: `-32602` pointing to the
+CLI `state` command), `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
+cannot open evaluate for itself), `act` (F54 composite), `consent` (accepting or rejecting cookies and marketing is the user's
+decision), `crux` (needs a key from the environment and external network), `cancel` (the MCP
+server is sequential and does not read stdin during a call, so a cancel tool could never run in
+time), `space.claim`/`space.release`, `shutdown`, and resource record listings. Use
+`nautaz cli` (or the socket) for those; they work on the same spaces because both talk to the
+same daemon.
 
 ## Examples
 
@@ -159,31 +234,59 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"act","arguments":{"action":"press","space":"SP","key":"Enter"}}}
 {"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"observe","arguments":{"action":"wait","space":"SP","condition":{"kind":"networkQuiet","idleMs":300}}}}
 {"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","role":"link","limit":5}}}
+{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","mode":"ax","interactiveOnly":true}}}
+{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"observe","arguments":{"action":"find","space":"SP","role":"button","name":"Search"}}}
 {"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","deadlineMs":10000,"steps":[{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/login"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}}
 {"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"act","arguments":{"action":"dialog","space":"SP","dialogAction":"accept","promptText":"Ada"}}}
 {"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"act","arguments":{"action":"touch","space":"SP","gesture":{"kind":"tap","x":100,"y":150}}}}
 {"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"console","space":"SP","level":"error"}}}
 {"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
 {"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"memory"}}}
+{"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"artifacts"}}}
 {"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"activity","space":"SP","kinds":["command","navigation"],"limit":20}}}
 {"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"}}}}}
 {"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"act","arguments":{"action":"canopy","space":"SP","canopy":{"action":"highlight","selector":"h1","step":1,"label":"Title"}}}}
 {"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","steps":[{"op":"canopy","action":"grid","size":8},{"op":"canopy","action":"inspect","selector":"h1","as":"title"}]}}}
+{"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"cookies","cookies":{"action":"sources"}}}}
+{"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"act","arguments":{"action":"cookies","space":"SP","cookies":{"action":"import","domains":["gumroad.com"]}}}}
+{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"act","arguments":{"action":"policy","space":"SP","policy":{"routes":"allow"}}}}
+{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"act","arguments":{"action":"route","space":"SP","route":{"action":"add","rule":{"url":"*/api/cart","fulfill":{"status":500,"contentType":"application/json","body":"{\"error\":\"boom\"}"}}}}}}
+{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"route","space":"SP","route":{"action":"list"}}}}
+{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"geolocation":{"latitude":35.6762,"longitude":139.6503},"permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo","acceptLanguage":"ja-JP"}}}}
+{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"network":"slow3g","cpuThrottling":4}}}}
+{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"har","space":"SP","har":{"urlContains":"/api/"}}}}
+{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"trace","space":"SP","trace":{"action":"start"}}}}
+{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"trace","space":"SP","trace":{"action":"stop"}}}}
+{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"record","space":"SP","record":{"action":"start","format":"mp4"}}}}
+{"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"storage","space":"SP","storage":{"action":"get","keys":["theme"]}}}}
+{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"act","arguments":{"action":"storage","space":"SP","storage":{"action":"set","items":{"theme":"dark"}}}}}
+{"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"act","arguments":{"action":"evaluate","space":"SP","evaluate":{"function":"(sel) => document.querySelectorAll(sel).length","arg":"h2"}}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
-{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
+{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200},"inline":true}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}
 {"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"observe","arguments":{"action":"html","space":"SP","selector":"form","strip":["scripts","styles"]}}}
 {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"observe","arguments":{"action":"meta","space":"SP","sections":["basic","robots"]}}}
 {"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"observe","arguments":{"action":"pdf","space":"SP","paper":"Letter","margins":"none"}}}
+{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"observe","arguments":{"action":"expect","space":"SP","assert":{"kind":"text","text":"Pedido confirmado"},"timeoutMs":8000}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"close","space":"SP"}}}
 {"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"maximize","space":"SP"}}}
 {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"restore"}}}
 ```
 
-Result of a successful call (the `text` is the daemon `result`, compact JSON):
+Result of a successful call (the `text` is the daemon `result` as compact JSON, in the compact
+view for `snapshot`/`status`):
 
 ```jsonc
-{"jsonrpc":"2.0","id":13,"result":{"content":[{"type":"text","text":"{\"count\":1,\"nodes\":[{\"ref\":\"r2\",\"role\":\"searchbox\",\"name\":\"Query\",...}],...}"}],"isError":false}}
+{"jsonrpc":"2.0","id":13,"result":{"content":[{"type":"text","text":"{\"count\":1,\"detail\":\"compact\",\"nodes\":[{\"ref\":\"r2\",\"role\":\"searchbox\",\"name\":\"Query\",\"depth\":3,\"rect\":[20,20,300,40],\"editable\":true}],...}"}],"isError":false}}
+{"jsonrpc":"2.0","id":24,"result":{"content":[{"type":"text","text":"{\"path\":\"/…/screenshots/….png\",\"width\":320,\"height\":200,...}"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo…"}],"isError":false}}
 {"jsonrpc":"2.0","id":30,"result":{"content":[{"type":"text","text":"{\"error\":{\"code\":\"STALE_REFERENCE\",\"message\":\"STALE_REFERENCE:r9999\"}}"}],"isError":true}}
 {"jsonrpc":"2.0","id":31,"error":{"code":-32602,"message":"Invalid params: unknown act action \"eval\""}}
+```
+
+The same call in 2026-07-28 (`_meta` version on the request):
+
+```jsonc
+{"jsonrpc":"2.0","id":3,"result":{"resultType":"complete","content":[{"type":"text","text":"[{\"id\":\"SP\",...}]"}],"structuredContent":[{"id":"SP",...}],"isError":false,"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"nautaz","version":"0.1.x"}}}}
+{"jsonrpc":"2.0","id":4,"result":{"resultType":"complete","content":[{"type":"text","text":"{\"error\":{\"code\":\"INVALID_ARGUMENT\",\"message\":\"unknown act action \\\"eval\\\"\"}}"}],"isError":true,"_meta":{...}}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25"],"requested":"1900-01-01"}}}
 ```

@@ -5,10 +5,12 @@
 //! socket, desktop) gets the same checks and the CEF adapter stays unchanged.
 
 use crate::BrowserEngine;
-use crate::retention::{Category, QuotaPolicy, Usage, check_quota, scan};
+use crate::retention::{
+    Category, Layout, QuotaPolicy, Usage, check_quota, record_budget, scan_layout,
+};
 use nautaz_protocol::{
-    ActivityLog, ActivityQuery, ActivitySource, Command, CommandError, DEFAULT_RECORD_MAX_BYTES,
-    MAX_ACTIVITY_LIMIT, PlanStep,
+    ActivityLog, ActivityQuery, ActivitySource, Assertion, Command, CommandError,
+    DEFAULT_RECORD_MAX_BYTES, MAX_ACTIVITY_LIMIT, PlanStep,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -32,12 +34,17 @@ pub fn artifact_write(command: &Command) -> Option<(Category, u64)> {
             Some((Category::Evidence, 0))
         }
         Command::Pdf(_) => Some((Category::Pdf, 0)),
+        // Spec 023: a visual assertion writes its baseline or the actual/diff PNGs.
+        Command::Expect(query) if matches!(query.assertion, Assertion::Screenshot { .. }) => {
+            Some((Category::Screenshots, 0))
+        }
         Command::Plan { steps, .. } => {
             // Every artifact category counts towards the global quota; report the first.
-            if steps
-                .iter()
-                .any(|step| matches!(step, PlanStep::Screenshot { .. }))
-            {
+            if steps.iter().any(|step| {
+                matches!(step, PlanStep::Screenshot { .. })
+                    || matches!(step, PlanStep::Expect(query)
+                        if matches!(query.assertion, Assertion::Screenshot { .. }))
+            }) {
                 Some((Category::Screenshots, 0))
             } else if steps.iter().any(|step| matches!(step, PlanStep::Pdf(_))) {
                 Some((Category::Pdf, 0))
@@ -57,6 +64,9 @@ pub struct HostEngine<E> {
     facts: serde_json::Map<String, Value>,
     /// Spec 014: commands answered and page events per space (`activity`).
     activity: ActivityLog,
+    /// Spec 019: measure and answer `artifacts` with the process folders
+    /// (`artifact_dirs`) instead of the preconfigured layout under `artifacts`.
+    live_dirs: bool,
 }
 
 /// Wire method and target space of a command (`navigate` + `params.space`).
@@ -75,6 +85,23 @@ impl<E: BrowserEngine> HostEngine<E> {
             artifacts,
             facts: serde_json::Map::new(),
             activity: ActivityLog::default(),
+            live_dirs: false,
+        }
+    }
+
+    /// Spec 019: use the process folders (`artifact_dirs`) for quotas, `capabilities` and
+    /// the `artifacts` command. Without it the layout under `artifacts` is measured and
+    /// `artifacts` is answered by the same process registry.
+    pub fn with_live_dirs(mut self) -> Self {
+        self.live_dirs = true;
+        self
+    }
+
+    fn layout(&self) -> Layout {
+        if self.live_dirs {
+            crate::artifact_dirs::layout()
+        } else {
+            Layout::under(&self.artifacts)
         }
     }
 
@@ -115,7 +142,7 @@ impl<E: BrowserEngine> HostEngine<E> {
     }
 
     fn usage(&self) -> Usage {
-        Usage::of(&scan(&self.artifacts))
+        Usage::of(&scan_layout(&self.layout()))
     }
 
     /// Spec 014: the activity log (the desktop inspector reads it).
@@ -197,8 +224,19 @@ impl<E: BrowserEngine> HostEngine<E> {
         }
     }
 
-    /// The quota check, before the engine sees a disk writer.
-    fn check(&self, command: &Command) -> Result<(), CommandError> {
+    /// The quota check, before the engine sees a disk writer. Spec 019: a `record start`
+    /// without `maxBytes` gets the default size lowered to what is left of the quotas.
+    fn check(&self, command: &mut Command) -> Result<(), CommandError> {
+        if let Command::Record {
+            action, max_bytes, ..
+        } = command
+            && action == "start"
+        {
+            if let Some(budget) = record_budget(&self.quotas, &self.usage(), *max_bytes)? {
+                *max_bytes = Some(budget);
+            }
+            return Ok(());
+        }
         if let Some((category, reserve)) = artifact_write(command) {
             check_quota(&self.quotas, &self.usage(), category, reserve)?;
         }
@@ -220,10 +258,15 @@ impl<E: BrowserEngine> HostEngine<E> {
                     "usage": self.usage().to_json(),
                     "retention": {"mode": "opt-in", "command": "nautaz artifacts prune", "inUseGuardMs": crate::retention::IN_USE_GUARD.as_millis() as u64},
                     "quotaError": "QUOTA_EXCEEDED",
+                    // Spec 019: effective folder per kind and the `artifacts` command.
+                    "folders": if self.live_dirs { crate::artifact_dirs::view() } else { Value::Null },
+                    "command": "artifacts",
+                    "actions": ["dirs", "setDirs", "reset", "setDefaults", "uploadLimits", "setUploadLimits"],
                 }),
             );
             if let Some(commands) = object.get_mut("commands").and_then(Value::as_array_mut) {
                 commands.push(json!("activity"));
+                commands.push(json!("artifacts"));
             }
             object.insert("activity".into(), activity_capability());
         }
@@ -272,9 +315,14 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
             let query = ActivityQuery::new(*limit, *since, kinds.clone())?;
             return self.activity(space, &query);
         }
+        // Spec 019: output folders are host state, never the engine's.
+        if let Command::Artifacts(query) = &command {
+            return crate::artifact_dirs::execute(query);
+        }
         let (method, space) = method_and_space(&command);
         let started = std::time::Instant::now();
-        let checked = self.check(&command);
+        let mut command = command;
+        let checked = self.check(&mut command);
         let reached_engine = checked.is_ok();
         let result = checked.and_then(|()| self.execute_checked(command));
         let duration_ms = started.elapsed().as_secs_f64() * 1000.0;

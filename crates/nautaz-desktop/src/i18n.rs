@@ -425,10 +425,135 @@ pub enum Key {
     InstallInChrome,
     InstallInChromeTooltip,
     OpenLinkFailed,
+    // Spec 018: imported sessions in the window.
+    SessionMenuHeading,
+    SessionMenuNote,
+    SessionSource,
+    SessionDefaultOption,
+    SessionDefaultMark,
+    SessionLastUsedMark,
+    SessionLoadingSources,
+    SessionNoSources,
+    SessionDomains,
+    SessionDomainsHint,
+    SessionAllDomains,
+    SessionAllDomainsWarning,
+    SessionSignoutWarning,
+    SessionConfirm,
+    SessionIncludeSession,
+    SessionConnect,
+    SessionConnecting,
+    SessionBlockedNoSource,
+    SessionBlockedNoDomains,
+    SessionBlockedInvalid,
+    SessionBlockedTooMany,
+    SessionBlockedConfirm,
+    SessionConnected,
+    SessionNone,
+    SessionDisconnect,
+    SessionDisconnectTooltip,
+    SessionAllDomainsShort,
+    SessionCookiesOne,
+    SessionCookiesMany,
+    SessionChipMany,
+    SessionChipTooltip,
+    /// Spec 026: panel badge while the space has active `route` rules.
+    SimulatedNetwork,
+    SimulatedNetworkTooltip,
+    SessionCustomDir,
+    SessionImported,
+    SessionErrorKeyring,
+    SessionErrorSourceNotFound,
+    SessionErrorProfileNotFound,
+    SessionErrorLimit,
+    SessionErrorNoSource,
+    SessionErrorDb,
+    SessionErrorUnsupported,
+    SessionErrorLease,
+    SessionErrorGeneric,
+    PrefsCookieDefault,
+    PrefsCookieAuto,
+    PrefsCookieAutoHint,
+    PrefsCookieEffective,
+    PrefsCookieOverride,
+    PrefsCookieNone,
+    SessionViaAuto,
+    SessionViaStateFile,
+    SessionViaConfig,
+    SessionViaExplicit,
+    SessionSensitiveHeading,
+    SessionCategoryGoogle,
+    SessionCategoryMicrosoft,
+    SessionCategoryApple,
+    SessionCategorySocial,
+    SessionCategoryEmail,
+    SessionCategoryIdentity,
+    SessionCategoryCommerce,
+    SessionCategoryBanking,
+    SessionCategoryWarnGoogle,
+    SessionCategoryWarnMicrosoft,
+    SessionCategoryWarnApple,
+    SessionCategoryWarnSocial,
+    SessionCategoryWarnEmail,
+    SessionCategoryWarnIdentity,
+    SessionCategoryWarnCommerce,
+    SessionCategoryWarnBanking,
+    SessionSkippedSensitive,
+    SessionSkippedDeviceBound,
+    ArtifactsSection,
+    ArtifactsScreenshots,
+    ArtifactsRecordings,
+    ArtifactsPdf,
+    ArtifactsEvidence,
+    ArtifactsViaFlag,
+    ArtifactsViaEnv,
+    ArtifactsViaConfig,
+    ArtifactsViaArtifacts,
+    ArtifactsViaDefault,
+    ArtifactsOverridden,
+    ArtifactsPathHint,
+    ArtifactsApply,
+    ArtifactsApplyTooltip,
+    ArtifactsOpenFolder,
+    ArtifactsOpenTooltip,
+    ArtifactsMissingFolder,
+    ArtifactsReset,
+    ArtifactsResetTooltip,
+    ArtifactsResetNothing,
+    ArtifactsLoading,
+    ArtifactsFormatHeading,
+    ArtifactsFormatBuiltin,
+    ArtifactsFormatNative,
+    ArtifactsFormatFfmpeg,
+    ArtifactsFfmpegChecking,
+    ArtifactsFfmpegMissing,
+    ArtifactsErrorRelative,
+    ArtifactsErrorParent,
+    ArtifactsErrorInvalid,
+    ArtifactsErrorRefused,
+    ArtifactsErrorUnwritable,
+    ArtifactsErrorConfig,
+    ArtifactsErrorGeneric,
+    ArtifactsErrorOpen,
+    UploadsSection,
+    UploadsIntro,
+    UploadsPerFile,
+    UploadsTotal,
+    UploadsSizeHint,
+    UploadsViaConfig,
+    UploadsViaDefault,
+    UploadsDefault,
+    UploadsApplyTooltip,
+    UploadsResetTooltip,
+    UploadsResetNothing,
+    UploadsOverridden,
+    UploadsErrorNumber,
+    UploadsErrorRange,
+    UploadsErrorBelowFile,
 }
 
 impl Key {
-    pub const ALL: [Key; 357] = [
+    pub const ALL: [Key; 480] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -786,6 +911,129 @@ impl Key {
         Key::InstallInChrome,
         Key::InstallInChromeTooltip,
         Key::OpenLinkFailed,
+        Key::SessionMenuHeading,
+        Key::SessionMenuNote,
+        Key::SessionSource,
+        Key::SessionDefaultOption,
+        Key::SessionDefaultMark,
+        Key::SessionLastUsedMark,
+        Key::SessionLoadingSources,
+        Key::SessionNoSources,
+        Key::SessionDomains,
+        Key::SessionDomainsHint,
+        Key::SessionAllDomains,
+        Key::SessionAllDomainsWarning,
+        Key::SessionSignoutWarning,
+        Key::SessionConfirm,
+        Key::SessionIncludeSession,
+        Key::SessionConnect,
+        Key::SessionConnecting,
+        Key::SessionBlockedNoSource,
+        Key::SessionBlockedNoDomains,
+        Key::SessionBlockedInvalid,
+        Key::SessionBlockedTooMany,
+        Key::SessionBlockedConfirm,
+        Key::SessionConnected,
+        Key::SessionNone,
+        Key::SessionDisconnect,
+        Key::SessionDisconnectTooltip,
+        Key::SessionAllDomainsShort,
+        Key::SessionCookiesOne,
+        Key::SessionCookiesMany,
+        Key::SessionChipMany,
+        Key::SessionChipTooltip,
+        Key::SimulatedNetwork,
+        Key::SimulatedNetworkTooltip,
+        Key::SessionCustomDir,
+        Key::SessionImported,
+        Key::SessionErrorKeyring,
+        Key::SessionErrorSourceNotFound,
+        Key::SessionErrorProfileNotFound,
+        Key::SessionErrorLimit,
+        Key::SessionErrorNoSource,
+        Key::SessionErrorDb,
+        Key::SessionErrorUnsupported,
+        Key::SessionErrorLease,
+        Key::SessionErrorGeneric,
+        Key::PrefsCookieDefault,
+        Key::PrefsCookieAuto,
+        Key::PrefsCookieAutoHint,
+        Key::PrefsCookieEffective,
+        Key::PrefsCookieOverride,
+        Key::PrefsCookieNone,
+        Key::SessionViaAuto,
+        Key::SessionViaStateFile,
+        Key::SessionViaConfig,
+        Key::SessionViaExplicit,
+        Key::SessionSensitiveHeading,
+        Key::SessionCategoryGoogle,
+        Key::SessionCategoryMicrosoft,
+        Key::SessionCategoryApple,
+        Key::SessionCategorySocial,
+        Key::SessionCategoryEmail,
+        Key::SessionCategoryIdentity,
+        Key::SessionCategoryCommerce,
+        Key::SessionCategoryBanking,
+        Key::SessionCategoryWarnGoogle,
+        Key::SessionCategoryWarnMicrosoft,
+        Key::SessionCategoryWarnApple,
+        Key::SessionCategoryWarnSocial,
+        Key::SessionCategoryWarnEmail,
+        Key::SessionCategoryWarnIdentity,
+        Key::SessionCategoryWarnCommerce,
+        Key::SessionCategoryWarnBanking,
+        Key::SessionSkippedSensitive,
+        Key::SessionSkippedDeviceBound,
+        Key::ArtifactsSection,
+        Key::ArtifactsScreenshots,
+        Key::ArtifactsRecordings,
+        Key::ArtifactsPdf,
+        Key::ArtifactsEvidence,
+        Key::ArtifactsViaFlag,
+        Key::ArtifactsViaEnv,
+        Key::ArtifactsViaConfig,
+        Key::ArtifactsViaArtifacts,
+        Key::ArtifactsViaDefault,
+        Key::ArtifactsOverridden,
+        Key::ArtifactsPathHint,
+        Key::ArtifactsApply,
+        Key::ArtifactsApplyTooltip,
+        Key::ArtifactsOpenFolder,
+        Key::ArtifactsOpenTooltip,
+        Key::ArtifactsMissingFolder,
+        Key::ArtifactsReset,
+        Key::ArtifactsResetTooltip,
+        Key::ArtifactsResetNothing,
+        Key::ArtifactsLoading,
+        Key::ArtifactsFormatHeading,
+        Key::ArtifactsFormatBuiltin,
+        Key::ArtifactsFormatNative,
+        Key::ArtifactsFormatFfmpeg,
+        Key::ArtifactsFfmpegChecking,
+        Key::ArtifactsFfmpegMissing,
+        Key::ArtifactsErrorRelative,
+        Key::ArtifactsErrorParent,
+        Key::ArtifactsErrorInvalid,
+        Key::ArtifactsErrorRefused,
+        Key::ArtifactsErrorUnwritable,
+        Key::ArtifactsErrorConfig,
+        Key::ArtifactsErrorGeneric,
+        Key::ArtifactsErrorOpen,
+        Key::UploadsSection,
+        Key::UploadsIntro,
+        Key::UploadsPerFile,
+        Key::UploadsTotal,
+        Key::UploadsSizeHint,
+        Key::UploadsViaConfig,
+        Key::UploadsViaDefault,
+        Key::UploadsDefault,
+        Key::UploadsApplyTooltip,
+        Key::UploadsResetTooltip,
+        Key::UploadsResetNothing,
+        Key::UploadsOverridden,
+        Key::UploadsErrorNumber,
+        Key::UploadsErrorRange,
+        Key::UploadsErrorBelowFile,
     ];
 }
 
@@ -1276,6 +1524,171 @@ fn es(key: Key) -> &'static str {
         Key::InstallInChrome => "Instalar en Chrome",
         Key::InstallInChromeTooltip => "Abre Chrome Web Store en tu navegador predeterminado",
         Key::OpenLinkFailed => "No se pudo abrir el navegador del sistema: {n}",
+        Key::SessionMenuHeading => "Sesión del navegador",
+        Key::SessionMenuNote => {
+            "Conecta este espacio con las cookies de un perfil de tu navegador. Nunca se muestran sus valores."
+        }
+        Key::SessionSource => "Navegador y perfil",
+        Key::SessionDefaultOption => "Predeterminado · {n}",
+        Key::SessionDefaultMark => "predeterminado",
+        Key::SessionLastUsedMark => "último usado",
+        Key::SessionLoadingSources => "Buscando navegadores…",
+        Key::SessionNoSources => {
+            "No se encontró ningún navegador compatible (Chrome, Brave, Chromium, Edge, Vivaldi)."
+        }
+        Key::SessionDomains => "Dominios (separados por comas)",
+        Key::SessionDomainsHint => "gumroad.com, github.com",
+        Key::SessionAllDomains => "Todos los dominios",
+        Key::SessionAllDomainsWarning => {
+            "Importa todas las cookies del perfil: cada sitio donde tengas la sesión iniciada quedará conectado en este espacio. Los sitios sensibles (Google, bancos, correo…) quedan fuera salvo que marques su categoría; las cookies ligadas al dispositivo nunca se importan."
+        }
+        Key::SessionSignoutWarning => {
+            "{n}: Google cerrará probablemente la sesión en el navegador de origen al verla también en Nautaz, y la copia de Nautaz puede dejar de funcionar. Usa un perfil menos crítico."
+        }
+        Key::SessionConfirm => "Entiendo el riesgo y quiero conectar",
+        Key::SessionIncludeSession => "Incluir cookies de sesión (sin caducidad)",
+        Key::SessionConnect => "Conectar",
+        Key::SessionConnecting => "Conectando…",
+        Key::SessionBlockedNoSource => "Elige un navegador y un perfil.",
+        Key::SessionBlockedNoDomains => "Escribe al menos un dominio o marca «Todos los dominios».",
+        Key::SessionBlockedInvalid => "Dominio no válido: {n}",
+        Key::SessionBlockedTooMany => "Como máximo {n} dominios.",
+        Key::SessionBlockedConfirm => "Confirma el aviso para conectar.",
+        Key::SessionConnected => "Sesiones conectadas",
+        Key::SessionNone => "Este espacio no tiene sesiones importadas.",
+        Key::SessionDisconnect => "Desconectar",
+        Key::SessionDisconnectTooltip => "Borra de este espacio las cookies de esta importación",
+        Key::SessionAllDomainsShort => "todos los dominios",
+        Key::SessionCookiesOne => "{n} cookie",
+        Key::SessionCookiesMany => "{n} cookies",
+        Key::SessionChipMany => "{n} sesiones",
+        Key::SimulatedNetwork => "Red simulada",
+        Key::SimulatedNetworkTooltip => {
+            "Un agente intercepta la red de este espacio: {rules} reglas activas, {hits} peticiones respondidas o modificadas. Lo que ves puede no venir del servidor."
+        }
+        Key::SessionChipTooltip => "Sesiones importadas en este espacio:",
+        Key::SessionCustomDir => "Carpeta",
+        Key::SessionImported => "Conectado: {n}.",
+        Key::SessionErrorKeyring => {
+            "No se pudo leer la clave del llavero del sistema. Desbloquéalo y vuelve a intentarlo."
+        }
+        Key::SessionErrorSourceNotFound => "No se encontró ese navegador o su carpeta de datos.",
+        Key::SessionErrorProfileNotFound => "No se encontró ese perfil.",
+        Key::SessionErrorLimit => {
+            "Este espacio ya tiene el máximo de sesiones; desconecta una antes."
+        }
+        Key::SessionErrorNoSource => "No hay navegador predeterminado: elige uno de la lista.",
+        Key::SessionErrorDb => "No se pudieron leer las cookies del perfil.",
+        Key::SessionErrorUnsupported => "Importar cookies no está disponible en esta plataforma.",
+        Key::SessionErrorLease => {
+            "Un agente tiene la concesión de este espacio; la sesión no se puede cambiar desde la ventana."
+        }
+        Key::SessionErrorGeneric => "No se pudo completar: {n}",
+        Key::PrefsCookieDefault => "Perfil por defecto (sesiones)",
+        Key::PrefsCookieAuto => "Automático",
+        Key::PrefsCookieAutoHint => "Navegador del sistema y su último perfil usado",
+        Key::PrefsCookieEffective => "En uso: {n}",
+        Key::PrefsCookieOverride => "{n} sustituye a lo que elijas aquí mientras esté definido.",
+        Key::PrefsCookieNone => "Ningún navegador compatible detectado.",
+        Key::SessionViaAuto => "automático",
+        Key::SessionViaStateFile => "archivo de estado",
+        Key::SessionViaConfig => "guardado en Preferencias",
+        Key::SessionViaExplicit => "elegido en la llamada",
+        Key::SessionSensitiveHeading => {
+            "Sitios sensibles: no se importan salvo que marques su categoría"
+        }
+        Key::SessionCategoryGoogle => "Google",
+        Key::SessionCategoryMicrosoft => "Microsoft",
+        Key::SessionCategoryApple => "Apple",
+        Key::SessionCategorySocial => "Redes sociales",
+        Key::SessionCategoryEmail => "Correo",
+        Key::SessionCategoryIdentity => "Identidad y contraseñas",
+        Key::SessionCategoryCommerce => "Compras y pagos",
+        Key::SessionCategoryBanking => "Bancos",
+        Key::SessionCategoryWarnGoogle => {
+            "Google cierra la sesión en el navegador de origen al verla también en Nautaz."
+        }
+        Key::SessionCategoryWarnMicrosoft => {
+            "El acceso condicional de Microsoft puede rechazar la copia o marcar el inicio de sesión."
+        }
+        Key::SessionCategoryWarnApple => {
+            "Apple liga la sesión al dispositivo de confianza; puede rechazarla o avisar del acceso."
+        }
+        Key::SessionCategoryWarnSocial => {
+            "Las redes sociales revisan sesiones desde otro cliente o IP y pueden cerrarla o bloquear la cuenta."
+        }
+        Key::SessionCategoryWarnEmail => {
+            "El proveedor puede marcar la sesión y este espacio podrá leer y enviar correo."
+        }
+        Key::SessionCategoryWarnIdentity => {
+            "Dan acceso a tus demás cuentas y pueden estar ligadas al dispositivo."
+        }
+        Key::SessionCategoryWarnCommerce => {
+            "Pueden marcar la copia como fraude y este espacio podrá comprar o pagar."
+        }
+        Key::SessionCategoryWarnBanking => {
+            "Los bancos ligan la sesión al dispositivo y pueden bloquear la cuenta."
+        }
+        Key::SessionSkippedSensitive => "Omitidas por ser sitios sensibles: {n}.",
+        Key::SessionSkippedDeviceBound => {
+            "Omitidas por estar ligadas al dispositivo (Cloudflare): {n}."
+        }
+        Key::ArtifactsSection => "Grabaciones y capturas",
+        Key::ArtifactsScreenshots => "Capturas",
+        Key::ArtifactsRecordings => "Grabaciones",
+        Key::ArtifactsPdf => "PDF",
+        Key::ArtifactsEvidence => "Evidencia",
+        Key::ArtifactsViaFlag => "Opción {n}",
+        Key::ArtifactsViaEnv => "Variable {n}",
+        Key::ArtifactsViaConfig => "Guardada en preferencias",
+        Key::ArtifactsViaArtifacts => "Dentro de NAUTAZ_ARTIFACTS",
+        Key::ArtifactsViaDefault => "Por defecto",
+        Key::ArtifactsOverridden => "{n} sustituye a la carpeta guardada mientras esté definida.",
+        Key::ArtifactsPathHint => "Ruta absoluta, p. ej. /home/tú/Vídeos",
+        Key::ArtifactsApply => "Aplicar",
+        Key::ArtifactsApplyTooltip => "Guardar esta carpeta; se usa desde ahora, sin reiniciar",
+        Key::ArtifactsOpenFolder => "Abrir carpeta",
+        Key::ArtifactsOpenTooltip => "Abrir en el gestor de archivos",
+        Key::ArtifactsMissingFolder => "Aún no existe; se crea con el primer archivo.",
+        Key::ArtifactsReset => "Restablecer",
+        Key::ArtifactsResetTooltip => {
+            "Olvidar la carpeta guardada y volver a la de por defecto ({n})"
+        }
+        Key::ArtifactsResetNothing => "No hay ninguna carpeta guardada",
+        Key::ArtifactsLoading => "Leyendo carpetas…",
+        Key::ArtifactsFormatHeading => "Formato de grabación por defecto",
+        Key::ArtifactsFormatBuiltin => "Predeterminado · codificado por Nautaz",
+        Key::ArtifactsFormatNative => "Codificado por Nautaz",
+        Key::ArtifactsFormatFfmpeg => "Usa el ffmpeg del sistema",
+        Key::ArtifactsFfmpegChecking => "Comprobando ffmpeg…",
+        Key::ArtifactsFfmpegMissing => "No disponible: {n}",
+        Key::ArtifactsErrorRelative => "Escribe una ruta absoluta (empieza por /).",
+        Key::ArtifactsErrorParent => "La ruta no puede contener «..».",
+        Key::ArtifactsErrorInvalid => "Carpeta no válida: {n}",
+        Key::ArtifactsErrorRefused => "Nautaz no guarda en esa carpeta: {n}",
+        Key::ArtifactsErrorUnwritable => "No se puede escribir en esa carpeta: {n}",
+        Key::ArtifactsErrorConfig => "No se pudo guardar la preferencia: {n}",
+        Key::ArtifactsErrorGeneric => "No se pudo completar: {n}",
+        Key::ArtifactsErrorOpen => "No se pudo abrir la carpeta: {n}",
+        Key::UploadsSection => "Archivos adjuntos",
+        Key::UploadsIntro => {
+            "Tamaño máximo de lo que un agente puede adjuntar con upload. Los archivos se leen del disco al enviarlos; 1 GB = 1024 MB."
+        }
+        Key::UploadsPerFile => "Por archivo",
+        Key::UploadsTotal => "En total por envío",
+        Key::UploadsSizeHint => "p. ej. 500 MB o 4 GB",
+        Key::UploadsViaConfig => "Guardado en preferencias",
+        Key::UploadsViaDefault => "Por defecto",
+        Key::UploadsDefault => "Por defecto: {n} por archivo, {total} en total.",
+        Key::UploadsApplyTooltip => {
+            "Guardar estos límites; valen desde la próxima subida, sin reiniciar"
+        }
+        Key::UploadsResetTooltip => "Volver a los valores por defecto ({n})",
+        Key::UploadsResetNothing => "Ya se usan los valores por defecto",
+        Key::UploadsOverridden => "{n} sustituye al valor guardado mientras esté definida.",
+        Key::UploadsErrorNumber => "Escribe un tamaño, p. ej. 500 MB o 4 GB.",
+        Key::UploadsErrorRange => "Escribe un tamaño entre {n} y {max}.",
+        Key::UploadsErrorBelowFile => "El total no puede ser menor que el límite por archivo.",
     }
 }
 
@@ -1702,6 +2115,167 @@ fn en(key: Key) -> &'static str {
         Key::InstallInChrome => "Install in Chrome",
         Key::InstallInChromeTooltip => "Opens the Chrome Web Store in your default browser",
         Key::OpenLinkFailed => "Could not open the system browser: {n}",
+        Key::SessionMenuHeading => "Browser session",
+        Key::SessionMenuNote => {
+            "Connect this space to the cookies of one of your browser profiles. Their values are never shown."
+        }
+        Key::SessionSource => "Browser and profile",
+        Key::SessionDefaultOption => "Default · {n}",
+        Key::SessionDefaultMark => "default",
+        Key::SessionLastUsedMark => "last used",
+        Key::SessionLoadingSources => "Looking for browsers…",
+        Key::SessionNoSources => {
+            "No supported browser found (Chrome, Brave, Chromium, Edge, Vivaldi)."
+        }
+        Key::SessionDomains => "Domains (comma-separated)",
+        Key::SessionDomainsHint => "gumroad.com, github.com",
+        Key::SessionAllDomains => "All domains",
+        Key::SessionAllDomainsWarning => {
+            "Imports every cookie of the profile: each site you are signed in to becomes signed in in this space. Sensitive sites (Google, banks, email…) are left out unless you tick their category; device-bound cookies are never imported."
+        }
+        Key::SessionSignoutWarning => {
+            "{n}: Google will likely sign the session out in the source browser once it sees it in Nautaz too, and the Nautaz copy may stop working. Use a less critical profile."
+        }
+        Key::SessionConfirm => "I understand the risk and want to connect",
+        Key::SessionIncludeSession => "Include session cookies (no expiry)",
+        Key::SessionConnect => "Connect",
+        Key::SessionConnecting => "Connecting…",
+        Key::SessionBlockedNoSource => "Choose a browser and a profile.",
+        Key::SessionBlockedNoDomains => "Type at least one domain or tick “All domains”.",
+        Key::SessionBlockedInvalid => "Invalid domain: {n}",
+        Key::SessionBlockedTooMany => "At most {n} domains.",
+        Key::SessionBlockedConfirm => "Confirm the warning to connect.",
+        Key::SessionConnected => "Connected sessions",
+        Key::SessionNone => "This space has no imported sessions.",
+        Key::SessionDisconnect => "Disconnect",
+        Key::SessionDisconnectTooltip => "Deletes this import's cookies from this space",
+        Key::SessionAllDomainsShort => "all domains",
+        Key::SessionCookiesOne => "{n} cookie",
+        Key::SessionCookiesMany => "{n} cookies",
+        Key::SessionChipMany => "{n} sessions",
+        Key::SimulatedNetwork => "Simulated network",
+        Key::SimulatedNetworkTooltip => {
+            "An agent intercepts this space's network: {rules} active rules, {hits} requests answered or changed. What you see may not come from the server."
+        }
+        Key::SessionChipTooltip => "Sessions imported into this space:",
+        Key::SessionCustomDir => "Folder",
+        Key::SessionImported => "Connected: {n}.",
+        Key::SessionErrorKeyring => {
+            "Could not read the key from the system keyring. Unlock it and try again."
+        }
+        Key::SessionErrorSourceNotFound => "That browser or its data folder was not found.",
+        Key::SessionErrorProfileNotFound => "That profile was not found.",
+        Key::SessionErrorLimit => {
+            "This space already has the maximum number of sessions; disconnect one first."
+        }
+        Key::SessionErrorNoSource => "No default browser: choose one from the list.",
+        Key::SessionErrorDb => "Could not read the profile's cookies.",
+        Key::SessionErrorUnsupported => "Importing cookies is not available on this platform.",
+        Key::SessionErrorLease => {
+            "An agent holds this space's lease; the session cannot be changed from the window."
+        }
+        Key::SessionErrorGeneric => "Could not complete: {n}",
+        Key::PrefsCookieDefault => "Default profile (sessions)",
+        Key::PrefsCookieAuto => "Automatic",
+        Key::PrefsCookieAutoHint => "System browser and its last used profile",
+        Key::PrefsCookieEffective => "In use: {n}",
+        Key::PrefsCookieOverride => "{n} overrides what you choose here while it is set.",
+        Key::PrefsCookieNone => "No supported browser detected.",
+        Key::SessionViaAuto => "automatic",
+        Key::SessionViaStateFile => "state file",
+        Key::SessionViaConfig => "saved in Preferences",
+        Key::SessionViaExplicit => "chosen in the call",
+        Key::SessionSensitiveHeading => {
+            "Sensitive sites: not imported unless you tick their category"
+        }
+        Key::SessionCategoryGoogle => "Google",
+        Key::SessionCategoryMicrosoft => "Microsoft",
+        Key::SessionCategoryApple => "Apple",
+        Key::SessionCategorySocial => "Social networks",
+        Key::SessionCategoryEmail => "Email",
+        Key::SessionCategoryIdentity => "Identity and passwords",
+        Key::SessionCategoryCommerce => "Shopping and payments",
+        Key::SessionCategoryBanking => "Banks",
+        Key::SessionCategoryWarnGoogle => {
+            "Google signs the session out in the source browser once it sees it in Nautaz too."
+        }
+        Key::SessionCategoryWarnMicrosoft => {
+            "Microsoft conditional access can reject the copy or flag the sign-in."
+        }
+        Key::SessionCategoryWarnApple => {
+            "Apple binds the session to the trusted device; it may reject it or raise a sign-in alert."
+        }
+        Key::SessionCategoryWarnSocial => {
+            "Social networks check sessions from another client or IP and may sign out or lock the account."
+        }
+        Key::SessionCategoryWarnEmail => {
+            "The provider may flag the session, and this space will be able to read and send mail."
+        }
+        Key::SessionCategoryWarnIdentity => {
+            "They unlock your other accounts and may be bound to the device."
+        }
+        Key::SessionCategoryWarnCommerce => {
+            "They may flag the copy as fraud, and this space will be able to buy or pay."
+        }
+        Key::SessionCategoryWarnBanking => {
+            "Banks bind the session to the device and may lock the account."
+        }
+        Key::SessionSkippedSensitive => "Left out as sensitive sites: {n}.",
+        Key::SessionSkippedDeviceBound => "Left out as device-bound (Cloudflare): {n}.",
+        Key::ArtifactsSection => "Recordings and screenshots",
+        Key::ArtifactsScreenshots => "Screenshots",
+        Key::ArtifactsRecordings => "Recordings",
+        Key::ArtifactsPdf => "PDF",
+        Key::ArtifactsEvidence => "Evidence",
+        Key::ArtifactsViaFlag => "Option {n}",
+        Key::ArtifactsViaEnv => "Variable {n}",
+        Key::ArtifactsViaConfig => "Saved in preferences",
+        Key::ArtifactsViaArtifacts => "Under NAUTAZ_ARTIFACTS",
+        Key::ArtifactsViaDefault => "Default",
+        Key::ArtifactsOverridden => "{n} overrides the saved folder while it is set.",
+        Key::ArtifactsPathHint => "Absolute path, e.g. /home/you/Videos",
+        Key::ArtifactsApply => "Apply",
+        Key::ArtifactsApplyTooltip => "Save this folder; used from now on, no restart",
+        Key::ArtifactsOpenFolder => "Open folder",
+        Key::ArtifactsOpenTooltip => "Open in the file manager",
+        Key::ArtifactsMissingFolder => "Does not exist yet; created with the first file.",
+        Key::ArtifactsReset => "Reset",
+        Key::ArtifactsResetTooltip => "Forget the saved folder and go back to the default ({n})",
+        Key::ArtifactsResetNothing => "No folder is saved",
+        Key::ArtifactsLoading => "Reading folders…",
+        Key::ArtifactsFormatHeading => "Default recording format",
+        Key::ArtifactsFormatBuiltin => "Built-in default · encoded by Nautaz",
+        Key::ArtifactsFormatNative => "Encoded by Nautaz",
+        Key::ArtifactsFormatFfmpeg => "Uses the system ffmpeg",
+        Key::ArtifactsFfmpegChecking => "Checking ffmpeg…",
+        Key::ArtifactsFfmpegMissing => "Unavailable: {n}",
+        Key::ArtifactsErrorRelative => "Type an absolute path (starting with /).",
+        Key::ArtifactsErrorParent => "The path cannot contain “..”.",
+        Key::ArtifactsErrorInvalid => "Invalid folder: {n}",
+        Key::ArtifactsErrorRefused => "Nautaz does not save in that folder: {n}",
+        Key::ArtifactsErrorUnwritable => "Cannot write to that folder: {n}",
+        Key::ArtifactsErrorConfig => "Could not save the preference: {n}",
+        Key::ArtifactsErrorGeneric => "Could not complete: {n}",
+        Key::ArtifactsErrorOpen => "Could not open the folder: {n}",
+        Key::UploadsSection => "Attachments",
+        Key::UploadsIntro => {
+            "Largest files an agent can attach with upload. Files are read from disk when sent; 1 GB = 1024 MB."
+        }
+        Key::UploadsPerFile => "Per file",
+        Key::UploadsTotal => "Total per upload",
+        Key::UploadsSizeHint => "e.g. 500 MB or 4 GB",
+        Key::UploadsViaConfig => "Saved in preferences",
+        Key::UploadsViaDefault => "Default",
+        Key::UploadsDefault => "Default: {n} per file, {total} in total.",
+        Key::UploadsApplyTooltip => {
+            "Save these limits; they apply from the next upload, no restart"
+        }
+        Key::UploadsResetTooltip => "Go back to the defaults ({n})",
+        Key::UploadsResetNothing => "The defaults are already in use",
+        Key::UploadsOverridden => "{n} overrides the saved value while it is set.",
+        Key::UploadsErrorNumber => "Type a size, e.g. 500 MB or 4 GB.",
+        Key::UploadsErrorRange => "Type a size between {n} and {max}.",
+        Key::UploadsErrorBelowFile => "The total cannot be below the per-file limit.",
     }
 }
 
