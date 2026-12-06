@@ -163,17 +163,20 @@ daemon). Each failing step in the JSON report has `code` and redacted `details`.
 | `UNEXPECTED_STEP_ARGUMENT` ✓ | 1 | DataTable/DocString on a step that takes none |
 | `MISSING_STEP_ARGUMENT` ✓ | 1 | `I fill the form:`/`I see the rows:`/`I type:`/`I run the plan:` without its table or DocString |
 | `INVALID_STEP_TABLE` | 1 | Form table header is not `field`+`value`/`secret` (`campo`+`valor`/`secreto`), empty name, over 64 rows |
-| `INVALID_STEP_DOCSTRING` | 1 | DocString over 64 KiB, or the plan JSON is invalid / sets `space` or `lease` |
-| `ELEMENT_NOT_FOUND` ✓ | 1 | No element with that role/name within 5 s; `details.candidates` lists up to 5 near names |
+| `INVALID_STEP_DOCSTRING` | 1 | DocString over 64 KiB, or the plan JSON is invalid / sets `space`, `lease` or a `variables.secret_*` / has an empty `${secret_}` |
+| `ELEMENT_NOT_FOUND` ✓ | 1 | No element with that role/name within the step timeout (5 s, `--step-timeout`); `details.candidates` lists up to 5 near names |
 | `AMBIGUOUS_ELEMENT` ✓ | 1 | Several elements share the role/name; `details.candidates` (`ref`, `role`, `name`) |
-| `EXPECT_FAILED` ✓ | 1 | An assertion step failed after 5 s; `details` has `reason`, `expected`, `actual` |
+| `EXPECT_FAILED` ✓ | 1 | An assertion step failed after the step timeout; `details` has `reason`, `expected`, `actual` |
 | `PLAN_FAILED` | 1 | `I run the plan:` did not complete; `details.planError`, `stoppedAt`, `failedSteps` |
 | `MISSING_BASE_URL` ✓ | 1 | Fixture/relative URL without `--base-url` |
-| `SECRET_NOT_FOUND` ✓ | 1 | Secret not given by flag or env |
+| `SECRET_NOT_FOUND` ✓ | 1 | Secret not given by flag or env (also a `${secret_NAME}` of a `plan.run` DocString) |
+| `SHARED_BACKGROUND_FAILED` ✓ | 1 | `@shared-space` Rule: the first scenario failed before its Background completed, so this one did not run |
 | `JAVASCRIPT_ERROR` | 1 | Console error not in the allowlist |
 | `WAIT_TIMEOUT` | 1 | Navigation/load wait failed |
 | `GHERKIN_REGISTRY` | 1 | Internal: two step definitions overlap; every step fails with it (a build defect, never a feature problem) |
-| `GHERKIN_IO` ✓, `GHERKIN_PARSE`, `INVALID_FEATURE`, `INVALID_TAG` ✓, `INVALID_SECRET` ✓, `GHERKIN_DAEMON`, `GHERKIN_REPORT` | 2 | Cannot read/parse the feature, bad Examples, bad tag or secret flag, daemon problem, report not written |
+| `GHERKIN_IO` ✓, `GHERKIN_PARSE`, `INVALID_FEATURE` ✓, `INVALID_TAG` ✓, `INVALID_SECRET` ✓, `GHERKIN_DAEMON`, `GHERKIN_REPORT` | 2 | Cannot read/parse the feature, bad Examples or `@shared-space` outside a `Rule`, bad tag or secret flag, daemon problem, report not written |
+| `INVALID_STEPS_FILE` ✓ | 2 | `--steps FILE` rejected, message `file:line: …`: JSON, unknown field, `schema`/`id`/`lang`, duplicate alias, bad expression, `{N}` out of range, 0 or > 32 steps, a sub-step that is unknown/ambiguous/has the wrong argument, an alias calling an alias, an overlap with another step |
+| `INVALID_ARGUMENT` ✓ | 2 | Bad option value, e.g. `--step-timeout` outside 1000–60000 |
 
 ## Updates and artifacts (`nautaz update`, `nautaz artifacts`)
 
