@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Spec 031 E2E: Gherkin follow-up against a real daemon.
 
-Starts a local fixture server and `nautaz serve` (headless without DISPLAY), then checks:
+Starts two local fixture servers (its own pages and `skills/nautaz-browser/scripts/demo_fixture.py`
+for the documented `assets/demo_aliases.feature`) and `nautaz serve` (headless without
+DISPLAY), then checks:
 R1 declarative aliases (`--steps skills/nautaz-browser/assets/steps.nautaz.json`) in
 --list-steps, --dry-run, suggest and a real run, plus precise INVALID_STEPS_FILE errors;
 R2 `@shared-space` Rules (cookies shared inside the Rule, a clean space elsewhere, the
@@ -18,6 +20,7 @@ Usage:
 """
 import argparse
 import http.server
+import importlib.util
 import json
 import os
 import pathlib
@@ -26,32 +29,9 @@ import sys
 import threading
 import time
 
-SECRET = "s3cr3t-031-clave"
-PIN = "pin-031-9876"
-
-LOGIN = """<!doctype html><meta charset="utf-8"><title>Login 031</title>
-<h1>Acceso</h1>
-<label>Usuario <input aria-label="Usuario" autocomplete="off"></label>
-<label>Clave <input aria-label="Clave" type="password"></label>
-<button type="button" id="go">Entrar</button>
-<p id="out"></p>
-<script>
-document.getElementById('go').addEventListener('click', () => {
-  const user = document.querySelector('[aria-label=Usuario]').value;
-  const ok = document.querySelector('[aria-label=Clave]').value === %SECRET%;
-  if (ok) document.cookie = 'session=' + encodeURIComponent(user) + '; path=/';
-  document.getElementById('out').textContent = ok ? 'Bienvenido ' + user : 'Clave incorrecta';
-});
-</script>
-""".replace("%SECRET%", json.dumps(SECRET))
-
-SESSION = """<!doctype html><meta charset="utf-8"><title>Session 031</title>
-<p id="s"></p>
-<script>
-const m = document.cookie.match(/(?:^|; )session=([^;]*)/);
-document.getElementById('s').textContent = 'session=' + (m ? decodeURIComponent(m[1]) : 'none');
-</script>
-"""
+# 13 and 8 characters: demo_aliases.feature checks the lengths the demo form receives.
+SECRET = "s3cr3t-031-cl"
+PIN = "pin-0319"
 
 SECRET_FORM = """<!doctype html><meta charset="utf-8"><title>Secret form 031</title>
 <label>Clave <input aria-label="Clave" type="password"></label>
@@ -109,8 +89,6 @@ document.getElementById('c').textContent = /(?:^|; )r2=yes/.test(document.cookie
 HITS = {}
 
 PAGES = {
-    "/login": LOGIN,
-    "/session": SESSION,
     "/secret-form": SECRET_FORM,
     "/editable": EDITABLE,
     "/late": LATE,
@@ -250,6 +228,14 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
+    spec = importlib.util.spec_from_file_location(
+        "demo_fixture", root / "skills" / "nautaz-browser" / "scripts" / "demo_fixture.py"
+    )
+    demo_fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo_fixture)
+    demo_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), demo_fixture.Handler)
+    threading.Thread(target=demo_server.serve_forever, daemon=True).start()
+    demo_base = f"http://127.0.0.1:{demo_server.server_port}"
     serve = None
     results = []
     outputs = []
@@ -289,13 +275,13 @@ def main():
         path.write_text(text)
         return path
 
-    def run(path, *extra, name):
+    def run(path, *extra, name, url=None):
         report = session / f"{name}.json"
         junit = session / f"{name}.xml"
         messages = session / f"{name}.ndjson"
         files.extend([report, junit, messages])
         done = gherkin(
-            str(path), "--base-url", base, "--secret", f"PASSWORD={SECRET}",
+            str(path), "--base-url", url or base, "--secret", f"PASSWORD={SECRET}",
             "--json-report", str(report), "--junit", str(junit), "--messages", str(messages), *extra,
         )
         value = json.loads(report.read_text()) if report.exists() else {}
@@ -329,7 +315,7 @@ def main():
         check(
             "R1 --dry-run resolves alias steps and shows the expanded steps",
             dry.returncode == 0 and dry_value.get("status") == "resolved"
-            and alias_entry.get("alias", {}).get("steps", [None])[1] == 'I fill "Usuario" with "ana"',
+            and alias_entry.get("alias", {}).get("steps", [None])[1] == 'I fill "Email" with "a@example.test"',
             dry.stdout[-400:] + dry.stderr[-300:],
         )
         check(
@@ -370,12 +356,12 @@ def main():
             nested_run.returncode == 2 and "calls the alias \"a\"" in nested_run.stderr,
             nested_run.stderr[-300:],
         )
-        suggested = gherkin("suggest", "--steps", str(steps_file), 'I log in as "ana" with secret', socket=False)
+        suggested = gherkin("suggest", "--steps", str(steps_file), 'I sign in as "ana" with secret', socket=False)
         suggestion = json.loads(suggested.stdout or "{}")
         check(
             "R1 suggest includes aliases",
             suggested.returncode == 0 and suggestion["suggestions"][0]["id"] == "login.as"
-            and suggestion["suggestions"][0]["template"] == 'I log in as "ana" with secret {secret}',
+            and suggestion["suggestions"][0]["template"] == 'I sign in as "ana" with secret {secret}',
             suggested.stdout[-300:],
         )
         role = gherkin("suggest", 'I clik the link "Ayuda"', socket=False)
@@ -414,12 +400,12 @@ def main():
 
         # --- R1 + R2 + R4 + R6: the documented example, end to end ---
         demo_run, demo_value, demo_messages = run(
-            demo, "--steps", str(steps_file), "--step-timeout", "9000", name="demo"
+            demo, "--steps", str(steps_file), "--step-timeout", "9000", name="demo", url=demo_base
         )
         by_name = {sc["name"]: sc for sc in demo_value.get("scenarios", [])}
         check(
-            "R1/R2/R4/R6 demo_aliases.feature passes with --steps (4 scenarios)",
-            demo_run.returncode == 0 and demo_value.get("status") == "passed" and len(by_name) == 4,
+            "R1/R2/R4/R6 demo_aliases.feature passes on demo_fixture.py with --steps (5 scenarios)",
+            demo_run.returncode == 0 and demo_value.get("status") == "passed" and len(by_name) == 5,
             f"exit {demo_run.returncode} {failures(demo_value)[:3]} {demo_run.stderr[-300:]}",
         )
         session_scenario = by_name.get("The same space keeps the session cookie", {})
@@ -431,7 +417,7 @@ def main():
         )
         alias_step = next(
             (st for sc in demo_value.get("scenarios", []) for st in sc["steps"]
-             if st["text"] == 'I log in as "ana" with secret PASSWORD'), {},
+             if st["text"] == 'I sign in as "a@example.test" with secret PASSWORD'), {},
         )
         check(
             "R1 the alias step reports its definition",
@@ -562,6 +548,8 @@ def main():
                 serve.kill()
         server.shutdown()
         server.server_close()
+        demo_server.shutdown()
+        demo_server.server_close()
 
     passed = sum(1 for _, ok in results if ok)
     print(f"\n{passed}/{len(results)} checks passed")

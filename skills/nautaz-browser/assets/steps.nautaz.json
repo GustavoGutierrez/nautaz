@@ -4,14 +4,14 @@
     {
       "id": "login.as",
       "lang": "en",
-      "expression": "I log in as {string} with secret {secret}",
-      "description": "Open the login page, sign in and wait for the welcome text",
+      "expression": "I sign in as {string} with secret {secret}",
+      "description": "Open the login page, sign in and wait for the welcome page",
       "steps": [
         "the fixture app at \"/login\"",
-        "I fill \"Usuario\" with {1}",
-        "I fill \"Clave\" with secret {2}",
-        "I click the button \"Entrar\"",
-        "I see \"Bienvenido\""
+        "I fill \"Email\" with {1}",
+        "I fill \"Password\" with secret {2}",
+        "I click the button \"Sign in\"",
+        "I see \"Welcome\""
       ]
     },
     {
@@ -20,13 +20,13 @@
       "expression": "inicio sesión como {string} con el secreto {secret}",
       "steps": [
         "la aplicación de fixture en \"/login\"",
-        "completo el campo \"Usuario\" con {1}",
+        "completo el campo \"Email\" con {1}",
         {
           "text": "completo el formulario:",
-          "dataTable": [["Campo", "Secreto"], ["Clave", "{2}"]]
+          "dataTable": [["Campo", "Secreto"], ["Password", "{2}"]]
         },
-        "pulso el botón \"Entrar\"",
-        "aparece \"Bienvenido\""
+        "pulso el botón \"Sign in\"",
+        "aparece \"Welcome\""
       ]
     },
     {
