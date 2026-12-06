@@ -168,12 +168,15 @@ fn resolve_display(headless_flag: bool, desktop_ui: bool) -> Result<DisplayResol
 }
 
 pub fn run_serve(options: ServeOptions) -> Result<(), String> {
+    // Spec 028/034: the browser engine (and so `serve`) is gated outside Linux.
     #[cfg(not(target_os = "linux"))]
     {
         let _ = options;
-        return Err(
-            "serve over Unix sockets is implemented for Linux first; this target is gated".into(),
-        );
+        Err(
+            "UNSUPPORTED_PLATFORM: `serve` needs the browser engine, which is only enabled on \
+Linux for now (Windows/macOS: spec 034)."
+                .into(),
+        )
     }
     #[cfg(target_os = "linux")]
     {
