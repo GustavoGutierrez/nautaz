@@ -52,7 +52,10 @@ fn main() {
         },
         Invocation::Artifacts(options) => std::process::exit(nautaz::artifacts::run(&options)),
         Invocation::Gherkin(options) => std::process::exit(nautaz::gherkin_runner::run(&options)),
-        Invocation::Mcp(options) => match nautaz::mcp::run(options.socket) {
+        Invocation::Mcp(options) => match {
+            nautaz::mcp::set_version(env!("CARGO_PKG_VERSION"));
+            nautaz::mcp::run(options.socket)
+        } {
             Ok(()) => std::process::exit(0),
             Err(error) => {
                 eprintln!("{error}");

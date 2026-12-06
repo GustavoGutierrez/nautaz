@@ -55,8 +55,20 @@ pub fn modern_tool_definitions() -> Value {
     tools
 }
 
+static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Sets the product version reported as `serverInfo.version`. The binary passes its own
+/// package version; without it this crate's version is used.
+pub fn set_version(version: &'static str) {
+    let _ = VERSION.set(version);
+}
+
+fn server_version() -> &'static str {
+    VERSION.get().copied().unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 fn server_info() -> Value {
-    json!({"name": "nautaz", "version": env!("CARGO_PKG_VERSION")})
+    json!({"name": "nautaz", "version": server_version()})
 }
 
 /// Adds the per-result fields of a 2026-07-28 response.
@@ -1733,7 +1745,7 @@ mod tests {
             json!({"jsonrpc":"2.0","id":1,"result":{
                 "protocolVersion":"2025-11-25",
                 "capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"nautaz","version":env!("CARGO_PKG_VERSION")}
+                "serverInfo":{"name":"nautaz","version":server_version()}
             }})
         );
         let listed = server
@@ -1939,5 +1951,12 @@ mod tests {
         let text: Value =
             serde_json::from_str(compact_text["content"][0]["text"].as_str().unwrap()).unwrap();
         assert!(text["nodes"][0].get("path").is_none());
+    }
+
+    #[test]
+    fn server_info_reports_the_product_version_set_by_the_binary() {
+        set_version("9.9.9-test");
+        assert_eq!(server_version(), "9.9.9-test");
+        assert_eq!(server_info()["version"], "9.9.9-test");
     }
 }
