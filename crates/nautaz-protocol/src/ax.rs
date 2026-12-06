@@ -130,6 +130,100 @@ pub fn parse_ax_tree(result: &Value) -> Vec<AxRawNode> {
         .unwrap_or_default()
 }
 
+/// `{"value": …}` of a role or a name; `sources` and the rest are skipped unparsed.
+#[derive(serde::Deserialize)]
+struct WireAxValue {
+    #[serde(default)]
+    value: Value,
+}
+
+#[derive(serde::Deserialize)]
+struct WireAxProperty {
+    #[serde(default)]
+    name: Value,
+    #[serde(default)]
+    value: Option<WireAxValue>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireAxNode {
+    #[serde(default)]
+    node_id: Value,
+    #[serde(default)]
+    ignored: Value,
+    #[serde(default)]
+    role: Option<WireAxValue>,
+    #[serde(default)]
+    name: Option<WireAxValue>,
+    #[serde(default)]
+    properties: Option<Vec<WireAxProperty>>,
+    #[serde(default)]
+    child_ids: Option<Vec<Value>>,
+    #[serde(default, rename = "backendDOMNodeId")]
+    backend_dom_node_id: Value,
+}
+
+#[derive(serde::Deserialize)]
+struct WireAxTree {
+    #[serde(default)]
+    nodes: Vec<WireAxNode>,
+}
+
+/// Spec 030 R1: [`parse_ax_tree`] straight from the raw `getFullAXTree` bytes. Only the
+/// fields the filter reads are materialized (no `Value` tree of the whole answer, no
+/// `sources`), which is most of the cost of a large tree. Same result as
+/// [`parse_ax_tree`]; an answer of an unexpected shape is an error (the caller may fall
+/// back to the `Value` parse).
+pub fn parse_ax_tree_bytes(bytes: &[u8]) -> Result<Vec<AxRawNode>, String> {
+    let tree: WireAxTree = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let text = |value: Value| match value {
+        Value::String(text) => text,
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    Ok(tree
+        .nodes
+        .into_iter()
+        .filter_map(|node| {
+            let Value::String(id) = node.node_id else {
+                return None;
+            };
+            let properties = node
+                .properties
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|prop| {
+                    let Value::String(name) = prop.name else {
+                        return None;
+                    };
+                    Some((
+                        name,
+                        prop.value.map(|value| value.value).unwrap_or_default(),
+                    ))
+                })
+                .collect();
+            Some(AxRawNode {
+                id,
+                ignored: node.ignored.as_bool().unwrap_or(false),
+                role: text(node.role.map(|role| role.value).unwrap_or_default()),
+                name: text(node.name.map(|name| name.value).unwrap_or_default()),
+                properties,
+                child_ids: node
+                    .child_ids
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|id| match id {
+                        Value::String(id) => Some(id),
+                        _ => None,
+                    })
+                    .collect(),
+                backend_id: node.backend_dom_node_id.as_i64(),
+            })
+        })
+        .collect())
+}
+
 /// Backend ids of the `Iframe` nodes of a tree, whose documents the engine fetches with
 /// `getFullAXTree({frameId})` (same process) or fills with the DOM probe (OOPIF).
 pub fn ax_iframe_hosts(nodes: &[AxRawNode]) -> Vec<i64> {
@@ -193,6 +287,9 @@ pub struct AxCandidate {
     pub depth: u32,
     pub editable: bool,
     pub focusable: bool,
+    /// Spec 030 R1: backend id of the `<iframe>` whose same-process document holds the
+    /// node; `None` for the top document.
+    pub frame_host: Option<i64>,
 }
 
 /// Filters of one AX walk. `excluded` drops whole subtrees (the Canopy host); `scope`
@@ -242,6 +339,8 @@ fn root_of(nodes: &[AxRawNode]) -> Option<&AxRawNode> {
 
 struct Walk<'a> {
     trees: Vec<HashMap<&'a str, &'a AxRawNode>>,
+    /// `<iframe>` backend id of each tree (index 0, the top document: `None`).
+    hosts: Vec<Option<i64>>,
     roots: Vec<Option<&'a AxRawNode>>,
     frames: HashMap<i64, usize>,
     excluded: &'a [i64],
@@ -270,14 +369,17 @@ impl<'a> Walk<'a> {
         };
         let mut trees = vec![index(main)];
         let mut roots = vec![root_of(main)];
+        let mut hosts = vec![None];
         let mut frame_index = HashMap::new();
         for (host, nodes) in frames {
             frame_index.insert(*host, trees.len());
             trees.push(index(nodes));
             roots.push(root_of(nodes));
+            hosts.push(Some(*host));
         }
         Self {
             trees,
+            hosts,
             roots,
             frames: frame_index,
             excluded: filter.excluded,
@@ -348,6 +450,7 @@ impl<'a> Walk<'a> {
                     depth: ctx.depth,
                     editable,
                     focusable: node.properties.get("focusable") == Some(&Value::Bool(true)),
+                    frame_host: self.hosts[ctx.tree],
                 });
                 children_ctx = Context {
                     tree: ctx.tree,
@@ -858,6 +961,10 @@ mod tests {
         let got = collect_ax_candidates(&main, &frames, &all());
         let names: Vec<&str> = got.candidates.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["Before", "Inner btn", "After"]);
+        // Spec 030 R1: each candidate says which document it lives in (the engine parks
+        // the top document's elements in one batched call).
+        let hosts: Vec<Option<i64>> = got.candidates.iter().map(|c| c.frame_host).collect();
+        assert_eq!(hosts, vec![None, Some(30), None]);
         // Without its tree (cross-origin), the iframe contributes nothing here.
         let got = collect_ax_candidates(&main, &HashMap::new(), &all());
         assert_eq!(got.candidates.len(), 2);
@@ -884,5 +991,34 @@ mod tests {
         assert_eq!(error.code, "AX_UNAVAILABLE");
         assert!(error.message.contains("getFullAXTree") && error.message.contains("timed out"));
         assert!(error.message.contains("mode:\"dom\""));
+    }
+
+    #[test]
+    fn s030_r1_typed_tree_parse_equals_the_value_parse() {
+        // The raw bytes of `getFullAXTree` parse straight into `AxRawNode`s (no
+        // intermediate `serde_json::Value`), with exactly the same result.
+        let raw = json!({"nodes": [
+            {"nodeId": "1", "ignored": false, "role": {"type": "internalRole", "value": "RootWebArea"},
+             "chromeRole": {"type": "internalRole", "value": 144},
+             "name": {"type": "computedString", "value": "Top", "sources": [{"type": "relatedElement"}]},
+             "properties": [{"name": "focusable", "value": {"type": "booleanOrUndefined", "value": true}}],
+             "childIds": ["2", "3"], "backendDOMNodeId": 1, "frameId": "F"},
+            {"nodeId": "2", "ignored": true, "ignoredReasons": [{"name": "ariaHiddenElement"}],
+             "role": {"type": "role", "value": "none"}, "childIds": [], "parentId": "1"},
+            {"nodeId": "3", "ignored": false, "role": {"type": "role", "value": "checkbox"},
+             "name": {"type": "computedString", "value": "Recordarme"},
+             "properties": [{"name": "checked", "value": {"type": "tristate", "value": "false"}},
+                            {"name": "level", "value": {"type": "integer", "value": 2}},
+                            {"name": "broken"}],
+             "childIds": [], "backendDOMNodeId": 7},
+            {"ignored": false, "role": {"value": "button"}},
+            {"nodeId": "4", "role": {"value": 5}, "name": {"value": null}}
+        ]});
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        assert_eq!(parse_ax_tree_bytes(&bytes).unwrap(), parse_ax_tree(&raw));
+        assert_eq!(parse_ax_tree_bytes(&bytes).unwrap().len(), 4);
+        assert_eq!(parse_ax_tree_bytes(br#"{"nodes": []}"#).unwrap(), vec![]);
+        assert_eq!(parse_ax_tree_bytes(b"{}").unwrap(), vec![]);
+        assert!(parse_ax_tree_bytes(b"not json").is_err());
     }
 }

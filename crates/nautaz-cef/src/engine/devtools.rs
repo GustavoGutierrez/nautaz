@@ -87,6 +87,63 @@ impl DevTools {
         }
     }
 
+    fn raw_outcome(method: &str, success: bool, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        if success {
+            Ok(bytes)
+        } else {
+            Self::outcome(method, false, &bytes).map(|_| Vec::new())
+        }
+    }
+
+    /// Spec 030 R1: send without waiting (cleanup whose answer nobody reads). DevTools
+    /// handles one session's messages in order, so a later call still sees its effect.
+    pub(super) fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.send(method, &params).map(|_| ())
+    }
+
+    /// Spec 030 R1: pipelined calls of any methods with their raw answers: everything is
+    /// sent first and collected under one deadline (one round trip instead of N). Raw
+    /// bytes let a large answer be parsed into typed data without a `Value` tree.
+    pub(super) fn call_batch_raw(
+        &mut self,
+        calls: &[(&str, Value)],
+    ) -> Result<Vec<Result<Vec<u8>, String>>, String> {
+        let mut ids = Vec::with_capacity(calls.len());
+        for (method, params) in calls {
+            ids.push(self.send(method, params)?);
+        }
+        let mut out: Vec<Option<Result<Vec<u8>, String>>> = vec![None; ids.len()];
+        let mut pending = ids.len();
+        let deadline = Instant::now() + DEVTOOLS_TIMEOUT;
+        while pending > 0 {
+            crate::pump::wait_pump();
+            {
+                let mut results = self.results.lock().unwrap();
+                for ((slot, id), (method, _)) in out.iter_mut().zip(&ids).zip(calls) {
+                    if slot.is_none()
+                        && let Some((success, bytes)) = results.remove(id)
+                    {
+                        *slot = Some(Self::raw_outcome(method, success, bytes));
+                        pending -= 1;
+                    }
+                }
+            }
+            if pending == 0 {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let method = calls
+                    .iter()
+                    .zip(&out)
+                    .find(|(_, slot)| slot.is_none())
+                    .map_or("DevTools", |((method, _), _)| method);
+                return Err(format!("{method} timed out"));
+            }
+            crate::pump::pause(Duration::from_millis(1));
+        }
+        Ok(out.into_iter().map(Option::unwrap).collect())
+    }
+
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.call_for(method, params, DEVTOOLS_TIMEOUT)
     }
