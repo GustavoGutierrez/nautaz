@@ -408,8 +408,8 @@ pub fn collect_ax_candidates(
         }
         Some(scope) => {
             let mut found = None;
-            for tree in 0..walk.trees.len() {
-                if let Some(node) = walk.trees[tree]
+            for (tree, nodes) in walk.trees.iter().enumerate() {
+                if let Some(node) = nodes
                     .values()
                     .copied()
                     .find(|node| node.backend_id == Some(scope))

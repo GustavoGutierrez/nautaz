@@ -321,10 +321,8 @@ fn job_work(engine: SharedEngine, job: Job) -> Box<dyn FnOnce() -> Done> {
                     ),
                     // Spec 019: host-level, same path as an agent's `artifacts`.
                     UiJob::Artifacts { request, .. } => match request {
-                        crate::artifacts_ui::ArtifactsRequest::Query(query) => engine.execute_from(
-                            Command::Artifacts(Box::new(query.clone())),
-                            ActivitySource::Ui,
-                        ),
+                        crate::artifacts_ui::ArtifactsRequest::Query(query) => engine
+                            .execute_from(Command::Artifacts(query.clone()), ActivitySource::Ui),
                         crate::artifacts_ui::ArtifactsRequest::Capabilities => {
                             engine.execute_from(Command::Capabilities, ActivitySource::Ui)
                         }

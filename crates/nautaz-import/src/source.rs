@@ -197,7 +197,7 @@ pub fn read_installation(
                 .map(|dir| ProfileEntry { dir, name: None }),
         );
     }
-    profiles.sort_by(|a, b| profile_order(&a.dir).cmp(&profile_order(&b.dir)));
+    profiles.sort_by_key(|a| profile_order(&a.dir));
     let last_used = state["profile"]["last_used"]
         .as_str()
         .filter(|last| profiles.iter().any(|p| &p.dir == last))

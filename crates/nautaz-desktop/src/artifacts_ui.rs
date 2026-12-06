@@ -30,7 +30,7 @@ const VIEW_TTL: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub(crate) enum ArtifactsRequest {
     /// An `artifacts` command (dirs, setDirs, reset, setDefaults).
-    Query(ArtifactsQuery),
+    Query(Box<ArtifactsQuery>),
     /// `capabilities`, for `recording.ffmpeg`.
     Capabilities,
 }
@@ -218,7 +218,7 @@ impl Viewer {
     /// Reads the folders (and ffmpeg once) when the section is shown and they are stale.
     pub(crate) fn refresh_artifacts(&mut self) {
         if self.artifacts.view_stale() {
-            self.submit_artifacts(ArtifactsRequest::Query(model::dirs_query()), None);
+            self.submit_artifacts(ArtifactsRequest::Query(Box::new(model::dirs_query())), None);
         }
         if self.artifacts.ffmpeg.is_none() && !self.artifacts.caps_pending {
             self.submit_artifacts(ArtifactsRequest::Capabilities, None);
@@ -608,7 +608,10 @@ impl Viewer {
                 ),
                 ApplyInput::Ready(query) => {
                     self.artifacts.busy += 1;
-                    Some(ArtifactsHook::Run(ArtifactsRequest::Query(query), id))
+                    Some(ArtifactsHook::Run(
+                        ArtifactsRequest::Query(Box::new(query)),
+                        id,
+                    ))
                 }
             };
         }
@@ -618,7 +621,7 @@ impl Viewer {
             };
             self.artifacts.busy += 1;
             return Some(ArtifactsHook::Run(
-                ArtifactsRequest::Query(model::reset_query(kind)),
+                ArtifactsRequest::Query(Box::new(model::reset_query(kind))),
                 id,
             ));
         }
@@ -655,7 +658,7 @@ impl Viewer {
             }
             self.artifacts.busy += 1;
             return Some(ArtifactsHook::Run(
-                ArtifactsRequest::Query(model::defaults_query(option.defaults)),
+                ArtifactsRequest::Query(Box::new(model::defaults_query(option.defaults))),
                 id,
             ));
         }
@@ -666,7 +669,7 @@ impl Viewer {
             if limits.as_str() == Some("reset") {
                 self.artifacts.busy += 1;
                 return Some(ArtifactsHook::Run(
-                    ArtifactsRequest::Query(uploads::upload_reset_query()),
+                    ArtifactsRequest::Query(Box::new(uploads::upload_reset_query())),
                     id,
                 ));
             }
@@ -698,7 +701,10 @@ impl Viewer {
                 ),
                 Some(UploadApply::Ready(query)) => {
                     self.artifacts.busy += 1;
-                    Some(ArtifactsHook::Run(ArtifactsRequest::Query(query), id))
+                    Some(ArtifactsHook::Run(
+                        ArtifactsRequest::Query(Box::new(query)),
+                        id,
+                    ))
                 }
             };
         }
@@ -843,13 +849,16 @@ impl Viewer {
                 .clicked();
             });
             if apply && let ApplyInput::Ready(query) = self.check_artifact_dir(kind) {
-                self.submit_artifacts(ArtifactsRequest::Query(query), None);
+                self.submit_artifacts(ArtifactsRequest::Query(Box::new(query)), None);
             }
             if open {
                 self.open_artifact_folder(kind, false);
             }
             if reset {
-                self.submit_artifacts(ArtifactsRequest::Query(model::reset_query(kind)), None);
+                self.submit_artifacts(
+                    ArtifactsRequest::Query(Box::new(model::reset_query(kind))),
+                    None,
+                );
             }
             if let Some(error) = self
                 .artifacts
@@ -891,7 +900,7 @@ impl Viewer {
         }
         if let Some(defaults) = chosen {
             self.submit_artifacts(
-                ArtifactsRequest::Query(model::defaults_query(defaults)),
+                ArtifactsRequest::Query(Box::new(model::defaults_query(defaults))),
                 None,
             );
         }
@@ -1018,10 +1027,13 @@ impl Viewer {
             .clicked();
         });
         if apply && let Some(UploadApply::Ready(query)) = self.check_upload_limits() {
-            self.submit_artifacts(ArtifactsRequest::Query(query), None);
+            self.submit_artifacts(ArtifactsRequest::Query(Box::new(query)), None);
         }
         if reset {
-            self.submit_artifacts(ArtifactsRequest::Query(uploads::upload_reset_query()), None);
+            self.submit_artifacts(
+                ArtifactsRequest::Query(Box::new(uploads::upload_reset_query())),
+                None,
+            );
         }
         if let Some(error) = self
             .artifacts
