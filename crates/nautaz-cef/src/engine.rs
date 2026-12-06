@@ -2196,6 +2196,8 @@ pub struct Surface {
     pub favicon: nautaz_protocol::FaviconState,
     /// Spec 012: SSL facts of the last loaded URL (`None` until a load ends).
     pub security: Option<nautaz_protocol::SslFacts>,
+    /// Spec 026: (requesting, top-level) origins given content settings, reset later.
+    pub permission_origins: std::collections::BTreeSet<(String, String)>,
 }
 
 /// F24: where a cross-origin frame is hosted: the probe root that owns its `<iframe>`
@@ -2572,15 +2574,19 @@ wrap_request_handler! {
     x_robots_tag:None,
     is_navigation:is_navigation!=0,
     completed:false,
+    route:None,
    };
    let mut record=record;
    let mut surface=self.shared.lock().unwrap();
+   // Spec 026: first matching `route` rule (raw URL; the event is redacted).
+   let route=network::route_request(&mut surface,&record.url,&record.method,&record.resource_type,record.is_navigation);
+   record.route=route.as_ref().map(network::route_mark);
    record.url=surface.state.secrets.scrub(&record.url);
    record.initiator=record.initiator.map(|value|surface.state.secrets.scrub(&value));
    surface.state.network.start(record.id,record.started_at_ms);
    surface.state.resources.start(record);
    drop(surface);
-   Some(ResourcePolicy::new(self.shared.clone()))
+   Some(ResourcePolicy::new(self.shared.clone(),route.map(|decision|decision.action)))
   }
   // B7: the renderer died (crash, kill, OOM): reflect it instead of staying `loaded`.
   fn on_render_process_terminated(&self,_browser:Option<&mut Browser>,status:TerminationStatus,error_code:i32,_error_string:Option<&CefString>){
@@ -2591,10 +2597,12 @@ wrap_request_handler! {
    surface.state.observe_renderer_terminated(&format!("{kind} ({error_code})"));
    tracing::warn!(space=%surface.state.id,status=kind,code=error_code,"renderer process terminated");
   }
-  fn on_before_browse(&self,_browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,_gesture:i32,redirect:i32)->i32 {
+  fn on_before_browse(&self,browser:Option<&mut Browser>,frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,_gesture:i32,redirect:i32)->i32 {
    let Some(r)=request else{return 1};let value=CefString::from(&r.url()).to_string();
    if value=="about:blank" {return 0}
    match url::Url::parse(&value){Ok(u) if ["http","https"].contains(&u.scheme())=>{},_=>return 1}
+   // Spec 026: the space's permissions for this origin before any script runs.
+   if let (Some(browser),Some(frame))=(browser,frame.as_deref()){network::permissions_for_navigation(&self.shared,browser,frame,&value);}
    if frame.map(|f|f.is_main()!=0).unwrap_or(false){
     let mut s=self.shared.lock().unwrap();
     if redirect!=0{s.state.observe_redirect(&value);}else{s.state.mark_navigation_requested();s.state.network.reset(monotonic_ms());}
@@ -2604,9 +2612,14 @@ wrap_request_handler! {
  }
 }
 wrap_resource_request_handler! {
- struct ResourcePolicy {shared:Shared,}
+ struct ResourcePolicy {shared:Shared,route:Option<nautaz_protocol::RouteAction>,}
  impl ResourceRequestHandler {
-  fn on_before_resource_load(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_request:Option<&mut cef::Request>,_callback:Option<&mut Callback>)->ReturnValue{ReturnValue::CONTINUE}
+  fn on_before_resource_load(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,_callback:Option<&mut Callback>)->ReturnValue{
+   if let Some(request)=request{network::apply_continue_headers(&self.route,request);}
+   ReturnValue::CONTINUE
+  }
+  // Spec 026: `fulfill`/`abort` rules answer with our own handler (no network).
+  fn resource_handler(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_request:Option<&mut cef::Request>)->Option<ResourceHandler>{network::route_resource_handler(&self.route)}
   fn on_resource_redirect(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,request:Option<&mut cef::Request>,response:Option<&mut Response>,new_url:Option<&mut CefString>){
    let Some(request)=request else{return};
    let id=request.identifier();
@@ -2848,9 +2861,10 @@ fn update_download(shared: &Shared, item: &DownloadItem) -> DownloadAction {
     DownloadAction::Continue
 }
 wrap_permission_handler! {
- struct PermissionPolicy;
+ struct PermissionPolicy {shared:Shared,}
  impl PermissionHandler {
-  fn on_request_media_access_permission(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_origin:Option<&CefString>,_permissions:u32,callback:Option<&mut MediaAccessCallback>)->i32{if let Some(c)=callback{c.cont(0);}1}
+  // Spec 026: camera/microphone only when the space granted them (`emulation permissions`).
+  fn on_request_media_access_permission(&self,_browser:Option<&mut Browser>,_frame:Option<&mut cef::Frame>,_origin:Option<&CefString>,permissions:u32,callback:Option<&mut MediaAccessCallback>)->i32{if let Some(c)=callback{c.cont(network::media_access_mask(&self.shared,permissions));}1}
   fn on_show_permission_prompt(&self,_browser:Option<&mut Browser>,_id:u64,_origin:Option<&CefString>,_permissions:u32,callback:Option<&mut PermissionPromptCallback>)->i32{if let Some(c)=callback{c.cont(PermissionRequestResult::DENY);}1}
  }
 }
@@ -2930,7 +2944,7 @@ wrap_client! {
  impl Client {
   fn request_handler(&self)->Option<RequestHandler>{Some(NavigationPolicy::new(self.shared.clone()))}
   fn download_handler(&self)->Option<DownloadHandler>{Some(DownloadGate::new(self.shared.clone()))}
-  fn permission_handler(&self)->Option<PermissionHandler>{Some(PermissionPolicy::new())}
+  fn permission_handler(&self)->Option<PermissionHandler>{Some(PermissionPolicy::new(self.shared.clone()))}
   fn dialog_handler(&self)->Option<DialogHandler>{Some(FileChooserGate::new(self.shared.clone()))}
   fn jsdialog_handler(&self)->Option<JsdialogHandler>{Some(JsDialogPolicy::new(self.shared.clone()))}
 
@@ -6034,6 +6048,7 @@ mod devtools;
 mod expect;
 mod find;
 mod layout;
+mod network;
 
 /// Spec 016 D1b: input that only needs its own page (`mouseMove`, `hover`, `click`,
 /// `wheel`, `scrollBy`, `touch`), run with cloned handles so the window can interleave it with another space's
@@ -6182,6 +6197,8 @@ pub struct Engine {
     canopy: BTreeMap<String, canopy::CanopySpace>,
     /// Spec 017: `--cookie-source` (highest configured default import source).
     cookie_flag: Option<nautaz_protocol::ImportSource>,
+    /// Spec 026: the one running trace (Chromium traces the whole browser).
+    trace: Option<network::TraceSession>,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -6197,12 +6214,14 @@ impl Engine {
             memory: crate::memory::MemoryState::start(),
             canopy: BTreeMap::new(),
             cookie_flag: None,
+            trace: None,
         }
     }
     pub fn tick(&mut self) {
         do_message_loop_work();
         self.process_page_events();
         self.canopy_tick();
+        self.trace_tick();
         self.refresh_memory();
         for page in self.pages.values() {
             // A dead renderer paints nothing more: finalize instead of recording a frozen tail.
@@ -6307,6 +6326,7 @@ impl Engine {
         }
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
+        self.trace_space_closed(space);
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
         self.canopy.remove(space);
@@ -6574,6 +6594,7 @@ impl Engine {
             recording: Default::default(),
             favicon: Default::default(),
             security: None,
+            permission_origins: Default::default(),
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
@@ -6966,9 +6987,9 @@ impl Engine {
         match c {
             Command::Capabilities => {
                 let upload_limits = nautaz_runtime::artifact_dirs::upload_limits();
-                Ok(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
+                Ok(network::with_capabilities(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
                     json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"axCrossOriginFrames":"dom-fallback","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability()}),
-                ))))))
+                )))))))
             }
             Command::Memory { space } => {
                 if let Some(space) = &space
@@ -7060,7 +7081,11 @@ impl Engine {
             } => {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
                 let scope = validate_metric_scope(&scope)?;
-                take_metrics(page, scope, limit, since)
+                let mut metrics = take_metrics(page, scope, limit, since)?;
+                // Spec 026: emulated network/CPU timings are labelled, never mixed up.
+                metrics["emulation"] =
+                    network::throttling_view(&page.shared.lock().unwrap().state.emulation);
+                Ok(metrics)
             }
             Command::Consent {
                 space,
@@ -7125,6 +7150,7 @@ impl Engine {
                 downloads,
                 download_max_bytes,
                 download_quota_bytes,
+                routes,
                 lease,
             } => {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
@@ -7151,7 +7177,15 @@ impl Engine {
                 if let Some(quota) = download_quota_bytes {
                     policies.download_quota_bytes = quota;
                 }
-                Ok(json!({"policies": *policies}))
+                if let Some(routes) = routes {
+                    policies.routes = nautaz_protocol::RoutePolicy::parse(&routes)?;
+                }
+                let policies = *policies;
+                // Spec 026: turning interception off drops every rule.
+                if policies.routes == nautaz_protocol::RoutePolicy::Deny {
+                    surface.state.routes.clear();
+                }
+                Ok(json!({"policies": policies}))
             }
             Command::Upload {
                 space,
@@ -7256,6 +7290,9 @@ impl Engine {
             Command::Canopy(query) => self.execute_canopy(*query),
             Command::Expect(query) => self.execute_expect(*query),
             Command::Cookies(query) => self.execute_cookies(*query),
+            Command::Route(query) => self.execute_route(*query),
+            Command::Har(query) => self.execute_har(*query),
+            Command::Trace(query) => self.execute_trace(*query),
             command @ Command::Screenshot {
                 hide_overlays: true,
                 ..
@@ -7379,11 +7416,16 @@ impl Engine {
                         color_scheme,
                         reduced_motion,
                         touch,
+                        network,
+                        cpu_throttling,
+                        geolocation,
+                        permissions,
                         reset,
                         ..
                     } => {
                         if reset {
                             reset_emulation(&host)?;
+                            network::reset_environment(p)?;
                             settle_devtools();
                             p.shared.lock().unwrap().state.emulation.reset();
                         } else {
@@ -7395,11 +7437,34 @@ impl Engine {
                                 color_scheme,
                                 reduced_motion,
                                 touch,
+                                ..Default::default()
                             };
                             let viewport = p.shared.lock().unwrap().state.viewport.clone();
                             apply_emulation(&host, &patch, viewport)?;
-                            settle_devtools();
                             merge_emulation(&mut p.shared.lock().unwrap().state.emulation, &patch);
+                            let own_agent = p
+                                .shared
+                                .lock()
+                                .unwrap()
+                                .state
+                                .emulation
+                                .user_agent
+                                .is_none();
+                            if let Some(language) = patch.accept_language.as_deref()
+                                && own_agent
+                            {
+                                network::align_navigator_language(p, language)?;
+                            }
+                            network::apply_environment(
+                                p,
+                                nautaz_protocol::EnvironmentPatch {
+                                    network,
+                                    cpu_throttling,
+                                    geolocation,
+                                    permissions,
+                                },
+                            )?;
+                            settle_devtools();
                         }
                         let emulation = p.shared.lock().unwrap().state.emulation.clone();
                         Ok(json!({"accepted":true,"emulation":emulation}))
