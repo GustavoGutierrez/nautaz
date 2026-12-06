@@ -474,6 +474,14 @@ pub struct SessionChip {
 /// Source of a session in short form: "Chrome · Personal" (folder name when the import
 /// came from an explicit user data dir).
 pub fn session_source(locale: Locale, session: &CookieSession, picker: &Picker) -> String {
+    // Spec 027: a `state load` names the file, not a browser profile.
+    if session.resolved_from.via == SourceVia::StateFile {
+        return format!(
+            "{} · {}",
+            tr(locale, Key::SessionViaStateFile),
+            session.profile
+        );
+    }
     let profile = picker
         .profile_name(session.browser, &session.profile)
         .unwrap_or(&session.profile);
@@ -560,6 +568,7 @@ pub fn via_text(locale: Locale, via: SourceVia) -> &'static str {
         SourceVia::Env => "NAUTAZ_COOKIE_SOURCE",
         SourceVia::Config => tr(locale, Key::SessionViaConfig),
         SourceVia::Auto => tr(locale, Key::SessionViaAuto),
+        SourceVia::StateFile => tr(locale, Key::SessionViaStateFile),
     }
 }
 
@@ -568,6 +577,40 @@ mod tests {
     use super::*;
     use nautaz_protocol::{CookieSessions, ResolvedFrom};
     use serde_json::json;
+
+    #[test]
+    fn s027_state_file_session_names_the_file() {
+        let session = CookieSession {
+            id: "s1".into(),
+            source: Some("stateFile".into()),
+            browser: None,
+            user_data_dir: Some("/home/me/.auth".into()),
+            profile: "tienda.json".into(),
+            domains: Some(vec!["tienda.test".into()]),
+            all_domains: false,
+            include_session: true,
+            imported_at: 0,
+            imported: 1,
+            cookies: 1,
+            resolved_from: ResolvedFrom {
+                browser: None,
+                user_data_dir: Some("/home/me/.auth".into()),
+                profile: "tienda.json".into(),
+                via: SourceVia::StateFile,
+            },
+            keys: Vec::new(),
+        };
+        let picker = picker(&sources());
+        assert_eq!(
+            session_source(Locale::Es, &session, &picker),
+            "archivo de estado · tienda.json"
+        );
+        assert_eq!(
+            session_source(Locale::En, &session, &picker),
+            "state file · tienda.json"
+        );
+        assert_eq!(via_text(Locale::En, SourceVia::StateFile), "state file");
+    }
 
     fn sources() -> Value {
         json!({
@@ -596,6 +639,7 @@ mod tests {
     ) -> CookieSession {
         CookieSession {
             id: id.into(),
+            source: None,
             browser,
             user_data_dir: browser.is_none().then(|| "/tmp/synthetic/ud".to_string()),
             profile: profile.into(),

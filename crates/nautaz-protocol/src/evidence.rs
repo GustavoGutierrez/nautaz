@@ -42,8 +42,49 @@ pub fn evidence_command_has_effects(op: &str, params: &Value) -> bool {
     if op == "trace" {
         return params["action"] != "status";
     }
+    // Spec 027: storage writes and state load change the space; evaluate always may.
+    if op == "storage" {
+        return matches!(params["action"].as_str(), Some("set" | "remove" | "clear"));
+    }
+    if op == "state" {
+        return params["action"] == "load";
+    }
     evidence_op_has_effects(op)
 }
+
+/// Spec 027: what the timeline keeps of a result: `evaluate` its size and hash (never the
+/// value), `state` the path, counts and hash (never the file contents).
+pub fn evidence_result_data(op: &str, result: &Value) -> Option<Value> {
+    let pick = |pairs: &[(&str, &str)]| {
+        let mut data = Map::new();
+        for (from, to) in pairs {
+            if let Some(value) = result.get(*from).filter(|value| !value.is_null()) {
+                data.insert((*to).to_string(), value.clone());
+            }
+        }
+        Value::Object(data)
+    };
+    match op {
+        "evaluate" => Some(pick(&[
+            ("bytes", "resultBytes"),
+            ("sha256", "resultSha256"),
+            ("world", "world"),
+        ])),
+        "state" => Some(pick(&[
+            ("path", "path"),
+            ("cookies", "cookies"),
+            ("origins", "origins"),
+            ("localStorageItems", "localStorageItems"),
+            ("bytes", "bytes"),
+            ("sha256", "sha256"),
+            ("cookieSession", "cookieSession"),
+        ])),
+        _ => None,
+    }
+}
+
+/// Spec 027: longest `evaluate` code kept in the timeline (cut, never dropped wholesale).
+const MAX_EVIDENCE_CODE_BYTES: usize = 2_048;
 
 /// Ops whose execution may change page or space state. They get `effects:true` and, with
 /// `captureFrames`, a frame afterwards.
@@ -76,6 +117,7 @@ pub fn evidence_op_has_effects(op: &str) -> bool {
             | "viewport"
             | "emulation"
             | "policy"
+            | "evaluate"
             | "space.close"
     )
 }
@@ -201,6 +243,27 @@ pub fn redact_evidence_args(op: &str, params: &Value) -> Value {
     let mut value = params.clone();
     if let Value::Object(map) = &mut value {
         map.remove("space");
+        // Spec 027: storage values never reach the timeline (keys and sizes only).
+        if op == "storage"
+            && let Some(items) = map.get_mut("items")
+        {
+            *items = storage_evidence_items(items);
+        }
+        // Spec 027: evaluate keeps its code (bounded); its `arg` is redacted below.
+        if op == "evaluate" {
+            for key in ["expression", "function"] {
+                if let Some(Value::String(code)) = map.get_mut(key)
+                    && code.len() > MAX_EVIDENCE_CODE_BYTES
+                {
+                    let mut end = MAX_EVIDENCE_CODE_BYTES;
+                    while !code.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    code.truncate(end);
+                    map.insert("codeTruncated".into(), json!(true));
+                }
+            }
+        }
     }
     redact_value(&mut value, Some(op));
     let bytes = serde_json::to_vec(&value).map(|b| b.len()).unwrap_or(0);
@@ -240,6 +303,8 @@ fn redact_value(value: &mut Value, op: Option<&str>) {
                         }
                     }
                     "text" if typed => *child = json!(REDACTED),
+                    // Spec 027: an evaluate argument may carry anything; never kept.
+                    "arg" if op == Some("evaluate") => *child = json!(REDACTED),
                     "url" => {
                         if let Some(url) = child.as_str() {
                             *child = json!(redact_url(url));
@@ -422,6 +487,13 @@ impl EvidenceRecorder {
             assertion
         };
         entry.data = Some(json!({"assertion": assertion}));
+    }
+
+    /// Spec 027: attach the non-secret summary of a result (`evidence_result_data`).
+    pub fn record_data(&mut self, seq: u64, data: Value) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.seq == seq) {
+            entry.data = Some(data);
+        }
     }
 
     /// Whether one more frame may be written; `Err` carries the drop reason.
@@ -662,6 +734,14 @@ fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
         "touch" => &["gesture"],
         "scrollTo" => &["x", "y", "ref", "edge"],
         "scrollBy" => &["dx", "dy"],
+        // Spec 027: the code replays; `arg` was redacted and must be supplied again.
+        "evaluate" => &[
+            "expression",
+            "function",
+            "frame",
+            "timeoutMs",
+            "maxResultBytes",
+        ],
         // Spec 023: assertions replay as checks (never `updateBaseline`, see PlanBuilder).
         "expect" => &["assert", "not", "timeoutMs", "pollMs"],
         "canopy" => &[
@@ -734,6 +814,17 @@ impl PlanBuilder {
             }
         }
         let mut notes = Vec::new();
+        if op == "evaluate" {
+            if args.get("codeTruncated") == Some(&json!(true)) {
+                self.skipped.push(json!({"sourceSeq": seq, "op": op,
+                    "reason": "code truncated in the evidence"}));
+                return;
+            }
+            if args.contains_key("arg") {
+                notes.push("arg was redacted in the evidence; add it back");
+            }
+            notes.push("needs allowEvaluate:true on the plan, the process switch and policy.evaluate allow");
+        }
         // Recorded refs/revisions belong to the source document; refs may still resolve
         // after a fresh snapshot, revisions never do.
         let has_drag_ref = |value: &Map<String, Value>| {
@@ -801,6 +892,7 @@ impl PlanBuilder {
             "effects": evidence_op_has_effects(op),
             "portable": portable,
             "notes": notes,
+            "requiresEvaluate": op == "evaluate",
         }));
         self.steps.push(step);
     }
@@ -872,6 +964,10 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
             // Spec 017: a cookie import reads the user's browser secrets; it is never part
             // of a re-execution plan (the user imports again explicitly).
             "cookies" => {}
+            // Spec 027: a state file holds credentials; never part of a re-execution plan.
+            "state" => builder.skipped.push(
+                json!({"sourceSeq": entry.seq, "op": op, "reason": "state files are loaded explicitly"}),
+            ),
             // Spec 015: overlay changes replay; Canopy reads do not.
             "canopy" if !evidence_command_has_effects(op, &Value::Object(args.clone())) => {}
             _ => builder.add(entry.seq, op, args),

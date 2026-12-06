@@ -5,7 +5,7 @@
 //! move, gain fields or lose `Serialize`, but these bytes must not change. Additive wire
 //! fields (F36: `dialog`, `dialogEvents`, `openerSpace`, `policies`, `popupEvents`; F35:
 //! `downloads`, `downloadBytesUsed`, `fileChooserEvents`, `uploadArmed`, download policies; F31:
-//! `recording`; spec 011: `memory`; spec 014: `navigationEvents[].atMs`; spec 017: `cookieSessions`; spec 026: `routes`, `routeEvents`, `routeEventsDropped`, `policies.routes` and the `emulation` fields `network`, `cpuThrottling`, `geolocation`, `permissions`) are recorded here explicitly.
+//! `recording`; spec 011: `memory`; spec 014: `navigationEvents[].atMs`; spec 017: `cookieSessions`; spec 026: `routes`, `routeEvents`, `routeEventsDropped`, `policies.routes` and the `emulation` fields `network`, `cpuThrottling`, `geolocation`, `permissions`; spec 027: `policies.evaluate`, `policies.state`) are recorded here explicitly.
 
 use nautaz::{ConsentEvent, Phase, SpaceState, StatusView, Viewport};
 use serde_json::Value;

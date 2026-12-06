@@ -2206,6 +2206,9 @@ pub struct Surface {
     pub security: Option<nautaz_protocol::SslFacts>,
     /// Spec 026: (requesting, top-level) origins given content settings, reset later.
     pub permission_origins: std::collections::BTreeSet<(String, String)>,
+    /// Spec 027: `state load` is writing `localStorage`: only the seed document is served
+    /// (by Nautaz) and every other request is aborted.
+    pub state_seed: bool,
 }
 
 /// F24: where a cross-origin frame is hosted: the probe root that owns its `<iframe>`
@@ -2586,8 +2589,10 @@ wrap_request_handler! {
    };
    let mut record=record;
    let mut surface=self.shared.lock().unwrap();
+   // Spec 027: while `state load` seeds localStorage only Nautaz answers (no network).
+   let route=if surface.state_seed {Some(state::seed_route(&record.url))} else {
    // Spec 026: first matching `route` rule (raw URL; the event is redacted).
-   let route=network::route_request(&mut surface,&record.url,&record.method,&record.resource_type,record.is_navigation);
+   network::route_request(&mut surface,&record.url,&record.method,&record.resource_type,record.is_navigation)};
    record.route=route.as_ref().map(network::route_mark);
    record.url=surface.state.secrets.scrub(&record.url);
    record.initiator=record.initiator.map(|value|surface.state.secrets.scrub(&value));
@@ -6053,10 +6058,13 @@ mod ax;
 mod canopy;
 mod cookies;
 mod devtools;
+mod evaluate;
 mod expect;
 mod find;
 mod layout;
 mod network;
+mod state;
+mod storage;
 
 /// Spec 016 D1b: input that only needs its own page (`mouseMove`, `hover`, `click`,
 /// `wheel`, `scrollBy`, `touch`), run with cloned handles so the window can interleave it with another space's
@@ -6207,6 +6215,8 @@ pub struct Engine {
     cookie_flag: Option<nautaz_protocol::ImportSource>,
     /// Spec 026: the one running trace (Chromium traces the whole browser).
     trace: Option<network::TraceSession>,
+    /// Spec 027: process switch of `evaluate` (`--allow-evaluate`); never set over a socket.
+    allow_evaluate: bool,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -6223,6 +6233,7 @@ impl Engine {
             canopy: BTreeMap::new(),
             cookie_flag: None,
             trace: None,
+            allow_evaluate: false,
         }
     }
     pub fn tick(&mut self) {
@@ -6603,6 +6614,7 @@ impl Engine {
             favicon: Default::default(),
             security: None,
             permission_origins: Default::default(),
+            state_seed: false,
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
@@ -6819,6 +6831,13 @@ impl Engine {
         {
             recorder.record_assertion(seq, assertion);
         }
+        // Spec 027: evaluate keeps size + hash, state path + counts + hash (never contents).
+        if let Some(seq) = seq
+            && let Ok(value) = result.as_ref()
+            && let Some(data) = nautaz_protocol::evidence_result_data(&op, value)
+        {
+            recorder.record_data(seq, data);
+        }
         if let Some(seq) = seq
             && result.is_ok()
             && nautaz_protocol::evidence_command_has_effects(&op, &wire["params"])
@@ -6995,9 +7014,9 @@ impl Engine {
         match c {
             Command::Capabilities => {
                 let upload_limits = nautaz_runtime::artifact_dirs::upload_limits();
-                Ok(network::with_capabilities(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
+                Ok(self.storage_state_capabilities(network::with_capabilities(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
                     json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"axCrossOriginFrames":"dom-fallback","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability()}),
-                )))))))
+                ))))))))
             }
             Command::Memory { space } => {
                 if let Some(space) = &space
@@ -7159,6 +7178,8 @@ impl Engine {
                 download_max_bytes,
                 download_quota_bytes,
                 routes,
+                evaluate,
+                state,
                 lease,
             } => {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
@@ -7187,6 +7208,21 @@ impl Engine {
                 }
                 if let Some(routes) = routes {
                     policies.routes = nautaz_protocol::RoutePolicy::parse(&routes)?;
+                }
+                // Spec 027: `evaluate:allow` only in a process started with the switch.
+                let evaluate = evaluate
+                    .map(|evaluate| {
+                        nautaz_protocol::evaluate_policy_change(self.allow_evaluate, &evaluate)
+                    })
+                    .transpose()?;
+                let state = state
+                    .map(|state| nautaz_protocol::StatePolicy::parse(&state))
+                    .transpose()?;
+                if let Some(evaluate) = evaluate {
+                    policies.evaluate = evaluate;
+                }
+                if let Some(state) = state {
+                    policies.state = state;
                 }
                 let policies = *policies;
                 // Spec 026: turning interception off drops every rule.
@@ -7229,6 +7265,7 @@ impl Engine {
                 stop_on_error,
                 variables,
                 steps,
+                ..
             } => self.run_plan(space, lease, deadline_ms, stop_on_error, variables, steps),
             Command::Resources {
                 space,
@@ -7301,6 +7338,9 @@ impl Engine {
             Command::Route(query) => self.execute_route(*query),
             Command::Har(query) => self.execute_har(*query),
             Command::Trace(query) => self.execute_trace(*query),
+            Command::Storage(query) => self.execute_storage(*query),
+            Command::State(query) => self.execute_state(*query),
+            Command::Evaluate(query) => self.execute_evaluate(*query),
             command @ Command::Screenshot {
                 hide_overlays: true,
                 ..

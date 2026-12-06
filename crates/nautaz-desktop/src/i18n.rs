@@ -478,6 +478,7 @@ pub enum Key {
     PrefsCookieOverride,
     PrefsCookieNone,
     SessionViaAuto,
+    SessionViaStateFile,
     SessionViaConfig,
     SessionViaExplicit,
     SessionSensitiveHeading,
@@ -552,7 +553,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 479] = [
+    pub const ALL: [Key; 480] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -961,6 +962,7 @@ impl Key {
         Key::PrefsCookieOverride,
         Key::PrefsCookieNone,
         Key::SessionViaAuto,
+        Key::SessionViaStateFile,
         Key::SessionViaConfig,
         Key::SessionViaExplicit,
         Key::SessionSensitiveHeading,
@@ -1589,6 +1591,7 @@ fn es(key: Key) -> &'static str {
         Key::PrefsCookieOverride => "{n} sustituye a lo que elijas aquí mientras esté definido.",
         Key::PrefsCookieNone => "Ningún navegador compatible detectado.",
         Key::SessionViaAuto => "automático",
+        Key::SessionViaStateFile => "archivo de estado",
         Key::SessionViaConfig => "guardado en Preferencias",
         Key::SessionViaExplicit => "elegido en la llamada",
         Key::SessionSensitiveHeading => {
@@ -2179,6 +2182,7 @@ fn en(key: Key) -> &'static str {
         Key::PrefsCookieOverride => "{n} overrides what you choose here while it is set.",
         Key::PrefsCookieNone => "No supported browser detected.",
         Key::SessionViaAuto => "automatic",
+        Key::SessionViaStateFile => "state file",
         Key::SessionViaConfig => "saved in Preferences",
         Key::SessionViaExplicit => "chosen in the call",
         Key::SessionSensitiveHeading => {

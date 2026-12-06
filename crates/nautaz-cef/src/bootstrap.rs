@@ -302,6 +302,19 @@ fn run_with(
             FileRoots::resolve(downloads, uploads),
         );
         engine.set_cookie_source_flag(cookie_flag);
+        // Spec 027: the process half of the evaluate double key (user command line or env).
+        let allow_evaluate = nautaz_protocol::process_allows_evaluate(
+            flag(nautaz_protocol::ALLOW_EVALUATE_FLAG),
+            std::env::var(nautaz_protocol::ENV_ALLOW_EVALUATE)
+                .ok()
+                .as_deref(),
+        );
+        if allow_evaluate {
+            tracing::warn!(
+                "evaluate enabled for this process (--allow-evaluate); each space still needs policy evaluate:allow"
+            );
+        }
+        engine.set_allow_evaluate(allow_evaluate);
         let host = |engine, window: serde_json::Value| {
             HostEngine::new(engine, quotas, artifacts.clone())
                 .with_live_dirs()

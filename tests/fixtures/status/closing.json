@@ -45,8 +45,10 @@
     "downloadMaxBytes": 52428800,
     "downloadQuotaBytes": 209715200,
     "downloads": "deny",
+    "evaluate": "deny",
     "popups": "child",
-    "routes": "deny"
+    "routes": "deny",
+    "state": "allow"
   },
   "popupEvents": [],
   "popupEventsDropped": 0,

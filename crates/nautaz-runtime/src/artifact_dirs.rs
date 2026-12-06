@@ -432,6 +432,15 @@ impl ArtifactRegistry {
         &self.base
     }
 
+    /// Spec 027: folders a state file must stay out of (artifacts base, every effective
+    /// artifact folder and the profile).
+    pub fn protected_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.base.clone()];
+        roots.extend(ArtifactKind::ALL.iter().map(|kind| self.dir(*kind)));
+        roots.extend(self.profile.clone());
+        roots
+    }
+
     /// Effective upload limits, where each comes from and ignored variables.
     pub fn resolve_upload_limits(&self) -> ResolvedUploadLimits {
         let file = (self.env)(ENV_UPLOAD_MAX_FILE_BYTES);
@@ -626,6 +635,11 @@ pub fn recording_defaults() -> RecordDefaults {
 /// Effective upload limits of this process (read at upload time: changes apply at once).
 pub fn upload_limits() -> UploadLimits {
     registry().read().unwrap().upload_limits()
+}
+
+/// Spec 027: folders of this process a state file must stay out of.
+pub fn protected_roots() -> Vec<PathBuf> {
+    registry().read().unwrap().protected_roots()
 }
 
 /// `artifacts dirs` payload of this process.

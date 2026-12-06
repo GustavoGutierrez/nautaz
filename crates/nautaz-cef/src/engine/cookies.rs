@@ -441,6 +441,7 @@ impl Engine {
         let imported = keys.len() as u32;
         let session = CookieSession {
             id: uuid::Uuid::new_v4().to_string(),
+            source: None,
             browser: prepared.resolved.browser,
             user_data_dir: prepared.resolved.user_data_dir.clone(),
             profile: prepared.resolved.profile.clone(),
@@ -612,5 +613,156 @@ impl Engine {
             "deleted": deleted,
             "sessionsRemoved": session_ids(removed),
         }))
+    }
+}
+
+// ---- Spec 027: the jar with values, for `state save`/`state load` only ----
+
+/// Microseconds between 1601-01-01 and 1970-01-01 (Chromium's cookie time base).
+const CHROMIUM_EPOCH_OFFSET_US: i64 = 11_644_473_600_000_000;
+
+#[derive(Default)]
+struct ValueWalkState {
+    seen: Vec<nautaz_protocol::StateCookie>,
+    visits: i32,
+    total: Option<i32>,
+}
+
+wrap_cookie_visitor! {
+    struct CookieValueWalk {
+        state: Arc<Mutex<ValueWalkState>>,
+        released: Arc<ReleasedFlag>,
+    }
+    impl CookieVisitor {
+        fn visit(
+            &self,
+            cookie: Option<&Cookie>,
+            count: ::std::os::raw::c_int,
+            total: ::std::os::raw::c_int,
+            _delete_cookie: Option<&mut ::std::os::raw::c_int>
+        ) -> ::std::os::raw::c_int {
+            let _ = &self.released;
+            let mut state = self.state.lock().unwrap();
+            state.visits = state.visits.max(count + 1);
+            state.total = Some(total);
+            if let Some(cookie) = cookie {
+                state.seen.push(state_cookie(cookie));
+            }
+            1
+        }
+    }
+}
+
+fn state_cookie(cookie: &Cookie) -> nautaz_protocol::StateCookie {
+    use nautaz_protocol::StateSameSite;
+    nautaz_protocol::StateCookie {
+        name: cookie.name.to_string(),
+        value: cookie.value.to_string(),
+        domain: cookie.domain.to_string(),
+        path: cookie.path.to_string(),
+        expires: (cookie.has_expires != 0)
+            .then(|| (cookie.expires.val - CHROMIUM_EPOCH_OFFSET_US) as f64 / 1_000_000.0),
+        http_only: cookie.httponly != 0,
+        secure: cookie.secure != 0,
+        same_site: match same_site_name(&cookie.same_site) {
+            "none" => StateSameSite::None,
+            "lax" => StateSameSite::Lax,
+            "strict" => StateSameSite::Strict,
+            _ => StateSameSite::Unspecified,
+        },
+    }
+}
+
+/// A state cookie as an import record, so `state load` sets it exactly like `cookies import`.
+fn imported_from_state(cookie: &nautaz_protocol::StateCookie, now_us: i64) -> ImportedCookie {
+    use nautaz_protocol::StateSameSite;
+    ImportedCookie {
+        name: cookie.name.clone(),
+        value: cookie.value.clone(),
+        domain: cookie.domain.clone(),
+        path: cookie.path.clone(),
+        secure: cookie.secure,
+        http_only: cookie.http_only,
+        same_site: match cookie.same_site {
+            StateSameSite::Unspecified => SameSite::Unspecified,
+            StateSameSite::None => SameSite::NoRestriction,
+            StateSameSite::Lax => SameSite::Lax,
+            StateSameSite::Strict => SameSite::Strict,
+        },
+        priority: Priority::Medium,
+        expires: cookie
+            .expires
+            .filter(|expires| *expires >= 0.0)
+            .map(|expires| (expires * 1_000_000.0) as i64 + CHROMIUM_EPOCH_OFFSET_US),
+        creation: now_us,
+        last_access: now_us,
+        source_scheme: if cookie.secure { 2 } else { 0 },
+    }
+}
+
+impl Engine {
+    /// Every cookie of the space with its value (`state save`; never returned to callers).
+    pub(super) fn state_read_jar(
+        &self,
+        space: &str,
+    ) -> Result<Vec<nautaz_protocol::StateCookie>, CommandError> {
+        let manager = self.cookie_manager(space)?;
+        let cancel = CancelContext::new(self.cancel.clone(), space);
+        let state = Arc::new(Mutex::new(ValueWalkState::default()));
+        let released = Arc::new(AtomicBool::new(false));
+        let mut visitor =
+            CookieValueWalk::new(state.clone(), Arc::new(ReleasedFlag(released.clone())));
+        if manager.visit_all_cookies(Some(&mut visitor)) == 0 {
+            return Err(set_failed(
+                "the cookie manager of this space is not accessible",
+            ));
+        }
+        drop(visitor);
+        pump_until(Instant::now(), &cancel, false, || {
+            if released.load(Ordering::SeqCst) {
+                return true;
+            }
+            let state = state.lock().unwrap();
+            state.total.is_some_and(|total| state.visits >= total)
+        })?;
+        Ok(std::mem::take(&mut state.lock().unwrap().seen))
+    }
+
+    /// Set the cookies of a state file; returns the jar keys of the ones CEF accepted and
+    /// how many it refused.
+    pub(super) fn state_set_cookies(
+        &self,
+        space: &str,
+        cookies: &[nautaz_protocol::StateCookie],
+    ) -> Result<(Vec<CookieKey>, u32), CommandError> {
+        let manager = self.cookie_manager(space)?;
+        let cancel = CancelContext::new(self.cancel.clone(), space);
+        let now_us = unix_time_ms() as i64 * 1_000 + CHROMIUM_EPOCH_OFFSET_US;
+        let cookies: Vec<ImportedCookie> = cookies
+            .iter()
+            .map(|cookie| imported_from_state(cookie, now_us))
+            .collect();
+        let slots: SetSlots = Arc::new(Mutex::new(vec![None; cookies.len()]));
+        for (index, cookie) in cookies.iter().enumerate() {
+            let url = CefString::from(cookie.set_url().as_str());
+            let mut callback = CookieSetDone::new(slots.clone(), index);
+            if manager.set_cookie(Some(&url), Some(&cef_cookie(cookie)), Some(&mut callback)) == 0 {
+                slots.lock().unwrap()[index] = Some(false);
+            }
+        }
+        pump_until(Instant::now(), &cancel, true, || {
+            slots.lock().unwrap().iter().all(Option::is_some)
+        })?;
+        let results = slots.lock().unwrap().clone();
+        let mut keys = Vec::new();
+        let mut failed = 0;
+        for (cookie, result) in cookies.iter().zip(results) {
+            if result == Some(true) {
+                keys.push(jar_key(cookie));
+            } else {
+                failed += 1;
+            }
+        }
+        Ok((keys, failed))
     }
 }

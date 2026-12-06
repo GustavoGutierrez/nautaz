@@ -181,6 +181,9 @@ pub enum PlanStep {
     Canopy(Box<CanopyQuery>),
     /// Spec 023: one read-only assertion; texts, names, selectors and refs accept `${name}`.
     Expect(Box<ExpectQuery>),
+    /// Spec 027: restricted `evaluate` with the plan's space and lease. Only with the plan's
+    /// `allowEvaluate:true`; the code is never interpolated (`${}` is JavaScript syntax).
+    Evaluate(Box<EvaluateQuery>),
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -235,6 +238,7 @@ impl PlanStep {
             Self::Pdf(_) => "pdf",
             Self::Canopy(_) => "canopy",
             Self::Expect(_) => "expect",
+            Self::Evaluate(_) => "evaluate",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -264,6 +268,7 @@ impl PlanStep {
             Self::Pdf(query) => query.as_var.as_deref(),
             Self::Canopy(query) => query.as_var.as_deref(),
             Self::Expect(query) => query.as_var.as_deref(),
+            Self::Evaluate(query) => query.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -278,6 +283,7 @@ impl PlanStep {
             Self::Pdf(query) => Some(&query.space),
             Self::Canopy(query) => Some(&query.space),
             Self::Expect(query) => Some(&query.space),
+            Self::Evaluate(query) => Some(&query.space),
             _ => None,
         };
         if step_space.is_some_and(|space| !space.is_empty()) {
@@ -288,6 +294,7 @@ impl PlanStep {
         if matches!(self, Self::Pdf(query) if query.lease.is_some())
             || matches!(self, Self::Canopy(query) if query.lease.is_some())
             || matches!(self, Self::Expect(query) if query.lease.is_some())
+            || matches!(self, Self::Evaluate(query) if query.lease.is_some())
         {
             return Err(CommandError::invalid_argument(
                 "plan steps use the plan's lease; remove `lease` from the step",
@@ -334,6 +341,7 @@ impl PlanStep {
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Expect(query) => Self::Expect(Box::new(neutralize_expect(query))),
+            Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: if url.contains("${") {
                     "http://placeholder".into()
@@ -564,6 +572,12 @@ impl PlanStep {
                 as_var: None,
                 ..query.clone()
             }),
+            Self::Evaluate(query) => Command::Evaluate(Box::new(EvaluateQuery {
+                space: space.to_string(),
+                lease: lease(),
+                as_var: None,
+                ..(**query).clone()
+            })),
             Self::Expect(query) => {
                 let timeout_ms = effective_wait_timeout(query.timeout_ms, remaining_ms)
                     .ok_or_else(|| CommandError::plan_timeout(0, remaining_ms))?;
@@ -826,6 +840,7 @@ impl PlanStep {
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Expect(query) => Self::Expect(Box::new(interpolate_expect(query, variables)?)),
+            Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: text(url)?,
                 as_var: as_var.clone(),

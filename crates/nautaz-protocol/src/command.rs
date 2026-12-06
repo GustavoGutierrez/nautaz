@@ -369,6 +369,13 @@ pub enum Command {
         /// Spec 026: `deny` (default) | `allow` network interception (`route`).
         #[serde(default)]
         routes: Option<String>,
+        /// Spec 027: `deny` (default) | `allow` restricted `evaluate`; `allow` needs the
+        /// process switch `--allow-evaluate`. Never settable over MCP.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evaluate: Option<String>,
+        /// Spec 027: `allow` (default) | `deny` `state save/load`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -547,6 +554,15 @@ pub enum Command {
     /// Spec 026: Chromium performance trace of one space with a summary.
     #[serde(rename = "trace")]
     Trace(Box<TraceQuery>),
+    /// Spec 027: `localStorage`/`sessionStorage` of one origin and the IndexedDB listing.
+    #[serde(rename = "storage")]
+    Storage(Box<StorageQuery>),
+    /// Spec 027: save or load a portable `nautaz.state/v1` file (cookies + localStorage).
+    #[serde(rename = "state")]
+    State(Box<StateQuery>),
+    /// Spec 027: restricted JavaScript in an isolated world (double key, deny by default).
+    #[serde(rename = "evaluate")]
+    Evaluate(Box<EvaluateQuery>),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -587,6 +603,13 @@ pub enum Command {
         #[serde(default)]
         variables: BTreeMap<String, String>,
         steps: Vec<PlanStep>,
+        /// Spec 027: opt-in for `evaluate` steps (the space policy must allow it too).
+        #[serde(
+            rename = "allowEvaluate",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        allow_evaluate: bool,
     },
     #[serde(rename = "act")]
     Act {
@@ -793,6 +816,12 @@ impl Command {
             Self::Route(query) => query.validate()?,
             Self::Har(query) => query.validate()?,
             Self::Trace(query) => query.validate()?,
+            Self::Storage(query) => query.validate()?,
+            Self::State(query) => query.validate()?,
+            Self::Evaluate(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
             Self::Wait {
                 condition,
                 timeout_ms,
@@ -922,12 +951,20 @@ impl Command {
                 download_max_bytes,
                 download_quota_bytes,
                 routes,
+                evaluate,
+                state,
                 ..
             } => {
                 if let Some(routes) = routes {
                     RoutePolicy::parse(routes)?;
                 }
-                let only_routes = routes.is_some()
+                if let Some(evaluate) = evaluate {
+                    EvaluatePolicy::parse(evaluate)?;
+                }
+                if let Some(state) = state {
+                    StatePolicy::parse(state)?;
+                }
+                let only_routes = (routes.is_some() || evaluate.is_some() || state.is_some())
                     && dialogs.is_none()
                     && dialog_timeout_ms.is_none()
                     && popups.is_none()
@@ -1120,8 +1157,19 @@ impl Command {
                 stop_on_error: _,
                 variables,
                 steps,
+                allow_evaluate,
                 ..
             } => {
+                // Spec 027 R13: evaluate steps only with the plan's explicit opt-in.
+                if let Some(index) = steps
+                    .iter()
+                    .position(|step| matches!(step, PlanStep::Evaluate(_)))
+                    && !allow_evaluate
+                {
+                    return Err(CommandError::invalid_argument(format!(
+                        "plan step {index} is evaluate: set allowEvaluate:true on the plan (the space policy and the process switch must allow evaluate too)"
+                    )));
+                }
                 if !(1..=MAX_PLAN_DEADLINE_MS).contains(deadline_ms) {
                     return Err(CommandError::invalid_argument(format!(
                         "plan deadlineMs must be 1..={MAX_PLAN_DEADLINE_MS}"
@@ -1240,6 +1288,7 @@ impl Command {
             && !matches!(self, Self::Route(query) if !query.requires_lease())
             && !matches!(self, Self::Trace(query) if !query.requires_lease())
             && !matches!(self, Self::Har(_))
+            && !matches!(self, Self::Storage(query) if !query.requires_lease())
     }
     /// Spec 019: the wire options of a `record` command (`None` for other commands).
     pub fn record_params(&self) -> RecordParams<'_> {
@@ -1309,6 +1358,9 @@ impl Command {
             Self::Cookies(query) => query.lease.as_deref(),
             Self::Route(query) => query.lease.as_deref(),
             Self::Trace(query) => query.lease.as_deref(),
+            Self::Storage(query) => query.lease.as_deref(),
+            Self::State(query) => query.lease.as_deref(),
+            Self::Evaluate(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1367,6 +1419,9 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Route(query) => Some(&query.space),
         Command::Har(query) => Some(&query.space),
         Command::Trace(query) => Some(&query.space),
+        Command::Storage(query) => Some(&query.space),
+        Command::State(query) => Some(&query.space),
+        Command::Evaluate(query) => Some(&query.space),
         _ => None,
     }
 }

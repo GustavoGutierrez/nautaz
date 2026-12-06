@@ -143,6 +143,9 @@ pub enum SourceVia {
     Config,
     /// System default browser, else the first installed one.
     Auto,
+    /// Spec 027: a `nautaz.state/v1` file loaded with `state load`.
+    #[serde(rename = "stateFile")]
+    StateFile,
 }
 
 /// The concrete source an import used, echoed in responses and sessions.
@@ -441,6 +444,9 @@ pub struct CookieKey {
 #[serde(rename_all = "camelCase")]
 pub struct CookieSession {
     pub id: String,
+    /// Spec 027: `stateFile` for `state load`; absent for browser imports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -815,6 +821,7 @@ mod tests {
     fn session(id: &str, source: ResolvedFrom, keys: Vec<CookieKey>) -> CookieSession {
         CookieSession {
             id: id.into(),
+            source: None,
             browser: source.browser,
             user_data_dir: source.user_data_dir.clone(),
             profile: source.profile.clone(),

@@ -88,8 +88,18 @@ impl DevTools {
     }
 
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_for(method, params, DEVTOOLS_TIMEOUT)
+    }
+
+    /// Spec 027: like [`DevTools::call`] with its own deadline (`evaluate` may run longer).
+    pub(super) fn call_for(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let id = self.send(method, &params)?;
-        let deadline = Instant::now() + DEVTOOLS_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         loop {
             crate::pump::wait_pump();
             if let Some((success, bytes)) = self.results.lock().unwrap().remove(&id) {

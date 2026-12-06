@@ -105,6 +105,7 @@ pub fn parse_invocation(
             let mut downloads_dir = None;
             let mut uploads_dir = None;
             let mut headless = false;
+            let mut allow_evaluate = false;
             let mut cookie_source = None;
             let mut artifact_dirs = Vec::new();
             let mut index = 1;
@@ -112,6 +113,11 @@ pub fn parse_invocation(
                 let arg = &args[index];
                 if arg == "--headless" {
                     headless = true;
+                    index += 1;
+                    continue;
+                }
+                if arg == nautaz_protocol::ALLOW_EVALUATE_FLAG {
+                    allow_evaluate = true;
                     index += 1;
                     continue;
                 }
@@ -175,6 +181,7 @@ pub fn parse_invocation(
                 downloads_dir,
                 uploads_dir,
                 headless,
+                allow_evaluate,
                 cookie_source: cookie_source.map(|value: PathBuf| value.display().to_string()),
                 artifact_dirs,
             }))
@@ -537,6 +544,47 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn s027_r9_allow_evaluate_is_a_user_only_process_switch() {
+        // serve: boolean switch, off by default.
+        match parse_invocation(
+            &args(&["serve", "--allow-evaluate", "--socket=/tmp/e.sock"]),
+            None,
+            None,
+        )
+        .unwrap()
+        {
+            Invocation::Serve(options) => assert!(options.allow_evaluate),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        match parse_invocation(&args(&["serve", "--socket=/tmp/e.sock"]), None, None).unwrap() {
+            Invocation::Serve(options) => assert!(!options.allow_evaluate),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // No value form: it is a switch the user types, not a setting.
+        assert!(
+            parse_invocation(
+                &args(&["serve", "--allow-evaluate=1", "--socket=/tmp/e.sock"]),
+                None,
+                None
+            )
+            .is_err()
+        );
+        // A client (cli/mcp) cannot carry it to the daemon.
+        let error = parse_invocation(
+            &args(&[
+                "cli",
+                "evaluate",
+                r#"{"space":"s","expression":"1"}"#,
+                "--allow-evaluate",
+            ]),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
     }
 
     #[cfg(unix)]

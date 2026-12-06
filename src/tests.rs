@@ -1796,6 +1796,7 @@ fn f19_plan_schema_defaults_and_validation() {
         as_var: None,
     };
     let too_many = Command::Plan {
+        allow_evaluate: false,
         space: "s".into(),
         lease: None,
         deadline_ms: DEFAULT_PLAN_DEADLINE_MS,
@@ -1806,6 +1807,7 @@ fn f19_plan_schema_defaults_and_validation() {
     assert_eq!(too_many.validate().unwrap_err().code, "INVALID_ARGUMENT");
     for deadline in [0, MAX_PLAN_DEADLINE_MS + 1] {
         let plan = Command::Plan {
+            allow_evaluate: false,
             space: "s".into(),
             lease: None,
             deadline_ms: deadline,
@@ -1821,6 +1823,7 @@ fn f19_plan_schema_defaults_and_validation() {
     let mut variables = BTreeMap::new();
     variables.insert("bad-name".into(), "x".into());
     let plan = Command::Plan {
+        allow_evaluate: false,
         space: "s".into(),
         lease: None,
         deadline_ms: DEFAULT_PLAN_DEADLINE_MS,
@@ -2970,7 +2973,7 @@ fn f36_page_events_are_bounded_and_visible_in_status() {
             "dialogs":"manual","dialogTimeoutMs":30000,"popups":"child",
             "downloads":"deny","downloadMaxBytes":DEFAULT_DOWNLOAD_MAX_BYTES,
             "downloadQuotaBytes":DEFAULT_DOWNLOAD_QUOTA_BYTES,
-            "routes":"deny"
+            "routes":"deny","evaluate":"deny","state":"allow"
         })
     );
 }
