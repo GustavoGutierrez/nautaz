@@ -224,6 +224,26 @@ contra los JSON Schema de <https://github.com/cucumber/messages> (versión fijad
 empezar). Secretos redactados igual que en JSON/JUnit. Se valida en test con los esquemas
 copiados como *fixtures* (sin red).
 
+## Unificación de localizadores (U1, hecha 2026-12-06)
+
+Antes de tocar el *runner*: `FindLocator`/`LocatorKind` (024, `find.rs`) desaparecen y `find` usa
+el `Locator` de la 023 (`locator.rs`). Un solo tipo, una normalización (`normalize_text`) y una
+regla de coincidencia (`name_matches`; en las sondas JS, `nameMatches` de `PROBE_TEMPLATE`,
+compartida por `find` y `expect`):
+
+| Aspecto | Antes | Ahora |
+| --- | --- | --- |
+| `ref` en `find` | rechazado por serde (campo desconocido) | rechazado por `validate` con `INVALID_ARGUMENT` («not ref») |
+| `exact` en `text` | `find` sí (por defecto `false`); `expect` lo rechazaba | ambos; por defecto `false` |
+| `text` de `expect` | subcadena **sensible** a mayúsculas | subcadena **insensible** a mayúsculas (regla común); `exact:true` = texto completo |
+| Límite | `find` 2000 **bytes**; `expect` 2000 caracteres | 2000 **caracteres** en ambos (todo lo aceptado antes se sigue aceptando) |
+| Normalización | `normalize_name` (024) y `normalize_text` (023) duplicadas | solo `normalize_text` |
+
+Diferencia intencionada documentada: un localizador `{text}` de `expect` ahora también coincide
+con otra capitalización. Los contratos JSON de ambos comandos se mantienen (todo lo válido
+antes sigue siéndolo). Evidencia: `cargo test --locked` (protocolo 260), `e2e_s3_expect.py`
+77/0/0 y `e2e_s3_snapshot_ax.py` 84/0/0 con el binario `cef-engine,recording`.
+
 ## Requisitos
 
 | ID | Requisito | Criterio de aceptación |

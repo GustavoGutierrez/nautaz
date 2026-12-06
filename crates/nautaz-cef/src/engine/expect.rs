@@ -93,12 +93,15 @@ if (loc.strategy === 'selector') {
   const role = loc.role.toLowerCase();
   each((el) => { if (roleOf(el, el.tagName.toLowerCase()).toLowerCase() === role) candidates.push(el); });
 } else if (loc.strategy === 'text') {
-  // The innermost elements whose visible text contains the text (case-sensitive).
+  // The innermost elements whose visible text matches (spec 025: the shared
+  // `nameMatches` rule; `exact:false` = case-insensitive substring, `true` = whole text).
   const wanted = loc.text;
-  const squeezed = wanted.replace(/\s+/g, '');
+  const squeezed = wanted.replace(/\s+/g, '').toLowerCase();
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'HTML', 'BODY']);
-  const has = (el) => !SKIP.has(el.tagName) && (el.textContent || '').replace(/\s+/g, '').includes(squeezed)
-    && norm(el.innerText).includes(wanted);
+  const has = (el) => !SKIP.has(el.tagName)
+    && (el.textContent || '').replace(/\s+/g, '').toLowerCase().includes(squeezed)
+    && nameMatches(el.innerText, wanted, false)
+    && (!loc.exact || nameMatches(el.innerText, wanted, true));
   each((el) => {
     if (!has(el)) return;
     for (const child of el.children) if (has(child)) return;
@@ -107,11 +110,7 @@ if (loc.strategy === 'selector') {
 }
 let near = [];
 if (loc.strategy === 'role' && loc.name !== null && loc.name !== undefined) {
-  const wanted = loc.exact ? loc.name : loc.name.toLowerCase();
-  const named = candidates.filter((el) => {
-    const name = norm(nameOf(el));
-    return loc.exact ? name === wanted : name.toLowerCase().includes(wanted);
-  });
+  const named = candidates.filter((el) => nameMatches(nameOf(el), loc.name, loc.exact));
   if (options.near && !named.some(isVisible)) near = candidates.filter(isVisible).slice(0, 5).map(brief);
   candidates = named;
 }

@@ -189,6 +189,14 @@ const PROBE_TEMPLATE: &str = r#"
     if (tag === 'summary') return 'button';
     return '';
   };
+  // Spec 025: the one locator matching rule (host side: `nautaz_protocol::name_matches`).
+  // `exact` = equal after collapsing whitespace (case-sensitive); otherwise a
+  // case-insensitive substring. Shared by the `find` and `expect` probes.
+  const normText = (text) => String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  const nameMatches = (candidate, wanted, exact) => {
+    const c = normText(candidate), w = normText(wanted);
+    return exact ? c === w : c.toLowerCase().includes(w.toLowerCase());
+  };
   // E1: the full accessible name; `info` cuts it at 200 and marks `nameTruncated`.
   const nameOf = (el) => {
     const aria = el.getAttribute('aria-label');

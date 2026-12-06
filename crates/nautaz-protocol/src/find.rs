@@ -1,10 +1,9 @@
 //! Spec 024: `find` — the refs of the elements a locator matches, without a full snapshot.
 //!
-//! The locator is a minimal, separate form of the spec 023 `Locator` (role + accessible
-//! name, text or selector; no ref: `find` exists to produce refs). When both specs land
-//! together, `FindLocator` folds into the shared `Locator` minus its `ref` variant.
-//! Matching is pure so DOM and AX modes agree: names are compared after collapsing
-//! whitespace, exactly (case-sensitive) or as a case-insensitive substring.
+//! The locator is the shared spec 023 [`Locator`] minus its `ref` strategy (`find` exists
+//! to produce refs). Matching is pure ([`name_matches`]) so DOM and AX modes agree: names
+//! and texts are compared after collapsing whitespace, exactly (case-sensitive) or as a
+//! case-insensitive substring.
 
 use super::*;
 
@@ -15,94 +14,6 @@ pub const DEFAULT_FIND_LIMIT: u32 = 10;
 pub const MAX_FIND_LIMIT: u32 = 50;
 /// Characters of the accessible name returned per match.
 pub const FIND_NAME_CHARS: usize = 80;
-/// Longest role/name/text/selector accepted in a locator.
-pub const MAX_FIND_LOCATOR_BYTES: usize = 2_000;
-
-/// What to look for: `{role, name?, exact?}`, `{text, exact?}` or `{selector}`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FindLocator {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exact: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selector: Option<String>,
-}
-
-/// A validated locator. `name` matching is exact by default; `text` is a substring by
-/// default (like the accessible-name and text locators of comparable tools).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocatorKind<'a> {
-    Role {
-        role: &'a str,
-        name: Option<&'a str>,
-        exact: bool,
-    },
-    Text {
-        text: &'a str,
-        exact: bool,
-    },
-    Selector(&'a str),
-}
-
-impl FindLocator {
-    pub fn kind(&self) -> Result<LocatorKind<'_>, CommandError> {
-        let invalid = |message: &str| CommandError::invalid_argument(message);
-        for (field, value) in [
-            ("role", &self.role),
-            ("name", &self.name),
-            ("text", &self.text),
-            ("selector", &self.selector),
-        ] {
-            if let Some(value) = value {
-                if value.trim().is_empty() {
-                    return Err(invalid(&format!("find locator {field} must not be empty")));
-                }
-                if value.len() > MAX_FIND_LOCATOR_BYTES {
-                    return Err(invalid(&format!("find locator {field} is too long")));
-                }
-            }
-        }
-        let kinds = [
-            self.role.is_some(),
-            self.text.is_some(),
-            self.selector.is_some(),
-        ]
-        .iter()
-        .filter(|set| **set)
-        .count();
-        if kinds != 1 {
-            return Err(invalid(
-                "find locator needs exactly one of role (with optional name), text or selector",
-            ));
-        }
-        if self.name.is_some() && self.role.is_none() {
-            return Err(invalid("find locator name requires role"));
-        }
-        if self.exact.is_some() && self.name.is_none() && self.text.is_none() {
-            return Err(invalid("find locator exact applies to name or text"));
-        }
-        Ok(if let Some(role) = &self.role {
-            LocatorKind::Role {
-                role: role.trim(),
-                name: self.name.as_deref(),
-                exact: self.exact.unwrap_or(true),
-            }
-        } else if let Some(text) = &self.text {
-            LocatorKind::Text {
-                text,
-                exact: self.exact.unwrap_or(false),
-            }
-        } else {
-            LocatorKind::Selector(self.selector.as_deref().unwrap_or_default())
-        })
-    }
-}
 
 /// `find` parameters; shared by the command (with `space`) and the plan step (with `as`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,7 +21,8 @@ impl FindLocator {
 pub struct FindElementsQuery {
     #[serde(default)]
     pub space: String,
-    pub locator: FindLocator,
+    /// `{role, name?, exact?}`, `{text, exact?}` or `{selector}`; never `ref`.
+    pub locator: Locator,
     /// `dom` (default) or `ax`. A selector locator always runs the DOM probe.
     #[serde(default)]
     pub mode: SnapshotMode,
@@ -132,7 +44,12 @@ impl FindElementsQuery {
                 "find limit must be 1..={MAX_FIND_LIMIT}"
             )));
         }
-        self.locator.kind().map(|_| ())
+        if self.locator.reference.is_some() || self.locator.revision.is_some() {
+            return Err(CommandError::invalid_argument(
+                "find locator takes role (with optional name), text or selector, not ref",
+            ));
+        }
+        self.locator.validate()
     }
     /// The mode that actually runs: selectors are a DOM concept.
     pub fn effective_mode(&self) -> SnapshotMode {
@@ -141,23 +58,6 @@ impl FindElementsQuery {
         } else {
             self.mode
         }
-    }
-}
-
-/// Whitespace collapsed and trimmed, as accessible names are compared.
-pub fn normalize_name(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// `exact`: equal after normalization (case-sensitive). Otherwise a case-insensitive
-/// substring of the normalized candidate.
-pub fn find_name_matches(candidate: &str, wanted: &str, exact: bool) -> bool {
-    let candidate = normalize_name(candidate);
-    let wanted = normalize_name(wanted);
-    if exact {
-        candidate == wanted
-    } else {
-        candidate.to_lowercase().contains(&wanted.to_lowercase())
     }
 }
 
@@ -226,8 +126,8 @@ mod tests {
         assert_eq!(q.mode, SnapshotMode::Dom);
         q.validate().unwrap();
         assert_eq!(
-            q.locator.kind().unwrap(),
-            LocatorKind::Role {
+            q.locator.strategy().unwrap(),
+            LocatorStrategy::Role {
                 role: "button",
                 name: Some("Entrar"),
                 exact: true
@@ -235,8 +135,8 @@ mod tests {
         );
         let q = query(json!({"locator": {"text": "Total"}})).unwrap();
         assert_eq!(
-            q.locator.kind().unwrap(),
-            LocatorKind::Text {
+            q.locator.strategy().unwrap(),
+            LocatorStrategy::Text {
                 text: "Total",
                 exact: false
             }
@@ -246,8 +146,8 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            q.locator.kind().unwrap(),
-            LocatorKind::Role { exact: false, .. }
+            q.locator.strategy().unwrap(),
+            LocatorStrategy::Role { exact: false, .. }
         ));
         assert_eq!(q.effective_mode(), SnapshotMode::Ax);
         let q = query(json!({"locator": {"selector": "form#login input"}, "mode": "ax"})).unwrap();
@@ -279,29 +179,13 @@ mod tests {
             let q = query(json!({"locator": locator})).unwrap();
             assert_eq!(q.validate().unwrap_err().code, "INVALID_ARGUMENT", "{why}");
         }
-        assert!(
-            query(json!({"locator": {"ref": "r1"}})).is_err(),
-            "no ref locator"
-        );
+        let with_ref = query(json!({"locator": {"ref": "r1"}})).unwrap();
+        let error = with_ref.validate().unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT", "find has no ref locator");
+        assert!(error.message.contains("ref"), "{}", error.message);
+        let wide = query(json!({"locator": {"text": "é".repeat(1_500)}})).unwrap();
+        wide.validate().expect("limits count characters, not bytes");
         assert!(query(json!({"locator": {"text": "x"}, "extra": 1})).is_err());
-    }
-
-    #[test]
-    fn s024_r9_find_name_matching_exact_and_contains() {
-        assert!(find_name_matches("  Entrar ", "Entrar", true));
-        assert!(find_name_matches(
-            "Iniciar\n  sesión",
-            "Iniciar sesión",
-            true
-        ));
-        assert!(!find_name_matches("Entrar ahora", "Entrar", true));
-        assert!(
-            !find_name_matches("entrar", "Entrar", true),
-            "exact is case-sensitive"
-        );
-        assert!(find_name_matches("Entrar ahora", "entrar", false));
-        assert!(find_name_matches("Pedir AYUDA", "ayuda", false));
-        assert!(!find_name_matches("Salir", "entrar", false));
     }
 
     #[test]

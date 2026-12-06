@@ -1,15 +1,16 @@
 //! Spec 024: `find` — refs of the elements a locator matches. DOM mode runs its own small
 //! probe (no Canopy runtime, nothing drawn, no DOM mutation); AX mode filters the same
 //! accessibility trees as `snapshot mode:"ax"` with the pure name matching of
-//! `nautaz_protocol::find_name_matches`. Read-only: no lease, no effects.
+//! `nautaz_protocol::name_matches` (the probe's `nameMatches` mirrors it). Read-only: no
+//! lease, no effects.
 
 use super::ax::{ax_node, fetch_ax_trees, map_ax_candidates, open_session, release};
 use super::devtools::DevTools;
 use super::{CommandError, Page, probe_error, run_probe};
 use cef::ImplBrowser;
 use nautaz_protocol::{
-    AxFilter, FindElementsQuery, FindMatch, LocatorKind, SnapshotMode, build_find_result,
-    collect_ax_candidates, find_name_matches,
+    AxFilter, FindElementsQuery, FindMatch, LocatorStrategy, SnapshotMode, build_find_result,
+    collect_ax_candidates, name_matches,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -19,12 +20,6 @@ const FIND_SCAN_CAP: usize = 200;
 
 const FIND_PROBE_BODY: &str = r#"
 const options = __OPTIONS__;
-const norm = (text) => String(text || '').replace(/\s+/g, ' ').trim();
-// Same rule as the host (`find_name_matches`).
-const nameOk = (candidate, wanted, exact) => {
-  const c = norm(candidate), w = norm(wanted);
-  return exact ? c === w : c.toLowerCase().includes(w.toLowerCase());
-};
 const inCanopy = (el) => {
   for (let node = el, level = 0; node && level < 4096; level++) {
     if (isCanopyHost(node)) return true;
@@ -58,8 +53,7 @@ if (options.kind === 'selector') {
   catch (_) { throw new Error('INVALID_SELECTOR:' + options.selector); }
   for (const root of roots) for (const el of root.querySelectorAll(options.selector)) push(el);
 } else if (options.kind === 'text') {
-  const wanted = norm(options.text);
-  const lower = wanted.toLowerCase();
+  const wanted = normText(options.text);
   let scanned = 0;
   for (const root of roots) {
     const base = root.body !== undefined ? root.body : root;
@@ -69,11 +63,10 @@ if (options.kind === 'selector') {
       if (++scanned > 50000) { scanTruncated = true; break; }
       const parent = node.parentElement;
       if (!parent || ['script', 'style', 'noscript', 'template'].includes(parent.localName)) continue;
-      const data = norm(node.data);
+      const data = normText(node.data);
       if (!data) continue;
-      const hit = options.exact
-        ? data === wanted || norm(parent.textContent) === wanted
-        : data.toLowerCase().includes(lower);
+      const hit = nameMatches(data, wanted, options.exact)
+        || (options.exact && nameMatches(parent.textContent, wanted, true));
       if (hit && isRendered(parent)) push(parent);
     }
   }
@@ -83,7 +76,7 @@ if (options.kind === 'selector') {
   for (const root of roots) for (const el of root.querySelectorAll(query)) {
     const node = roleOf(el, el.localName);
     if (node.toLowerCase() !== role) continue;
-    if (options.name !== null && !nameOk(nameOf(el), options.name, options.exact)) continue;
+    if (options.name !== null && !nameMatches(nameOf(el), options.name, options.exact)) continue;
     push(el);
   }
 }
@@ -110,12 +103,19 @@ pub(super) fn take_find(page: &Page, query: &FindElementsQuery) -> Result<Value,
 type Found = (Vec<FindMatch>, bool, u64);
 
 fn find_dom(page: &Page, query: &FindElementsQuery) -> Result<Found, CommandError> {
-    let options = match query.locator.kind()? {
-        LocatorKind::Role { role, name, exact } => {
-            json!({"kind": "role", "role": role, "name": name, "exact": exact})
+    let options = match query.locator.strategy()? {
+        LocatorStrategy::Role { role, name, exact } => {
+            json!({"kind": "role", "role": role.trim(), "name": name, "exact": exact})
         }
-        LocatorKind::Text { text, exact } => json!({"kind": "text", "text": text, "exact": exact}),
-        LocatorKind::Selector(selector) => json!({"kind": "selector", "selector": selector}),
+        LocatorStrategy::Text { text, exact } => {
+            json!({"kind": "text", "text": text, "exact": exact})
+        }
+        LocatorStrategy::Selector(selector) => json!({"kind": "selector", "selector": selector}),
+        LocatorStrategy::Ref { .. } => {
+            return Err(CommandError::invalid_argument(
+                "find locator does not take ref",
+            ));
+        }
     };
     let mut options = options;
     options["cap"] = json!(FIND_SCAN_CAP);
@@ -140,10 +140,10 @@ fn find_ax(
     query: &FindElementsQuery,
 ) -> Result<Found, CommandError> {
     let trees = fetch_ax_trees(page, tools)?;
-    let kind = query.locator.kind()?;
+    let kind = query.locator.strategy()?;
     let filter = AxFilter {
         role: match kind {
-            LocatorKind::Role { role, .. } => Some(role),
+            LocatorStrategy::Role { role, .. } => Some(role.trim()),
             _ => None,
         },
         max_depth: u32::MAX,
@@ -154,12 +154,12 @@ fn find_ax(
         .candidates
         .into_iter()
         .filter(|candidate| match kind {
-            LocatorKind::Role {
+            LocatorStrategy::Role {
                 name: Some(name),
                 exact,
                 ..
-            } => find_name_matches(&candidate.name, name, exact),
-            LocatorKind::Text { text, exact } => find_name_matches(&candidate.name, text, exact),
+            } => name_matches(&candidate.name, name, exact),
+            LocatorStrategy::Text { text, exact } => name_matches(&candidate.name, text, exact),
             _ => true,
         })
         .collect();

@@ -1,7 +1,8 @@
 //! Spec 023: the shared element locator (`ref`, `role`+`name`, `text`, `selector`).
 //!
-//! Pure validation and description only; the page probe resolves it. Specs 024 (`find`)
-//! and 025 (Gherkin) reuse this type.
+//! Pure validation and description only; the page probe resolves it. Spec 024 (`find`,
+//! which rejects `ref`) and spec 025 (Gherkin) use this same type: one locator, one
+//! normalization (`normalize_text`) and one name/text matching rule (`name_matches`).
 
 use super::*;
 
@@ -24,8 +25,9 @@ pub struct Locator {
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// `role`+`name` only: `true` (default) = whole name, case-sensitive; `false` =
-    /// case-insensitive substring.
+    /// `role`+`name` (default `true`) or `text` (default `false`): `true` = whole
+    /// normalized string, case-sensitive; `false` = case-insensitive substring
+    /// ([`name_matches`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,7 +48,10 @@ pub enum LocatorStrategy<'a> {
         name: Option<&'a str>,
         exact: bool,
     },
-    Text(&'a str),
+    Text {
+        text: &'a str,
+        exact: bool,
+    },
     Selector(&'a str),
 }
 
@@ -83,9 +88,9 @@ impl Locator {
         if self.name.is_some() && self.role.is_none() {
             return Err(CommandError::invalid_argument("locator name requires role"));
         }
-        if self.exact.is_some() && self.name.is_none() {
+        if self.exact.is_some() && self.name.is_none() && self.text.is_none() {
             return Err(CommandError::invalid_argument(
-                "locator exact requires role and name",
+                "locator exact applies to role+name or text",
             ));
         }
         if self.revision.is_some() && self.reference.is_none() {
@@ -107,7 +112,10 @@ impl Locator {
             });
         }
         if let Some(text) = &self.text {
-            return Ok(LocatorStrategy::Text(text));
+            return Ok(LocatorStrategy::Text {
+                text,
+                exact: self.exact.unwrap_or(false),
+            });
         }
         Ok(LocatorStrategy::Selector(
             self.selector.as_deref().unwrap_or_default(),
@@ -121,7 +129,7 @@ impl Locator {
                 check_len("role", role)?;
                 name.map_or(Ok(()), |name| check_len("name", name))
             }
-            LocatorStrategy::Text(text) => check_len("text", text),
+            LocatorStrategy::Text { text, .. } => check_len("text", text),
             LocatorStrategy::Selector(selector) => check_len("selector", selector),
         }
     }
@@ -143,7 +151,8 @@ impl Locator {
                 Some(name) => format!("{{role:{role},name~{}}}", cut(name)),
                 None => format!("{{role:{role}}}"),
             },
-            Ok(LocatorStrategy::Text(text)) => format!("{{text:{}}}", cut(text)),
+            Ok(LocatorStrategy::Text { text, exact: false }) => format!("{{text:{}}}", cut(text)),
+            Ok(LocatorStrategy::Text { text, exact: true }) => format!("{{text={}}}", cut(text)),
             Ok(LocatorStrategy::Selector(selector)) => format!("{{selector:{}}}", cut(selector)),
             Err(_) => "{invalid locator}".to_string(),
         }
@@ -157,8 +166,8 @@ impl Locator {
             Ok(LocatorStrategy::Role { role, name, exact }) => {
                 json!({"strategy": "role", "role": role.trim(), "name": name.map(normalize_text), "exact": exact})
             }
-            Ok(LocatorStrategy::Text(text)) => {
-                json!({"strategy": "text", "text": normalize_text(text)})
+            Ok(LocatorStrategy::Text { text, exact }) => {
+                json!({"strategy": "text", "text": normalize_text(text), "exact": exact})
             }
             Ok(LocatorStrategy::Selector(selector)) => {
                 json!({"strategy": "selector", "selector": selector})
@@ -209,9 +218,22 @@ impl Locator {
 }
 
 /// Collapse every run of whitespace (NBSP and other Unicode spaces included) to one ASCII
-/// space and trim: the comparison form of visible text.
+/// space and trim: the comparison form of visible text and accessible names.
 pub fn normalize_text(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The one matching rule of locator names and texts (DOM probes mirror it in JS):
+/// `exact` = equal after [`normalize_text`] (case-sensitive); otherwise a case-insensitive
+/// substring of the normalized candidate.
+pub fn name_matches(candidate: &str, wanted: &str, exact: bool) -> bool {
+    let candidate = normalize_text(candidate);
+    let wanted = normalize_text(wanted);
+    if exact {
+        candidate == wanted
+    } else {
+        candidate.to_lowercase().contains(&wanted.to_lowercase())
+    }
 }
 
 #[cfg(test)]
@@ -243,7 +265,6 @@ mod tests {
             json!({"ref":"r1","selector":"#a"}),
             json!({"role":"button","text":"x"}),
             json!({"name":"Enviar"}),
-            json!({"text":"x","exact":true}),
             json!({"role":"button","exact":false}),
             json!({"selector":"#a","revision":2}),
             json!({"ref":"12"}),
@@ -280,5 +301,57 @@ mod tests {
             locator(json!({"selector":"#a"})).unwrap().probe_options(),
             json!({"strategy":"selector","selector":"#a"})
         );
+    }
+
+    #[test]
+    fn s025_locator_unified_text_exact_default_and_probe_options() {
+        let loose = locator(json!({"text":"Total"})).unwrap();
+        assert_eq!(
+            loose.strategy().unwrap(),
+            LocatorStrategy::Text {
+                text: "Total",
+                exact: false
+            }
+        );
+        assert_eq!(
+            loose.probe_options(),
+            json!({"strategy":"text","text":"Total","exact":false})
+        );
+        assert_eq!(loose.describe(), "{text:Total}");
+        let exact = locator(json!({"text":" Total  42 ","exact":true})).unwrap();
+        assert_eq!(
+            exact.probe_options(),
+            json!({"strategy":"text","text":"Total 42","exact":true})
+        );
+        assert_eq!(exact.describe(), "{text=Total 42}");
+        for bad in [
+            json!({"selector":"#a","exact":true}),
+            json!({"ref":"r1","exact":false}),
+        ] {
+            assert!(locator(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn s025_locator_limits_count_characters_not_bytes() {
+        assert!(locator(json!({"text":"é".repeat(MAX_LOCATOR_TEXT_CHARS)})).is_ok());
+        assert!(
+            locator(json!({"role":"button","name":"é".repeat(MAX_LOCATOR_TEXT_CHARS + 1)}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn s025_one_name_matching_rule_exact_and_contains() {
+        assert!(name_matches("  Entrar ", "Entrar", true));
+        assert!(name_matches("Iniciar\n  sesión", "Iniciar sesión", true));
+        assert!(!name_matches("Entrar ahora", "Entrar", true));
+        assert!(
+            !name_matches("entrar", "Entrar", true),
+            "exact is case-sensitive"
+        );
+        assert!(name_matches("Entrar ahora", "entrar", false));
+        assert!(name_matches("Pedir\u{a0}AYUDA", "pedir ayuda", false));
+        assert!(!name_matches("Salir", "entrar", false));
     }
 }

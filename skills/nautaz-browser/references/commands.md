@@ -199,8 +199,9 @@ or a gone frame gives `STALE_REFERENCE` and nothing is sent. Passing `revision` 
 | `includeHidden` | false | also invisible matches (`visible:false`) |
 | `as` | none | plan step only: variable name for the result JSON |
 
-`exact` defaults to `true` for `role`+`name` (whitespace-normalized equality) and `false` for
-`text` (case-insensitive substring). Read-only: no lease, no Canopy runtime, no `revision`
+`locator` is the same object as `expect`'s, without `ref` (`find` produces refs; `ref` →
+`INVALID_ARGUMENT`). `exact` defaults to `true` for `role`+`name` (whitespace-normalized
+equality) and `false` for `text` (case-insensitive substring). Read-only: no lease, no Canopy runtime, no `revision`
 change. Searches the document, same-origin iframes and open shadow roots (`ax` also closed ones).
 
 ```json
@@ -365,10 +366,12 @@ attempt), `pollMs` (10–1000, default 100; ≥ 250 for screenshots), `lease?` (
 | `attribute` | `locator`, `name`, `value?`, `match?` | the attribute is present (and matches `value`) |
 | `screenshot` | `baseline` (`[a-z0-9._-]`, ≤ 64), `mode?` (`viewport`/`element`/`clip`), `ref?`/`revision?`, `clip?`, `threshold?` (0–1, default 0.1), `maxDiffPixels?` (default 0) or `maxDiffRatio?`, `mask?` (≤ 16 of `{ref}` or `{x,y,width,height}` in viewport CSS px), `updateBaseline?` | the capture matches `<screenshots>/baselines/<baseline>.png` (YIQ distance per pixel) |
 
-`locator` (shared with future `find`/Gherkin): exactly one of `{ref, revision?}`,
-`{role, name?, exact?}` (`exact` default true; `false` = case-insensitive substring),
-`{text}` (innermost element containing the visible text) or `{selector}` (CSS, crosses open
-shadow roots and same-origin iframes). Non-ref locators only see visible elements; a ref
+`locator` (shared with `find` and Gherkin, spec 025): exactly one of `{ref, revision?}`,
+`{role, name?, exact?}` (`exact` default true), `{text, exact?}` (innermost element whose
+visible text matches; `exact` default false) or `{selector}` (CSS, crosses open shadow roots
+and same-origin iframes). One matching rule for names and texts: whitespace (NBSP included)
+collapsed, `exact:true` = whole string, case-sensitive; `exact:false` = case-insensitive
+substring. Strings up to 2000 characters. Non-ref locators only see visible elements; a ref
 without `revision` that is gone counts as no match.
 
 ```json
