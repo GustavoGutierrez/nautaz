@@ -484,7 +484,22 @@ pub enum Command {
         cross_origin_frames: bool,
         #[serde(rename = "valueMaxChars", default = "default_snapshot_value_chars")]
         value_max_chars: u32,
+        /// Spec 024: `dom` (default) or `ax`.
+        #[serde(default)]
+        mode: SnapshotMode,
+        #[serde(rename = "interactiveOnly", default)]
+        interactive_only: bool,
+        #[serde(rename = "scopeRef", default)]
+        scope_ref: Option<String>,
+        #[serde(default)]
+        delta: bool,
+        #[serde(default)]
+        since: Option<String>,
     },
+    /// Spec 024: refs of the elements a locator matches (role + name, text or selector),
+    /// without a full snapshot. Read-only.
+    #[serde(rename = "find")]
+    Find(FindElementsQuery),
     /// Full visible text of a scope (plain or Markdown), paged by character offset.
     #[serde(rename = "text")]
     Text(TextQuery),
@@ -719,27 +734,14 @@ impl Command {
                     ));
                 }
             }
-            Self::Snapshot {
-                scope,
-                role,
-                text,
-                limit,
-                max_depth,
-                value_max_chars,
-                ..
-            } => {
-                SnapshotQuery {
-                    scope: scope.clone(),
-                    role: role.clone(),
-                    text: text.clone(),
-                    limit: *limit,
-                    max_depth: *max_depth,
-                    include_values: false,
-                    cursor: 0,
-                    cross_origin_frames: false,
-                    value_max_chars: *value_max_chars,
+            Self::Snapshot { .. } => {
+                if let Some(query) = self.snapshot_query() {
+                    query.validate()?;
                 }
-                .validate()?;
+            }
+            Self::Find(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
             }
             Self::Text(query) => {
                 require_command_space(&query.space, &query.as_var)?;
@@ -1110,6 +1112,44 @@ impl Command {
         }
         Ok(())
     }
+    /// Spec 024: the query of a `snapshot` command (`None` for other commands).
+    pub fn snapshot_query(&self) -> Option<SnapshotQuery> {
+        match self {
+            Self::Snapshot {
+                scope,
+                role,
+                text,
+                limit,
+                max_depth,
+                include_values,
+                cursor,
+                cross_origin_frames,
+                value_max_chars,
+                mode,
+                interactive_only,
+                scope_ref,
+                delta,
+                since,
+                ..
+            } => Some(SnapshotQuery {
+                scope: scope.clone(),
+                role: role.clone(),
+                text: text.clone(),
+                limit: *limit,
+                max_depth: *max_depth,
+                include_values: *include_values,
+                cursor: *cursor,
+                cross_origin_frames: *cross_origin_frames,
+                value_max_chars: *value_max_chars,
+                mode: *mode,
+                interactive_only: *interactive_only,
+                scope_ref: scope_ref.clone(),
+                delta: *delta,
+                since: since.clone(),
+            }),
+            _ => None,
+        }
+    }
     /// Mutating commands are gated only when a lease is active. Claim/release and read-only
     /// commands are never gated.
     pub fn requires_lease(&self) -> bool {
@@ -1131,6 +1171,7 @@ impl Command {
                 | Self::Assets { .. }
                 | Self::Frames { .. }
                 | Self::Snapshot { .. }
+                | Self::Find(_)
                 | Self::Text(_)
                 | Self::Html(_)
                 | Self::Meta(_)
@@ -1258,6 +1299,7 @@ fn require_command_space(space: &str, as_var: &Option<String>) -> Result<(), Com
 /// The space of a per-space command, from its wire shape.
 pub fn content_command_space(command: &Command) -> Option<&str> {
     match command {
+        Command::Find(query) => Some(&query.space),
         Command::Text(query) => Some(&query.space),
         Command::Html(query) => Some(&query.space),
         Command::Meta(query) => Some(&query.space),

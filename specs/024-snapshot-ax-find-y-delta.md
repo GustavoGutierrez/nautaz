@@ -1,6 +1,6 @@
 # 024 — Snapshot de accesibilidad (AX), `find` y snapshots incrementales
 
-> **Estado:** backlog — 2026-12-06 — propuesta pendiente de decisión. No iniciada.
+> **Estado:** in-progress — 2026-12-06 — implementada en Linux (R1–R14 con evidencia, ver «Estado de la implementación»); fusionada con la 023 en `develop` (2026-12-06); falta la revisión.
 > Independiente; la spec 025 (Gherkin) la aprovecha para localizar por rol y nombre.
 
 ## Problema
@@ -70,6 +70,53 @@ Fuera:
 | MCP | `mcp.rs` `map_observe` (`snapshot` con `detail`), `mcp/compact.rs` `compact_snapshot` | vista compacta por defecto; catálogo ≤ 13 000 B (test) y hoy ~12 631 B |
 | Plan | `plan.rs` `PlanStep::Snapshot` | admite `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `cursor`, `as`; **no** `crossOriginFrames` ni `valueMaxChars` |
 | Bench | `bench/mcp_sizes.py` (página de 60 artículos), `bench/tokenizers.py` | base para medir |
+
+## Resultados de los *spikes* (2026-12-06, CEF 154.5.0, headless, build debug)
+
+Medidos con un *spike* temporal (`engine/ax_spike.rs`, ya retirado) sobre dos fixtures locales:
+una página con `role=switch`, `<select>`, `aria-hidden`, `role=presentation`,
+`<fieldset><legend>`, shadow abierto y cerrado, iframe same-origin e iframe cross-origin
+(`localhost` frente a `127.0.0.1`), y el catálogo de 60 artículos (783 nodos AX, 300
+mapeables).
+
+| Medida | Resultado |
+| --- | --- |
+| `Accessibility.getFullAXTree` | 9 ms / 48 nodos / 21 KB; 27 ms / 783 nodos / 302 KB |
+| `DOM.resolveNode` secuencial (`DevTools::call`) | ≈ 2,4 ms por nodo (pausa de 2 ms del bucle): 300 nodos ≈ 0,7 s, inaceptable |
+| `DOM.resolveNode` en tubería (enviar todo, recoger después) | 300 nodos en 10 ms |
+| `Runtime.callFunctionOn` por nodo en tubería (guardar el elemento en `window.top`) | 300 nodos en 7 ms |
+| `Runtime.callFunctionOn` en lote sobre `document` con los elementos como argumentos | 300 nodos en 3 ms, **solo** si todos son del contexto del documento superior |
+| Probe de mapeo (`refFor`/`info`) sobre los elementos guardados | 9 ms (300 nodos) |
+| Snapshot DOM equivalente (500 de límite, 300 nodos) | 27 ms |
+| `revision` antes/después de leer el árbol AX y mapear | sin cambios (0 → 0) |
+
+Conclusiones y ajustes de diseño:
+
+1. **Mapeo AX → ref (riesgo 1).** Viable con mensajes en tubería: `DevTools::call_many` envía
+   todos los `DOM.resolveNode` y después recoge los resultados con un solo plazo. Cada elemento
+   se guarda con un `Runtime.callFunctionOn` (también en tubería) en un array temporal de
+   `window.top` con nombre aleatorio, y un único probe normal (el de siempre, con
+   `refFor`/`info`/`safeValue`) lo lee y lo borra. Así el registro, el suelo de refs
+   (`__refNext`) y la redacción son exactamente los del modo DOM. Coste total en el catálogo:
+   ≈ 50 ms frente a 27 ms del DOM (≤ 2×).
+2. **Contexto de iframes same-origin (riesgo 2).** `getFullAXTree` sin `frameId` devuelve solo
+   el frame principal: los iframes aparecen como nodos `Iframe` sin hijos (same-origin y
+   cross-origin). Para cada `Iframe`, `DOM.describeNode` da su `frameId` y `contentDocument`
+   (solo en el mismo proceso); `getFullAXTree({frameId})` devuelve el árbol del iframe
+   same-origin (2 ms) y falla con «Frame with the given frameId is not found» en un OOPIF, que
+   pasa al relleno DOM (D5). `Runtime.callFunctionOn` sobre el `document` superior con
+   argumentos de otro contexto falla («Could not find object with given id»), así que el
+   guardado se hace llamando a la función **sobre cada elemento** y escribiendo en
+   `window.top` (válido desde el contexto del iframe same-origin). Las refs de iframes
+   same-origin salen del registro del documento superior con el `rect` ya desplazado.
+3. **Shadow cerrado.** El árbol AX lo incluye y `refFor` acepta el elemento (ref `r25` en el
+   *spike*): la diferencia con el modo DOM queda documentada (D5).
+4. **Orden del árbol.** `nodes` no viene en preorden: se recorre desde la raíz por `childIds`.
+   `StaticText`/`InlineTextBox` llevan el texto; los nodos `LabelText`/`Legend` y `generic`
+   no tienen nombre; los controles `<input>` tienen hijos `generic` internos con `editable`.
+5. **`Accessibility.queryAXTree` (P4).** Existe en CEF 154 pero devuelve también nodos
+   ignorados (encontró el botón dentro de `aria-hidden`): `find mode:"ax"` filtra el árbol
+   completo con las mismas reglas que `snapshot` y no usa `queryAXTree`.
 
 ## Diseño
 
@@ -255,6 +302,57 @@ cross-origin servido en otro puerto, shadow abierto y cerrado, Canopy activo). R
 - `cargo test --locked` con los `s024_*`.
 - `e2e_s3_ax.py` N/0 y regresiones en verde.
 - `docs/benchmarks-snapshot-ax.md` con cifras reales (R14).
+
+## Estado de la implementación (2026-12-06, Linux, CEF 154 headless)
+
+Código: `nautaz-protocol` `ax.rs` (filtro AX puro, roles interactivos, `states`,
+`AX_UNAVAILABLE`), `snapshot_delta.rs` (`snapshotId`, huella, líneas base, `diff_snapshots`),
+`find.rs` (`FindLocator`, validación, comparación de nombres, resultado), `snapshot.rs`/
+`command.rs`/`plan.rs`/`evidence.rs`; `nautaz-runtime` `SpaceState.snapshot_baselines`;
+`nautaz-cef` `engine/devtools.rs` (sesión DevTools compartida, extraída de `canopy.rs`, con
+llamadas en tubería), `engine/ax.rs` y `engine/find.rs`; `nautaz-interfaces` `observe`
+`find`/campos nuevos de `snapshot` y vista compacta (`compact_find`, `delta`).
+
+Localizadores tras fusionar la 023: `FindLocator` (`find.rs`) y `Locator` (`locator.rs`) siguen
+separados. Unificarlos no es mecánico: `find` acepta `exact` en `text` (subcadena por defecto) y
+no admite `ref`, y el límite es en bytes frente a caracteres; `normalize_name` duplica
+`normalize_text`. La spec 025 debe unificarlos (un solo `Locator`, misma regla de nombres).
+
+| ID | Estado | Evidencia |
+| --- | --- | --- |
+| R1 | Hecho | `s024_r1_*`; `e2e_s2.py --headless` 171/171, `e2e_s2_refs007.py` 78/78 sin cambios |
+| R2 | Hecho | `e2e_s3_snapshot_ax.py`: `switch` con `checked`, `<option>`/`combobox`, `role=presentation`, `<legend>` como nombre del grupo, `aria-hidden`/`display:none` fuera |
+| R3 | Hecho | misma ref en `dom` y `ax` (botón y campo), `click`/`fill` por ref `ax`, `STALE_REFERENCE` tras quitar el elemento |
+| R4 | Hecho | `s024_r4_*` + E2E con la cuadrícula de Canopy activa |
+| R5 | Hecho | `s024_r5_*` + E2E en ambos modos |
+| R6 | Hecho | `s024_r6_*` + E2E en ambos modos, `STALE_REFERENCE` tras navegar, `scopeRef` `f<n>:r<m>` |
+| R7 | Hecho | `s024_r7_*` (incluido `moved`) + E2E: añadido, quitado, estado cambiado, sin cambios, `parameters`, `navigated`, id desconocido |
+| R8 | Hecho | `s024_r8_*`; E2E `password` `[redacted]` en `ax` |
+| R9 | Hecho | `s024_r9_*`; E2E exacto/parcial/ambiguo/texto/selector/iframe/shadow/`limit`/ocultos |
+| R10 | Hecho | E2E: `revision` igual tras `find`, Canopy apagado, `find` sin lease con lease activo |
+| R11 | Hecho | E2E: nodo del iframe cross-origin con `derivation:"dom-js"` y `crossOrigin:true` |
+| R12 | Hecho | `s024_r12_*` (mapeo del error); no se fuerza un fallo de DevTools en E2E |
+| R13 | Hecho | E2E: pasos `find` y `snapshot` `ax` en `plan`, evidencia con `find`, MCP `observe` `snapshot`/`find`/`delta`; catálogo MCP 12 596 → 12 958 B (+362); fusionada con la 023 mide 13 252 B y el límite del test sube a 13 500 B |
+| R14 | Hecho | `docs/benchmarks-snapshot-ax.md` |
+
+Pruebas: `cargo test --locked` (protocolo 228, interfaces 40, raíz 106);
+`examples/e2e_s3_snapshot_ax.py` 84/0/0 headless (dos corridas); regresiones
+`e2e_s2.py --headless` 171/171, `e2e_s2_refs007.py` 78/78, `e2e_s2_frames.py` 25/25 (`--service`
+en el display), `e2e_s2_mcp.py --headless` 51/51, `e2e_s3_canopy.py` 60/0.
+
+Desviaciones:
+
+- `delta`: un nodo cuyo único cambio es la posición va en `moved` (solo refs), no en `changed`
+  con su `rect`. Un aviso que desplaza la página generaba 124 `changed` (30 % del snapshot);
+  con `moved` el `delta` queda en el 2–6 %.
+- `find`: en un paso de `plan`, `as` guarda el JSON del resultado, como el resto de pasos (no
+  la primera ref).
+- El E2E se llama `examples/e2e_s3_snapshot_ax.py` (no `e2e_s3_ax.py`) y cubre R13 en lugar de
+  ampliar `e2e_s2_plan.py`/`e2e_s2_mcp.py` (que siguen en verde).
+- El hit-test por ref acepta como impacto el *host* de un shadow root cerrado que contiene el
+  elemento (las refs `ax` de shadow cerrado no daban `TARGET_OBSCURED` falso).
+- Latencia: `ax` 2,3× la de `dom` con 100 nodos (binario de depuración), algo por encima de la
+  hipótesis de 2×.
 
 ## Riesgos
 

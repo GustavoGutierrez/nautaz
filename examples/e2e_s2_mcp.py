@@ -296,7 +296,7 @@ def main():
             legacy_hints,
         )
         list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
-        check("021 tools/list under 13 000 bytes", list_bytes <= 13000, list_bytes)
+        check("021 tools/list under 13 500 bytes", list_bytes <= 13500, list_bytes)
 
         _, created = tool("workspace", {"action": "create", "viewport": {"width": 800, "height": 600}})
         space = created["space"]

@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 56 methods)
+# Command reference (protocol 1, 57 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -131,6 +131,11 @@ Always follow `navigate` with `wait` (`load`, a selector, text or URL).
 | `includeValues` | false | editable values; sensitive fields are always `[redacted]` |
 | `valueMaxChars` | 500 | 1–20,000 |
 | `crossOriginFrames` | false | also probe cross-origin frames (refs `f<n>:r<m>`); ignored when `scope` is set |
+| `mode` | `dom` | `dom` (DOM probe) or `ax` (Chromium accessibility tree, spec 024) |
+| `interactiveOnly` | false | only what you can act on: interactive roles (`button`, `link`, `textbox`, `checkbox`, …), editable or `tabindex>=0` |
+| `scopeRef` | none | a ref as subtree root (exclusive with `scope`); gone → `STALE_REFERENCE` |
+| `delta` | false | only what changed since a baseline (`since` or the latest one with the same params); not with `cursor` |
+| `since` | none | a `snapshotId` (`"<navigationId>:<n>"`); needs `delta` |
 
 ```json
 {"method":"snapshot","params":{"space":"SP","limit":50}}
@@ -138,6 +143,9 @@ Always follow `navigate` with `wait` (`load`, a selector, text or URL).
 {"method":"snapshot","params":{"space":"SP","scope":"#results","limit":20,"cursor":20}}
 {"method":"snapshot","params":{"space":"SP","scope":"textarea#notes","includeValues":true,"valueMaxChars":20000}}
 {"method":"snapshot","params":{"space":"SP","crossOriginFrames":true}}
+{"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true}}
+{"method":"snapshot","params":{"space":"SP","mode":"ax","scopeRef":"r12","maxDepth":4}}
+{"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true,"delta":true,"since":"3:2"}}
 ```
 
 ```jsonc
@@ -159,10 +167,56 @@ when it is semantic (has a role, `role`/`aria-label` attribute, or is `input`, `
 `name` is computed as `aria-label` → `aria-labelledby` → `<label>` → `alt` → `placeholder` →
 inner text → `name`/`title` attribute. Ref numbers are unique per space and not contiguous.
 
+AX mode (spec 024): `mode:"ax"` reads Chromium's accessibility tree through DevTools and maps
+each node to the same ref registry, so a ref from `ax` and from `dom` for the same element is
+the same and acts the same. `role`/`name` are the computed ones (labels, `aria-*`, hidden
+content dropped), nodes carry `states` (`checked`/`pressed` true/false/`"mixed"`, `expanded`,
+`selected`, `disabled`, `focused`, `required`, `invalid`, `level`) and `derivation:"ax"`.
+Same-origin iframes and closed shadow roots are included; cross-origin frames have no tree in
+this session: with `crossOriginFrames:true` the DOM probe fills them and each such node says
+`"derivation":"dom-js"`. A DevTools failure is `AX_UNAVAILABLE` (never a silent fallback).
+
+Every snapshot has `snapshotId`. With `delta:true` the result has no `nodes` but
+`{"since","delta":{"added":[…nodes],"removed":["r7"],"changed":[{"ref","states"|"name"|"role"|"value"(+"rect")}],"moved":["r9"]},"unchanged":N}`
+(`moved`: only the position changed, e.g. a layout shift; snapshot again if you need rects).
+When the baseline cannot be used the result is the full page plus
+`"delta":{"baseline":"missing","reason":"navigated"|"parameters"|"evicted"|"incomplete"|"tooLarge"}`.
+Two baselines per space are kept, in memory, never with values (only a hash).
+
 Refs (spec 007): a ref stays valid while its element stays connected to the same document, and
 the same element keeps the same ref across snapshots. A removed/replaced element, a navigation
 or a gone frame gives `STALE_REFERENCE` and nothing is sent. Passing `revision` (the snapshot's
 `revision`) opts into strict mode: any DOM mutation since that snapshot is `STALE_REFERENCE`.
+
+### `find` (no lease) — refs of the elements a locator matches (spec 024)
+
+| Param | Default | Notes |
+| --- | --- | --- |
+| `space` | required | |
+| `locator` | required | exactly one of `{role, name?, exact?}`, `{text, exact?}`, `{selector}` |
+| `mode` | `dom` | `dom` (own probe) or `ax`; `selector` always uses `dom` |
+| `limit` | 10 | 1–50 matches returned (`total` counts all) |
+| `includeHidden` | false | also invisible matches (`visible:false`) |
+| `as` | none | plan step only: variable name for the result JSON |
+
+`exact` defaults to `true` for `role`+`name` (whitespace-normalized equality) and `false` for
+`text` (case-insensitive substring). Read-only: no lease, no Canopy runtime, no `revision`
+change. Searches the document, same-origin iframes and open shadow roots (`ax` also closed ones).
+
+```json
+{"method":"find","params":{"space":"SP","locator":{"role":"button","name":"Entrar"}}}
+{"method":"find","params":{"space":"SP","locator":{"text":"olvidé"},"limit":3}}
+{"method":"find","params":{"space":"SP","locator":{"selector":"form button[type=submit]"}}}
+{"method":"find","params":{"space":"SP","locator":{"role":"link","name":"ayuda","exact":false},"mode":"ax"}}
+```
+
+```jsonc
+{"matches":[{"ref":"r11","role":"button","name":"Entrar","rect":{"x":24,"y":310,"width":96,"height":32},
+  "visible":true,"inViewport":true}],"total":1,"truncated":false,"derivation":"dom-js",
+ "revision":4,"navigationId":1}
+```
+
+No match is `total:0`, not an error; several matches are all listed (the agent chooses).
 
 ### `text` (no lease) — full visible text, paged
 
@@ -544,7 +598,8 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `scrollTo` | `ref`/`edge`/`x`/`y`, `revision` |
 | `scrollBy` | `dx`, `dy` |
 | `layout` | `action` (`maximize` targets the plan space; `restore`/`status`), `fitViewport?` |
-| `snapshot` | `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `cursor` (no `valueMaxChars`/`crossOriginFrames`) |
+| `snapshot` | `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `cursor`, `valueMaxChars`, `crossOriginFrames`, `mode`, `interactiveOnly`, `scopeRef` (`${name}`), `delta`, `since` |
+| `find` | `locator` (`role`/`name`/`text`/`selector` accept `${name}`), `mode`, `limit`, `includeHidden` |
 | `text` / `html` / `meta` | same params as the commands (no `space`); `scope`/`selector`/`ref` accept `${name}` |
 | `screenshot` | `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` |
 | `pdf` | same params as the command (no `space`/`lease`: the plan's are used) |

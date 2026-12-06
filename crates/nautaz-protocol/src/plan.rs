@@ -150,11 +150,29 @@ pub enum PlanStep {
         include_values: bool,
         #[serde(default)]
         cursor: u32,
+        #[serde(rename = "crossOriginFrames", default)]
+        cross_origin_frames: bool,
+        #[serde(rename = "valueMaxChars", default = "default_snapshot_value_chars")]
+        value_max_chars: u32,
+        /// Spec 024: `dom` (default) or `ax`.
+        #[serde(default)]
+        mode: SnapshotMode,
+        #[serde(rename = "interactiveOnly", default)]
+        interactive_only: bool,
+        /// Accepts `${name}` like other refs.
+        #[serde(rename = "scopeRef", default)]
+        scope_ref: Option<String>,
+        #[serde(default)]
+        delta: bool,
+        #[serde(default)]
+        since: Option<String>,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
     /// Read-only `text`/`html`/`meta`; `scope`/`selector`/`ref` accept `${name}`.
     Text(TextQuery),
+    /// Spec 024: read-only `find`; its matches (refs) can feed later steps through `as`.
+    Find(FindElementsQuery),
     Html(HtmlQuery),
     Meta(MetaQuery),
     /// Spec 008: print to PDF with the plan's space and lease.
@@ -211,6 +229,7 @@ impl PlanStep {
             Self::ScrollBy { .. } => "scrollBy",
             Self::Snapshot { .. } => "snapshot",
             Self::Text(_) => "text",
+            Self::Find(_) => "find",
             Self::Html(_) => "html",
             Self::Meta(_) => "meta",
             Self::Pdf(_) => "pdf",
@@ -239,6 +258,7 @@ impl PlanStep {
             | Self::Screenshot { as_var, .. }
             | Self::Layout { as_var, .. } => as_var.as_deref(),
             Self::Text(query) => query.as_var.as_deref(),
+            Self::Find(query) => query.as_var.as_deref(),
             Self::Html(query) => query.as_var.as_deref(),
             Self::Meta(query) => query.as_var.as_deref(),
             Self::Pdf(query) => query.as_var.as_deref(),
@@ -252,6 +272,7 @@ impl PlanStep {
         }
         let step_space = match self {
             Self::Text(query) => Some(&query.space),
+            Self::Find(query) => Some(&query.space),
             Self::Html(query) => Some(&query.space),
             Self::Meta(query) => Some(&query.space),
             Self::Pdf(query) => Some(&query.space),
@@ -309,6 +330,7 @@ impl PlanStep {
                 ..query.clone()
             }),
             Self::Meta(query) => Self::Meta(query.clone()),
+            Self::Find(query) => Self::Find(query.clone()),
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Expect(query) => Self::Expect(Box::new(neutralize_expect(query))),
@@ -457,25 +479,16 @@ impl PlanStep {
                 dy: *dy,
                 as_var: as_var.clone(),
             },
-            Self::Snapshot {
-                scope,
-                role,
-                text,
-                limit,
-                max_depth,
-                include_values,
-                cursor,
-                as_var,
-            } => Self::Snapshot {
-                scope: scope.clone(),
-                role: role.clone(),
-                text: text.clone(),
-                limit: *limit,
-                max_depth: *max_depth,
-                include_values: *include_values,
-                cursor: *cursor,
-                as_var: as_var.clone(),
-            },
+            Self::Snapshot { scope_ref, .. } => {
+                let mut step = self.clone();
+                if let Self::Snapshot {
+                    scope_ref: slot, ..
+                } = &mut step
+                {
+                    *slot = reference(scope_ref);
+                }
+                step
+            }
             Self::Screenshot {
                 mode,
                 reference: value,
@@ -520,6 +533,11 @@ impl PlanStep {
         let lease = || lease.map(str::to_string);
         Ok(match self {
             Self::Text(query) => Command::Text(TextQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..query.clone()
+            }),
+            Self::Find(query) => Command::Find(FindElementsQuery {
                 space: space.to_string(),
                 as_var: None,
                 ..query.clone()
@@ -717,6 +735,13 @@ impl PlanStep {
                 max_depth,
                 include_values,
                 cursor,
+                cross_origin_frames,
+                value_max_chars,
+                mode,
+                interactive_only,
+                scope_ref,
+                delta,
+                since,
                 ..
             } => Command::Snapshot {
                 space: space.to_string(),
@@ -727,8 +752,13 @@ impl PlanStep {
                 max_depth: *max_depth,
                 include_values: *include_values,
                 cursor: *cursor,
-                cross_origin_frames: false,
-                value_max_chars: DEFAULT_SNAPSHOT_VALUE_CHARS,
+                cross_origin_frames: *cross_origin_frames,
+                value_max_chars: *value_max_chars,
+                mode: *mode,
+                interactive_only: *interactive_only,
+                scope_ref: scope_ref.clone(),
+                delta: *delta,
+                since: since.clone(),
             },
             Self::Screenshot {
                 mode,
@@ -781,6 +811,18 @@ impl PlanStep {
                 ..query.clone()
             }),
             Self::Meta(query) => Self::Meta(query.clone()),
+            Self::Find(query) => {
+                let mut query = query.clone();
+                for value in [
+                    &mut query.locator.role,
+                    &mut query.locator.name,
+                    &mut query.locator.text,
+                    &mut query.locator.selector,
+                ] {
+                    *value = optional(value)?;
+                }
+                Self::Find(query)
+            }
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Expect(query) => Self::Expect(Box::new(interpolate_expect(query, variables)?)),
@@ -924,21 +966,31 @@ impl PlanStep {
                 scope,
                 role,
                 text: filter,
-                limit,
-                max_depth,
-                include_values,
-                cursor,
-                as_var,
-            } => Self::Snapshot {
-                scope: optional(scope)?,
-                role: optional(role)?,
-                text: optional(filter)?,
-                limit: *limit,
-                max_depth: *max_depth,
-                include_values: *include_values,
-                cursor: *cursor,
-                as_var: as_var.clone(),
-            },
+                scope_ref,
+                ..
+            } => {
+                let (scope, role, filter, scope_ref) = (
+                    optional(scope)?,
+                    optional(role)?,
+                    optional(filter)?,
+                    optional(scope_ref)?,
+                );
+                let mut step = self.clone();
+                if let Self::Snapshot {
+                    scope: scope_slot,
+                    role: role_slot,
+                    text: text_slot,
+                    scope_ref: ref_slot,
+                    ..
+                } = &mut step
+                {
+                    *scope_slot = scope;
+                    *role_slot = role;
+                    *text_slot = filter;
+                    *ref_slot = scope_ref;
+                }
+                step
+            }
             Self::Screenshot {
                 mode,
                 reference: value,
@@ -1096,12 +1148,13 @@ fn interpolate_expect(
 }
 
 /// Whether a plan step may change page or space state (cancellation reports it). Reads
-/// (`wait`, `snapshot`, `text`, `expect`…) never do.
+/// (`wait`, `snapshot`, `find`, `text`, `expect`…) never do.
 pub fn plan_step_has_effects(step: &PlanStep) -> bool {
     !matches!(
         step,
         PlanStep::Wait { .. }
             | PlanStep::Snapshot { .. }
+            | PlanStep::Find(_)
             | PlanStep::Text(_)
             | PlanStep::Html(_)
             | PlanStep::Meta(_)

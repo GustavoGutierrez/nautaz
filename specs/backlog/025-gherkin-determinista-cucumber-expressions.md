@@ -297,6 +297,8 @@ prueba en `examples/features/` (EN y ES). Cubre R1, R4–R7, R9, R11, R12. Regre
 
 - **023 (obligatoria):** aserciones, estados y `EXPECT_FAILED` con `expected`/`actual`.
 - **024 (opcional):** `find` para `{role} {string}`; sin ella, snapshot DOM.
+  Antes, unificar `FindLocator` (024, `find.rs`) con `Locator` (023, `locator.rs`): `exact` en
+  `text`, sin `ref` en `find`, límite en bytes/caracteres y `normalize_name`/`normalize_text`.
 - 007 (hecha): refs en modo identidad.
 
 ## Preguntas abiertas

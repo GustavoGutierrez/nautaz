@@ -22,6 +22,8 @@ pub enum Shape {
     Snapshot,
     /// Status without null/empty fields (`status`-backed actions).
     Status,
+    /// Spec 024: `find` matches without default flags.
+    Find,
     /// Screenshot; `inline` attaches the PNG as `image` content.
     Screenshot { inline: bool },
 }
@@ -41,14 +43,28 @@ pub fn compact_snapshot(value: Value) -> Value {
         let nodes = nodes.into_iter().map(compact_node).collect();
         snapshot.insert("nodes".into(), Value::Array(nodes));
     }
+    // Spec 024: a delta carries added nodes (compacted like any node) and changed fields.
+    if let Some(Value::Object(delta)) = snapshot.get_mut("delta") {
+        if let Some(Value::Array(added)) = delta.remove("added") {
+            let added = added.into_iter().map(compact_node).collect();
+            delta.insert("added".into(), Value::Array(added));
+        }
+        if let Some(Value::Array(changed)) = delta.get_mut("changed") {
+            for entry in changed.iter_mut() {
+                if let Some(rect) = entry.get_mut("rect") {
+                    *rect = compact_rect(rect.take());
+                }
+            }
+        }
+    }
     snapshot.retain(|_, value| !value.is_null());
     snapshot.insert("detail".into(), Value::from("compact"));
     if snapshot.get("truncated").and_then(Value::as_bool) == Some(true) {
         let hint = match snapshot.get("nextCursor").and_then(Value::as_u64) {
             Some(cursor) => format!(
-                "more nodes: call again with cursor={cursor}, or narrow with role/text/scope"
+                "more nodes: call again with cursor={cursor}, narrow with role/text/scopeRef/interactiveOnly, or use action find"
             ),
-            None => "result truncated: narrow with role/text/scope or lower maxDepth".into(),
+            None => "result truncated: narrow with role/text/scopeRef/interactiveOnly, lower maxDepth, or use action find".into(),
         };
         snapshot.insert("hint".into(), Value::from(hint));
     }
@@ -90,18 +106,7 @@ fn compact_node(node: Value) -> Value {
         out.insert("depth".into(), depth);
     }
     if let Some(rect) = node.remove("rect") {
-        let field = |key: &str| rect.get(key).cloned().unwrap_or(Value::Null);
-        let compact = if rect.is_object() {
-            Value::Array(vec![
-                field("x"),
-                field("y"),
-                field("width"),
-                field("height"),
-            ])
-        } else {
-            rect
-        };
-        out.insert("rect".into(), compact);
+        out.insert("rect".into(), compact_rect(rect));
     }
     for (key, value) in node {
         let keep = match (key.as_str(), &value) {
@@ -115,6 +120,59 @@ fn compact_node(node: Value) -> Value {
         }
     }
     Value::Object(out)
+}
+
+/// Spec 024: compact view of a `find` result: rects as arrays, `visible:true` and
+/// `inViewport:true` dropped (only exceptions are said).
+pub fn compact_find(value: Value) -> Value {
+    let Value::Object(mut found) = value else {
+        return value;
+    };
+    if let Some(Value::Array(matches)) = found.remove("matches") {
+        let matches = matches
+            .into_iter()
+            .map(|item| {
+                let Value::Object(item) = item else {
+                    return item;
+                };
+                let out: Map<String, Value> = item
+                    .into_iter()
+                    .filter(|(key, value)| match (key.as_str(), value) {
+                        (_, Value::Null) => false,
+                        ("visible" | "inViewport", Value::Bool(flag)) => !flag,
+                        _ => true,
+                    })
+                    .map(|(key, value)| {
+                        let value = if key == "rect" {
+                            compact_rect(value)
+                        } else {
+                            value
+                        };
+                        (key, value)
+                    })
+                    .collect();
+                Value::Object(out)
+            })
+            .collect();
+        found.insert("matches".into(), Value::Array(matches));
+    }
+    found.retain(|_, value| !value.is_null());
+    found.insert("detail".into(), Value::from("compact"));
+    Value::Object(found)
+}
+
+/// `{x, y, width, height}` as `[x, y, width, height]`; anything else unchanged.
+fn compact_rect(rect: Value) -> Value {
+    if !rect.is_object() {
+        return rect;
+    }
+    let field = |key: &str| rect.get(key).cloned().unwrap_or(Value::Null);
+    Value::Array(vec![
+        field("x"),
+        field("y"),
+        field("width"),
+        field("height"),
+    ])
 }
 
 /// Compact view of a `status` result: drops `null`, empty arrays and objects, and
@@ -356,5 +414,64 @@ mod tests {
         assert!(screenshot_image(&mut large).is_none());
         assert!(large["inlineSkipped"].as_str().unwrap().contains("clip"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn s024_compact_snapshot_keeps_states_and_points_to_find() {
+        let mut ax = node("r9", "checkbox", "Recordarme", 2, 0);
+        ax["states"] = json!({"checked": false});
+        let snapshot = json!({"derivation": "ax", "snapshotId": "4:7", "count": 1, "total": 300,
+                              "truncated": true, "nextCursor": 1, "nodes": [ax]});
+        let compact = compact_snapshot(snapshot);
+        assert_eq!(compact["nodes"][0]["states"], json!({"checked": false}));
+        assert_eq!(compact["snapshotId"], "4:7");
+        assert!(compact["hint"].as_str().unwrap().contains("find"));
+    }
+
+    #[test]
+    fn s024_compact_snapshot_compacts_delta_nodes() {
+        let snapshot = json!({
+            "derivation": "ax", "snapshotId": "4:8", "since": "4:7", "unchanged": 57,
+            "delta": {
+                "added": [node("r40", "alert", "Contraseña incorrecta", 4, 0)],
+                "removed": ["r11"],
+                "changed": [{"ref": "r9", "states": {"checked": true}},
+                            {"ref": "r5", "rect": {"x": 1, "y": 2, "width": 3, "height": 4}}]
+            }
+        });
+        let compact = compact_snapshot(snapshot);
+        assert_eq!(
+            compact["delta"]["added"][0],
+            json!({"ref": "r40", "role": "alert", "name": "Contraseña incorrecta", "depth": 4, "rect": [8, 8, 39, 17]})
+        );
+        assert_eq!(compact["delta"]["removed"], json!(["r11"]));
+        assert_eq!(
+            compact["delta"]["changed"][0],
+            json!({"ref": "r9", "states": {"checked": true}})
+        );
+        assert_eq!(
+            compact["delta"]["changed"][1],
+            json!({"ref": "r5", "rect": [1, 2, 3, 4]})
+        );
+        assert_eq!(compact["unchanged"], 57);
+        assert!(compact.get("hint").is_none());
+    }
+
+    #[test]
+    fn s024_compact_find_drops_defaults() {
+        let found = json!({"matches": [
+            {"ref": "r11", "role": "button", "name": "Entrar", "rect": {"x": 1, "y": 2, "width": 3, "height": 4},
+             "visible": true, "inViewport": true, "states": {"disabled": true}},
+            {"ref": "r12", "role": "button", "name": "Entrar", "rect": {"x": 1, "y": 900, "width": 3, "height": 4},
+             "visible": true, "inViewport": false}
+        ], "total": 2, "truncated": false, "revision": 3, "navigationId": 1, "derivation": "dom-js"});
+        let compact = compact_find(found);
+        assert_eq!(
+            compact["matches"][0],
+            json!({"ref": "r11", "role": "button", "name": "Entrar", "rect": [1, 2, 3, 4], "states": {"disabled": true}})
+        );
+        assert_eq!(compact["matches"][1]["inViewport"], false);
+        assert_eq!(compact["total"], 2);
+        assert_eq!(compact["detail"], "compact");
     }
 }

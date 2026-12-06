@@ -18,6 +18,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `UNSUPPORTED_FORMAT` | Screenshot format other than png | Use png |
 | `USE_PRESS` ✓ | Control character (`\n`, `\t`…) in `type`/`fill` text | Split text and send `press` `Enter`/`Tab` |
 | `INVALID_KEY` ✓ | Unknown key or chord | Use the key names in `commands.md` § Input |
+| `AX_UNAVAILABLE` | `snapshot`/`find` `mode:"ax"`: a DevTools step failed (`details.step`) | Retry once, or use `mode:"dom"` |
 
 ## Targets, refs and focus (nothing sent)
 

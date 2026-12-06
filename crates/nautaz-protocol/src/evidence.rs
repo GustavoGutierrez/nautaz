@@ -849,7 +849,7 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
                 }
             }
             // Read-only observation is not replayed.
-            "status" | "snapshot" | "text" | "html" | "meta" | "screenshot" | "pdf"
+            "status" | "snapshot" | "find" | "text" | "html" | "meta" | "screenshot" | "pdf"
             | "resources" | "console" | "assets" | "frames" | "metrics" | "space.claim"
             | "space.release" => {}
             // Spec 017: a cookie import reads the user's browser secrets; it is never part

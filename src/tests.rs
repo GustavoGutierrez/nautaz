@@ -694,6 +694,11 @@ fn f21_snapshot_command_serde_and_validation() {
             cursor: 0,
             cross_origin_frames: false,
             value_max_chars: DEFAULT_SNAPSHOT_VALUE_CHARS,
+            mode: SnapshotMode::Dom,
+            interactive_only: false,
+            scope_ref: None,
+            delta: false,
+            since: None,
         }
         .validate()
         .unwrap_err();
@@ -742,7 +747,10 @@ fn snapshot_node(
         name_truncated: false,
         value_truncated: false,
         value_length: None,
+        states: None,
+        derivation: None,
         sensitive,
+        focusable: false,
     }
 }
 

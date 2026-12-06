@@ -51,8 +51,44 @@ pub struct SnapshotNode {
     pub value_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_length: Option<u32>,
+    /// Spec 024: non-default accessibility states (`checked`, `disabled`, `expanded`…);
+    /// only `mode:"ax"` fills them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<serde_json::Map<String, Value>>,
+    /// Spec 024: per-node derivation when it differs from the snapshot's (`"dom-js"` for
+    /// cross-origin frame nodes filled by the DOM probe in `mode:"ax"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivation: Option<String>,
     #[serde(default, skip_serializing)]
     pub sensitive: bool,
+    /// Spec 024: probe metadata for `interactiveOnly` (`tabindex >= 0`); never serialized.
+    #[serde(default, skip_serializing)]
+    pub focusable: bool,
+}
+
+/// Spec 024: where `snapshot` and `find` read roles and names from. `dom` (default) is the
+/// DOM probe with its own heuristics; `ax` is Chromium's accessibility tree.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum SnapshotMode {
+    #[default]
+    Dom,
+    Ax,
+}
+impl SnapshotMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dom => "dom",
+            Self::Ax => "ax",
+        }
+    }
+    /// The `derivation` a snapshot of this mode reports.
+    pub fn derivation(self) -> &'static str {
+        match self {
+            Self::Dom => "dom-js",
+            Self::Ax => "ax",
+        }
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -82,6 +118,21 @@ pub struct SnapshotQuery {
     /// E1: characters of each editable value to return (`includeValues`), 1..=20000.
     #[serde(default = "default_snapshot_value_chars")]
     pub value_max_chars: u32,
+    /// Spec 024: `dom` (default) or `ax`.
+    #[serde(default)]
+    pub mode: SnapshotMode,
+    /// Spec 024: only interactive nodes (`AX_INTERACTIVE_ROLES`, editable or `tabindex>=0`).
+    #[serde(default)]
+    pub interactive_only: bool,
+    /// Spec 024: limit the snapshot to the subtree of a ref; excludes `scope`.
+    #[serde(default)]
+    pub scope_ref: Option<String>,
+    /// Spec 024: return only what changed since a baseline (`since`, or the latest one).
+    #[serde(default)]
+    pub delta: bool,
+    /// Spec 024: `snapshotId` of the baseline for `delta`.
+    #[serde(default)]
+    pub since: Option<String>,
 }
 pub fn default_snapshot_value_chars() -> u32 {
     DEFAULT_SNAPSHOT_VALUE_CHARS
@@ -98,6 +149,11 @@ impl Default for SnapshotQuery {
             cursor: 0,
             cross_origin_frames: false,
             value_max_chars: DEFAULT_SNAPSHOT_VALUE_CHARS,
+            mode: SnapshotMode::Dom,
+            interactive_only: false,
+            scope_ref: None,
+            delta: false,
+            since: None,
         }
     }
 }
@@ -128,6 +184,27 @@ impl SnapshotQuery {
                     "snapshot {name} is too long"
                 )));
             }
+        }
+        if let Some(reference) = &self.scope_ref {
+            if self.scope.is_some() {
+                return Err(CommandError::invalid_argument(
+                    "snapshot scope and scopeRef are exclusive",
+                ));
+            }
+            validate_reference(reference)?;
+        }
+        if self.delta && self.cursor > 0 {
+            return Err(CommandError::invalid_argument(
+                "snapshot delta cannot be combined with cursor",
+            ));
+        }
+        if let Some(since) = &self.since {
+            if !self.delta {
+                return Err(CommandError::invalid_argument(
+                    "snapshot since requires delta:true",
+                ));
+            }
+            SnapshotId::parse(since)?;
         }
         Ok(())
     }
@@ -283,9 +360,13 @@ pub fn build_snapshot_window(
     scan: SnapshotScan,
     budget: usize,
 ) -> Value {
+    // `ax` nodes come windowed and filtered by the engine (the AX tree already drops
+    // hidden content; zero-size nodes stay, marked `visible:false`).
+    let ax = query.mode == SnapshotMode::Ax;
     let filtered: Vec<SnapshotNode> = nodes
         .into_iter()
-        .filter(|node| node.visible && snapshot_matches(node, query))
+        .filter(|node| ax || (node.visible && snapshot_matches(node, query)))
+        .filter(|node| ax || !query.interactive_only || snapshot_node_is_interactive(node))
         .collect();
     let limit = query.limit.max(1) as usize;
     let (start, total, mut page) = match scan.matched {
@@ -312,7 +393,7 @@ pub fn build_snapshot_window(
             .filter(|node| node.name_truncated || node.value_truncated)
             .count();
         let value = json!({
-            "derivation": "dom-js",
+            "derivation": query.mode.derivation(),
             "fieldsTruncated": fields_truncated,
             "scope": query.scope,
             "count": page.len(),
@@ -338,4 +419,185 @@ pub fn build_snapshot_page(
     scan_truncated: bool,
 ) -> Value {
     build_snapshot_page_with_budget(nodes, query, scan_truncated, MAX_SNAPSHOT_BYTES)
+}
+
+#[cfg(test)]
+mod s024_tests {
+    use super::*;
+
+    fn parse(params: Value) -> Result<Command, String> {
+        serde_json::from_value(json!({"method": "snapshot", "params": params}))
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn s024_r1_snapshot_mode_defaults_to_dom_and_rejects_unknown() {
+        let Command::Snapshot { mode, .. } = parse(json!({"space": "s"})).unwrap() else {
+            panic!("snapshot");
+        };
+        assert_eq!(mode, SnapshotMode::Dom);
+        let Command::Snapshot { mode, .. } = parse(json!({"space": "s", "mode": "ax"})).unwrap()
+        else {
+            panic!("snapshot");
+        };
+        assert_eq!(mode, SnapshotMode::Ax);
+        assert!(parse(json!({"space": "s", "mode": "tree"})).is_err());
+        assert_eq!(SnapshotQuery::default().mode, SnapshotMode::Dom);
+        assert_eq!(SnapshotMode::Dom.derivation(), "dom-js");
+        assert_eq!(SnapshotMode::Ax.derivation(), "ax");
+    }
+
+    #[test]
+    fn s024_r1_default_dom_page_has_no_new_node_fields() {
+        let node: SnapshotNode = serde_json::from_value(json!({
+            "ref": "r1", "path": "button#a", "tag": "button", "role": "button", "name": "A",
+            "rect": {"x": 0, "y": 0, "width": 10, "height": 10}, "editable": false,
+            "visible": true, "depth": 0, "childCount": 0, "focusable": true
+        }))
+        .unwrap();
+        let page = build_snapshot_page(vec![node], &SnapshotQuery::default(), false);
+        let node = &page["nodes"][0];
+        for absent in ["states", "derivation", "focusable", "sensitive"] {
+            assert!(node.get(absent).is_none(), "{absent} leaked: {node}");
+        }
+        assert_eq!(page["derivation"], "dom-js");
+    }
+
+    #[test]
+    fn s024_r6_scope_and_scope_ref_are_exclusive() {
+        let query = SnapshotQuery {
+            scope: Some("main".into()),
+            scope_ref: Some("r3".into()),
+            ..Default::default()
+        };
+        assert_eq!(query.validate().unwrap_err().code, "INVALID_ARGUMENT");
+        let error = parse(json!({"space": "s", "scope": "main", "scopeRef": "r3"}))
+            .unwrap()
+            .validate()
+            .unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        assert!(error.message.contains("scopeRef"), "{}", error.message);
+    }
+
+    #[test]
+    fn s024_r6_scope_ref_must_be_a_valid_ref() {
+        for bad in ["", "x1", "r0", "f:r1"] {
+            let query = SnapshotQuery {
+                scope_ref: Some(bad.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                query.validate().unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
+        for good in ["r7", "f2:r9"] {
+            let query = SnapshotQuery {
+                scope_ref: Some(good.into()),
+                ..Default::default()
+            };
+            assert!(query.validate().is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn s024_r7_delta_with_cursor_is_invalid() {
+        let query = SnapshotQuery {
+            delta: true,
+            cursor: 100,
+            ..Default::default()
+        };
+        assert_eq!(query.validate().unwrap_err().code, "INVALID_ARGUMENT");
+        let error = parse(json!({"space": "s", "delta": true, "cursor": 5}))
+            .unwrap()
+            .validate()
+            .unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        // `since` only makes sense with `delta`, and must be a snapshot id.
+        let query = SnapshotQuery {
+            since: Some("4:7".into()),
+            ..Default::default()
+        };
+        assert_eq!(query.validate().unwrap_err().code, "INVALID_ARGUMENT");
+        let query = SnapshotQuery {
+            delta: true,
+            since: Some("nope".into()),
+            ..Default::default()
+        };
+        assert_eq!(query.validate().unwrap_err().code, "INVALID_ARGUMENT");
+        let query = SnapshotQuery {
+            delta: true,
+            since: Some("4:7".into()),
+            ..Default::default()
+        };
+        assert!(query.validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod s024_window_tests {
+    use super::*;
+
+    fn node(reference: &str, role: &str, visible: bool) -> SnapshotNode {
+        serde_json::from_value(json!({
+            "ref": reference, "path": "", "tag": "div", "role": role, "name": "n",
+            "rect": {"x": 0, "y": 0, "width": 0, "height": 0}, "editable": false,
+            "visible": visible, "depth": 0, "childCount": 0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn s024_ax_window_keeps_zero_size_nodes_and_reports_ax() {
+        let query = SnapshotQuery {
+            mode: SnapshotMode::Ax,
+            limit: 2,
+            cursor: 2,
+            ..Default::default()
+        };
+        // The engine windows AX candidates itself: nodes start at `cursor` of `total`.
+        let scan = SnapshotScan {
+            offset: 2,
+            matched: Some(5),
+            ..Default::default()
+        };
+        let page = build_snapshot_window(
+            vec![node("r3", "button", false), node("r4", "link", true)],
+            &query,
+            scan,
+            MAX_SNAPSHOT_BYTES,
+        );
+        assert_eq!(page["derivation"], "ax");
+        assert_eq!(page["count"], 2);
+        assert_eq!(page["total"], 5);
+        assert_eq!(page["nextCursor"], 4);
+        assert_eq!(page["nodes"][0]["visible"], false);
+    }
+
+    #[test]
+    fn s024_r5_dom_window_applies_interactive_only_host_side() {
+        let query = SnapshotQuery {
+            interactive_only: true,
+            ..Default::default()
+        };
+        let mut focusable = node("r3", "", true);
+        focusable.focusable = true;
+        let page = build_snapshot_page(
+            vec![
+                node("r1", "heading", true),
+                node("r2", "button", true),
+                focusable,
+            ],
+            &query,
+            false,
+        );
+        let refs: Vec<&str> = page["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["ref"].as_str().unwrap())
+            .collect();
+        assert_eq!(refs, vec!["r2", "r3"]);
+    }
 }

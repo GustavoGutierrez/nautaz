@@ -1,0 +1,191 @@
+{
+  "tokenizer": {
+    "name": "tiktoken:o200k_base",
+    "proxy": true,
+    "imageMethod": "estimate:(w*h)/750 after scaling to <=1568px edge and <=1.15MP",
+    "tiktokenVersion": "0.9.0"
+  },
+  "runs": 5,
+  "fixtures": {
+    "catalog": {
+      "nodes": {
+        "dom": 195,
+        "ax": 258,
+        "ax-interactive": 130
+      },
+      "modes": {
+        "dom": {
+          "bytes": 42459,
+          "tokens": 14350,
+          "mcpCompactBytes": 18111,
+          "mcpCompactTokens": 6502,
+          "medianMs": 20.5
+        },
+        "ax": {
+          "bytes": 42622,
+          "tokens": 14315,
+          "mcpCompactBytes": 18290,
+          "mcpCompactTokens": 6516,
+          "medianMs": 60.5
+        },
+        "ax-interactive": {
+          "bytes": 27194,
+          "tokens": 9128,
+          "mcpCompactBytes": 11012,
+          "mcpCompactTokens": 3957,
+          "medianMs": 55.2
+        },
+        "delta": {
+          "bytes": 1028,
+          "tokens": 437,
+          "mcpCompactBytes": 1047,
+          "mcpCompactTokens": 441,
+          "medianMs": 51.1,
+          "baseline": "found"
+        },
+        "find": {
+          "bytes": 223,
+          "tokens": 72,
+          "mcpCompactBytes": 202,
+          "mcpCompactTokens": 64,
+          "medianMs": 10.4
+        }
+      }
+    },
+    "form": {
+      "nodes": {
+        "dom": 88,
+        "ax": 89,
+        "ax-interactive": 85
+      },
+      "modes": {
+        "dom": {
+          "bytes": 17199,
+          "tokens": 5601,
+          "mcpCompactBytes": 8986,
+          "mcpCompactTokens": 3012,
+          "medianMs": 19.2
+        },
+        "ax": {
+          "bytes": 17277,
+          "tokens": 5632,
+          "mcpCompactBytes": 9059,
+          "mcpCompactTokens": 3043,
+          "medianMs": 50.9
+        },
+        "ax-interactive": {
+          "bytes": 16282,
+          "tokens": 5318,
+          "mcpCompactBytes": 8622,
+          "mcpCompactTokens": 2895,
+          "medianMs": 52.8
+        },
+        "delta": {
+          "bytes": 794,
+          "tokens": 317,
+          "mcpCompactBytes": 813,
+          "mcpCompactTokens": 321,
+          "medianMs": 56.3,
+          "baseline": "found"
+        },
+        "find": {
+          "bytes": 225,
+          "tokens": 70,
+          "mcpCompactBytes": 204,
+          "mcpCompactTokens": 62,
+          "medianMs": 10.5
+        }
+      }
+    },
+    "article": {
+      "nodes": {
+        "dom": 143,
+        "ax": 143,
+        "ax-interactive": 65
+      },
+      "modes": {
+        "dom": {
+          "bytes": 43474,
+          "tokens": 12873,
+          "mcpCompactBytes": 18371,
+          "mcpCompactTokens": 5805,
+          "medianMs": 20.7
+        },
+        "ax": {
+          "bytes": 43270,
+          "tokens": 12847,
+          "mcpCompactBytes": 18401,
+          "mcpCompactTokens": 5836,
+          "medianMs": 51.5
+        },
+        "ax-interactive": {
+          "bytes": 13772,
+          "tokens": 4695,
+          "mcpCompactBytes": 5731,
+          "mcpCompactTokens": 2103,
+          "medianMs": 40.7
+        },
+        "delta": {
+          "bytes": 640,
+          "tokens": 251,
+          "mcpCompactBytes": 659,
+          "mcpCompactTokens": 255,
+          "medianMs": 51.4,
+          "baseline": "found"
+        },
+        "find": {
+          "bytes": 226,
+          "tokens": 70,
+          "mcpCompactBytes": 187,
+          "mcpCompactTokens": 57,
+          "medianMs": 10.3
+        }
+      }
+    },
+    "spa": {
+      "nodes": {
+        "dom": 54,
+        "ax": 54,
+        "ax-interactive": 26
+      },
+      "modes": {
+        "dom": {
+          "bytes": 12667,
+          "tokens": 4195,
+          "mcpCompactBytes": 4903,
+          "mcpCompactTokens": 1747,
+          "medianMs": 20.6
+        },
+        "ax": {
+          "bytes": 12798,
+          "tokens": 4204,
+          "mcpCompactBytes": 5151,
+          "mcpCompactTokens": 1822,
+          "medianMs": 32.1
+        },
+        "ax-interactive": {
+          "bytes": 6044,
+          "tokens": 1969,
+          "mcpCompactBytes": 2255,
+          "mcpCompactTokens": 808,
+          "medianMs": 39.0
+        },
+        "delta": {
+          "bytes": 381,
+          "tokens": 140,
+          "mcpCompactBytes": 400,
+          "mcpCompactTokens": 144,
+          "medianMs": 45.5,
+          "baseline": "found"
+        },
+        "find": {
+          "bytes": 220,
+          "tokens": 71,
+          "mcpCompactBytes": 181,
+          "mcpCompactTokens": 58,
+          "medianMs": 10.3
+        }
+      }
+    }
+  }
+}

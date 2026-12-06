@@ -115,6 +115,7 @@ fn finish_call(era: Era, shape: Shape, result: Result<Value, ToolError>) -> Valu
         Shape::Raw => value,
         Shape::Snapshot => compact::compact_snapshot(value),
         Shape::Status => compact::compact_status(value),
+        Shape::Find => compact::compact_find(value),
         Shape::Screenshot { inline } => {
             if inline {
                 image = compact::screenshot_image(&mut value);
@@ -569,6 +570,11 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "valueMaxChars",
                     "cursor",
                     "crossOriginFrames",
+                    "mode",
+                    "interactiveOnly",
+                    "scopeRef",
+                    "delta",
+                    "since",
                 ],
             )?;
             params.insert("space".into(), json!(require_str(args, "space")?));
@@ -585,10 +591,45 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "valueMaxChars",
                     "cursor",
                     "crossOriginFrames",
+                    "mode",
+                    "interactiveOnly",
+                    "scopeRef",
+                    "delta",
+                    "since",
                 ],
             );
             shape = detail(args, Shape::Snapshot)?;
             "snapshot"
+        }
+        // Spec 024: the locator fields are flat in the tool arguments.
+        "find" => {
+            ensure_allowed(
+                args,
+                &[
+                    "action",
+                    "space",
+                    "detail",
+                    "role",
+                    "name",
+                    "exact",
+                    "text",
+                    "selector",
+                    "mode",
+                    "limit",
+                    "includeHidden",
+                ],
+            )?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            let mut locator = Map::new();
+            copy(
+                args,
+                &mut locator,
+                &["role", "name", "exact", "text", "selector"],
+            );
+            params.insert("locator".into(), Value::Object(locator));
+            copy(args, &mut params, &["mode", "limit", "includeHidden"]);
+            shape = detail(args, Shape::Find)?;
+            "find"
         }
         "wait" => {
             ensure_allowed(
@@ -1975,10 +2016,10 @@ mod tests {
         let legacy = serde_json::to_string(&json!({"tools": tool_definitions()}))
             .unwrap()
             .len();
-        // Baseline before spec 021: 21 730 bytes. Budget: at most 60 % of it. Spec 023
-        // (`observe` action `expect`, `run` op `expect`) brought it to 12 890 bytes: still
-        // inside the same budget.
-        assert!(legacy <= 13_000, "tools/list is {legacy} bytes");
+        // Baseline before spec 021: 21 730 bytes; spec 021 cut it to at most 60 % of that.
+        // Spec 023 (`expect`) brought it to 12 890 bytes and spec 024 (snapshot mode/delta,
+        // `find`) adds 362: 13 252 bytes after merging both, so the cap moved to 13 500.
+        assert!(legacy <= 13_500, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
@@ -2006,6 +2047,49 @@ mod tests {
         );
         assert_eq!(error["isError"], true);
         assert!(error.get("structuredContent").is_none());
+    }
+
+    #[test]
+    fn s024_observe_snapshot_passes_ax_mode_and_delta() {
+        let call = map_tool_call(
+            "observe",
+            &json!({"action":"snapshot","space":"s","mode":"ax","interactiveOnly":true,
+                    "scopeRef":"r4","delta":true,"since":"3:2"}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "snapshot");
+        assert_eq!(call.shape, Shape::Snapshot);
+        assert_eq!(
+            call.params.unwrap(),
+            json!({"space":"s","mode":"ax","interactiveOnly":true,"scopeRef":"r4","delta":true,"since":"3:2"})
+        );
+    }
+
+    #[test]
+    fn s024_observe_find_builds_the_locator() {
+        let call = map_tool_call(
+            "observe",
+            &json!({"action":"find","space":"s","role":"button","name":"Entrar","exact":false,"limit":3}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "find");
+        assert_eq!(call.shape, Shape::Find);
+        assert_eq!(
+            call.params.unwrap(),
+            json!({"space":"s","locator":{"role":"button","name":"Entrar","exact":false},"limit":3})
+        );
+        let by_text = map_tool_call(
+            "observe",
+            &json!({"action":"find","space":"s","text":"Olvidé","mode":"ax","detail":"full"}),
+        )
+        .unwrap();
+        assert_eq!(by_text.shape, Shape::Raw);
+        assert_eq!(
+            by_text.params.unwrap(),
+            json!({"space":"s","locator":{"text":"Olvidé"},"mode":"ax"})
+        );
+        let unknown = map_tool_call("observe", &json!({"action":"find","space":"s","ref":"r1"}));
+        assert_eq!(unknown.unwrap_err().code, "INVALID_ARGUMENT");
     }
 
     #[test]

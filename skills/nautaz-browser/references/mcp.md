@@ -98,6 +98,8 @@ client sends no handshake: every request carries its version and capabilities in
   (`editable:true`, `visible:false`, `sensitive`…), `value`/frame fields when present; no
   `path`/`childCount`; container names cut to 80 chars (`nameTruncated`). The result says
   `detail:"compact"` and, when truncated, a `hint` with the next `cursor`. About 57 % smaller.
+  AX `states` stay; a `delta` keeps `removed`, compacts `added` nodes and `changed` rects.
+- `observe find` is compact by default: `rect` as an array, `visible`/`inViewport` only when false.
 - `status` (`observe`, `workspace`, `inspect status`/`navigation`) drops `null`, empty lists
   and `…Dropped: 0` counters.
 - `detail:"full"` (MCP-only argument, never sent to the daemon) returns the daemon JSON
@@ -126,7 +128,8 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 
 | `action` | Arguments | Daemon command |
 | --- | --- | --- |
-| `snapshot` | `space`, `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `valueMaxChars`, `cursor`, `crossOriginFrames`, `detail` | `snapshot` |
+| `snapshot` | `space`, `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `valueMaxChars`, `cursor`, `crossOriginFrames`, `mode` (`dom`/`ax`), `interactiveOnly`, `scopeRef`, `delta`, `since`, `detail` | `snapshot` |
+| `find` | `space`, `role`, `name`, `exact`, `text`, `selector` (one locator: they become `locator`), `mode`, `limit`, `includeHidden`, `detail` | `find` |
 | `wait` | `space`, `condition` (required), `timeoutMs`, `pollMs` | `wait` |
 | `status` | `space`, `detail` | `status` |
 | `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration`, `hideOverlays`, `inline` | `screenshot` |
@@ -210,6 +213,8 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"act","arguments":{"action":"press","space":"SP","key":"Enter"}}}
 {"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"observe","arguments":{"action":"wait","space":"SP","condition":{"kind":"networkQuiet","idleMs":300}}}}
 {"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","role":"link","limit":5}}}
+{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","mode":"ax","interactiveOnly":true}}}
+{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"observe","arguments":{"action":"find","space":"SP","role":"button","name":"Search"}}}
 {"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","deadlineMs":10000,"steps":[{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/login"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}}
 {"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"act","arguments":{"action":"dialog","space":"SP","dialogAction":"accept","promptText":"Ada"}}}
 {"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"act","arguments":{"action":"touch","space":"SP","gesture":{"kind":"tap","x":100,"y":150}}}}
