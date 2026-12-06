@@ -1,6 +1,6 @@
 # 024 — Snapshot de accesibilidad (AX), `find` y snapshots incrementales
 
-> **Estado:** backlog — 2026-12-06 — propuesta pendiente de decisión. No iniciada.
+> **Estado:** in-progress — 2026-12-06 — *spikes* hechos (ver «Resultados de los *spikes*»); implementación en curso.
 > Independiente; la spec 025 (Gherkin) la aprovecha para localizar por rol y nombre.
 
 ## Problema
@@ -70,6 +70,53 @@ Fuera:
 | MCP | `mcp.rs` `map_observe` (`snapshot` con `detail`), `mcp/compact.rs` `compact_snapshot` | vista compacta por defecto; catálogo ≤ 13 000 B (test) y hoy ~12 631 B |
 | Plan | `plan.rs` `PlanStep::Snapshot` | admite `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `cursor`, `as`; **no** `crossOriginFrames` ni `valueMaxChars` |
 | Bench | `bench/mcp_sizes.py` (página de 60 artículos), `bench/tokenizers.py` | base para medir |
+
+## Resultados de los *spikes* (2026-12-06, CEF 154.5.0, headless, build debug)
+
+Medidos con un *spike* temporal (`engine/ax_spike.rs`, ya retirado) sobre dos fixtures locales:
+una página con `role=switch`, `<select>`, `aria-hidden`, `role=presentation`,
+`<fieldset><legend>`, shadow abierto y cerrado, iframe same-origin e iframe cross-origin
+(`localhost` frente a `127.0.0.1`), y el catálogo de 60 artículos (783 nodos AX, 300
+mapeables).
+
+| Medida | Resultado |
+| --- | --- |
+| `Accessibility.getFullAXTree` | 9 ms / 48 nodos / 21 KB; 27 ms / 783 nodos / 302 KB |
+| `DOM.resolveNode` secuencial (`DevTools::call`) | ≈ 2,4 ms por nodo (pausa de 2 ms del bucle): 300 nodos ≈ 0,7 s, inaceptable |
+| `DOM.resolveNode` en tubería (enviar todo, recoger después) | 300 nodos en 10 ms |
+| `Runtime.callFunctionOn` por nodo en tubería (guardar el elemento en `window.top`) | 300 nodos en 7 ms |
+| `Runtime.callFunctionOn` en lote sobre `document` con los elementos como argumentos | 300 nodos en 3 ms, **solo** si todos son del contexto del documento superior |
+| Probe de mapeo (`refFor`/`info`) sobre los elementos guardados | 9 ms (300 nodos) |
+| Snapshot DOM equivalente (500 de límite, 300 nodos) | 27 ms |
+| `revision` antes/después de leer el árbol AX y mapear | sin cambios (0 → 0) |
+
+Conclusiones y ajustes de diseño:
+
+1. **Mapeo AX → ref (riesgo 1).** Viable con mensajes en tubería: `DevTools::call_many` envía
+   todos los `DOM.resolveNode` y después recoge los resultados con un solo plazo. Cada elemento
+   se guarda con un `Runtime.callFunctionOn` (también en tubería) en un array temporal de
+   `window.top` con nombre aleatorio, y un único probe normal (el de siempre, con
+   `refFor`/`info`/`safeValue`) lo lee y lo borra. Así el registro, el suelo de refs
+   (`__refNext`) y la redacción son exactamente los del modo DOM. Coste total en el catálogo:
+   ≈ 50 ms frente a 27 ms del DOM (≤ 2×).
+2. **Contexto de iframes same-origin (riesgo 2).** `getFullAXTree` sin `frameId` devuelve solo
+   el frame principal: los iframes aparecen como nodos `Iframe` sin hijos (same-origin y
+   cross-origin). Para cada `Iframe`, `DOM.describeNode` da su `frameId` y `contentDocument`
+   (solo en el mismo proceso); `getFullAXTree({frameId})` devuelve el árbol del iframe
+   same-origin (2 ms) y falla con «Frame with the given frameId is not found» en un OOPIF, que
+   pasa al relleno DOM (D5). `Runtime.callFunctionOn` sobre el `document` superior con
+   argumentos de otro contexto falla («Could not find object with given id»), así que el
+   guardado se hace llamando a la función **sobre cada elemento** y escribiendo en
+   `window.top` (válido desde el contexto del iframe same-origin). Las refs de iframes
+   same-origin salen del registro del documento superior con el `rect` ya desplazado.
+3. **Shadow cerrado.** El árbol AX lo incluye y `refFor` acepta el elemento (ref `r25` en el
+   *spike*): la diferencia con el modo DOM queda documentada (D5).
+4. **Orden del árbol.** `nodes` no viene en preorden: se recorre desde la raíz por `childIds`.
+   `StaticText`/`InlineTextBox` llevan el texto; los nodos `LabelText`/`Legend` y `generic`
+   no tienen nombre; los controles `<input>` tienen hijos `generic` internos con `editable`.
+5. **`Accessibility.queryAXTree` (P4).** Existe en CEF 154 pero devuelve también nodos
+   ignorados (encontró el botón dentro de `aria-hidden`): `find mode:"ax"` filtra el árbol
+   completo con las mismas reglas que `snapshot` y no usa `queryAXTree`.
 
 ## Diseño
 
