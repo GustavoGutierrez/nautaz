@@ -129,7 +129,7 @@ pub fn daemon_call(
             .get("error")
             .and_then(serde_json::Value::as_object)
             .ok_or_else(|| CommandError::new("CLI_INVALID_RESPONSE", "missing error"))?;
-        Err(CommandError::new(
+        let mut command_error = CommandError::new(
             error
                 .get("code")
                 .and_then(serde_json::Value::as_str)
@@ -138,7 +138,18 @@ pub fn daemon_call(
                 .get("message")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("daemon error"),
-        ))
+        );
+        // The daemon flattens error details next to `code`/`message`; keep them
+        // (`expected`/`actual`, `reason`…) for callers such as the Gherkin runner (spec 025).
+        let details: serde_json::Map<String, serde_json::Value> = error
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "code" | "message"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !details.is_empty() {
+            command_error = command_error.with_details(serde_json::Value::Object(details));
+        }
+        Err(command_error)
     }
 }
 
