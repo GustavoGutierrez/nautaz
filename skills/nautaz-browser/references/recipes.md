@@ -278,8 +278,9 @@ parameters, so the default snapshot of `act` `include.snapshot` (its own `snapsh
 as `since` for a default `delta`) never pushes out your `ax` baseline. MCP: `observe`
 `action:"find"` and `observe snapshot` with the same fields; with `interactiveOnly` the
 compact nodes are rows (`ref`, `role`, `name`, `states`), about half the tokens of a DOM
-snapshot even on a long form. Cross-origin frames (`crossOriginFrames:true`) come from their
-own accessibility tree too.
+snapshot even on a long form. Cross-origin frames (`crossOriginFrames:true`), also one nested
+in another cross-origin frame, come from their own accessibility tree too, and so does a
+`scopeRef` on an `f<n>:r<m>` ref (one widget inside a payment or login iframe).
 
 ## 14. Verify outcomes with `expect` (and visual regression)
 

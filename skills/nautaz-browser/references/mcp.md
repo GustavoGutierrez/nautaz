@@ -103,6 +103,8 @@ client sends no handshake: every request carries its version and capabilities in
   `states`, `value` and flags that are not default, without `depth`, `rect` or an
   `editable:true` implied by a text-entry role; on a long form that is about half the tokens
   of the DOM compact snapshot. Need geometry? `detail:"full"` or `observe find`.
+  With `mode:"ax"`, cross-origin iframes (`crossOriginFrames:true`, nested ones too) and a
+  `scopeRef` `f<n>:r<m>` come from that frame's own accessibility tree (spec 036).
 - `observe find` is compact by default: `rect` as an array, `visible`/`inViewport` only when false.
 - `status` (`observe`, `workspace`, `inspect status`/`navigation`) drops `null`, empty lists
   and `…Dropped: 0` counters.

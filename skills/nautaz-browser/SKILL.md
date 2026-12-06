@@ -92,8 +92,9 @@ Token-efficient strategy order (measured in `docs/benchmarks-s2.md` and
 verify) > **`find`** (one element: ~0.5–1.7 % of a full snapshot) > **`snapshot` `delta:true`**
 (only what changed: ~2–6 %) > **`snapshot` `mode:"ax"` `interactiveOnly:true`** (controls only;
 over MCP an action list at 20–45 % of the DOM compact snapshot, forms included; cross-origin
-frames with `crossOriginFrames:true` come from their own AX tree) > full filtered
-**snapshot** (`dom` is still the default mode: `ax` costs ~1.3–2× its latency) > **act** (heavy
+frames with `crossOriginFrames:true`, nested ones too, come from their own AX tree) > full filtered
+**snapshot** (`dom` is still the default mode: `ax` costs ~1.0–1.5× its wall-clock latency,
+1.4–2.3× engine time) > **act** (heavy
 responses) > **screenshots** (only for visual questions; never to navigate, see
 "Screenshot-free loop").
 

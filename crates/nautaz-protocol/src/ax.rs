@@ -603,6 +603,50 @@ pub fn splice_frame_nodes(
     out
 }
 
+/// Spec 036 R3: deepest chain of cross-origin frames (one DevTools session each) that
+/// `snapshot mode:"ax"` follows to reach a nested frame.
+pub const MAX_FRAME_SESSION_DEPTH: usize = 8;
+
+/// Spec 036 R3: the cross-origin frames whose DevTools sessions lead to `frame`, outermost
+/// first and `frame` last. `hosts` maps each bound frame to the probe root hosting its
+/// `<iframe>` (`0` = the top document). `None` when `frame` is the top document, the chain
+/// is broken (a frame without a binding), loops or is deeper than
+/// [`MAX_FRAME_SESSION_DEPTH`].
+pub fn frame_session_chain(hosts: &HashMap<u32, u32>, frame: u32) -> Option<Vec<u32>> {
+    let mut chain = Vec::new();
+    let mut current = frame;
+    while current != 0 {
+        if chain.len() >= MAX_FRAME_SESSION_DEPTH || chain.contains(&current) {
+            return None;
+        }
+        chain.push(current);
+        current = *hosts.get(&current)?;
+    }
+    chain.reverse();
+    (!chain.is_empty()).then_some(chain)
+}
+
+/// Spec 036 R2: first bytes of the line a probe returns when it runs as one DevTools
+/// evaluation (`Runtime.callFunctionOn` with `returnByValue`) instead of the console
+/// channel; its JSON payload follows.
+pub const DIRECT_PROBE_PREFIX: &str = "NAUTAZ_PROBE:devtools:";
+
+/// Spec 036 R2: the probe payload of a direct DevTools evaluation answer. An exception, a
+/// probe that sent nothing, another line or invalid JSON is an error, never an empty
+/// payload.
+pub fn direct_probe_payload(answer: &Value) -> Result<Value, String> {
+    if let Some(details) = answer.get("exceptionDetails") {
+        return Err(format!("probe threw: {details}"));
+    }
+    let line = answer["result"]["value"]
+        .as_str()
+        .ok_or("probe sent no payload")?;
+    let payload = line
+        .strip_prefix(DIRECT_PROBE_PREFIX)
+        .ok_or("not a direct probe payload")?;
+    serde_json::from_str(payload).map_err(|error| format!("invalid probe JSON: {error}"))
+}
+
 /// Spec 024 R12: a failed DevTools step of `mode:"ax"` is a typed `AX_UNAVAILABLE`, never
 /// a silent fallback to the DOM probe (the client decides whether to retry with `dom`).
 pub fn ax_unavailable(step: &str, detail: &str) -> CommandError {
@@ -1172,5 +1216,60 @@ mod tests {
             names.contains(&"Perú") && names.contains(&"Chile"),
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn s036_r3_session_chain_walks_nested_frames_outermost_first() {
+        // f1 is hosted by the top document, f2 by f1, f3 by f2: reaching f3 needs the
+        // session of f1, then f2, then f3 itself.
+        let hosts = HashMap::from([(1, 0), (2, 1), (3, 2), (4, 0)]);
+        assert_eq!(frame_session_chain(&hosts, 1), Some(vec![1]));
+        assert_eq!(frame_session_chain(&hosts, 3), Some(vec![1, 2, 3]));
+        assert_eq!(frame_session_chain(&hosts, 4), Some(vec![4]));
+    }
+
+    #[test]
+    fn s036_r3_session_chain_rejects_broken_looping_and_deep_chains() {
+        // The top document is not a cross-origin frame; an unbound frame or a parent
+        // without a binding breaks the chain; a loop never ends; depth is bounded.
+        let hosts = HashMap::from([(1, 0), (5, 9), (6, 7), (7, 6)]);
+        assert_eq!(frame_session_chain(&hosts, 0), None);
+        assert_eq!(frame_session_chain(&hosts, 2), None);
+        assert_eq!(frame_session_chain(&hosts, 5), None);
+        assert_eq!(frame_session_chain(&hosts, 6), None);
+        let deep: HashMap<u32, u32> = (1..=MAX_FRAME_SESSION_DEPTH as u32 + 1)
+            .map(|frame| (frame, frame - 1))
+            .collect();
+        assert_eq!(
+            frame_session_chain(&deep, MAX_FRAME_SESSION_DEPTH as u32).map(|chain| chain.len()),
+            Some(MAX_FRAME_SESSION_DEPTH)
+        );
+        assert_eq!(
+            frame_session_chain(&deep, MAX_FRAME_SESSION_DEPTH as u32 + 1),
+            None
+        );
+    }
+
+    #[test]
+    fn s036_r2_direct_probe_answer_is_the_probe_payload() {
+        // `Runtime.callFunctionOn` with `returnByValue` answers the probe's own line.
+        let line = format!("{DIRECT_PROBE_PREFIX}{{\"nodes\":[],\"revision\":3}}");
+        let answer = json!({"result": {"type": "string", "value": line}});
+        assert_eq!(
+            direct_probe_payload(&answer),
+            Ok(json!({"nodes": [], "revision": 3}))
+        );
+        // An exception, a probe that never sent, another line or broken JSON is an error
+        // (the engine then falls back to the console channel).
+        let thrown =
+            json!({"result": {"type": "object"}, "exceptionDetails": {"text": "Uncaught"}});
+        assert!(direct_probe_payload(&thrown).is_err());
+        let silent = json!({"result": {"type": "object", "subtype": "null", "value": null}});
+        assert!(direct_probe_payload(&silent).is_err());
+        let other = json!({"result": {"type": "string", "value": "NAUTAZ_PROBE:abc:{}"}});
+        assert!(direct_probe_payload(&other).is_err());
+        let broken =
+            json!({"result": {"type": "string", "value": format!("{DIRECT_PROBE_PREFIX}{{")}});
+        assert!(direct_probe_payload(&broken).is_err());
     }
 }
