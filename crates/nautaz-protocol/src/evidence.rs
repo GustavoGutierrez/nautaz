@@ -742,6 +742,23 @@ fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
             "timeoutMs",
             "maxResultBytes",
         ],
+        // Spec 032: network rules and emulation replay (inline bodies and header values
+        // were redacted and must be supplied again; see PlanBuilder).
+        "route" => &["action", "rule", "id"],
+        "emulation" => &[
+            "dpr",
+            "userAgent",
+            "acceptLanguage",
+            "timezone",
+            "colorScheme",
+            "reducedMotion",
+            "touch",
+            "network",
+            "cpuThrottling",
+            "geolocation",
+            "permissions",
+            "reset",
+        ],
         // Spec 023: assertions replay as checks (never `updateBaseline`, see PlanBuilder).
         "expect" => &["assert", "not", "timeoutMs", "pollMs"],
         "canopy" => &[
@@ -814,6 +831,23 @@ impl PlanBuilder {
             }
         }
         let mut notes = Vec::new();
+        if op == "route" {
+            if args.get("action").and_then(Value::as_str) == Some("list") {
+                return;
+            }
+            let rule = &args.get("rule").cloned().unwrap_or(Value::Null);
+            let fulfill = &rule["fulfill"];
+            if fulfill.get("body").is_some() || fulfill.get("bodyBase64").is_some() {
+                notes.push("fulfill body was redacted in the evidence; add it back");
+            }
+            let redacted_header = [&fulfill["headers"], &rule["continue"]["headers"]]
+                .iter()
+                .filter_map(|headers| headers.as_object())
+                .any(|headers| !headers.is_empty());
+            if redacted_header {
+                notes.push("header values were redacted in the evidence; add them back");
+            }
+        }
         if op == "evaluate" {
             if args.get("codeTruncated") == Some(&json!(true)) {
                 self.skipped.push(json!({"sourceSeq": seq, "op": op,

@@ -1,9 +1,9 @@
 # 032 — Seguimiento de red y entorno: plan, MCP, `fulfill` desde archivo, carpetas y *service workers*
 
-> **Estado:** backlog — 2026-12-06 — creada al cerrar la spec 026
-> ([`done/026-red-y-entorno.md`](../done/026-red-y-entorno.md)) con lo que quedó fuera de su
-> cierre: D5 (pasos de plan), preguntas abiertas P1, P6 y P7, carpetas y retención propias de
-> HAR y trazas, el GAP de R13 (*service workers*) y el icono de «Red simulada».
+> **Estado:** in-progress — 2026-12-06 — iniciada desde el backlog: pasos de plan `route`/
+> `emulation`, `claim`/`release` y `consent` `reject` por MCP, `fulfill.bodyFile`, carpetas
+> `har`/`traces`, investigación de *service workers* e icono de «Red simulada». Seguimiento de la
+> [026](done/026-red-y-entorno.md).
 
 ## Problema
 

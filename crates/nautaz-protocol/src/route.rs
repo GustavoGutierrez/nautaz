@@ -7,6 +7,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Rules per space.
@@ -88,6 +89,9 @@ pub struct RouteFulfill {
     /// Binary body (standard base64).
     #[serde(default)]
     pub body_base64: Option<String>,
+    /// Spec 032: body read from a file under `<uploads>` (F35 path rules).
+    #[serde(default)]
+    pub body_file: Option<String>,
     /// Shorthand for the `content-type` header.
     #[serde(default)]
     pub content_type: Option<String>,
@@ -130,6 +134,8 @@ pub struct RouteRuleSpec {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouteQuery {
+    /// Required by the command; plan steps (spec 032) leave it out and use the plan's.
+    #[serde(default)]
     pub space: String,
     pub action: String,
     #[serde(default)]
@@ -141,6 +147,9 @@ pub struct RouteQuery {
 }
 impl RouteQuery {
     pub fn validate(&self) -> Result<(), CommandError> {
+        if self.space.is_empty() {
+            return Err(CommandError::invalid_argument("route requires space"));
+        }
         match self.action.as_str() {
             "add" => {
                 let rule = self
@@ -263,6 +272,7 @@ struct RouteRule {
     hits: u64,
     action: RouteAction,
     needs_content_type: bool,
+    body_file: Option<String>,
 }
 
 /// Rules of one space, in order (first match wins).
@@ -274,7 +284,25 @@ pub struct RouteTable {
 }
 impl RouteTable {
     pub fn add(&mut self, spec: RouteRuleSpec) -> Result<String, CommandError> {
+        self.add_with_body_file(spec, None)
+    }
+    /// Spec 032: add a rule whose `fulfill.bodyFile` the engine already read (with
+    /// [`resolve_route_body_file`]); `file_body` must be present exactly when it has one.
+    pub fn add_with_body_file(
+        &mut self,
+        spec: RouteRuleSpec,
+        file_body: Option<Vec<u8>>,
+    ) -> Result<String, CommandError> {
         validate_route_rule(&spec)?;
+        let body_file = spec
+            .fulfill
+            .as_ref()
+            .and_then(|fulfill| fulfill.body_file.clone());
+        if body_file.is_some() != file_body.is_some() {
+            return Err(CommandError::invalid_argument(
+                "fulfill bodyFile must be resolved under the uploads directory first",
+            ));
+        }
         if self.rules.len() >= MAX_ROUTE_RULES {
             return Err(CommandError::new(
                 "ROUTE_LIMIT",
@@ -282,7 +310,7 @@ impl RouteTable {
             ));
         }
         let matcher = compile_matcher(&spec)?;
-        let action = build_action(&spec)?;
+        let action = build_action(&spec, file_body)?;
         let needs_content_type = matches!(&action, RouteAction::Fulfill { headers, .. }
             if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")));
         self.next += 1;
@@ -296,6 +324,7 @@ impl RouteTable {
             hits: 0,
             action,
             needs_content_type,
+            body_file,
         });
         Ok(id)
     }
@@ -450,7 +479,10 @@ fn rule_view(rule: &RouteRule) -> Value {
                 "status": status,
                 "headers": names(headers),
                 "bodyBytes": body.len(),
-            })
+            });
+            if let Some(file) = &rule.body_file {
+                view["fulfill"]["bodyFile"] = json!(file);
+            }
         }
         RouteAction::Continue { headers } => view["continue"] = json!({"headers": names(headers)}),
     }
@@ -524,7 +556,81 @@ pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
     (bits < 6).then_some(out)
 }
 
+/// Spec 032: the content type of a `bodyFile`, deduced from its extension.
+pub fn content_type_for_path(path: &str) -> Option<&'static str> {
+    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "txt" => "text/plain; charset=utf-8",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "pdf" => "application/pdf",
+        "wasm" => "application/wasm",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        _ => return None,
+    })
+}
+
+/// Spec 032: read a `fulfill.bodyFile` with the F35 rules (relative to `uploads` or an
+/// absolute path inside it; no `..`, backslash or symlink leaving it) and at most
+/// [`MAX_ROUTE_BODY_BYTES`].
+pub fn resolve_route_body_file(uploads: &Path, file: &str) -> Result<Vec<u8>, CommandError> {
+    let unlimited = UploadLimits {
+        max_file_bytes: u64::MAX,
+        max_total_bytes: u64::MAX,
+    };
+    let path = resolve_upload_files(uploads, &[file.to_string()], unlimited)?
+        .pop()
+        .ok_or_else(|| CommandError::new("UPLOAD_NOT_FOUND", format!("{file:?} not found")))?;
+    let too_large = |bytes: u64| {
+        CommandError::new(
+            "ROUTE_BODY_TOO_LARGE",
+            format!(
+                "{file:?} is {bytes} bytes; fulfill bodies are at most {MAX_ROUTE_BODY_BYTES} bytes"
+            ),
+        )
+    };
+    let size = std::fs::metadata(&path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    if size > MAX_ROUTE_BODY_BYTES as u64 {
+        return Err(too_large(size));
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|error| CommandError::new("UPLOAD_NOT_FOUND", format!("{file:?}: {error}")))?;
+    if bytes.len() > MAX_ROUTE_BODY_BYTES {
+        return Err(too_large(bytes.len() as u64));
+    }
+    Ok(bytes)
+}
+
 fn fulfill_body(fulfill: &RouteFulfill) -> Result<Vec<u8>, CommandError> {
+    if let Some(file) = &fulfill.body_file {
+        if fulfill.body.is_some() || fulfill.body_base64.is_some() {
+            return Err(CommandError::invalid_argument(
+                "fulfill takes one of body, bodyBase64 or bodyFile",
+            ));
+        }
+        if file.is_empty() || file.len() > MAX_UPLOAD_PATH_BYTES || file.contains('\0') {
+            return Err(CommandError::invalid_argument(format!(
+                "fulfill bodyFile must be 1..={MAX_UPLOAD_PATH_BYTES} bytes without NUL"
+            )));
+        }
+        return Ok(Vec::new());
+    }
     let body = match (&fulfill.body, &fulfill.body_base64) {
         (Some(_), Some(_)) => {
             return Err(CommandError::invalid_argument(
@@ -545,7 +651,10 @@ fn fulfill_body(fulfill: &RouteFulfill) -> Result<Vec<u8>, CommandError> {
     Ok(body)
 }
 
-fn build_action(spec: &RouteRuleSpec) -> Result<RouteAction, CommandError> {
+fn build_action(
+    spec: &RouteRuleSpec,
+    file_body: Option<Vec<u8>>,
+) -> Result<RouteAction, CommandError> {
     if let Some(reason) = &spec.abort {
         return Ok(RouteAction::Abort {
             reason: reason.clone(),
@@ -562,11 +671,22 @@ fn build_action(spec: &RouteRuleSpec) -> Result<RouteAction, CommandError> {
             .collect();
         if let Some(content_type) = &fulfill.content_type {
             headers.push(("content-type".into(), content_type.clone()));
+        } else if let Some(content_type) =
+            fulfill.body_file.as_deref().and_then(content_type_for_path)
+            && !headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            headers.push(("content-type".into(), content_type.to_string()));
         }
+        let body = match file_body {
+            Some(bytes) => bytes,
+            None => fulfill_body(fulfill)?,
+        };
         return Ok(RouteAction::Fulfill {
             status: fulfill.status.unwrap_or(200),
             headers,
-            body: Arc::new(fulfill_body(fulfill)?),
+            body: Arc::new(body),
         });
     }
     if let Some(next) = &spec.continue_with {
@@ -644,6 +764,11 @@ pub fn validate_route_rule(spec: &RouteRuleSpec) -> Result<(), CommandError> {
         }
         fulfill_body(fulfill)?;
         let has_content_type = fulfill.content_type.is_some()
+            || fulfill
+                .body_file
+                .as_deref()
+                .and_then(content_type_for_path)
+                .is_some()
             || fulfill
                 .headers
                 .keys()
@@ -1061,5 +1186,128 @@ mod tests {
             !text.contains("TOP-SECRET-BODY") && !text.contains("QUJD"),
             "{text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod s032_tests {
+    use super::*;
+
+    fn spec(value: Value) -> RouteRuleSpec {
+        serde_json::from_value(value).expect("rule spec")
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nautaz-s032-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn s032_r3_fulfill_body_file_path_rules_and_exclusivity() {
+        // Shape: bodyFile is exclusive with body/bodyBase64 and must be a usable path.
+        assert!(
+            validate_route_rule(&spec(json!({"url":"*","fulfill":{"bodyFile":"a.png"}}))).is_ok()
+        );
+        for bad in [
+            json!({"url":"*","fulfill":{"bodyFile":"a.png","body":"x"}}),
+            json!({"url":"*","fulfill":{"bodyFile":"a.png","bodyBase64":"YQ=="}}),
+            json!({"url":"*","fulfill":{"bodyFile":""}}),
+            json!({"url":"*","fulfill":{"bodyFile":"a\u{0}b"}}),
+        ] {
+            assert!(validate_route_rule(&spec(bad.clone())).is_err(), "{bad}");
+        }
+        // A document needs a content type: explicit or deduced from the file name.
+        assert!(
+            validate_route_rule(&spec(json!({"url":"*","resourceType":"main_frame",
+                "fulfill":{"bodyFile":"page.html"}})))
+            .is_ok()
+        );
+        assert!(
+            validate_route_rule(&spec(json!({"url":"*","resourceType":"main_frame",
+                "fulfill":{"bodyFile":"page.bin"}})))
+            .is_err()
+        );
+        assert_eq!(content_type_for_path("x/logo.PNG"), Some("image/png"));
+        assert_eq!(content_type_for_path("data.json"), Some("application/json"));
+        assert_eq!(content_type_for_path("blob"), None);
+
+        // Path rules: the F35 resolver under <uploads>.
+        let root = scratch("uploads");
+        std::fs::write(root.join("logo.png"), [0x89, b'P', b'N', b'G', 0, 1, 2]).unwrap();
+        std::fs::write(root.join("big.bin"), vec![7u8; MAX_ROUTE_BODY_BYTES + 1]).unwrap();
+        assert_eq!(
+            resolve_route_body_file(&root, "logo.png").unwrap(),
+            vec![0x89, b'P', b'N', b'G', 0, 1, 2]
+        );
+        let code = |file: &str| resolve_route_body_file(&root, file).unwrap_err().code;
+        assert_eq!(code("../etc/passwd"), "PATH_NOT_ALLOWED");
+        let outside = scratch("outside");
+        std::fs::write(outside.join("secret.txt"), b"s").unwrap();
+        assert_eq!(
+            code(outside.join("secret.txt").to_str().unwrap()),
+            "PATH_NOT_ALLOWED"
+        );
+        assert_eq!(code("missing.png"), "UPLOAD_NOT_FOUND");
+        assert_eq!(code("big.bin"), "ROUTE_BODY_TOO_LARGE");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
+            assert_eq!(code("link.txt"), "PATH_NOT_ALLOWED");
+        }
+
+        // The table needs the resolved bytes; the content type is deduced.
+        let mut table = RouteTable::default();
+        let rule = spec(json!({"url":"*/logo.png","fulfill":{"bodyFile":"logo.png"}}));
+        assert!(
+            table.add(rule.clone()).is_err(),
+            "bodyFile must be resolved first"
+        );
+        let id = table
+            .add_with_body_file(rule, Some(b"PNGDATA".to_vec()))
+            .unwrap();
+        let decision = table
+            .decide(RouteRequest {
+                url: "https://a.test/logo.png",
+                method: "GET",
+                resource_type: "image",
+                is_navigation: false,
+            })
+            .unwrap();
+        assert_eq!(decision.rule, id);
+        match decision.action {
+            RouteAction::Fulfill { body, headers, .. } => {
+                assert_eq!(body.as_slice(), b"PNGDATA");
+                assert!(headers.contains(&("content-type".into(), "image/png".into())));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Inline bodies never take resolved file bytes.
+        assert!(
+            RouteTable::default()
+                .add_with_body_file(
+                    spec(json!({"url":"*","fulfill":{"body":"x"}})),
+                    Some(vec![1])
+                )
+                .is_err()
+        );
+        // list and evidence keep the path, never the bytes.
+        let list = table.list().to_string();
+        assert!(list.contains("\"bodyFile\":\"logo.png\""), "{list}");
+        assert!(!list.contains("PNGDATA"), "{list}");
+        let args = redact_evidence_args(
+            "route",
+            &json!({"space":"s","action":"add","rule":{"url":"*","fulfill":{"bodyFile":"logo.png"}}}),
+        );
+        assert_eq!(args["rule"]["fulfill"]["bodyFile"], "logo.png");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }
