@@ -449,7 +449,16 @@ The file is 0600 and never overwritten unless `overwrite:true`; keep it out of t
 `session:ID` (`status.cookieSessions`) undoes the cookies; the window shows the session as
 «archivo de estado · shop.json» on the panel. Over MCP: `act` `action:"state"` with `name` only.
 An encrypted file opens only for the same user on a machine whose Secret Service has the key
-(`STATE_KEY_UNAVAILABLE` otherwise): keep plain files for CI and other machines.
+(`STATE_KEY_UNAVAILABLE` otherwise): keep plain files for CI and other machines. After `load`
+there is no way back to the seed page (`canGoBack:false`).
+
+The user (never an agent, never over MCP) can see and delete that key:
+
+```bash
+nautaz cli state '{"action":"keyStatus"}'     # ids only: present, current, keys[]
+# deleting it makes every file encrypted with it unreadable for good: re-save them plain first
+nautaz cli state '{"action":"keyDelete","keyId":"0123456789abcdef0123456789abcdef","confirm":true}'   # id from keyStatus
+```
 
 ## 22. Run a small script in the page (only if the user enabled it)
 
