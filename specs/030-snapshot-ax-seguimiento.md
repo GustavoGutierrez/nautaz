@@ -1,7 +1,7 @@
 # 030 — Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto
 
-> **Estado:** backlog — 2026-12-06 — creada al cerrar la spec 024
-> ([`done/024-snapshot-ax-find-y-delta.md`](../done/024-snapshot-ax-find-y-delta.md)) con lo que
+> **Estado:** in-progress — 2026-12-06 — en ejecución. Creada al cerrar la spec 024
+> ([`done/024-snapshot-ax-find-y-delta.md`](done/024-snapshot-ax-find-y-delta.md)) con lo que
 > quedó por debajo de la meta, lo no cubierto por E2E y sus preguntas abiertas P1–P3, P5 y P6.
 > La unificación de `FindLocator` (024) y `Locator` (023) no está aquí: la hace la spec 025.
 
