@@ -1324,7 +1324,7 @@ mod tests {
         let error = resolve("I clik the button \"Entrar\"").unwrap_err();
         assert_eq!(error.code, "UNKNOWN_STEP");
         assert!(
-            error.message.contains("I click the {role} \"Entrar\""),
+            error.message.contains("I click the button \"Entrar\""),
             "{}",
             error.message
         );
