@@ -635,10 +635,18 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `screenshot` | `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` |
 | `pdf` | same params as the command (no `space`/`lease`: the plan's are used) |
 | `expect` | `assert`, `not?`, `timeoutMs?` (capped by the remaining deadline), `pollMs?`; `${name}` in texts, URLs, locators; `updateBaseline` only with the plan lease |
+| `route` | `action` (`add`/`remove`/`clear`; not `list`), `rule`, `id` (spec 032). `${name}` only in `rule.url`/`urlRegex` and header values, never in bodies. Needs `policy {routes:"allow"}` first (otherwise the step fails with `POLICY_DENY`) |
+| `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032) |
 | `evaluate` | `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?` (spec 027). Only with `allowEvaluate:true` on the plan (otherwise `INVALID_ARGUMENT`) **and** both evaluate keys on; the code is never interpolated (`${…}` is JavaScript). Not available in MCP `run` |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
-names and select values/labels. No `act` step, no branches, loops or retries.
+names and select values/labels. No `act` step, no branches, loops or retries. `har` and `trace`
+are not plan steps (they write files; call them after the plan). The evidence re-execution plan
+includes `route` and `emulation` steps (bodies and header values come back redacted with a note).
+
+```json
+{"method":"plan","params":{"space":"SP","variables":{"api":"http://127.0.0.1:8765"},"steps":[{"op":"route","action":"add","rule":{"url":"${api}/api/cart","times":1,"fulfill":{"status":500,"contentType":"application/json","body":"{}"}}},{"op":"emulation","network":"slow3g"},{"op":"navigate","url":"${api}/cart"},{"op":"expect","assert":{"kind":"text","text":"Try again"}},{"op":"emulation","reset":true},{"op":"route","action":"clear"}]}}
+```
 
 ```json
 {"method":"plan","params":{"space":"SP","deadlineMs":15000,"variables":{"email":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}
@@ -725,7 +733,7 @@ rule. Rules are checked in order; the **first** match wins.
 | `rule.resourceType` | `main_frame`, `sub_frame`, `stylesheet`, `script`, `image`, `font`, `xhr`, `fetch`… (`capabilities.network`) |
 | `rule.times` | ≥ 1: the rule applies that many times, then stays listed as `exhausted` |
 | `rule.abort` | one of `failed`, `aborted`, `timedout`, `accessdenied`, `connectionrefused`, `connectionreset`, `internetdisconnected`, `namenotresolved`, `blockedbyclient` |
-| `rule.fulfill` | `{status (100–599, 200), headers, body | bodyBase64 (≤ 1 MiB), contentType}`; a `main_frame`/`sub_frame` fulfill needs `contentType` |
+| `rule.fulfill` | `{status (100–599, 200), headers, body | bodyBase64 | bodyFile (≤ 1 MiB), contentType}`; a `main_frame`/`sub_frame` fulfill needs `contentType` (or a `bodyFile` whose extension gives one) |
 | `rule.continue` | `{headers}`: add or override request headers, then the real request goes out |
 
 Exactly one of `abort`/`fulfill`/`continue`. ≤ 32 rules, ≤ 64 headers; header names are HTTP
@@ -742,6 +750,7 @@ max, routes}`. Bodies and header values are never echoed.
 {"method":"route","params":{"space":"SP","action":"add","rule":{"urlRegex":"\\.(png|jpg)$","abort":"blockedbyclient"}}}
 {"method":"route","params":{"space":"SP","action":"add","rule":{"url":"https://api.example.com/*","continue":{"headers":{"X-Feature-Flag":"beta"}}}}}
 {"method":"route","params":{"space":"SP","action":"add","rule":{"url":"https://example.com/landing","resourceType":"main_frame","fulfill":{"contentType":"text/html; charset=utf-8","body":"<title>Mock</title><p>hola"}}}}
+{"method":"route","params":{"space":"SP","action":"add","rule":{"url":"*/img/logo.png","fulfill":{"bodyFile":"mocks/logo.png"}}}}
 {"method":"route","params":{"space":"SP","action":"list"}}
 {"method":"route","params":{"space":"SP","action":"remove","id":"rt2"}}
 {"method":"route","params":{"space":"SP","action":"clear"}}
@@ -756,12 +765,20 @@ max, routes}`. Bodies and header values are never echoed.
   method, status?, reason?}` (+ `routeEventsDropped`) and an evidence event `route`. Never
   bodies or header values. The window shows **«Red simulada»** on the panel header while
   rules are active.
-- Not intercepted (observed with CEF 154): **WebSocket** handshakes and **service worker**
-  fetches (`fetch()` inside a service worker reaches the server). The page's own `fetch`/XHR,
-  subresources and navigations are intercepted. Clear the service worker (new profile) when
-  the mock must cover it.
+- `fulfill.bodyFile` (spec 032): a path **relative to the uploads folder**
+  (`capabilities.uploads.dir`, the same rules as `upload`): `..`, folders outside it and
+  symlinks that leave it → `PATH_NOT_ALLOWED`; missing → `UPLOAD_NOT_FOUND`; > 1 MiB →
+  `ROUTE_BODY_TOO_LARGE`. Read once at `add` (changing the file later does not change the
+  rule). Exclusive with `body`/`bodyBase64`. `contentType` defaults from the extension
+  (`.json`, `.html`, `.png`, `.svg`, `.woff2`…). `list` and evidence show the path and size,
+  never the bytes.
+- Service workers (spec 032, measured): `fetch()` inside a service worker is routed by the same
+  rules (DevTools `Fetch` on the worker, attached when the space gets its first rule);
+  `capabilities.network.routes.serviceWorkers:true`. Not intercepted (observed with CEF 154):
+  **WebSocket** handshakes. The page's own `fetch`/XHR, subresources and navigations are
+  intercepted.
 - Errors: `POLICY_DENY` (routes off), `ROUTE_LIMIT` (32), `ROUTE_NOT_FOUND`, `INVALID_ARGUMENT`
-  (bad rule).
+  (bad rule), `ROUTE_BODY_TOO_LARGE`, `PATH_NOT_ALLOWED`, `UPLOAD_NOT_FOUND` (`bodyFile`).
 
 ### `emulation` network, CPU, geolocation and permissions (lease)
 
@@ -802,7 +819,7 @@ everything):
 ### `har` (no lease) — HAR 1.2 from the `resources` buffer
 
 Params: `since?` (ms), `urlContains?`, `resourceType?`. Writes
-`<evidence dir>/har/<uuid>.har` (0600) and returns `{path, entries, pages, truncated, bodies:false,
+`<har dir>/<uuid>.har` (0600; `artifacts` kind `har`, spec 032) and returns `{path, entries, pages, truncated, bodies:false,
 bytes, sha256, format:"har/1.2"}`. Built from what `resources` already recorded (no extra
 capture): redacted URLs, no bodies, no cookies, only cache headers; unknown values are `-1`/
 empty as HAR allows; `_nautaz {resourceType, completed, route, error, initiator}` per entry.
@@ -818,7 +835,7 @@ empty as HAR allows; `_nautaz {resourceType, completed, route, error, initiator}
 `action` `start` (`categories`: `"default"` or a list of ≤ 64 Chrome categories), `stop`,
 `status`. Chromium traces the whole browser: **one trace per process** (`TRACE_BUSY` from any
 space while one runs). Auto-ends at 60 s (`stopReason:"maxDuration"`, still read with `stop`);
-closing the space discards it. `stop` writes `<evidence dir>/traces/<uuid>.json` (0600, ≤ 200 MiB)
+closing the space discards it. `stop` writes `<traces dir>/<uuid>.json` (0600, ≤ 200 MiB; `artifacts` kind `traces`)
 and returns `{path, bytes, sha256, durationMs, stopReason, truncated, dataLoss, categories,
 summary:{longTasks:[{startMs, durationMs, url?}], longTaskCount, totalBlockingTimeMs,
 mainThreadMs:{scripting, rendering, painting, other}, layoutShifts, rendererProcesses, events},
@@ -1180,7 +1197,8 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 
 ### `artifacts` (no space, no lease)
 
-`action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`, `baselines`: absolute folders)
+`action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`, `baselines`, `har`,
+`traces`: absolute folders)
 / `reset` (`kinds?`, default all) / `setDefaults` (`format`/`codec`, or `reset:true`)
 / `uploadLimits` (read) / `setUploadLimits` (`maxFileBytes`/`maxTotalBytes` in bytes, or
 `reset:true`). Every action answers with the same view.
@@ -1200,7 +1218,8 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 {"dirs":{"recordings":{"path":"/home/me/Videos/nautaz","via":"config","saved":"/home/me/Videos/nautaz",
   "overriddenBy":null,"flag":"--recordings-dir","env":"NAUTAZ_RECORDINGS_DIR","default":"/…/artifacts/recordings"},
   "screenshots":{…},"pdf":{…},"evidence":{…},
-  "baselines":{"path":"/…/artifacts/screenshots/baselines","via":"default","defaultUnder":"screenshots",…}},
+  "baselines":{"path":"/…/artifacts/screenshots/baselines","via":"default","defaultUnder":"screenshots",…},
+  "har":{…},"traces":{…}},
  "base":"/…/artifacts","config":"/home/me/.config/nautaz/artifacts.json",
  "recordingDefaults":{"format":"mp4","codec":"vp9","via":"config"},
  "uploadLimits":{"maxFileBytes":524288000,"maxTotalBytes":1073741824,
@@ -1225,8 +1244,11 @@ file. A folder is refused (`ARTIFACT_DIR_REFUSED`) when it is a system folder (`
 `/proc`, `/sys`, `/dev`, `/boot`, `/run`, `/var/lib`…), a shared root (`/`, `/home`, `/tmp`…),
 inside the browser profile, a symlink or not a folder; `ARTIFACT_DIR_UNWRITABLE` when it
 cannot be created (0700) or written; relative/`..` → `INVALID_ARGUMENT`. Commands never take
-an output path: agents only write into these folders. Quotas and `nautaz artifacts prune`
-work over the effective folders; in a folder the user chose only Nautaz names
+an output path: agents only write into these folders. `har` (`--har-dir`, `NAUTAZ_HAR_DIR`)
+and `traces` (`--traces-dir`, `NAUTAZ_TRACES_DIR`) are protocol/CLI only: the window's
+Preferences show screenshots and recordings. Quotas (`NAUTAZ_QUOTA_HAR_BYTES` 256 MiB,
+`NAUTAZ_QUOTA_TRACES_BYTES` 1 GiB by default) and `nautaz artifacts usage|prune
+[--category har|traces|…]` work over the effective folders; in a folder the user chose only Nautaz names
 (`<uuid>.png`, `<uuid>.mp4`…) are counted or pruned. MCP: `inspect` `action:"artifacts"`
 (read-only).
 

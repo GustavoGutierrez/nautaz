@@ -79,6 +79,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `INVALID_CONSENT_TARGET` | Bad action, not exactly one target, or target not a visible enabled button/link | Pick one precise target |
 | `CONSENT_TARGET_NOT_FOUND` ✓ | No element for the selector/text | Snapshot the banner |
 | `CONSENT_MARKETING_NOT_CONFIRMED` ✓ | `accept` without `acceptMarketing:true`; no click | Prefer `reject`; accept only when the user explicitly wants it |
+| `CONSENT_REJECT_ONLY` | MCP `act consent` with `accept` or `acceptMarketing` (spec 032); nothing clicked | Use `reject`; if the user wants to accept, they run the CLI `consent` command themselves |
 | `PATH_NOT_ALLOWED` ✓ | Upload path outside the uploads dir (`..`, `\`, symlink out) | Copy the file under `NAUTAZ_UPLOADS` and pass a relative path |
 | `UPLOAD_NOT_FOUND` | Not a readable regular file | Check the path |
 | `UPLOAD_TOO_LARGE` | Over the upload limit (default 4 GiB per file, 8 GiB total); `details.limit` is `maxFileBytes` or `maxTotalBytes` with the configured values | Smaller files, or (only if the user asks) `artifacts setUploadLimits` / Preferences > Attachments |
@@ -88,6 +89,8 @@ timed-out mutation as possibly applied (inspect the page).
 | `POLICY_BLOCK`, `BLANK_POPUP`, `UNSUPPORTED_URL`, `SPACE_LIMIT` | `popupEvents[].reason` for a refused popup | Change `policy.popups`, close spaces |
 | `POLICY_DENY` (on `route add`) | Interception is off for the space (`policy.routes` deny, the default) | `policy` `routes:"allow"` (lease), only when the task needs mocks |
 | `ROUTE_LIMIT` | Already 32 rules in the space | `route remove`/`clear` |
+| `ROUTE_BODY_TOO_LARGE` | `fulfill.bodyFile` over 1 MiB (spec 032) | Use a smaller file |
+| `PATH_NOT_ALLOWED` / `UPLOAD_NOT_FOUND` (on `route add`) | `fulfill.bodyFile` outside the uploads folder (`..`, other folder, symlink out) or missing | Put the file under `capabilities.uploads.dir` and pass a relative path |
 | `ROUTE_NOT_FOUND` | `route remove` with an unknown id | `route list` |
 | `INVALID_ARGUMENT` (route rule) | Not exactly one of `url`/`urlRegex` or of `abort`/`fulfill`/`continue`, bad status, header with CR/LF, body > 1 MiB, navigation fulfill without `contentType` | Fix the rule (`commands.md` § route) |
 | `TRACE_BUSY` | A trace already runs (one per process, any space) | `trace status`/`stop` it first |

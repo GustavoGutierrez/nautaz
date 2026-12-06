@@ -91,3 +91,49 @@ Casos que deben fallar primero (`s032_*`):
   declarado, no una promesa.
 - Decidir si las carpetas de HAR y trazas aparecen en la sección «Grabaciones y capturas» de
   la ventana o solo por protocolo.
+
+## Decisiones
+
+- **D1 (R1) Pasos `route` y `emulation`.** Usan la `space` y la lease del plan (un paso con
+  `space`/`lease` propios es `INVALID_ARGUMENT`); `route list` no es paso (es lectura).
+  `${name}` solo en `rule.url`/`urlRegex` y en valores de cabecera: nunca en cuerpos, para que
+  una variable no meta contenido arbitrario en una respuesta simulada. `har`/`trace` siguen
+  fuera de `plan` porque escriben archivos y `trace` es único por proceso. Motivo: el plan debe
+  poder preparar la red y la reejecución de la evidencia repetirla.
+- **D2 (R1) Reejecución sin duplicados.** El motor registra cada paso de un plan como comando y
+  después el propio `plan`; la derivación expandía también el `plan`, así que cada paso salía
+  dos veces (el segundo con `${name}` sin valor). Ahora, si hay pasos registrados dentro de la
+  ventana del plan, se usan esos (valores ya sustituidos) y el `plan` no se expande
+  (`s032_r1_evidence_plan_steps_are_not_duplicated`). Defecto previo descubierto con el E2E.
+- **D3 (R2) Lease por MCP.** `workspace` `claim` (`owner` por defecto `"mcp"`, `ttlMs`) y
+  `release` (`lease` obligatoria). El token solo aparece en la respuesta de `claim`; `status`,
+  evidencia y logs nunca lo muestran (redacción existente de `lease`).
+- **D4 (R3) `bodyFile`.** Ruta relativa a `<uploads>` resuelta con `resolve_upload_files` (F35:
+  `..`, absolutos fuera, *symlinks* que salen → `PATH_NOT_ALLOWED`; ausente →
+  `UPLOAD_NOT_FOUND`), tope 1 MiB (`ROUTE_BODY_TOO_LARGE`), excluyente con `body`/`bodyBase64`,
+  `contentType` deducido por extensión. Se lee una vez al `add` (después de comprobar lease y
+  `policy.routes`, para no tocar el disco si se va a rechazar). La lista y la evidencia guardan
+  la ruta y el tamaño, nunca el contenido.
+- **D5 (R4) Consentimiento.** MCP `act` `consent` solo con `reject`; `accept` o
+  `acceptMarketing` → `CONSENT_REJECT_ONLY` (`-32602` en 2025-11-25, `isError` en 2026-07-28)
+  con la alternativa del comando `consent` de la CLI. Aceptar cookies es decisión del usuario.
+- **D6 (R5) Carpetas `har`/`traces`.** Nuevas categorías con la precedencia de la 019 y cuotas
+  propias (256 MiB y 1 GiB por defecto); `nautaz artifacts usage|prune --category`. **Sin UI en
+  Preferencias** (como las referencias visuales de la 029): son artefactos de depuración que
+  decide el agente o el usuario por protocolo/CLI; la sección de la ventana sigue con capturas
+  y grabaciones. Antes iban a `<evidence>/har` y `<evidence>/traces`.
+- **D7 (R6) *Service workers*: implementado, no solo documentado.** Medición previa con Chrome
+  158 (`Target.setAutoAttach {flatten}` desde la sesión de la página + `Fetch.enable` en la
+  sesión del *worker* → `Fetch.requestPaused` y `fulfillRequest` sin tocar el servidor). En el
+  motor: al añadir la primera regla de un espacio se registra un observador DevTools
+  (`ServiceWorkerRoutes`) que habilita `Fetch` en cada *worker* adjunto y decide con las mismas
+  reglas; ids de mensaje en un rango propio (1 200 000+) que los demás observadores ignoran.
+  Coste aceptado: cada petición del *worker* hace un viaje por DevTools mientras viva el
+  espacio. `capabilities.network.routes.serviceWorkers:true`. WebSocket sigue sin interceptar.
+- **D8 (R7) Distintivo.** Glifo propio (dos flechas opuestas: peticiones contestadas o
+  cambiadas por el camino), contorno 1 px y colores de `nautaz_theme::simulated_network_badge`
+  (superficie atenuada + rol `warning`); contraste AA probado en ambos temas (texto ≥ 4,5;
+  icono y contorno ≥ 3). En paneles estrechos queda el glifo y el texto pasa al *tooltip* y al
+  nombre accesible. `ui.view` informa `icon:"simulated-network"`.
+- **D9 Catálogo MCP.** 13 919 → 14 366 B (+447); tope 14 500 (anotado en
+  `done/021-mcp-2026.md`).
