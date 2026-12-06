@@ -92,6 +92,7 @@ More captures: [`docs/screenshots/`](docs/screenshots/).
 - **Memory.** Real RAM per space and app total (PSS from `/proc`, cross-origin iframes included).
 - **Evidence and recording.** `evidence` timeline with redacted arguments and optional frames, exported as a static bundle plus a re-execution plan; `record` video with the `recording` feature: WebM (VP8/VP9) or MP4 (VP9 built in; H.264 through your system `ffmpeg` when it has an encoder). Since spec 019 (in progress) the video shows the agent's cursor gliding between targets, click ripples (double and right click distinguishable), drag paths, wheel arrows, touch marks and a key/typing caption; text typed into sensitive fields or containing a tracked secret is shown as `•••` (`cursor:false`/`actions:false` turn it off).
 - **Your folders.** Screenshots, recordings, PDFs and evidence each go to a folder you choose (`--recordings-dir`, `NAUTAZ_RECORDINGS_DIR`, the `artifacts` command or Preferences › «Grabaciones y capturas»), changed at runtime without a restart; agents can only write there. `nautaz artifacts prune` never touches your own files in those folders.
+- **Attachment limits.** `upload` accepts up to 4 GB per file and 8 GB per upload by default (Chromium streams the files from disk); change them from Preferences › «Archivos adjuntos», `artifacts setUploadLimits` or `NAUTAZ_UPLOAD_MAX_FILE_BYTES`/`NAUTAZ_UPLOAD_MAX_TOTAL_BYTES`, without a restart.
 - **Secrets stay out.** Values typed into sensitive fields and sensitive plan variables are redacted from every output.
 
 ### Canopy design tools

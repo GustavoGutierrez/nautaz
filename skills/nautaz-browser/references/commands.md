@@ -46,7 +46,7 @@ Response (one JSON line):
 | Capture | PNG only, ≤ 8,192 px per side and ≤ 16,777,216 pixels |
 | Wheel/scroll deltas | ≤ 10,000 |
 | Console buffer | 500 messages; resources buffer 2,000 records per space |
-| Uploads | ≤ 8 files, 50 MiB each, 100 MiB total |
+| Uploads | ≤ 8 files; default 4 GiB each, 8 GiB total (configurable 1 MiB–64 GiB with `artifacts setUploadLimits`) |
 | Downloads | default max 50 MiB per file, quota 200 MiB per space; limits 1–2 GiB |
 | Transport read timeout | `nautaz cli` and `nautaz mcp` 20 s, `nautaz gherkin` 30 s |
 
@@ -547,6 +547,9 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
   `deny` records `reason:"POLICY_DENY"`, oversize `FILE_TOO_LARGE`/`QUOTA_EXCEEDED`.
 - Uploads: `upload` arms the next file chooser, then click the `<input type=file>`. Paths are
   relative to the uploads dir (or absolute inside it); `..`, `\`, symlinks out → `PATH_NOT_ALLOWED`.
+  Size limits (default 4 GiB per file, 8 GiB per upload) are read at upload time from
+  `artifacts uploadLimits` (`capabilities.uploads.maxFileBytes`/`maxTotalBytes`); over them →
+  `UPLOAD_TOO_LARGE` with `details.limit`. CEF streams the files from disk.
   An unarmed chooser is cancelled (`fileChooserEvents[].reason:"NOT_ARMED"`).
 - Consent is opt-in and never automatic. The target must be a visible, enabled `button`,
   `a[href]` or `role=button`; it is clicked with DOM `element.click()`.
@@ -777,7 +780,9 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 ### `artifacts` (no space, no lease)
 
 `action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`: absolute folders)
-/ `reset` (`kinds?`, default all) / `setDefaults` (`format`/`codec`, or `reset:true`).
+/ `reset` (`kinds?`, default all) / `setDefaults` (`format`/`codec`, or `reset:true`)
+/ `uploadLimits` (read) / `setUploadLimits` (`maxFileBytes`/`maxTotalBytes` in bytes, or
+`reset:true`). Every action answers with the same view.
 
 ```json
 {"method":"artifacts","params":{"action":"dirs"}}
@@ -785,6 +790,9 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 {"method":"artifacts","params":{"action":"reset","kinds":["recordings"]}}
 {"method":"artifacts","params":{"action":"setDefaults","format":"mp4","codec":"vp9"}}
 {"method":"artifacts","params":{"action":"setDefaults","reset":true}}
+{"method":"artifacts","params":{"action":"uploadLimits"}}
+{"method":"artifacts","params":{"action":"setUploadLimits","maxFileBytes":524288000,"maxTotalBytes":1073741824}}
+{"method":"artifacts","params":{"action":"setUploadLimits","reset":true}}
 ```
 
 ```jsonc
@@ -792,8 +800,21 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
   "overriddenBy":null,"flag":"--recordings-dir","env":"NAUTAZ_RECORDINGS_DIR","default":"/…/artifacts/recordings"},
   "screenshots":{…},"pdf":{…},"evidence":{…}},
  "base":"/…/artifacts","config":"/home/me/.config/nautaz/artifacts.json",
- "recordingDefaults":{"format":"mp4","codec":"vp9","via":"config"},"perCommandPaths":false,"changed":["recordings"]}
+ "recordingDefaults":{"format":"mp4","codec":"vp9","via":"config"},
+ "uploadLimits":{"maxFileBytes":524288000,"maxTotalBytes":1073741824,
+  "via":{"maxFileBytes":"config","maxTotalBytes":"config"},"saved":{"maxFileBytes":524288000,"maxTotalBytes":1073741824},
+  "default":{"maxFileBytes":4294967296,"maxTotalBytes":8589934592},
+  "env":{"maxFileBytes":"NAUTAZ_UPLOAD_MAX_FILE_BYTES","maxTotalBytes":"NAUTAZ_UPLOAD_MAX_TOTAL_BYTES"},
+  "ignoredEnv":[],"totalRaised":false,"min":1048576,"max":68719476736},
+ "perCommandPaths":false,"changed":["recordings"]}
 ```
+
+Upload limits: global (not per space), each limit 1 MiB–64 GiB and the total ≥ the per-file
+limit (`INVALID_ARGUMENT` otherwise; a missing field keeps its saved/default value). Precedence
+per limit: `NAUTAZ_UPLOAD_MAX_FILE_BYTES`/`NAUTAZ_UPLOAD_MAX_TOTAL_BYTES` (whole bytes; invalid
+values are ignored and listed in `ignoredEnv`) > saved (`uploads` in `artifacts.json`, omitted
+while it equals the default) > default. Applied at once: the next `upload` (and any file
+chooser) uses them. Change them only when the user asks.
 
 Precedence per kind: `--<kind>-dir` flag > `NAUTAZ_<KIND>_DIR` > saved (`setDirs`, in
 `<config>/artifacts.json`; `NAUTAZ_CONFIG_DIR`, `$XDG_CONFIG_HOME/nautaz`) > under

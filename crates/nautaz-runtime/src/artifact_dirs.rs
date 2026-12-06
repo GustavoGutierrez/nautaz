@@ -11,11 +11,17 @@
 //!
 //! The process keeps one [`ArtifactRegistry`] (startup flags, the profile, the saved
 //! file); the `artifacts` command reads and changes it through [`execute`].
+//!
+//! The same file keeps the upload size limits (key `uploads`, omitted while they are the
+//! defaults); `NAUTAZ_UPLOAD_MAX_{FILE,TOTAL}_BYTES` win per limit
+//! ([`nautaz_protocol::resolve_upload_limits`]). The engine reads [`upload_limits`] at
+//! upload time, so `artifacts setUploadLimits` applies without a restart.
 
 use crate::retention::{Category, Layout, artifacts_dir, create_private_dir};
 use nautaz_protocol::{
-    ArtifactKind, ArtifactsAction, ArtifactsQuery, CommandError, DirVia, RecordDefaults,
-    validate_dir_syntax,
+    ArtifactKind, ArtifactsAction, ArtifactsQuery, CommandError, DirVia, ENV_UPLOAD_MAX_FILE_BYTES,
+    ENV_UPLOAD_MAX_TOTAL_BYTES, MAX_UPLOAD_LIMIT_BYTES, MIN_UPLOAD_LIMIT_BYTES, RecordDefaults,
+    ResolvedUploadLimits, UploadLimits, resolve_upload_limits, validate_dir_syntax,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,6 +67,9 @@ pub struct SavedArtifacts {
     pub dirs: BTreeMap<ArtifactKind, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<RecordDefaults>,
+    /// Upload size limits; `None` while they are the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads: Option<UploadLimits>,
 }
 
 impl SavedArtifacts {
@@ -87,11 +96,20 @@ impl SavedArtifacts {
             )
             .ok();
         }
+        if let Some(uploads) = raw.get("uploads") {
+            let field = |name: &str| uploads.get(name).and_then(Value::as_u64);
+            saved.uploads = match (field("maxFileBytes"), field("maxTotalBytes")) {
+                (Some(file), Some(total)) => UploadLimits::new(file, total)
+                    .ok()
+                    .filter(|limits| !limits.is_default()),
+                _ => None,
+            };
+        }
         Ok(saved)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.dirs.is_empty() && self.recording.is_none()
+        self.dirs.is_empty() && self.recording.is_none() && self.uploads.is_none()
     }
 }
 
@@ -414,6 +432,38 @@ impl ArtifactRegistry {
         &self.base
     }
 
+    /// Effective upload limits, where each comes from and ignored variables.
+    pub fn resolve_upload_limits(&self) -> ResolvedUploadLimits {
+        let file = (self.env)(ENV_UPLOAD_MAX_FILE_BYTES);
+        let total = (self.env)(ENV_UPLOAD_MAX_TOTAL_BYTES);
+        resolve_upload_limits(
+            file.as_deref().map(|v| v.to_string_lossy()).as_deref(),
+            total.as_deref().map(|v| v.to_string_lossy()).as_deref(),
+            self.saved.uploads,
+        )
+    }
+
+    /// Effective upload limits (read at upload time).
+    pub fn upload_limits(&self) -> UploadLimits {
+        self.resolve_upload_limits().limits
+    }
+
+    fn upload_limits_view(&self) -> Value {
+        let resolved = self.resolve_upload_limits();
+        json!({
+            "maxFileBytes": resolved.limits.max_file_bytes,
+            "maxTotalBytes": resolved.limits.max_total_bytes,
+            "via": {"maxFileBytes": resolved.file_via, "maxTotalBytes": resolved.total_via},
+            "saved": self.saved.uploads,
+            "default": UploadLimits::default(),
+            "env": {"maxFileBytes": ENV_UPLOAD_MAX_FILE_BYTES, "maxTotalBytes": ENV_UPLOAD_MAX_TOTAL_BYTES},
+            "ignoredEnv": resolved.ignored_env,
+            "totalRaised": resolved.total_raised,
+            "min": MIN_UPLOAD_LIMIT_BYTES,
+            "max": MAX_UPLOAD_LIMIT_BYTES,
+        })
+    }
+
     /// `artifacts dirs` payload.
     pub fn view(&self) -> Value {
         let mut dirs = serde_json::Map::new();
@@ -446,6 +496,7 @@ impl ArtifactRegistry {
             "base": self.base.display().to_string(),
             "config": self.config.as_ref().map(|path| path.display().to_string()),
             "recordingDefaults": {"format": defaults.format, "codec": defaults.codec, "via": via},
+            "uploadLimits": self.upload_limits_view(),
             "perCommandPaths": false,
         })
     }
@@ -472,7 +523,7 @@ impl ArtifactRegistry {
         let mut next = self.saved.clone();
         next.version = 1;
         let changed = match query.action {
-            ArtifactsAction::Dirs => return Ok(self.view()),
+            ArtifactsAction::Dirs | ArtifactsAction::UploadLimits => return Ok(self.view()),
             ArtifactsAction::SetDirs => {
                 let mut checked = Vec::new();
                 for (kind, dir) in query.dirs() {
@@ -496,6 +547,17 @@ impl ArtifactRegistry {
             ArtifactsAction::SetDefaults => {
                 next.recording = query.defaults()?;
                 vec!["recordingDefaults"]
+            }
+            ArtifactsAction::SetUploadLimits => {
+                next.uploads = match query.upload_limits_change() {
+                    None => None,
+                    Some((file, total)) => {
+                        let current = self.saved.uploads.unwrap_or_default();
+                        Some(UploadLimits::merged(current, file, total)?)
+                            .filter(|limits| !limits.is_default())
+                    }
+                };
+                vec!["uploadLimits"]
             }
         };
         if next != self.saved {
@@ -559,6 +621,11 @@ pub fn layout() -> Layout {
 /// Default recording container/codec of this process.
 pub fn recording_defaults() -> RecordDefaults {
     registry().read().unwrap().recording_defaults().0
+}
+
+/// Effective upload limits of this process (read at upload time: changes apply at once).
+pub fn upload_limits() -> UploadLimits {
+    registry().read().unwrap().upload_limits()
 }
 
 /// `artifacts dirs` payload of this process.
@@ -875,6 +942,107 @@ mod tests {
         set.codec = Some("vp9".into());
         let mut none = none;
         assert_eq!(none.execute(&set).unwrap_err().code, "CONFIG_UNAVAILABLE");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn upload_limits_persist_apply_at_once_and_report_the_source() {
+        const MIB: u64 = 1024 * 1024;
+        let root = temp("uploads");
+        let config = root.join("cfg/artifacts.json");
+        let make = |env: EnvReader| {
+            ArtifactRegistry::new(
+                BTreeMap::new(),
+                None,
+                Some(config.clone()),
+                root.clone(),
+                env,
+            )
+        };
+        let mut registry = make(env_of(&[]));
+        assert_eq!(registry.upload_limits(), UploadLimits::default());
+        let view = registry
+            .execute(&ArtifactsQuery::new(ArtifactsAction::UploadLimits))
+            .unwrap();
+        let limits = &view["uploadLimits"];
+        assert_eq!(
+            limits["maxFileBytes"],
+            UploadLimits::default().max_file_bytes
+        );
+        assert_eq!(
+            limits["via"],
+            json!({"maxFileBytes": "default", "maxTotalBytes": "default"})
+        );
+        assert_eq!(limits["saved"], Value::Null);
+        assert_eq!(limits["default"], json!(UploadLimits::default()));
+        assert_eq!(
+            limits["env"],
+            json!({"maxFileBytes": "NAUTAZ_UPLOAD_MAX_FILE_BYTES", "maxTotalBytes": "NAUTAZ_UPLOAD_MAX_TOTAL_BYTES"})
+        );
+        assert_eq!(limits["min"], MIN_UPLOAD_LIMIT_BYTES);
+        assert_eq!(limits["max"], MAX_UPLOAD_LIMIT_BYTES);
+        // Partial set: the missing field keeps the default; applied at once and saved.
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetUploadLimits);
+        set.max_file_bytes = Some(10 * MIB);
+        let view = registry.execute(&set).unwrap();
+        assert_eq!(view["changed"], json!(["uploadLimits"]));
+        let expected =
+            UploadLimits::new(10 * MIB, UploadLimits::default().max_total_bytes).unwrap();
+        assert_eq!(registry.upload_limits(), expected);
+        assert_eq!(view["uploadLimits"]["via"]["maxFileBytes"], "config");
+        assert_eq!(make(env_of(&[])).upload_limits(), expected);
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.contains("\"uploads\""), "{text}");
+        // The pair is checked against the current limits: nothing changes on error.
+        let mut bad = ArtifactsQuery::new(ArtifactsAction::SetUploadLimits);
+        bad.max_total_bytes = Some(5 * MIB);
+        assert_eq!(registry.execute(&bad).unwrap_err().code, "INVALID_ARGUMENT");
+        assert_eq!(registry.upload_limits(), expected);
+        // An env variable wins per limit and is reported; an invalid one is ignored.
+        let overridden = make(env_of(&[
+            ("NAUTAZ_UPLOAD_MAX_TOTAL_BYTES", "20971520"),
+            ("NAUTAZ_UPLOAD_MAX_FILE_BYTES", "huge"),
+        ]));
+        assert_eq!(
+            overridden.upload_limits(),
+            UploadLimits::new(10 * MIB, 20 * MIB).unwrap()
+        );
+        let view = overridden.view();
+        assert_eq!(view["uploadLimits"]["via"]["maxTotalBytes"], "env");
+        assert_eq!(view["uploadLimits"]["via"]["maxFileBytes"], "config");
+        assert_eq!(
+            view["uploadLimits"]["ignoredEnv"],
+            json!(["NAUTAZ_UPLOAD_MAX_FILE_BYTES"])
+        );
+        // Setting the defaults back, or reset, removes the key.
+        let mut default = ArtifactsQuery::new(ArtifactsAction::SetUploadLimits);
+        default.max_file_bytes = Some(UploadLimits::default().max_file_bytes);
+        registry.execute(&default).unwrap();
+        assert!(
+            !std::fs::read_to_string(&config)
+                .unwrap()
+                .contains("uploads")
+        );
+        registry.execute(&set).unwrap();
+        let mut reset = ArtifactsQuery::new(ArtifactsAction::SetUploadLimits);
+        reset.reset = Some(true);
+        let view = registry.execute(&reset).unwrap();
+        assert_eq!(view["uploadLimits"]["saved"], Value::Null);
+        assert_eq!(registry.upload_limits(), UploadLimits::default());
+        let saved = std::fs::read_to_string(&config).unwrap();
+        assert!(SavedArtifacts::parse(&saved).unwrap().is_empty(), "{saved}");
+        // A broken saved pair is dropped on load.
+        let parsed =
+            SavedArtifacts::parse(r#"{"uploads":{"maxFileBytes":10,"maxTotalBytes":20}}"#).unwrap();
+        assert_eq!(parsed.uploads, None);
+        let parsed = SavedArtifacts::parse(
+            r#"{"uploads":{"maxFileBytes":1048576,"maxTotalBytes":2097152}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.uploads,
+            Some(UploadLimits::new(MIB, 2 * MIB).unwrap())
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

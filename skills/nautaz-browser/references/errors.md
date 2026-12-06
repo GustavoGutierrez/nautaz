@@ -77,7 +77,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `CONSENT_MARKETING_NOT_CONFIRMED` ✓ | `accept` without `acceptMarketing:true`; no click | Prefer `reject`; accept only when the user explicitly wants it |
 | `PATH_NOT_ALLOWED` ✓ | Upload path outside the uploads dir (`..`, `\`, symlink out) | Copy the file under `NAUTAZ_UPLOADS` and pass a relative path |
 | `UPLOAD_NOT_FOUND` | Not a readable regular file | Check the path |
-| `UPLOAD_TOO_LARGE` | > 50 MiB per file or > 100 MiB total | Smaller files |
+| `UPLOAD_TOO_LARGE` | Over the upload limit (default 4 GiB per file, 8 GiB total); `details.limit` is `maxFileBytes` or `maxTotalBytes` with the configured values | Smaller files, or (only if the user asks) `artifacts setUploadLimits` / Preferences > Attachments |
 | `UPLOADS_UNAVAILABLE` | Uploads dir missing/unusable | Create it or set `--uploads-dir` |
 | `POLICY_DENY`, `FILE_TOO_LARGE`, `NAME_COLLISION`, `DOWNLOAD_DIR_UNAVAILABLE` | Download record `reason` in `status.downloads` | `policy` `downloads:"allow"` and limits; check the downloads dir |
 | `NOT_ARMED`, `UNSUPPORTED_MODE`, `MULTIPLE_NOT_ALLOWED` | `fileChooserEvents[].reason`: chooser opened without `upload`, folder/save chooser, several files for a single input | Arm with `upload` before clicking; match the input's `multiple` |

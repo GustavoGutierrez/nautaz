@@ -2,7 +2,9 @@
 //!
 //! `dirs` reads the effective folder of each artifact kind and where it comes from;
 //! `setDirs` saves new folders (applied at once, no restart); `reset` forgets saved
-//! folders; `setDefaults` saves the default recording container/codec. Only the wire
+//! folders; `setDefaults` saves the default recording container/codec;
+//! `uploadLimits`/`setUploadLimits` read and change the upload size limits
+//! ([`UploadLimits`]). Only the wire
 //! shape and the syntactic checks live here: the filesystem checks (system folders,
 //! symlinks, writability, the profile) are in `nautaz_runtime::artifact_dirs`.
 
@@ -107,6 +109,10 @@ pub enum ArtifactsAction {
     Reset,
     /// Save the default recording container/codec (`format`/`codec`, or `reset:true`).
     SetDefaults,
+    /// Effective upload size limits and where they come from (same view as `dirs`).
+    UploadLimits,
+    /// Save the upload size limits (`maxFileBytes`/`maxTotalBytes`, or `reset:true`).
+    SetUploadLimits,
 }
 impl ArtifactsAction {
     pub fn as_str(self) -> &'static str {
@@ -115,6 +121,8 @@ impl ArtifactsAction {
             Self::SetDirs => "setDirs",
             Self::Reset => "reset",
             Self::SetDefaults => "setDefaults",
+            Self::UploadLimits => "uploadLimits",
+            Self::SetUploadLimits => "setUploadLimits",
         }
     }
 }
@@ -142,9 +150,15 @@ pub struct ArtifactsQuery {
     /// `setDefaults`: codec (`vp8`/`vp9`/`h264`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec: Option<String>,
-    /// `setDefaults`: forget the saved defaults.
+    /// `setDefaults`/`setUploadLimits`: forget the saved values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset: Option<bool>,
+    /// `setUploadLimits`: per-file limit in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_file_bytes: Option<u64>,
+    /// `setUploadLimits`: per-upload-set limit in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_bytes: Option<u64>,
 }
 
 impl ArtifactsQuery {
@@ -159,7 +173,17 @@ impl ArtifactsQuery {
             format: None,
             codec: None,
             reset: None,
+            max_file_bytes: None,
+            max_total_bytes: None,
         }
+    }
+
+    /// `setUploadLimits`: the limits given (`None` for `reset:true`).
+    pub fn upload_limits_change(&self) -> Option<(Option<u64>, Option<u64>)> {
+        if self.reset == Some(true) {
+            return None;
+        }
+        Some((self.max_file_bytes, self.max_total_bytes))
     }
 
     /// Folders given to `setDirs`, in kind order.
@@ -208,21 +232,29 @@ impl ArtifactsQuery {
         };
         let has_dirs = !self.dirs().is_empty();
         let has_defaults = self.format.is_some() || self.codec.is_some();
+        let has_limits = self.max_file_bytes.is_some() || self.max_total_bytes.is_some();
+        if has_limits && self.action != ArtifactsAction::SetUploadLimits {
+            return refuse("maxFileBytes/maxTotalBytes");
+        }
         if has_dirs && self.action != ArtifactsAction::SetDirs {
             return refuse("folders (screenshots/recordings/pdf/evidence)");
         }
         if self.kinds.is_some() && self.action != ArtifactsAction::Reset {
             return refuse("kinds");
         }
-        if (has_defaults || self.reset.is_some()) && self.action != ArtifactsAction::SetDefaults {
-            return refuse(if has_defaults {
-                "format/codec"
-            } else {
-                "reset"
-            });
+        if has_defaults && self.action != ArtifactsAction::SetDefaults {
+            return refuse("format/codec");
+        }
+        if self.reset.is_some()
+            && !matches!(
+                self.action,
+                ArtifactsAction::SetDefaults | ArtifactsAction::SetUploadLimits
+            )
+        {
+            return refuse("reset");
         }
         match self.action {
-            ArtifactsAction::Dirs => Ok(()),
+            ArtifactsAction::Dirs | ArtifactsAction::UploadLimits => Ok(()),
             ArtifactsAction::SetDirs => {
                 if !has_dirs {
                     return Err(CommandError::invalid_argument(
@@ -249,6 +281,33 @@ impl ArtifactsQuery {
                     "artifacts setDefaults reset must be true when given",
                 )),
                 (None, _) => self.defaults().map(|_| ()),
+            },
+            ArtifactsAction::SetUploadLimits => match (self.reset, has_limits) {
+                (Some(true), false) => Ok(()),
+                (Some(true), true) => Err(CommandError::invalid_argument(
+                    "artifacts setUploadLimits takes maxFileBytes/maxTotalBytes or reset:true, not both",
+                )),
+                (Some(false), _) => Err(CommandError::invalid_argument(
+                    "artifacts setUploadLimits reset must be true when given",
+                )),
+                (None, false) => Err(CommandError::invalid_argument(
+                    "artifacts setUploadLimits needs maxFileBytes, maxTotalBytes or reset:true",
+                )),
+                (None, true) => {
+                    // Each value in range now; the pair against the current limits in the
+                    // runtime (a missing field keeps its saved or default value).
+                    let fallback = UploadLimits::default();
+                    match (self.max_file_bytes, self.max_total_bytes) {
+                        (Some(file), Some(total)) => UploadLimits::new(file, total).map(|_| ()),
+                        (Some(file), None) => {
+                            UploadLimits::new(file, file.max(fallback.max_total_bytes)).map(|_| ())
+                        }
+                        (None, Some(total)) => {
+                            UploadLimits::new(total.min(MIN_UPLOAD_LIMIT_BYTES), total).map(|_| ())
+                        }
+                        (None, None) => Ok(()),
+                    }
+                }
             },
         }
     }
@@ -364,6 +423,50 @@ mod tests {
         assert!(query(json!({"action":"setDefaults","reset":false})).is_err());
         assert!(query(json!({"action":"dirs","codec":"vp9"})).is_err());
         assert!(query(json!({"action":"reset","reset":true})).is_err());
+    }
+
+    #[test]
+    fn upload_limit_actions_take_only_their_fields() {
+        const MIB: u64 = 1024 * 1024;
+        assert!(query(json!({"action":"uploadLimits"})).is_ok());
+        let set = query(json!({"action":"setUploadLimits","maxFileBytes":500 * MIB})).unwrap();
+        assert_eq!(set.upload_limits_change(), Some((Some(500 * MIB), None)));
+        let both =
+            query(json!({"action":"setUploadLimits","maxFileBytes":MIB,"maxTotalBytes":2 * MIB}))
+                .unwrap();
+        assert_eq!(
+            both.upload_limits_change(),
+            Some((Some(MIB), Some(2 * MIB)))
+        );
+        let reset = query(json!({"action":"setUploadLimits","reset":true})).unwrap();
+        assert_eq!(reset.upload_limits_change(), None);
+        // Needs a limit or reset, never both; each value in range; pair checked when both.
+        assert!(query(json!({"action":"setUploadLimits"})).is_err());
+        assert!(
+            query(json!({"action":"setUploadLimits","reset":true,"maxFileBytes":MIB})).is_err()
+        );
+        assert!(query(json!({"action":"setUploadLimits","reset":false})).is_err());
+        assert!(query(json!({"action":"setUploadLimits","maxFileBytes":10})).is_err());
+        assert!(
+            query(json!({"action":"setUploadLimits","maxTotalBytes":65u64 * 1024 * MIB})).is_err()
+        );
+        assert!(
+            query(
+                json!({"action":"setUploadLimits","maxFileBytes":4 * MIB,"maxTotalBytes":2 * MIB})
+            )
+            .is_err()
+        );
+        assert!(query(json!({"action":"setUploadLimits","maxFileBytes":-1})).is_err());
+        // The limits belong to setUploadLimits only.
+        assert!(query(json!({"action":"dirs","maxFileBytes":MIB})).is_err());
+        assert!(query(json!({"action":"uploadLimits","maxTotalBytes":MIB})).is_err());
+        assert!(query(json!({"action":"setDefaults","maxFileBytes":MIB})).is_err());
+        assert!(query(json!({"action":"uploadLimits","reset":true})).is_err());
+        assert!(query(json!({"action":"uploadLimits","space":"s"})).is_err());
+        assert_eq!(
+            serde_json::to_value(ArtifactsQuery::new(ArtifactsAction::SetUploadLimits)).unwrap(),
+            json!({"action":"setUploadLimits"})
+        );
     }
 
     #[test]

@@ -13,7 +13,10 @@ the UI (via config, created 0700, saved in artifacts.json), a refused folder (/e
 a relative one shown inline without changing anything, an empty field as a no-op, the
 default format mp4/vp9 and back to the built-in default, reset of the folder (the folder
 is kept), the «Abrir carpeta» argv (dry run, no shell) and MP4 H.264 enabled exactly when
-`capabilities.recording.ffmpeg.available`. Optionally a screenshot of the section.
+`capabilities.recording.ffmpeg.available`. «Archivos adjuntos»: the default upload limits
+(4 GB / 8 GB), a smaller limit typed in MB from the UI (saved, applied to the next `upload`
+with UPLOAD_TOO_LARGE), an unreadable size and a total below the per-file limit refused
+inline, and «Restablecer» back to the defaults. Optionally a screenshot of the section.
 
 Usage:
   export LD_LIBRARY_PATH=$PWD/target/debug
@@ -53,7 +56,10 @@ def main():
     env = dict(os.environ, LD_LIBRARY_PATH=str(pathlib.Path(binary).parent), HOME=str(home),
                XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
                NAUTAZ_ARTIFACTS=str(artifacts), NAUTAZ_CONFIG_DIR=str(config),
-               NAUTAZ_PROFILE=str(work / "profile"))
+               NAUTAZ_PROFILE=str(work / "profile"), NAUTAZ_UPLOADS=str(work / "uploads"))
+    (work / "uploads").mkdir()
+    with open(work / "uploads" / "big.bin", "wb") as handle:
+        handle.truncate(3 * 1024 * 1024)
     # The X cookie stays where it is (HOME moves).
     xauth = pathlib.Path(os.environ.get("XAUTHORITY") or pathlib.Path.home() / ".Xauthority")
     if xauth.exists():
@@ -61,6 +67,8 @@ def main():
     for kind in ("SCREENSHOTS", "RECORDINGS", "PDF", "EVIDENCE"):
         env.pop(f"NAUTAZ_{kind}_DIR", None)
     env.pop("NAUTAZ_THEME", None)
+    env.pop("NAUTAZ_UPLOAD_MAX_FILE_BYTES", None)
+    env.pop("NAUTAZ_UPLOAD_MAX_TOTAL_BYTES", None)
     r = Results()
     app = App(binary, work, env, window=True, monitor=options.monitor)
 
@@ -183,6 +191,49 @@ def main():
         r.check("A11 over the socket too; the old folder is kept",
                 cli_dirs()["dirs"]["recordings"]["via"] == "artifacts" and target.is_dir())
         r.check("A11 the inline error is gone after a successful change", rs.get("ok") and rs["result"]["section"]["lastError"] is None, rs)
+
+        # «Archivos adjuntos»: upload size limits.
+        mib = 1024 * 1024
+        up = section()["uploads"]
+        r.check("U1 attachments: defaults 4 GB / 8 GB, by default, reset disabled",
+                up["loaded"] and up["maxFileText"] == "4 GB" and up["maxTotalText"] == "8 GB"
+                and up["inputs"] == {"maxFile": "4 GB", "maxTotal": "8 GB"}
+                and up["viaText"]["maxFileBytes"] == "Por defecto" and not up["resetEnabled"]
+                and up["defaultText"] == "Por defecto: 4 GB por archivo, 8 GB en total.", up)
+        space = app.call("space.create", {"viewport": {"width": 800, "height": 600}})["space"]
+        before = app.raw("upload", {"space": space, "files": ["big.bin"]})
+        app.raw("upload", {"space": space, "files": []})
+        u = hook({"uploads": {"maxFile": "2 MB", "maxTotal": "10 MB"}})
+        usec = ((u.get("result") or {}).get("section") or {}).get("uploads") or {}
+        r.check("U2 «Aplicar» saves 2 MB / 10 MB through the protocol",
+                u.get("ok") and u["result"]["artifacts"]["changed"] == ["uploadLimits"]
+                and usec.get("maxFileBytes") == 2 * mib and usec.get("maxTotalBytes") == 10 * mib
+                and usec["viaText"]["maxFileBytes"] == "Guardado en preferencias" and usec["resetEnabled"], u)
+        after = app.raw("upload", {"space": space, "files": ["big.bin"]})
+        r.check("U3 the next upload over 2 MB is refused (UPLOAD_TOO_LARGE), no restart",
+                before.get("ok") and (after.get("error") or {}).get("code") == "UPLOAD_TOO_LARGE"
+                and after["error"]["maxFileBytes"] == 2 * mib, (before, after))
+        r.check("U3 saved under `uploads` in artifacts.json",
+                '"uploads"' in (config / "artifacts.json").read_text(encoding="utf-8"))
+        bad = hook({"uploads": {"maxFile": "mucho"}})
+        last = ((bad.get("error") or {}).get("section") or {}).get("uploads", {}).get("lastError") or {}
+        r.check("U4 an unreadable size is refused in the window without sending",
+                (bad.get("error") or {}).get("code") == "INVALID_ARGUMENT" and last.get("field") == "maxFile"
+                and "500 MB" in last.get("text", "")
+                and cli_dirs()["uploadLimits"]["maxFileBytes"] == 2 * mib, bad)
+        below = hook({"uploads": {"maxFile": "2 MB", "maxTotal": "1 MB"}})
+        last = ((below.get("error") or {}).get("section") or {}).get("uploads", {}).get("lastError") or {}
+        r.check("U5 a total below the per-file limit is refused under the total field",
+                (below.get("error") or {}).get("code") == "INVALID_ARGUMENT" and last.get("field") == "maxTotal", below)
+        rs = hook({"uploads": "reset"})
+        rup = ((rs.get("result") or {}).get("section") or {}).get("uploads") or {}
+        again = app.raw("upload", {"space": space, "files": ["big.bin"]})
+        app.raw("upload", {"space": space, "files": []})
+        r.check("U6 «Restablecer» goes back to 4 GB / 8 GB and the upload is accepted again",
+                rs.get("ok") and rup.get("saved") is None and rup.get("inputs") == {"maxFile": "4 GB", "maxTotal": "8 GB"}
+                and rup.get("lastError") is None and again.get("ok")
+                and cli_dirs()["uploadLimits"]["via"]["maxFileBytes"] == "default", (rs, again))
+        app.raw("space.close", {"space": space})
 
         # Screenshot of the section.
         if options.shot:

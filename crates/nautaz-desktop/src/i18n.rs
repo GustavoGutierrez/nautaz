@@ -531,10 +531,25 @@ pub enum Key {
     ArtifactsErrorConfig,
     ArtifactsErrorGeneric,
     ArtifactsErrorOpen,
+    UploadsSection,
+    UploadsIntro,
+    UploadsPerFile,
+    UploadsTotal,
+    UploadsSizeHint,
+    UploadsViaConfig,
+    UploadsViaDefault,
+    UploadsDefault,
+    UploadsApplyTooltip,
+    UploadsResetTooltip,
+    UploadsResetNothing,
+    UploadsOverridden,
+    UploadsErrorNumber,
+    UploadsErrorRange,
+    UploadsErrorBelowFile,
 }
 
 impl Key {
-    pub const ALL: [Key; 462] = [
+    pub const ALL: [Key; 477] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -997,6 +1012,21 @@ impl Key {
         Key::ArtifactsErrorConfig,
         Key::ArtifactsErrorGeneric,
         Key::ArtifactsErrorOpen,
+        Key::UploadsSection,
+        Key::UploadsIntro,
+        Key::UploadsPerFile,
+        Key::UploadsTotal,
+        Key::UploadsSizeHint,
+        Key::UploadsViaConfig,
+        Key::UploadsViaDefault,
+        Key::UploadsDefault,
+        Key::UploadsApplyTooltip,
+        Key::UploadsResetTooltip,
+        Key::UploadsResetNothing,
+        Key::UploadsOverridden,
+        Key::UploadsErrorNumber,
+        Key::UploadsErrorRange,
+        Key::UploadsErrorBelowFile,
     ];
 }
 
@@ -1628,6 +1658,25 @@ fn es(key: Key) -> &'static str {
         Key::ArtifactsErrorConfig => "No se pudo guardar la preferencia: {n}",
         Key::ArtifactsErrorGeneric => "No se pudo completar: {n}",
         Key::ArtifactsErrorOpen => "No se pudo abrir la carpeta: {n}",
+        Key::UploadsSection => "Archivos adjuntos",
+        Key::UploadsIntro => {
+            "Tamaño máximo de lo que un agente puede adjuntar con upload. Los archivos se leen del disco al enviarlos; 1 GB = 1024 MB."
+        }
+        Key::UploadsPerFile => "Por archivo",
+        Key::UploadsTotal => "En total por envío",
+        Key::UploadsSizeHint => "p. ej. 500 MB o 4 GB",
+        Key::UploadsViaConfig => "Guardado en preferencias",
+        Key::UploadsViaDefault => "Por defecto",
+        Key::UploadsDefault => "Por defecto: {n} por archivo, {total} en total.",
+        Key::UploadsApplyTooltip => {
+            "Guardar estos límites; valen desde la próxima subida, sin reiniciar"
+        }
+        Key::UploadsResetTooltip => "Volver a los valores por defecto ({n})",
+        Key::UploadsResetNothing => "Ya se usan los valores por defecto",
+        Key::UploadsOverridden => "{n} sustituye al valor guardado mientras esté definida.",
+        Key::UploadsErrorNumber => "Escribe un tamaño, p. ej. 500 MB o 4 GB.",
+        Key::UploadsErrorRange => "Escribe un tamaño entre {n} y {max}.",
+        Key::UploadsErrorBelowFile => "El total no puede ser menor que el límite por archivo.",
     }
 }
 
@@ -2191,6 +2240,25 @@ fn en(key: Key) -> &'static str {
         Key::ArtifactsErrorConfig => "Could not save the preference: {n}",
         Key::ArtifactsErrorGeneric => "Could not complete: {n}",
         Key::ArtifactsErrorOpen => "Could not open the folder: {n}",
+        Key::UploadsSection => "Attachments",
+        Key::UploadsIntro => {
+            "Largest files an agent can attach with upload. Files are read from disk when sent; 1 GB = 1024 MB."
+        }
+        Key::UploadsPerFile => "Per file",
+        Key::UploadsTotal => "Total per upload",
+        Key::UploadsSizeHint => "e.g. 500 MB or 4 GB",
+        Key::UploadsViaConfig => "Saved in preferences",
+        Key::UploadsViaDefault => "Default",
+        Key::UploadsDefault => "Default: {n} per file, {total} in total.",
+        Key::UploadsApplyTooltip => {
+            "Save these limits; they apply from the next upload, no restart"
+        }
+        Key::UploadsResetTooltip => "Go back to the defaults ({n})",
+        Key::UploadsResetNothing => "The defaults are already in use",
+        Key::UploadsOverridden => "{n} overrides the saved value while it is set.",
+        Key::UploadsErrorNumber => "Type a size, e.g. 500 MB or 4 GB.",
+        Key::UploadsErrorRange => "Type a size between {n} and {max}.",
+        Key::UploadsErrorBelowFile => "The total cannot be below the per-file limit.",
     }
 }
 

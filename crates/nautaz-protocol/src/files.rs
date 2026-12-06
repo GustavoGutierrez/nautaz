@@ -315,8 +315,13 @@ pub fn validate_upload_request(files: &[String]) -> Result<(), CommandError> {
 /// Relative paths are joined to `root`; absolute paths must already point inside it.
 /// `..` components and `\` separators are rejected lexically, then every path is
 /// canonicalized (resolving symlinks) and must stay under the canonical root. Each
-/// entry must be a regular file within the size limits.
-pub fn resolve_upload_files(root: &Path, files: &[String]) -> Result<Vec<PathBuf>, CommandError> {
+/// entry must be a regular file within `limits` (the effective, configurable limits;
+/// see [`UploadLimits`]).
+pub fn resolve_upload_files(
+    root: &Path,
+    files: &[String],
+    limits: UploadLimits,
+) -> Result<Vec<PathBuf>, CommandError> {
     validate_upload_request(files)?;
     let root = root.canonicalize().map_err(|error| {
         CommandError::new(
@@ -371,18 +376,12 @@ pub fn resolve_upload_files(root: &Path, files: &[String]) -> Result<Vec<PathBuf
                 format!("{file:?} is not a regular file"),
             ));
         }
-        if metadata.len() > MAX_UPLOAD_FILE_BYTES {
-            return Err(CommandError::new(
-                "UPLOAD_TOO_LARGE",
-                format!("{file:?} exceeds {MAX_UPLOAD_FILE_BYTES} bytes"),
-            ));
+        if metadata.len() > limits.max_file_bytes {
+            return Err(upload_file_too_large(file, metadata.len(), limits));
         }
-        total += metadata.len();
-        if total > MAX_UPLOAD_TOTAL_BYTES {
-            return Err(CommandError::new(
-                "UPLOAD_TOO_LARGE",
-                format!("upload set exceeds {MAX_UPLOAD_TOTAL_BYTES} bytes"),
-            ));
+        total = total.saturating_add(metadata.len());
+        if total > limits.max_total_bytes {
+            return Err(upload_total_too_large(total, limits));
         }
         resolved.push(canonical);
     }

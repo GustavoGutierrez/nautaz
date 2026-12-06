@@ -38,6 +38,7 @@ mod snapshot;
 mod status;
 mod text;
 mod touch;
+mod upload_limits;
 mod vitals;
 mod wait;
 
@@ -81,5 +82,6 @@ pub use snapshot::*;
 pub use status::*;
 pub use text::*;
 pub use touch::*;
+pub use upload_limits::*;
 pub use vitals::*;
 pub use wait::*;

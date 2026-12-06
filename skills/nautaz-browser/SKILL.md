@@ -49,6 +49,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | The site needs the user's login (already signed in in their browser) | `cookies` `import` with explicit `domains` (omit `from` = the user's default browser/profile; `from:{browser,profile}` to pick another); `cookies sources` lists profiles. Values are never returned; `clear` `session:ID` undoes one import. Ask before `allDomains:true` |
 | Video of what the agent did | `record` (cursor and action marks on by default; `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg); typed secrets show as `•••` |
 | Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
+| A file is too big to `upload` (`UPLOAD_TOO_LARGE`) | `artifacts` `uploadLimits` (read; default 4 GiB per file, 8 GiB per upload); `setUploadLimits` only when the user asks |
 | Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
 | What happened in a space (commands answered, navigations, dialogs, popups, downloads) | `activity` (`space`, `limit`, `since`, `kinds`); MCP `inspect` `action:"activity"`. Same log the window's Actividad tab shows; never parameters |

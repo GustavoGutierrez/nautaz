@@ -3102,8 +3102,11 @@ fn f35_upload_paths_stay_under_the_authorized_directory() {
     std::os::unix::fs::symlink(&base, root.join("escape")).unwrap();
     let files = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let canonical_root = root.canonicalize().unwrap();
+    let defaults = UploadLimits::default();
+    let resolve =
+        |root: &std::path::Path, list: &[String]| resolve_upload_files(root, list, defaults);
 
-    let ok = resolve_upload_files(&root, &files(&["a.txt", "sub/b.txt"])).unwrap();
+    let ok = resolve(&root, &files(&["a.txt", "sub/b.txt"])).unwrap();
     assert_eq!(
         ok,
         vec![
@@ -3113,12 +3116,12 @@ fn f35_upload_paths_stay_under_the_authorized_directory() {
     );
     let absolute = root.join("a.txt").display().to_string();
     assert_eq!(
-        resolve_upload_files(&root, &[absolute]).unwrap(),
+        resolve(&root, &[absolute]).unwrap(),
         vec![canonical_root.join("a.txt")]
     );
     // A symlink that stays inside resolves to its target.
     assert_eq!(
-        resolve_upload_files(&root, &files(&["inner-link.txt"])).unwrap(),
+        resolve(&root, &files(&["inner-link.txt"])).unwrap(),
         vec![canonical_root.join("a.txt")]
     );
 
@@ -3136,44 +3139,54 @@ fn f35_upload_paths_stay_under_the_authorized_directory() {
         "/nonexistent-root/x",
     ] {
         assert_eq!(
-            resolve_upload_files(&root, &files(&[bad]))
-                .unwrap_err()
-                .code,
+            resolve(&root, &files(&[bad])).unwrap_err().code,
             "PATH_NOT_ALLOWED",
             "{bad}"
         );
     }
     assert_eq!(
-        resolve_upload_files(&root, &files(&["missing.txt"]))
-            .unwrap_err()
-            .code,
+        resolve(&root, &files(&["missing.txt"])).unwrap_err().code,
         "UPLOAD_NOT_FOUND"
     );
     assert_eq!(
-        resolve_upload_files(&root, &files(&["sub"]))
-            .unwrap_err()
-            .code,
+        resolve(&root, &files(&["sub"])).unwrap_err().code,
         "UPLOAD_NOT_FOUND"
     );
     let too_many = vec!["a.txt".to_string(); MAX_UPLOAD_FILES + 1];
     assert_eq!(
-        resolve_upload_files(&root, &too_many).unwrap_err().code,
+        resolve(&root, &too_many).unwrap_err().code,
         "INVALID_ARGUMENT"
     );
     assert_eq!(
-        resolve_upload_files(&base.join("absent"), &files(&["a.txt"]))
+        resolve(&base.join("absent"), &files(&["a.txt"]))
             .unwrap_err()
             .code,
         "UPLOADS_UNAVAILABLE"
     );
+    // Heavy attachments (> 200 MB) are accepted: CEF streams them from disk.
+    let heavy = std::fs::File::create(root.join("heavy.bin")).unwrap();
+    heavy.set_len(250 * 1024 * 1024).unwrap();
+    assert!(resolve(&root, &files(&["heavy.bin"])).is_ok());
     let big = std::fs::File::create(root.join("big.bin")).unwrap();
     big.set_len(MAX_UPLOAD_FILE_BYTES + 1).unwrap();
     assert_eq!(
-        resolve_upload_files(&root, &files(&["big.bin"]))
-            .unwrap_err()
-            .code,
+        resolve(&root, &files(&["big.bin"])).unwrap_err().code,
         "UPLOAD_TOO_LARGE"
     );
+    // Configured limits apply: per file and per set, with the limit in the error.
+    const MIB: u64 = 1024 * 1024;
+    let small = UploadLimits::new(MIB, 300 * MIB).unwrap();
+    let error = resolve_upload_files(&root, &files(&["heavy.bin"]), small).unwrap_err();
+    assert_eq!(error.code, "UPLOAD_TOO_LARGE");
+    assert_eq!(error.details.as_ref().unwrap()["limit"], "maxFileBytes");
+    assert!(error.message.contains("1 MiB"), "{}", error.message);
+    assert!(resolve_upload_files(&root, &files(&["a.txt"]), small).is_ok());
+    let per_set = UploadLimits::new(250 * MIB, 300 * MIB).unwrap();
+    assert!(resolve_upload_files(&root, &files(&["heavy.bin"]), per_set).is_ok());
+    let error =
+        resolve_upload_files(&root, &files(&["heavy.bin", "heavy.bin"]), per_set).unwrap_err();
+    assert_eq!(error.code, "UPLOAD_TOO_LARGE");
+    assert_eq!(error.details.unwrap()["limit"], "maxTotalBytes");
     let _ = std::fs::remove_dir_all(&base);
 }
 

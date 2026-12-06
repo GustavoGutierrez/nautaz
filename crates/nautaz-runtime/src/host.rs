@@ -243,7 +243,7 @@ impl<E: BrowserEngine> HostEngine<E> {
                     // Spec 019: effective folder per kind and the `artifacts` command.
                     "folders": if self.live_dirs { crate::artifact_dirs::view() } else { Value::Null },
                     "command": "artifacts",
-                    "actions": ["dirs", "setDirs", "reset", "setDefaults"],
+                    "actions": ["dirs", "setDirs", "reset", "setDefaults", "uploadLimits", "setUploadLimits"],
                 }),
             );
             if let Some(commands) = object.get_mut("commands").and_then(Value::as_array_mut) {

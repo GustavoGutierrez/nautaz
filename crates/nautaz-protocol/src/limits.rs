@@ -58,5 +58,7 @@ pub const MAX_DOWNLOAD_RECORDS: usize = 32;
 pub const MAX_DOWNLOAD_NAME_BYTES: usize = 120;
 pub const MAX_UPLOAD_FILES: usize = 8;
 pub const MAX_UPLOAD_PATH_BYTES: usize = 4_096;
-pub const MAX_UPLOAD_FILE_BYTES: u64 = 50 * 1024 * 1024;
-pub const MAX_UPLOAD_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+/// Default upload limits (configurable, see `UploadLimits`); a guardrail only: CEF
+/// streams the files from disk.
+pub const MAX_UPLOAD_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_UPLOAD_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;

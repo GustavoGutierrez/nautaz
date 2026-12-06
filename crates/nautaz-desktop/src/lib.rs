@@ -51,6 +51,7 @@ mod session_ui;
 pub mod settings;
 mod shell;
 pub mod textures;
+pub mod upload_limits_model;
 pub mod workspace;
 
 pub use prefs_ui::set_version;

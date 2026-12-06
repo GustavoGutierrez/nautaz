@@ -644,6 +644,9 @@ impl Viewer {
         // Spec 019: output folders and the default recording format (`artifacts`).
         section_label(ui, tr(locale, Key::ArtifactsSection), palette);
         self.artifacts_rows(ui, locale, palette);
+        // Upload size limits (`artifacts setUploadLimits`).
+        section_label(ui, tr(locale, Key::UploadsSection), palette);
+        self.upload_limit_rows(ui, locale, palette);
         // View: the workspace preferences the toolbar and the list also change.
         section_label(ui, tr(locale, Key::PrefsView), palette);
         let mut workspace = self.prefs.settings().workspace;

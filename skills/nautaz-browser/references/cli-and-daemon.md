@@ -139,6 +139,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.s
 | `NAUTAZ_CONNECT_TIMEOUT` | client connect retry budget in seconds (default 10, `0` = off); `--connect-timeout` wins |
 | `NAUTAZ_DOWNLOADS` / `--downloads-dir` | download root (default `<artifacts>/downloads`); files go to `<root>/<space>/` |
 | `NAUTAZ_UPLOADS` / `--uploads-dir` | the only directory `upload` may read (default `<artifacts>/uploads`) |
+| `NAUTAZ_UPLOAD_MAX_FILE_BYTES` / `NAUTAZ_UPLOAD_MAX_TOTAL_BYTES` | upload size limits in whole bytes (1 MiB–64 GiB); override the saved ones (`artifacts setUploadLimits`) per limit; default 4 GiB per file, 8 GiB per upload; invalid values are ignored (`artifacts uploadLimits` lists them in `ignoredEnv`) |
 | `NAUTAZ_QUOTA_ARTIFACTS_BYTES` | quota for screenshots (default 2 GiB; `0` = unlimited) |
 | `NAUTAZ_QUOTA_RECORDINGS_BYTES` | quota for recordings (default 1 GiB) |
 | `NAUTAZ_QUOTA_EVIDENCE_BYTES` | quota for evidence bundles (default 512 MiB) |
@@ -170,6 +171,7 @@ preconfigured layout under `D`. The output lists `dirs` per category.
 nautaz cli artifacts '{"action":"dirs"}'
 nautaz cli artifacts '{"action":"setDirs","recordings":"/home/me/Videos/nautaz"}'
 nautaz cli artifacts '{"action":"setDefaults","format":"mp4"}'
+nautaz cli artifacts '{"action":"setUploadLimits","maxFileBytes":524288000}'
 ```
 
 `prune` needs `--max-age-hours`, `--max-age-secs` or `--max-bytes`; it deletes units older than
