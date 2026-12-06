@@ -2192,9 +2192,11 @@ name = "nautaz-import"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "base64",
  "cbc",
  "nautaz-protocol",
  "pbkdf2",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

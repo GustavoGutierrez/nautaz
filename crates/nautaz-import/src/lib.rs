@@ -5,6 +5,7 @@
 //! - [`defaults`]: default source precedence and the saved `cookies.json`.
 //! - [`crypto`] + [`keyring`]: Chromium `os_crypt` (`v10`/`v11`) and the Secret Service.
 //! - [`cookies`]: the cookie store reader (the only store implemented today).
+//! - [`state_key`] (spec 033): encrypted state files with a key in the Secret Service.
 //!
 //! No CEF here. No value of any cookie or key reaches `Debug`, errors or logs.
 
@@ -13,6 +14,7 @@ pub mod crypto;
 pub mod defaults;
 pub mod keyring;
 pub mod source;
+pub mod state_key;
 
 pub use cookies::{ImportOptions, ImportReport, ImportedCookie, Priority, SameSite};
 pub use defaults::{ConfiguredDefault, DefaultInputs, ResolvedSource};

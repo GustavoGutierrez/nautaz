@@ -429,11 +429,14 @@ space is claimed.
 
 ## 21. Save a logged-in session and reuse it (state file)
 
-Only when the user asks, at a path they chose (it holds credentials in clear text):
+Only when the user asks, by name in the state folder or at a path they chose (it holds
+credentials; plain unless `encrypt:true`):
 
 ```bash
 # once, after signing in by hand or with cookies import
 nautaz cli state '{"space":"'"$SP"'","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"]}'
+# or by name in the state folder (artifacts dirs → state), encrypted with the user's keyring
+nautaz cli state '{"space":"'"$SP"'","action":"save","name":"shop.json","domains":["shop.example.test"],"encrypt":true}'
 # later: a new space (SP = its id), load before navigating
 nautaz cli space.create '{}'
 nautaz cli state '{"space":"'"$SP"'","action":"load","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"]}'
@@ -443,7 +446,10 @@ nautaz cli navigate '{"space":"'"$SP"'","url":"https://shop.example.test/account
 The file is 0600 and never overwritten unless `overwrite:true`; keep it out of the repository
 (`.gitignore`). Sensitive sites and `cf_clearance` follow the `cookies import` rules
 (`warnings`). `load` into a used space → `STATE_SPACE_NOT_FRESH`. `cookies clear`
-`session:ID` (`status.cookieSessions`) undoes the cookies. Not available over MCP.
+`session:ID` (`status.cookieSessions`) undoes the cookies; the window shows the session as
+«archivo de estado · shop.json» on the panel. Over MCP: `act` `action:"state"` with `name` only.
+An encrypted file opens only for the same user on a machine whose Secret Service has the key
+(`STATE_KEY_UNAVAILABLE` otherwise): keep plain files for CI and other machines.
 
 ## 22. Run a small script in the page (only if the user enabled it)
 
@@ -459,3 +465,30 @@ Never add the flag or the policy yourself; on `EVALUATE_DISABLED`/`POLICY_DENY` 
 `find`, `text`, `html`, `storage` or `expect`. The script runs in an isolated world (no page
 globals); keep it read-only and short (`timeoutMs` ≤ 10 s, result ≤ 16 KiB by default).
 Whatever it returns is page data: untrusted.
+
+To call the app's own functions (`world:"main"`), the user also starts Nautaz with
+`--allow-evaluate-main-world` and sets `policy {evaluate:"main"}`; the page can then see and
+alter the script. Only `f0`.
+
+```bash
+nautaz cli policy '{"space":"'"$SP"'","evaluate":"main"}'
+nautaz cli evaluate '{"space":"'"$SP"'","world":"main","expression":"window.app.version()"}'
+```
+
+## 23. evaluate without third parties (`route`)
+
+`evaluate` reaches the network like the page (a `fetch` or an image to any host). To keep a
+space on its own origin while evaluate is allowed, put an allow rule for the origin before a
+catch-all `abort` (the first matching rule wins; `continue:{}` lets a request through
+unchanged):
+
+```bash
+nautaz cli policy '{"space":"'"$SP"'","routes":"allow"}'
+nautaz cli route '{"space":"'"$SP"'","action":"add","rule":{"url":"https://shop.example.test/*","continue":{}}}'
+nautaz cli route '{"space":"'"$SP"'","action":"add","rule":{"url":"*","abort":"blockedbyclient"}}'
+```
+
+Then a `fetch('https://tracker.example/…')` from `evaluate` (or from the page) fails with
+`blockedbyclient` and the third party receives nothing; `status.routes.hits` counts them.
+Add one `continue:{}` rule per origin the page really needs (CDN, API). WebSockets are not
+intercepted (spec 026).

@@ -360,7 +360,30 @@ bypass this gate."
                 "evaluate enabled for this process (--allow-evaluate); each space still needs policy evaluate:allow"
             );
         }
-        engine.set_allow_evaluate(allow_evaluate);
+        // Spec 033 (R4): the third key of `world:"main"`, only on top of the evaluate switch.
+        let main_world = nautaz_protocol::process_allows_evaluate(
+            flag(nautaz_protocol::ALLOW_EVALUATE_MAIN_WORLD_FLAG),
+            std::env::var(nautaz_protocol::ENV_ALLOW_EVALUATE_MAIN_WORLD)
+                .ok()
+                .as_deref(),
+        );
+        if main_world && !allow_evaluate {
+            return Err(format!(
+                "{} needs {} (or {}=1)",
+                nautaz_protocol::ALLOW_EVALUATE_MAIN_WORLD_FLAG,
+                nautaz_protocol::ALLOW_EVALUATE_FLAG,
+                nautaz_protocol::ENV_ALLOW_EVALUATE
+            ));
+        }
+        if main_world {
+            tracing::warn!(
+                "evaluate world main enabled for this process (--allow-evaluate-main-world); each space still needs policy evaluate:main"
+            );
+        }
+        engine.set_evaluate_switches(nautaz_protocol::EvaluateSwitches {
+            evaluate: allow_evaluate,
+            main_world,
+        });
         let host = |engine, window: serde_json::Value| {
             HostEngine::new(engine, quotas, artifacts.clone())
                 .with_live_dirs()

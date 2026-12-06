@@ -14,6 +14,9 @@ pub struct ServeOptions {
     /// Spec 027: `--allow-evaluate`, the process half of the `evaluate` double key. Only
     /// the user's command line sets it (never a socket/MCP request).
     pub allow_evaluate: bool,
+    /// Spec 033 (R4): `--allow-evaluate-main-world`, the third key of `world:"main"`
+    /// (only with `--allow-evaluate`).
+    pub allow_evaluate_main_world: bool,
     /// Spec 017: `--cookie-source <browser>[:<profile>]`, the default import source.
     pub cookie_source: Option<String>,
     /// Spec 019: `--recordings-dir`, `--screenshots-dir`, `--pdf-dir`, `--evidence-dir`

@@ -44,6 +44,8 @@ pub fn category(kind: ArtifactKind) -> Option<Category> {
         ArtifactKind::Baselines => None,
         ArtifactKind::Har => Some(Category::Har),
         ArtifactKind::Traces => Some(Category::Traces),
+        // Spec 033: state files are credentials the user keeps; never pruned.
+        ArtifactKind::State => None,
     }
 }
 
@@ -438,7 +440,7 @@ impl ArtifactRegistry {
     }
 
     /// The retention layout of the effective folders (strict when the user chose them);
-    /// the baselines folder is protected, never a category.
+    /// the baselines and state folders are protected, never a category.
     pub fn layout(&self) -> Layout {
         Layout {
             dirs: ArtifactKind::ALL
@@ -450,7 +452,10 @@ impl ArtifactRegistry {
                     Some((category, dir, strict))
                 })
                 .collect(),
-            protected: vec![self.dir(ArtifactKind::Baselines)],
+            protected: vec![
+                self.dir(ArtifactKind::Baselines),
+                self.dir(ArtifactKind::State),
+            ],
         }
     }
 
@@ -1141,6 +1146,48 @@ mod tests {
         let (dir, via) = registry.resolve(ArtifactKind::Screenshots);
         assert_eq!(via, DirVia::Flag);
         assert!(dir.is_absolute() && dir.ends_with("shots"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s033_r3_state_folder_precedence_and_never_pruned() {
+        // Same precedence as spec 019; default `<artifacts>/state`; no retention category.
+        assert_eq!(category(ArtifactKind::State), None);
+        let root = temp("s033");
+        let config = root.join("cfg/artifacts.json");
+        let base = root.join("artifacts");
+        let make = |flags: BTreeMap<ArtifactKind, PathBuf>, env: EnvReader| {
+            ArtifactRegistry::new(flags, None, Some(config.clone()), base.clone(), env)
+        };
+        let mut registry = make(BTreeMap::new(), env_of(&[]));
+        assert_eq!(
+            registry.resolve(ArtifactKind::State),
+            (base.join("state"), DirVia::Default)
+        );
+        let chosen = root.join("auth");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.state = Some(chosen.display().to_string());
+        let view = registry.execute(&set).unwrap();
+        assert_eq!(view["dirs"]["state"]["via"], "config");
+        assert_eq!(view["dirs"]["state"]["flag"], "--state-dir");
+        assert_eq!(registry.dir(ArtifactKind::State), chosen);
+        let env = root.join("env-state");
+        let overridden = make(
+            BTreeMap::new(),
+            env_of(&[("NAUTAZ_STATE_DIR", env.to_str().unwrap())]),
+        );
+        assert_eq!(overridden.resolve(ArtifactKind::State), (env, DirVia::Env));
+        // Never a retention unit, even when it is the screenshots folder's sub-folder.
+        let layout = registry.layout();
+        assert!(layout.dirs.iter().all(|(_, dir, _)| *dir != chosen));
+        assert!(layout.protected.contains(&chosen));
+        // System folders are refused for the state folder too.
+        let mut bad = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        bad.state = Some("/etc/nautaz".into());
+        assert_eq!(
+            registry.execute(&bad).unwrap_err().code,
+            "ARTIFACT_DIR_REFUSED"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

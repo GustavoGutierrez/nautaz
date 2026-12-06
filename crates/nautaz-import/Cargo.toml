@@ -18,6 +18,10 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha1 = "0.10"
 sha2 = "0.10"
 zeroize = "1"
+# Spec 033: AES-256-GCM of encrypted state files and their random keys/nonces. `ring` is
+# already in the tree (rustls/ureq); base64 too (nautaz-update).
+ring = "0.17"
+base64 = "0.23"
 
 # Secret Service (gnome-keyring / KWallet bridge) over D-Bus, pure Rust and blocking.
 [target.'cfg(target_os = "linux")'.dependencies]

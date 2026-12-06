@@ -6254,7 +6254,7 @@ pub struct Engine {
     /// Spec 026: the one running trace (Chromium traces the whole browser).
     trace: Option<network::TraceSession>,
     /// Spec 027: process switch of `evaluate` (`--allow-evaluate`); never set over a socket.
-    allow_evaluate: bool,
+    evaluate_switches: nautaz_protocol::EvaluateSwitches,
     /// Spec 032 R6: per-space DevTools observer that routes service worker fetches.
     sw_routes: BTreeMap<String, cef::Registration>,
 }
@@ -6273,7 +6273,7 @@ impl Engine {
             canopy: BTreeMap::new(),
             cookie_flag: None,
             trace: None,
-            allow_evaluate: false,
+            evaluate_switches: nautaz_protocol::EvaluateSwitches::default(),
             sw_routes: BTreeMap::new(),
         }
     }
@@ -7254,7 +7254,7 @@ impl Engine {
                 // Spec 027: `evaluate:allow` only in a process started with the switch.
                 let evaluate = evaluate
                     .map(|evaluate| {
-                        nautaz_protocol::evaluate_policy_change(self.allow_evaluate, &evaluate)
+                        nautaz_protocol::evaluate_policy_change(self.evaluate_switches, &evaluate)
                     })
                     .transpose()?;
                 let state = state

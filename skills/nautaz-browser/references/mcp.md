@@ -173,9 +173,10 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
 | `consent` | `consent` (object: `action:"reject"` + one target `selector`/`text`/`ref`) — **reject only** (spec 032). `accept` (or `acceptMarketing`) is refused with `CONSENT_REJECT_ONLY` (`-32602` in 2025-11-25): accepting cookies is the user's decision, with the CLI `consent` command | `consent` |
 | `storage` | `storage` (object: `action` `set` + `items`, `remove` + `keys`, or `clear`; `origin?`, `area?`) — `list`/`get`/`indexedDb` go to `inspect` | `storage` |
-| `evaluate` | `evaluate` (object: `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?`). Announced always; answers `EVALUATE_DISABLED` unless the user started Nautaz with `--allow-evaluate`, and `POLICY_DENY` unless the user allowed the space. Never ask to enable it | `evaluate` |
+| `evaluate` | `evaluate` (object: `expression` or `function` + `arg`, `frame?`, `world?`, `timeoutMs?`, `maxResultBytes?`). Announced always; answers `EVALUATE_DISABLED` unless the user started Nautaz with `--allow-evaluate`, and `POLICY_DENY` unless the user allowed the space. `world:"main"` (spec 033) also needs the user's `--allow-evaluate-main-world` and `policy evaluate:"main"`. Never ask to enable it | `evaluate` |
+| `state` | `state` (object: `action` `save`/`load`, **`name`** (a file name in the user's state folder, see `inspect artifacts`), `domains` \| `allDomains`, `allowSensitive?`, `overwrite?`, `encrypt?`) — spec 033. `path` is refused (`-32602`): absolute paths, `..`, sub-folders and symlinks are for the user's CLI. `load` only into a fresh space. Values never returned | `state` |
 
-The parameters of `emulation`, `policy`, `route`, `storage`, `evaluate`, `record`, `har` and `trace` travel in one
+The parameters of `emulation`, `policy`, `route`, `storage`, `evaluate`, `state`, `record`, `har` and `trace` travel in one
 object named after the command (as with `canopy`/`cookies`); `space`/`lease` stay top-level and
 are rejected inside it. The arguments are validated like the daemon does before it is called
 (`-32602` for an invalid value, `route list` sent to `act` or `route add` sent to `inspect`).
@@ -219,8 +220,8 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 
 ### Not exposed over MCP
 
-`state` (state files hold credentials in the user's folders: `-32602` pointing to the
-CLI `state` command), `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
+`state` with a `path` (only `name` inside the state folder, spec 033), `state` in `inspect` and
+in `run` plans, `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
 cannot open evaluate for itself), `act` (F54 composite), `consent accept` (accepting cookies and
 marketing is the user's decision; `reject` is available), `crux` (needs a key from the environment
 and external network), `cancel` (the MCP server is sequential and does not read stdin during a
@@ -273,6 +274,8 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"storage","space":"SP","storage":{"action":"get","keys":["theme"]}}}}
 {"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"act","arguments":{"action":"storage","space":"SP","storage":{"action":"set","items":{"theme":"dark"}}}}}
 {"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"act","arguments":{"action":"evaluate","space":"SP","evaluate":{"function":"(sel) => document.querySelectorAll(sel).length","arg":"h2"}}}}
+{"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"act","arguments":{"action":"state","space":"SP","state":{"action":"save","name":"shop.json","domains":["shop.example.test"]}}}}
+{"jsonrpc":"2.0","id":53,"method":"tools/call","params":{"name":"act","arguments":{"action":"state","space":"NEW","state":{"action":"load","name":"shop.json","domains":["shop.example.test"]}}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200},"inline":true}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}

@@ -78,6 +78,9 @@ pub fn evidence_result_data(op: &str, result: &Value) -> Option<Value> {
             ("bytes", "bytes"),
             ("sha256", "sha256"),
             ("cookieSession", "cookieSession"),
+            // Spec 033: an encrypted file and the id of its key (never key material).
+            ("encrypted", "encrypted"),
+            ("keyId", "keyId"),
         ])),
         _ => None,
     }

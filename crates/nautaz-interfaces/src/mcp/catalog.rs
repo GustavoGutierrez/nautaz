@@ -385,6 +385,7 @@ fn act() -> Value {
             "storage",
             "evaluate",
             "consent",
+            "state",
         ]),
     );
     for key in [
@@ -441,12 +442,13 @@ fn act() -> Value {
         "storage",
         "evaluate",
         "consent",
+        "state",
     ] {
         properties.insert(key.into(), params_schema());
     }
     tool(
         "act",
-        "Change a space: click/type/fill/clear/press/select/hover/drag/touch/mouseMove/wheel/scroll* by ref (from snapshot) or x,y; navigate/back/forward/reload; answer a dialog; arm an upload; Canopy overlay changes; import/clear cookies; emulation/policy/route, storage set/remove/clear, evaluate and consent (reject only) {params in an object of that name}. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space (never ask for it). Lease-gated when a lease is active. May submit forms or change remote state.",
+        "Change a space: click/type/fill/clear/press/select/hover/drag/touch/mouseMove/wheel/scroll* by ref (from snapshot) or x,y; navigate/back/forward/reload; answer a dialog; arm an upload; Canopy overlay changes; import/clear cookies; emulation/policy/route, storage set/remove/clear, evaluate, consent (reject only) and state save/load by name in the state folder {params in an object of that name}. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space (never ask for it). Lease-gated when a lease is active. May submit forms or change remote state.",
         Value::Object(properties),
         &["action"],
         Hints {

@@ -11,8 +11,8 @@
 use super::devtools::DevTools;
 use super::*;
 use nautaz_protocol::{
-    EVALUATE_WORLD, EvaluateQuery, bound_evaluate_result, evaluate_allowed, evaluate_exception,
-    evaluate_timeout,
+    EVALUATE_WORLD, EvaluateQuery, EvaluateWorld, bound_evaluate_result, evaluate_exception,
+    evaluate_timeout, evaluate_world_allowed,
 };
 
 /// Margin over `timeoutMs` for the DevTools reply (a pending promise never replies).
@@ -89,8 +89,13 @@ impl Engine {
             surface
                 .state
                 .check_lease(query.lease.as_deref(), unix_time_ms())?;
-            // The double key, before anything reaches the page.
-            evaluate_allowed(self.allow_evaluate, surface.state.policies.evaluate)?;
+            // The double key (triple for the main world, spec 033), before anything reaches
+            // the page.
+            evaluate_world_allowed(
+                self.evaluate_switches,
+                surface.state.policies.evaluate,
+                query.world(),
+            )?;
             if let Some(error) = surface.state.renderer_crashed() {
                 return Err(error);
             }
@@ -102,27 +107,33 @@ impl Engine {
         let timeout_ms = query.timeout_ms();
         let started = Instant::now();
         let mut devtools = DevTools::open_shared(&page.browser).map_err(CommandError::from)?;
-        let frame_id = devtools_frame_id(page, &mut devtools, number)?;
-        let world = devtools
-            .call(
-                "Page.createIsolatedWorld",
-                json!({"frameId": frame_id, "worldName": EVALUATE_WORLD, "grantUniveralAccess": false}),
-            )
-            .map_err(evaluate_failed)?;
-        let context = world["executionContextId"]
-            .as_i64()
-            .ok_or_else(|| evaluate_failed("no isolated context".into()))?;
+        let world = query.world();
+        let mut params = json!({
+            "expression": query.source(),
+            "returnByValue": true,
+            "awaitPromise": true,
+            "userGesture": false,
+            "timeout": timeout_ms,
+            "silent": true,
+        });
+        if world == EvaluateWorld::Isolated {
+            let frame_id = devtools_frame_id(page, &mut devtools, number)?;
+            let isolated = devtools
+                .call(
+                    "Page.createIsolatedWorld",
+                    json!({"frameId": frame_id, "worldName": EVALUATE_WORLD, "grantUniveralAccess": false}),
+                )
+                .map_err(evaluate_failed)?;
+            params["contextId"] = isolated["executionContextId"]
+                .as_i64()
+                .map(Value::from)
+                .ok_or_else(|| evaluate_failed("no isolated context".into()))?;
+        }
+        // Spec 033 (R4): without contextId, Runtime.evaluate runs in the main world of the
+        // page's top document (frame f0 only, validated by the query).
         let reply = devtools.call_for(
             "Runtime.evaluate",
-            json!({
-                "expression": query.source(),
-                "contextId": context,
-                "returnByValue": true,
-                "awaitPromise": true,
-                "userGesture": false,
-                "timeout": timeout_ms,
-                "silent": true,
-            }),
+            params,
             Duration::from_millis(timeout_ms) + EVALUATE_REPLY_MARGIN,
         );
         let (secrets, navigation_id) = {
@@ -161,7 +172,7 @@ impl Engine {
             "type": kind,
             "bytes": bytes,
             "sha256": sha256_hex(&serialized),
-            "world": "isolated",
+            "world": world.as_str(),
             "frame": frame_id_label(number),
             "navigationId": navigation_id,
             "durationMs": started.elapsed().as_millis() as u64,

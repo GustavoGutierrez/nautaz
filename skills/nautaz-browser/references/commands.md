@@ -675,7 +675,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`, default deny; `allow` only in a process started with `--allow-evaluate`, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP) | yes | `{policies}` |
+| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`/`main`, default deny; `allow` only in a process started with `--allow-evaluate`, `main` only with `--allow-evaluate-main-world` too, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP) | yes | `{policies}` |
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
@@ -734,7 +734,7 @@ rule. Rules are checked in order; the **first** match wins.
 | `rule.times` | ≥ 1: the rule applies that many times, then stays listed as `exhausted` |
 | `rule.abort` | one of `failed`, `aborted`, `timedout`, `accessdenied`, `connectionrefused`, `connectionreset`, `internetdisconnected`, `namenotresolved`, `blockedbyclient` |
 | `rule.fulfill` | `{status (100–599, 200), headers, body | bodyBase64 | bodyFile (≤ 1 MiB), contentType}`; a `main_frame`/`sub_frame` fulfill needs `contentType` (or a `bodyFile` whose extension gives one) |
-| `rule.continue` | `{headers}`: add or override request headers, then the real request goes out |
+| `rule.continue` | `{headers}`: add or override request headers, then the real request goes out; `{}` (no headers, spec 033) lets it through unchanged — an "allow" rule before a catch-all `abort` |
 
 Exactly one of `abort`/`fulfill`/`continue`. ≤ 32 rules, ≤ 64 headers; header names are HTTP
 tokens and values have no CR/LF. Result: `add` → `{added:"rt1", rules, routes}`; `remove` →
@@ -1040,15 +1040,27 @@ others → `STORAGE_ORIGIN_NOT_LOADED` with `loaded` origins. Spaces never share
 {"method":"storage","params":{"space":"SP","action":"indexedDb"}}
 ```
 
-### `state` (lease) — save and reuse a session (`nautaz.state/v1`)
+### `state` (lease) — save and reuse a session (`nautaz.state/v1`, encrypted `v2`)
 
 `save` writes the space's cookies (with values) and the `localStorage` of the origins loaded in
-it to a JSON file; `load` puts them into a **new** space. A state file is a set of credentials in
-clear text: the path is the user's, explicit and absolute.
+it to a JSON file; `load` puts them into a **new** space. A state file is a set of credentials:
+plain and portable by default, encrypted with `encrypt:true` (spec 033).
 
-- `path`: absolute, no `.`/`..`, existing folder, not a symlink, outside the Nautaz artifacts,
-  evidence, downloads and profile folders (`STATE_PATH_INVALID`). `save` writes a new file with
-  mode 0600 atomically; an existing file → `STATE_EXISTS` unless `overwrite:true`.
+- Exactly one of `path` or `name`. `path`: absolute, no `.`/`..`, existing folder, not a
+  symlink, outside the Nautaz artifacts, evidence, downloads and profile folders
+  (`STATE_PATH_INVALID`); a file directly in the state folder is allowed. `name` (spec 033): a
+  file name (≤ 128 bytes, no `/`, `\`, `..` or leading `.`) inside the **state folder**
+  (`artifacts` kind `state`: `--state-dir` > `NAUTAZ_STATE_DIR` > saved > `<artifacts>/state`,
+  created 0700 on the first save, never pruned); `capabilities.state.stateDir` tells it.
+  `save` writes a new file with mode 0600 atomically; an existing file → `STATE_EXISTS` unless
+  `overwrite:true`.
+- `encrypt:true` (`save` only; spec 033): the file becomes `nautaz.state/v2`, an AES-256-GCM
+  envelope whose header (format, date, version, `keyId`, nonce) is authenticated. The key is a
+  random 256-bit key of this user in the Secret Service (item "Nautaz state file key", created on
+  the first encrypted save); the file holds only its `keyId`. `load` detects the format by itself.
+  Without a Secret Service (or on another machine without that key) → `STATE_KEY_UNAVAILABLE`
+  naming the cause and the `keyId`; a changed byte or header → `STATE_FILE_INVALID`. An encrypted
+  file is not portable: keep plain files for CI.
 - **Domains are mandatory** in both directions: `domains` (hosts, subdomains included) or
   `allDomains:true`. The spec 017 policy applies to cookies and origins: sensitive sites out
   unless `allowSensitive` (categories or `true`), `cf_clearance`/`__cf_bm` never, expired
@@ -1061,31 +1073,41 @@ clear text: the path is the user's, explicit and absolute.
   from a document Nautaz serves itself (no request leaves the process), then the space is left
   on `about:blank`. Then `navigate`.
 - Results, errors, `status`, activity and evidence never carry values or file contents: counts,
-  `path`, `bytes` and `sha256` only. Not in `plan`, not in MCP, not in evidence re-execution.
+  `path`, `bytes` and `sha256` (plus `encrypted`/`keyId`) only. Not in `plan`, not in evidence
+  re-execution. Over MCP only through `act` with `name` (never `path`; spec 033).
 - `policy {state:"deny"}` turns it off for a space (`POLICY_DENY`).
 
 | `action` | Params | Result |
 | --- | --- | --- |
-| `save` | `path`, `domains` \| `allDomains:true`, `allowSensitive?`, `overwrite?`, `lease?` | `{action, path, cookies, origins, localStorageItems, bytes, sha256, mode:"0600", skipped:{cookies,origins}, sensitiveSkipped, warnings, values:"never-returned"}` |
-| `load` | `path`, `domains` \| `allDomains:true`, `allowSensitive?`, `lease?` | same counts + `cookieSession`, `failed:{cookies}` |
+| `save` | `path` \| `name`, `domains` \| `allDomains:true`, `allowSensitive?`, `overwrite?`, `encrypt?`, `lease?` | `{action, path, name, format, encrypted, keyId?, keySource?, cookies, origins, localStorageItems, bytes, sha256, mode:"0600", skipped:{cookies,origins}, sensitiveSkipped, warnings, values:"never-returned"}` |
+| `load` | `path` \| `name`, `domains` \| `allDomains:true`, `allowSensitive?`, `lease?` | same counts + `name`, `encrypted`, `keyId?`, `cookieSession`, `failed:{cookies}` |
 
 ```json
 {"method":"state","params":{"space":"SP","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"],"lease":"TOKEN"}}
 {"method":"state","params":{"space":"SP","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"],"overwrite":true}}
 {"method":"state","params":{"space":"NEW","action":"load","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"]}}
+{"method":"state","params":{"space":"SP","action":"save","name":"shop.json","domains":["shop.example.test"],"encrypt":true}}
+{"method":"state","params":{"space":"NEW","action":"load","name":"shop.json","domains":["shop.example.test"]}}
 ```
 
 ### `evaluate` (lease) — restricted JavaScript, off by default
 
 Runs `expression`, or `function` called with `arg` (any JSON), in an **isolated world** of the
 page: it shares the DOM but not the page's globals (the page cannot see or alter the script,
-and the script cannot call page functions).
+and the script cannot call page functions). `world:"main"` (spec 033) runs it in the page's own
+world instead, behind a third key.
 
 - **Double key**: the process must be started by the user with `--allow-evaluate` (or
   `NAUTAZ_ALLOW_EVALUATE=1`) — else `EVALUATE_DISABLED`, and `policy {evaluate:"allow"}` is
   refused too — **and** the space needs `policy {evaluate:"allow"}` (lease) — else
   `POLICY_DENY`. Neither can be set over MCP. `capabilities.evaluate.enabled` tells the process
   state. An agent never turns either key on its own.
+- **`world:"main"`** (spec 033): also needs the process switch `--allow-evaluate-main-world`
+  (or `NAUTAZ_ALLOW_EVALUATE_MAIN_WORLD=1`; only together with `--allow-evaluate`) — else
+  `EVALUATE_DISABLED` — **and** `policy {evaluate:"main"}` instead of `allow` — else
+  `POLICY_DENY`. Only `f0`. The script calls the app's functions and the page can observe or
+  alter it (it runs with the page's globals). Without `world`, the isolated world is still the
+  default under `policy main`. `capabilities.evaluate.mainWorld` tells the process state.
 - Limits: code and `arg` ≤ 16 KiB each; `timeoutMs` 1–10000 (2000) → `EVALUATE_TIMEOUT`
   (`effectsMayHaveApplied:true`; a busy loop is stopped and the page keeps working; a promise
   that never settles also times out); the result must be JSON-serializable, ≤ `maxResultBytes`
@@ -1098,12 +1120,17 @@ and the script cannot call page functions).
 - Evidence: always `effects:true`, the code (cut at 2 KiB with `codeTruncated`), `arg`
   redacted, `resultBytes` and `resultSha256`, never the result. Re-execution plans include it
   with `requiresEvaluate:true`.
-- Result: `{result, type, bytes, sha256, world:"isolated", frame, navigationId, durationMs}`.
+- Result: `{result, type, bytes, sha256, world:"isolated"|"main", frame, navigationId, durationMs}`;
+  the evidence records the `world` too.
+- Third parties: `evaluate` can reach the network like the page. To keep it on your own origin,
+  combine it with `route` (see the recipe "evaluate without third parties").
 
 ```json
 {"method":"evaluate","params":{"space":"SP","function":"(sel) => [...document.querySelectorAll(sel)].map(e => getComputedStyle(e).fontSize)","arg":"h1, h2","lease":"TOKEN"}}
 {"method":"evaluate","params":{"space":"SP","expression":"document.fonts.size","timeoutMs":1000}}
 {"method":"policy","params":{"space":"SP","evaluate":"allow","lease":"TOKEN"}}
+{"method":"policy","params":{"space":"SP","evaluate":"main","lease":"TOKEN"}}
+{"method":"evaluate","params":{"space":"SP","world":"main","expression":"window.app.version()","lease":"TOKEN"}}
 {"method":"plan","params":{"space":"SP","allowEvaluate":true,"steps":[{"op":"evaluate","expression":"document.title","as":"title"}]}}
 ```
 
@@ -1198,7 +1225,7 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 ### `artifacts` (no space, no lease)
 
 `action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`, `baselines`, `har`,
-`traces`: absolute folders)
+`traces`, `state`: absolute folders)
 / `reset` (`kinds?`, default all) / `setDefaults` (`format`/`codec`, or `reset:true`)
 / `uploadLimits` (read) / `setUploadLimits` (`maxFileBytes`/`maxTotalBytes` in bytes, or
 `reset:true`). Every action answers with the same view.
@@ -1219,7 +1246,7 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
   "overriddenBy":null,"flag":"--recordings-dir","env":"NAUTAZ_RECORDINGS_DIR","default":"/…/artifacts/recordings"},
   "screenshots":{…},"pdf":{…},"evidence":{…},
   "baselines":{"path":"/…/artifacts/screenshots/baselines","via":"default","defaultUnder":"screenshots",…},
-  "har":{…},"traces":{…}},
+  "har":{…},"traces":{…},"state":{"path":"/…/artifacts/state","flag":"--state-dir","env":"NAUTAZ_STATE_DIR",…}},
  "base":"/…/artifacts","config":"/home/me/.config/nautaz/artifacts.json",
  "recordingDefaults":{"format":"mp4","codec":"vp9","via":"config"},
  "uploadLimits":{"maxFileBytes":524288000,"maxTotalBytes":1073741824,
@@ -1246,7 +1273,8 @@ inside the browser profile, a symlink or not a folder; `ARTIFACT_DIR_UNWRITABLE`
 cannot be created (0700) or written; relative/`..` → `INVALID_ARGUMENT`. Commands never take
 an output path: agents only write into these folders. `har` (`--har-dir`, `NAUTAZ_HAR_DIR`)
 and `traces` (`--traces-dir`, `NAUTAZ_TRACES_DIR`) are protocol/CLI only: the window's
-Preferences show screenshots and recordings. Quotas (`NAUTAZ_QUOTA_HAR_BYTES` 256 MiB,
+Preferences show screenshots and recordings. `state` (`--state-dir`, `NAUTAZ_STATE_DIR`; spec 033)
+holds state files saved by `name`: no quota, never pruned. Quotas (`NAUTAZ_QUOTA_HAR_BYTES` 256 MiB,
 `NAUTAZ_QUOTA_TRACES_BYTES` 1 GiB by default) and `nautaz artifacts usage|prune
 [--category har|traces|…]` work over the effective folders; in a folder the user chose only Nautaz names
 (`<uuid>.png`, `<uuid>.mp4`…) are counted or pruned. MCP: `inspect` `action:"artifacts"`
