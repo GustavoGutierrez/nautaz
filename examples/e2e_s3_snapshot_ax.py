@@ -23,6 +23,13 @@ Spec 030:
 - R3: with the debug-only `NAUTAZ_TEST_AX_FAULT=getFullAXTree`, a real DevTools error is
   `AX_UNAVAILABLE` (`snapshot` and `find`), never a silent DOM fallback.
 
+Spec 036:
+- R3: a cross-origin iframe nested in another cross-origin iframe (three sites:
+  `127.0.0.1` > `localhost` > `nested.localhost`) gets its own AX tree through the session
+  chain: AX states, refs and rects equal to `dom`, no `dom-js` fill, act by ref.
+- R4: `scopeRef` on an `f<n>:r<m>` ref reads that frame's AX tree (first-level and nested),
+  with `interactiveOnly`, and STALE_REFERENCE once the element is gone.
+
 Headless, never a window; never pass --xephyr.
 
 Usage:
@@ -109,12 +116,26 @@ for (const el of document.querySelectorAll('[data-c]')) {
 }
 </script>"""
 OTHER = "<!doctype html><meta charset=utf-8><title>Otra</title><button>Otro</button>"
+# Spec 036 R3/R4: a cross-origin frame (`localhost`) hosting another one (`nested.localhost`,
+# a third site: Chromium resolves *.localhost to loopback by itself).
+NEST = """<!doctype html><meta charset=utf-8><title>Anidado</title><h1>Anidado</h1>
+<iframe src="CROSS/xmid" style="width:420px;height:220px;border:0"></iframe>"""
+XMID = """<!doctype html><meta charset=utf-8><title>Medio</title><button>Botón medio</button>
+<iframe src="LEAF/xleaf" style="width:320px;height:140px;border:0"></iframe>"""
+XLEAF = """<!doctype html><meta charset=utf-8><title>Hoja</title>
+<main aria-label="Hoja"><button onclick="this.textContent='Hoja pulsada'">Botón hoja</button>
+<div role=checkbox aria-checked=true tabindex=0>Opción hoja</div>
+<label>Campo hoja <input></label>
+<button id=gone onclick="this.remove()">Quitar</button></main>"""
 
 
 def body(session, results):
-    xfx = Fixture({"/xinner": XINNER})
+    lfx = Fixture({"/xleaf": XLEAF})
+    leaf = lfx.base.replace("127.0.0.1", "nested.localhost")
+    xfx = Fixture({"/xinner": XINNER, "/xmid": XMID.replace("LEAF", leaf)})
     cross = xfx.base.replace("127.0.0.1", "localhost")
-    fx = Fixture({"/": MAIN.replace("CROSS", cross), "/inner": INNER, "/other": OTHER, "/controls": CONTROLS})
+    fx = Fixture({"/": MAIN.replace("CROSS", cross), "/inner": INNER, "/other": OTHER, "/controls": CONTROLS,
+                  "/nest": NEST.replace("CROSS", cross)})
     daemon = Daemon(session, extra_args=["--headless"])
     check = results.check
     check("daemon ready", daemon.ready())
@@ -126,6 +147,10 @@ def body(session, results):
     check("capabilities list find", "find" in caps.get("commands", []), caps.get("commands"))
     check("capabilities.snapshot modes", caps.get("snapshot", {}).get("modes") == ["dom", "ax"], caps.get("snapshot"))
     check("capabilities.find", caps.get("find", {}).get("readOnly") is True, caps.get("find"))
+    snap_caps = caps.get("snapshot", {})
+    check("036 capabilities: nested frames and frame scopeRef by frame session",
+          snap_caps.get("axNestedCrossOriginFrames") is True and snap_caps.get("axFrameScopeRef") == "frame-session"
+          and snap_caps.get("defaultMode") == "dom", snap_caps)
 
     # --- AX vs DOM: same refs -------------------------------------------------------
     dom = daemon.call("snapshot", {"space": space, "limit": 500})
@@ -333,7 +358,12 @@ def body(session, results):
         renamed = wait_until(lambda: by_name(daemon.call("snapshot", {"space": space, "mode": "ax", "crossOriginFrames": True, "limit": 500}), "Externo pulsado", "button"), timeout=3)
         check("R4 the click reached the cross-origin page", renamed and renamed["ref"] == ext["ref"], renamed)
         fscoped = daemon.call("snapshot", {"space": space, "mode": "ax", "scopeRef": ext["ref"]})
-        check("scopeRef in a cross-origin frame keeps the DOM fill", fscoped["count"] >= 1 and all(n.get("derivation") == "dom-js" for n in fscoped["nodes"]), fscoped)
+        fnode = (fscoped.get("nodes") or [None])[0]
+        check("036 R4 scopeRef in a cross-origin frame reads its AX tree",
+              fscoped["count"] == 1 and fnode and "derivation" not in fnode and fnode["ref"] == ext["ref"]
+              and fnode.get("crossOrigin") is True and fnode.get("frameId") == ext.get("frameId"), fscoped)
+        check("036 R4 scoped frame node keeps the top-level rect", fnode and renamed and fnode["rect"] == renamed["rect"],
+              [fnode and fnode.get("rect"), renamed and renamed.get("rect")])
     if ext_field:
         filled = daemon.try_call("fill", {"space": space, "ref": ext_field["ref"], "text": "hola"})
         check("R4 fill by a cross-origin AX ref", filled[0], filled)
@@ -402,9 +432,62 @@ def body(session, results):
         check("R6 delta chained from an act snapshot", "nodes" not in chained and chained.get("since") == act_id, chained.get("delta"))
         listed = mcp.rpc("tools/list")
         size = len(json.dumps({"tools": listed["result"]["tools"]}, separators=(",", ":")))
-        check("MCP tools/list within budget", size <= 14000, size)
+        # The catalog cap is 14 500 B since spec 033 (`bench/mcp_sizes.py`).
+        check("MCP tools/list within budget", size <= 14500, size)
     finally:
         mcp.close()
+
+    # --- 036 R3: a cross-origin frame nested in another one, with its own AX tree ---------
+    daemon.goto(space, fx.base + "/nest")
+    wait_until(lambda: len(daemon.call("frames", {"space": space}).get("frames", [])) >= 3, timeout=10)
+    nest_dom = wait_until(lambda: (lambda s: s if by_name(s, "Botón hoja", "button") else None)(
+        daemon.call("snapshot", {"space": space, "crossOriginFrames": True, "limit": 500})), timeout=10)
+    nest_ax = daemon.call("snapshot", {"space": space, "mode": "ax", "crossOriginFrames": True, "limit": 500})
+    frames = daemon.call("frames", {"space": space})["frames"]
+    leaf_frame = next((f for f in frames if f.get("origin", "").startswith("http://nested.localhost")), None)
+    check("036 R3 nested frame is cross-origin to its cross-origin parent",
+          leaf_frame and leaf_frame.get("crossOrigin") is True and leaf_frame.get("parentId") not in (None, "f0"), frames)
+    leaf_button = by_name(nest_ax, "Botón hoja", "button")
+    check("036 R3 nested frame node from its own AX tree",
+          leaf_button and "derivation" not in leaf_button and leaf_button.get("crossOrigin") is True
+          and leaf_frame and leaf_button.get("frameId") == leaf_frame["id"], leaf_button)
+    leaf_box = by_name(nest_ax, "Opción hoja", "checkbox")
+    check("036 R3 nested frame AX state", leaf_box and leaf_box.get("states", {}).get("checked") is True, leaf_box)
+    check("036 R3 no DOM fill left", not any(n.get("derivation") == "dom-js" for n in nest_ax["nodes"]),
+          [n for n in nest_ax["nodes"] if n.get("derivation")])
+    dom_pairs = {n["ref"]: n["rect"] for n in (nest_dom or {}).get("nodes", []) if n.get("crossOrigin")}
+    ax_pairs = {n["ref"]: n["rect"] for n in nest_ax["nodes"] if n.get("crossOrigin")}
+    check("036 R3 same f<n>:r<m> refs and rects as dom", ax_pairs and ax_pairs == dom_pairs, [ax_pairs, dom_pairs])
+    leaf_field = by_name(nest_ax, "Campo hoja", "textbox")
+    if leaf_button and leaf_field:
+        clicked = daemon.try_call("click", {"space": space, "ref": leaf_button["ref"]})
+        pressed = wait_until(lambda: by_name(daemon.call("snapshot", {"space": space, "mode": "ax", "crossOriginFrames": True, "limit": 500}),
+                                             "Hoja pulsada", "button"), timeout=3)
+        check("036 R3 click by a nested AX ref", clicked[0] and pressed and pressed["ref"] == leaf_button["ref"], [clicked, pressed])
+        filled = daemon.try_call("fill", {"space": space, "ref": leaf_field["ref"], "text": "hoja"})
+        check("036 R3 fill by a nested AX ref", filled[0], filled)
+
+    # --- 036 R4: scopeRef on a nested frame ref ---------------------------------------------
+    leaf_main = by_name(nest_ax, "Hoja", "main")
+    if leaf_main:
+        scoped = daemon.call("snapshot", {"space": space, "mode": "ax", "scopeRef": leaf_main["ref"], "limit": 500})
+        names = [(n.get("role"), n.get("name")) for n in scoped["nodes"]]
+        check("036 R4 nested scopeRef reads the frame's AX tree",
+              scoped.get("derivation") == "ax" and ("checkbox", "Opción hoja") in names
+              and all("derivation" not in n and n["ref"].startswith(leaf_main["ref"].split(":")[0] + ":") for n in scoped["nodes"]), scoped)
+        scoped_box = by_name(scoped, "Opción hoja", "checkbox")
+        check("036 R4 nested scopeRef keeps AX states and refs", scoped_box and leaf_box and scoped_box["ref"] == leaf_box["ref"]
+              and scoped_box.get("states", {}).get("checked") is True and scoped_box["rect"] == leaf_box["rect"], [scoped_box, leaf_box])
+        inter = daemon.call("snapshot", {"space": space, "mode": "ax", "scopeRef": leaf_main["ref"], "interactiveOnly": True, "limit": 500})
+        check("036 R4 nested scopeRef with interactiveOnly",
+              {n.get("role") for n in inter["nodes"]} == {"button", "checkbox", "textbox"} and inter["count"] == 4, inter)
+        gone = by_name(scoped, "Quitar", "button")
+        if gone:
+            daemon.call("click", {"space": space, "ref": gone["ref"]})
+            stale = wait_until(lambda: (lambda r: r if not r[0] else None)(
+                daemon.try_call("snapshot", {"space": space, "mode": "ax", "scopeRef": gone["ref"]})), timeout=3)
+            check("036 R4 scopeRef on a removed frame element is STALE_REFERENCE",
+                  stale and "STALE_REFERENCE" in json.dumps(stale[1]), stale)
     daemon.shutdown()
 
     # --- R3: a real DevTools failure is AX_UNAVAILABLE (debug-only fault hook) ------------
@@ -430,6 +513,7 @@ def body(session, results):
     faulty.shutdown()
     fx.close()
     xfx.close()
+    lfx.close()
 
 
 def _wait_text(daemon, space, needle):
