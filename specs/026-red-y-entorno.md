@@ -1,8 +1,6 @@
 # 026 — Red y entorno: interceptación, emulación ampliada, MCP, HAR y traza
 
-> **Estado:** backlog — 2026-12-06 — propuesta pendiente de decisión. No iniciada. Agrupa las
-> capacidades 3 (interceptación de red), 5 (emulación de red/CPU/geolocalización/permisos y su
-> exposición por MCP) y 7 (HAR y traza de rendimiento) del mapa de `specs/README.md`.
+> **Estado:** in-progress — 2026-12-06 — en ejecución; spikes con CEF 154 primero (P4/P5/route), luego TDD en `nautaz-protocol` y E2E `e2e_s3_network.py`.
 
 ## Problema
 
