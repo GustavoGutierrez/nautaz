@@ -2,7 +2,7 @@
 
 Auditoría del servidor `nautaz mcp` antes de la spec 021 (rama `develop`, commit `c5d75df`,
 Linux x86_64, 2026-12-06) y cifras después del cambio. Documentación, no spec: el contrato
-vive en [`specs/021-mcp-2026.md`](../specs/021-mcp-2026.md) y la referencia de uso en
+vive en [`specs/done/021-mcp-2026.md`](../specs/done/021-mcp-2026.md) y la referencia de uso en
 [`skills/nautaz-browser/references/mcp.md`](../skills/nautaz-browser/references/mcp.md).
 
 ## Arquitectura (verificada en el código)
