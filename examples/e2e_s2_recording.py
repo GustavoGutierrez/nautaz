@@ -338,7 +338,8 @@ def main():
         title = call("status", {"space": space})["title"]
         check("actions reached the page during recording", title.startswith("clicked:"), title)
 
-        stopped = record(space, "stop")["recording"]
+        # Spec 019: no tail here, the checks below measure the real ~4 s timeline.
+        stopped = record(space, "stop", tailMs=0)["recording"]
         path = pathlib.Path(stopped.get("path") or "/nonexistent")
         # Spec 019: frames repeated for the overlay animation are encoded too.
         accounted = stopped["encoded"] + stopped["droppedQueue"] + stopped["droppedLimit"] - stopped["synthesized"]
@@ -469,6 +470,8 @@ def main():
         time.sleep(0.5)
         call("space.close", {"space": second})
         closed_sidecar = recordings / f"{closing_id}.json"
+        # Closing waits at most 2 s for the worker; on a loaded machine it ends just after.
+        wait_until(closed_sidecar.exists, 15)
         check("closing a recording space finalizes it (spaceClosed)",
               closed_sidecar.exists()
               and json.loads(closed_sidecar.read_text())["stopReason"] == "spaceClosed"

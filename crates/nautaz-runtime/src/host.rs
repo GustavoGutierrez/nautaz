@@ -5,7 +5,9 @@
 //! socket, desktop) gets the same checks and the CEF adapter stays unchanged.
 
 use crate::BrowserEngine;
-use crate::retention::{Category, Layout, QuotaPolicy, Usage, check_quota, scan_layout};
+use crate::retention::{
+    Category, Layout, QuotaPolicy, Usage, check_quota, record_budget, scan_layout,
+};
 use nautaz_protocol::{
     ActivityLog, ActivityQuery, ActivitySource, Command, CommandError, DEFAULT_RECORD_MAX_BYTES,
     MAX_ACTIVITY_LIMIT, PlanStep,
@@ -217,8 +219,19 @@ impl<E: BrowserEngine> HostEngine<E> {
         }
     }
 
-    /// The quota check, before the engine sees a disk writer.
-    fn check(&self, command: &Command) -> Result<(), CommandError> {
+    /// The quota check, before the engine sees a disk writer. Spec 019: a `record start`
+    /// without `maxBytes` gets the default size lowered to what is left of the quotas.
+    fn check(&self, command: &mut Command) -> Result<(), CommandError> {
+        if let Command::Record {
+            action, max_bytes, ..
+        } = command
+            && action == "start"
+        {
+            if let Some(budget) = record_budget(&self.quotas, &self.usage(), *max_bytes)? {
+                *max_bytes = Some(budget);
+            }
+            return Ok(());
+        }
         if let Some((category, reserve)) = artifact_write(command) {
             check_quota(&self.quotas, &self.usage(), category, reserve)?;
         }
@@ -303,7 +316,8 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
         }
         let (method, space) = method_and_space(&command);
         let started = std::time::Instant::now();
-        let checked = self.check(&command);
+        let mut command = command;
+        let checked = self.check(&mut command);
         let reached_engine = checked.is_ok();
         let result = checked.and_then(|()| self.execute_checked(command));
         let duration_ms = started.elapsed().as_secs_f64() * 1000.0;

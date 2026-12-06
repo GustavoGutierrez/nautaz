@@ -142,7 +142,7 @@ Rama `spec004-release`; binario `cargo build --release --locked --features cef-e
 
 - **GL por software en headless.** SwiftShader cuesta ~50 % más CPU. Decidir si se prueba `--use-angle=vulkan` con GPU real o EGL sin X (surfaceless) en una máquina con GPU disponible.
 - **User namespaces.** Distribuciones que los restringen (AppArmor de Ubuntu 24.04 para binarios no confinados) pueden romper el sandbox; el paquete Linux de la Parte B debe declararlo o instalar `chrome-sandbox` setuid.
-- **Cuota por defecto.** 2 GiB total / 1 GiB grabaciones / 512 MiB evidencia; ajustable por `NAUTAZ_QUOTA_*_BYTES` (`0` = sin límite).
+- **Cuota por defecto.** 2 GiB total / 1 GiB grabaciones / 512 MiB evidencia (spec 019, 2026-12-06: 6 GiB / 4 GiB para que quepa una grabación de 2 h); ajustable por `NAUTAZ_QUOTA_*_BYTES` (`0` = sin límite).
 - **Parte B bloqueada** por hardware, CI, certificados y notarización.
 
 ## Matriz de plataformas

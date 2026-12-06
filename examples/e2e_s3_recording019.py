@@ -15,6 +15,9 @@ Covers:
      flag > env > saved > NAUTAZ_ARTIFACTS, refused folders (system, profile, symlink,
      relative), the saved default format, quota usage and `nautaz artifacts prune` over a
      custom folder without touching the user's own files.
+  D. Long sessions: 2 h / 30 min / 1-4 GiB limits, idle pauses cut by default (ffprobe
+     duration much shorter than the wall clock, also with H.264), `idle:"keep"` keeps them,
+     the 2 s tail after `record stop`.
 
 Requires `--features cef-engine,recording` (or desktop,recording), ffprobe/ffmpeg in PATH.
 Runs headless (no display, no window):
@@ -221,9 +224,12 @@ class App:
         return reply["error"]
 
     def stop_recording(self, space):
-        """`record stop`, then wait for the worker when finalization outlived the 2 s stop
+        return self.stop_recording_with(space, {})
+
+    def stop_recording_with(self, space, extra):
+        """`record stop`, then wait for the worker when finalization outlived the stop
         budget (`state:"stopping"`, a loaded machine)."""
-        result = self.call("record", {"space": space, "action": "stop"})["recording"]
+        result = self.call("record", {"space": space, "action": "stop", **extra})["recording"]
         if result["state"] == "stopped":
             return result
         end = time.monotonic() + 60
@@ -384,7 +390,8 @@ def main():
         plain = app.stop_recording(space)
         plain_frames = frames_rgb(plain["path"], 320, 200, "scale=320:200:flags=neighbor")
         check("S019 cursor:false + actions:false draws nothing and never glides",
-              plain["cursor"] is False and plain["actions"] is False and plain["synthesized"] == 0
+              # At most one synthesized frame: the last picture repeated at the end of the tail.
+              plain["cursor"] is False and plain["actions"] is False and plain["synthesized"] <= 1
               and all(count_teal(f) < 3 for f in plain_frames), plain)
 
         # ---- B. MP4 -----------------------------------------------------------------
@@ -464,6 +471,78 @@ def main():
                 target = samples / f"s019-demo.{fmt}"
                 shutil.copy(demo["path"], target)
                 metrics["samples"].append(str(target))
+
+        # ---- D. long sessions: limits, idle skipping, tail ------------------------------
+        check("S019 capabilities: 2 h wall-clock limit, 30 min default, 1/4 GiB, idle and tail",
+              rcaps.get("maxDurationMs") == 7_200_000 and rcaps.get("defaultMaxDurationMs") == 1_800_000
+              and rcaps.get("defaultMaxBytes") == 1 << 30 and rcaps.get("maxBytes") == 4 << 30
+              and rcaps.get("maxDurationClock") == "wall"
+              and rcaps.get("idle", {}).get("default") == "skip"
+              and rcaps.get("tailMs", {}).get("default") == 2000, rcaps)
+        long_ok = call("record", {"space": space, "action": "start", "maxDurationMs": 3_600_000,
+                                  "maxBytes": 3 << 30})["recording"]
+        call("record", {"space": space, "action": "stop", "tailMs": 0})
+        check("S019 maxDurationMs above the old 10 min cap is accepted (1 h, 3 GiB)",
+              long_ok["maxDurationMs"] == 3_600_000 and long_ok["maxBytes"] == 3 << 30, long_ok)
+        check("S019 maxDurationMs over 2 h / idleThresholdMs with keep refused",
+              call("record", {"space": space, "action": "start", "maxDurationMs": 7_200_001}, ok=False)["code"] == "INVALID_ARGUMENT"
+              and call("record", {"space": space, "action": "start", "idle": "keep", "idleThresholdMs": 2000},
+                       ok=False)["code"] == "INVALID_ARGUMENT")
+
+        def idle_session(extra, pause, fmt="webm", codec=None):
+            params = {"space": space, "action": "start", "fps": 10, "format": fmt, **extra}
+            if codec:
+                params["codec"] = codec
+            begun = call("record", params)["recording"]
+            t_start = time.monotonic()
+            call("click", {"space": space, "x": 160, "y": 65})
+            time.sleep(pause)
+            call("click", {"space": space, "x": 160, "y": 65})
+            time.sleep(0.3)
+            done = app.stop_recording_with(space, {"tailMs": 0})
+            wall = time.monotonic() - t_start
+            return begun, done, ffprobe(done["path"]), wall
+
+        begun, skipped, sprobe, swall = idle_session({}, 5.0)
+        check("S019 idle skip (default): a 5 s pause is cut, video much shorter than the wall clock",
+              begun["idle"] == "skip" and sprobe and sprobe["duration"] < swall - 3.0
+              and skipped["idleSkips"] >= 1 and skipped["idleSkippedMs"] >= 3500
+              and skipped["elapsedMs"] >= 5000 and skipped["durationMs"] < skipped["elapsedMs"] - 3000,
+              (skipped, sprobe, swall))
+        sidecar = json.loads(pathlib.Path(skipped["path"]).with_suffix(".json").read_text())
+        check("S019 idle skip: sidecar reports wall/video time and the cut pauses",
+              sidecar.get("wallMs", 0) >= 5000 and sidecar["idle"]["mode"] == "skip"
+              and sidecar["idle"]["skips"] >= 1 and sidecar["idle"]["skippedMs"] >= 3500
+              and sidecar["durationMs"] < sidecar["wallMs"], sidecar)
+        _, kept, kprobe, kwall = idle_session({"idle": "keep"}, 5.0)
+        check("S019 idle keep: the pause stays in the video",
+              kprobe and kprobe["duration"] >= 5.0 and kept["idleSkips"] == 0 and kept["idleSkippedMs"] == 0,
+              (kept, kprobe, kwall))
+        metrics["idle"] = {"skipWall": round(swall, 2), "skipVideo": sprobe and sprobe["duration"],
+                           "keepWall": round(kwall, 2), "keepVideo": kprobe and kprobe["duration"]}
+        if ffmpeg_available:
+            _, hskip, hprobe2, hwall = idle_session({}, 4.0, fmt="mp4", codec="h264")
+            check("S019 idle skip with H.264 (constant frame rate): no repeated frames for the pause",
+                  hprobe2 and hprobe2["duration"] < hwall - 2.0 and hskip["idleSkips"] >= 1, (hskip, hprobe2, hwall))
+
+        def tail_session(stop_params):
+            call("record", {"space": space, "action": "start", "fps": 10})
+            time.sleep(0.2)
+            call("click", {"space": space, "x": 160, "y": 65})
+            t_stop = time.monotonic()
+            done = app.stop_recording_with(space, stop_params)
+            return done, ffprobe(done["path"]), time.monotonic() - t_stop
+
+        no_tail, ntprobe, ntwait = tail_session({"tailMs": 0})
+        tail, tprobe, twait = tail_session({})
+        check("S019 tail: `record stop` keeps recording ~2 s by default and still returns path/sha256",
+              tail["tailMs"] == 2000 and twait >= 1.9 and tail["state"] == "stopped" and tail["sha256"]
+              and tprobe and ntprobe and tprobe["duration"] - ntprobe["duration"] >= 1.2
+              and tprobe["duration"] >= 2.0, (tail, tprobe, twait, ntprobe))
+        metrics["tail"] = {"withTail": tprobe and tprobe["duration"], "noTail": ntprobe and ntprobe["duration"],
+                           "stopWaitS": round(twait, 2)}
+        code, err = decode_errors(tail["path"])
+        check("S019 tail/idle videos decode without errors", code == 0 and not err, err[:300])
 
         # ---- C. folders ---------------------------------------------------------------
         dirs = call("artifacts", {"action": "dirs"})

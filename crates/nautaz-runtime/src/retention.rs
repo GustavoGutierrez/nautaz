@@ -23,8 +23,9 @@ pub const ENV_QUOTA_ARTIFACTS: &str = "NAUTAZ_QUOTA_ARTIFACTS_BYTES";
 pub const ENV_QUOTA_RECORDINGS: &str = "NAUTAZ_QUOTA_RECORDINGS_BYTES";
 pub const ENV_QUOTA_EVIDENCE: &str = "NAUTAZ_QUOTA_EVIDENCE_BYTES";
 
-pub const DEFAULT_QUOTA_ARTIFACTS: u64 = 2 * 1024 * 1024 * 1024;
-pub const DEFAULT_QUOTA_RECORDINGS: u64 = 1024 * 1024 * 1024;
+/// Spec 019: room for one maximum-length recording (4 GiB) plus other artifacts.
+pub const DEFAULT_QUOTA_ARTIFACTS: u64 = 6 * 1024 * 1024 * 1024;
+pub const DEFAULT_QUOTA_RECORDINGS: u64 = 4 * 1024 * 1024 * 1024;
 pub const DEFAULT_QUOTA_EVIDENCE: u64 = 512 * 1024 * 1024;
 /// Units modified this recently are never pruned: they may still be written.
 pub const IN_USE_GUARD: Duration = Duration::from_secs(60);
@@ -203,6 +204,38 @@ pub fn check_quota(
         "reserveBytes": reserve,
         "limitBytes": limit,
     })))
+}
+
+/// Spec 019: size budget of a `record start`. An explicit `maxBytes` is reserved strictly
+/// (`QUOTA_EXCEEDED` when it does not fit). Without one, the default size is lowered to
+/// what is left of the artifacts and recordings quotas (`Some(bytes)`; `None` = keep the
+/// default) and only refused when less than the minimum recording size is left.
+pub fn record_budget(
+    policy: &QuotaPolicy,
+    usage: &Usage,
+    explicit: Option<u64>,
+) -> Result<Option<u64>, CommandError> {
+    use nautaz_protocol::{DEFAULT_RECORD_MAX_BYTES, MIN_RECORD_BYTES};
+    if let Some(bytes) = explicit {
+        check_quota(policy, usage, Category::Recordings, bytes)?;
+        return Ok(None);
+    }
+    let left = |used: u64, limit: u64| (limit != 0).then(|| limit.saturating_sub(used));
+    let remaining = [
+        left(usage.total(), policy.artifacts),
+        left(usage.recordings, policy.recordings),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    match remaining {
+        Some(left) if left < MIN_RECORD_BYTES => {
+            check_quota(policy, usage, Category::Recordings, MIN_RECORD_BYTES)?;
+            Ok(None)
+        }
+        Some(left) if left < DEFAULT_RECORD_MAX_BYTES => Ok(Some(left)),
+        _ => Ok(None),
+    }
 }
 
 /// Opt-in retention: prune units older than `max_age`, then the oldest until the
@@ -682,7 +715,10 @@ mod tests {
     fn f47_quota_policy_defaults_env_and_errors() {
         let policy = QuotaPolicy::from_env_values(None, None, None).unwrap();
         assert_eq!(policy, QuotaPolicy::default());
-        assert_eq!(policy.artifacts, 2 * GIB);
+        // Spec 019: one maximum-length recording (4 GiB) fits the default quotas.
+        assert_eq!(policy.artifacts, 6 * GIB);
+        assert_eq!(policy.recordings, 4 * GIB);
+        assert!(policy.recordings >= nautaz_protocol::MAX_RECORD_BYTES);
         let policy = QuotaPolicy::from_env_values(Some("100"), Some("0"), Some(" 7 ")).unwrap();
         assert_eq!(
             (policy.artifacts, policy.recordings, policy.evidence),
@@ -692,6 +728,53 @@ mod tests {
             QuotaPolicy::from_env_values(Some("-1"), None, None)
                 .unwrap_err()
                 .starts_with("INVALID_ARGUMENT")
+        );
+    }
+
+    #[test]
+    fn s019_record_budget_clamps_the_default_size_to_the_quota_left() {
+        use nautaz_protocol::{DEFAULT_RECORD_MAX_BYTES, MIN_RECORD_BYTES};
+        let policy = QuotaPolicy {
+            artifacts: 6 * GIB,
+            recordings: 4 * GIB,
+            evidence: 0,
+        };
+        let usage = |recordings: u64, screenshots: u64| Usage {
+            recordings,
+            screenshots,
+            ..Usage::default()
+        };
+        // Plenty left: the default stays.
+        assert_eq!(record_budget(&policy, &usage(0, 0), None).unwrap(), None);
+        // 3.5 GiB already recorded: the default size shrinks to the 0.5 GiB left.
+        assert_eq!(
+            record_budget(&policy, &usage(3 * GIB + GIB / 2, 0), None).unwrap(),
+            Some(GIB / 2)
+        );
+        // The global artifacts quota counts too.
+        assert_eq!(
+            record_budget(&policy, &usage(0, 6 * GIB - 300 * 1024 * 1024), None).unwrap(),
+            Some(300 * 1024 * 1024)
+        );
+        // Less than the minimum recording left: refused.
+        let full = record_budget(&policy, &usage(4 * GIB - MIN_RECORD_BYTES + 1, 0), None);
+        assert_eq!(full.unwrap_err().code, "QUOTA_EXCEEDED");
+        // An explicit maxBytes keeps the strict reservation (never silently shrunk).
+        assert_eq!(
+            record_budget(&policy, &usage(0, 0), Some(DEFAULT_RECORD_MAX_BYTES)).unwrap(),
+            None
+        );
+        let strict = record_budget(&policy, &usage(3 * GIB + GIB / 2, 0), Some(GIB));
+        assert_eq!(strict.unwrap_err().code, "QUOTA_EXCEEDED");
+        // Unlimited quotas never clamp.
+        let unlimited = QuotaPolicy {
+            artifacts: 0,
+            recordings: 0,
+            evidence: 0,
+        };
+        assert_eq!(
+            record_budget(&unlimited, &usage(100 * GIB, 0), None).unwrap(),
+            None
         );
     }
 
