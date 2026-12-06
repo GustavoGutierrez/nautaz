@@ -60,6 +60,8 @@ pub struct SpaceState {
     pub memory: SpaceMemory,
     /// Spec 017: cookie import sessions of this space (memory only; dropped on close).
     pub cookie_sessions: CookieSessions,
+    /// Spec 024: the latest snapshot baselines for `delta` (memory only, never values).
+    pub snapshot_baselines: nautaz_protocol::SnapshotBaselines,
     /// Monotonic id: allocated exactly once per top-level navigation by a CEF callback.
     pub navigation_id: u64,
     /// Last URL requested by the `navigate` command. Click/form/back/forward/reload do not
@@ -117,6 +119,7 @@ impl SpaceState {
             recording: None,
             memory: SpaceMemory::default(),
             cookie_sessions: CookieSessions::default(),
+            snapshot_baselines: nautaz_protocol::SnapshotBaselines::default(),
             navigation_id: 0,
             requested_url: String::new(),
             title: String::new(),

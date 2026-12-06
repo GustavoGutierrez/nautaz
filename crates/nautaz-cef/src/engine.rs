@@ -23,6 +23,7 @@ use nautaz_protocol::{
     FRAME_MAX_SETTLE_MS, FrameSettle, ScrollSettle, SecretValues, check_ref_hit,
     plan_result_variables, plan_secret_inputs,
 };
+use nautaz_protocol::{FindElementsQuery, SnapshotMode};
 use nautaz_protocol::{
     FrameHost, MAX_LISTED_FRAMES, MAX_PROBED_FRAMES, RefCheck, frame_id, frame_origin,
     frame_reference, is_cross_origin, match_frame_hosts, parse_reference, qualify_frame_nodes,
@@ -445,6 +446,16 @@ const PROBE_TEMPLATE: &str = r#"
     }
     return false;
   };
+  // Spec 024: the AX tree exposes elements inside closed shadow roots, which a hit test
+  // can only see as their host. A hit on such a host counts as a hit on the element.
+  const behindClosedHost = (el, hit) => {
+    if (!hit || hit.shadowRoot) return false;
+    for (let root = el.getRootNode(), level = 0; root && root.host && level < 32; level++) {
+      if (root.host === hit) return true;
+      root = root.host.getRootNode();
+    }
+    return false;
+  };
   // Deepest element at a point of `el`'s own document, descending open shadow roots.
   const deepHit = (doc, x, y) => {
     let hit = doc.elementFromPoint(x, y);
@@ -517,9 +528,16 @@ const options = {
   includeValues: __INCLUDE_VALUES__,
   valueMaxChars: __VALUE_MAX_CHARS__,
   skip: __SKIP__,
-  take: __TAKE__
+  take: __TAKE__,
+  interactiveOnly: __INTERACTIVE_ONLY__,
+  interactiveRoles: __INTERACTIVE_ROLES__,
+  scopeRef: __SCOPE_REF__,
+  scopeCheck: __SCOPE_CHECK__
 };
-const root = options.scope ? document.querySelector(options.scope) : document.body;
+// Spec 024: `scopeRef` resolves like any ref (identity or strict), STALE_REFERENCE otherwise.
+const root = options.scopeRef !== null
+  ? resolveRef(options.scopeRef, options.scopeCheck)
+  : (options.scope ? document.querySelector(options.scope) : document.body);
 if (!root) {
   send({ error: 'SCOPE_NOT_FOUND: ' + options.scope });
 } else {
@@ -544,7 +562,11 @@ if (!root) {
       const textOk = !wantText || node.name.toLowerCase().includes(wantText);
       const semantic = node.role !== '' || el.hasAttribute('role') || el.hasAttribute('aria-label')
         || ['input','textarea','select','button','a'].includes(node.tag);
-      if (roleOk && textOk && (semantic || wantText || wantRole)) {
+      // Spec 024: same rule as the host (`snapshot_node_is_interactive`).
+      const focusable = el.hasAttribute('tabindex') && el.tabIndex >= 0;
+      const interactiveOk = !options.interactiveOnly || focusable || node.editable
+        || options.interactiveRoles.includes(node.role.toLowerCase());
+      if (roleOk && textOk && interactiveOk && (semantic || wantText || wantRole || options.interactiveOnly)) {
         matched += 1;
         // Window [skip, skip + take): pages past the first ones stay reachable.
         if (matched > options.skip && nodes.length < options.take) {
@@ -556,6 +578,7 @@ if (!root) {
             shadow: shadow,
             visible: true,
             sensitive: isSensitiveField(el),
+            focusable,
             ...safeValue(el, options.includeValues, options.valueMaxChars)
           });
         }
@@ -911,7 +934,7 @@ if (!actionable(el)) {
   // own document and, for same-origin iframes, the hosting <iframe> in every ancestor.
   const hitAt = (localX, localY) => {
     let hit = deepHit(el.ownerDocument, localX, localY);
-    let ok = !!hit && composedContains(el, hit);
+    let ok = !!hit && (composedContains(el, hit) || behindClosedHost(el, hit));
     let view = el.ownerDocument.defaultView;
     for (let level = 0; ok && level < 8 && view && view !== window; level++) {
       let frame = null;
@@ -1482,9 +1505,25 @@ fn json_literal(value: &Option<String>) -> String {
     serde_json::to_string(value).expect("option string serializes")
 }
 
-fn snapshot_probe_body(query: &SnapshotQuery) -> String {
+/// The DOM snapshot probe for `query`. `scope_ref` is the page-local ref the probe resolves
+/// as the root (already split from its frame) with its check literal.
+fn snapshot_probe_body(query: &SnapshotQuery, scope_ref: Option<(&str, &str)>) -> String {
     let (skip, take) = query.probe_window();
+    let (scope_ref, scope_check) = match scope_ref {
+        Some((reference, check)) => (
+            serde_json::to_string(reference).expect("ref serializes"),
+            check.to_string(),
+        ),
+        None => ("null".to_string(), "null".to_string()),
+    };
     SNAPSHOT_PROBE_BODY
+        .replace("__INTERACTIVE_ONLY__", &query.interactive_only.to_string())
+        .replace(
+            "__INTERACTIVE_ROLES__",
+            &serde_json::to_string(&nautaz_protocol::AX_INTERACTIVE_ROLES).expect("roles"),
+        )
+        .replace("__SCOPE_REF__", &scope_ref)
+        .replace("__SCOPE_CHECK__", &scope_check)
         .replace("__SKIP__", &skip.to_string())
         .replace("__TAKE__", &take.to_string())
         .replace("__SCOPE__", &json_literal(&query.scope))
@@ -5087,10 +5126,36 @@ fn request_status_name(status: UrlrequestStatus) -> &'static str {
     }
 }
 
-fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandError> {
-    query.validate()?;
+/// Spec 024: the nodes one snapshot mode collected, before paging and deltas.
+struct SnapshotCollection {
+    nodes: Vec<SnapshotNode>,
+    scan: SnapshotScan,
+    revision: u64,
+    frames: Option<Value>,
+    /// The nodes come from the top-level document probe: its revision backs strict refs.
+    top_level: bool,
+}
+
+/// DOM-mode collection: the probe of the top document (or of the cross-origin frame that
+/// owns `scopeRef`), plus the F24 cross-origin merge when asked.
+fn collect_dom_snapshot(
+    page: &Page,
+    query: &SnapshotQuery,
+) -> Result<SnapshotCollection, CommandError> {
+    if let Some(reference) = &query.scope_ref
+        && parse_reference(reference)?.0.is_some()
+    {
+        return collect_frame_scoped_snapshot(page, query, reference);
+    }
+    let check = match &query.scope_ref {
+        Some(reference) => {
+            check_ref(page, reference, None)?;
+            Some(ref_check(reference, None, None)?.js_literal())
+        }
+        None => None,
+    };
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let body = snapshot_probe_body(query);
+    let body = snapshot_probe_body(query, query.scope_ref.as_deref().zip(check.as_deref()));
     let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(5))?;
     if let Some(error) = probe_error(&value) {
         return Err(error);
@@ -5099,12 +5164,12 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
         .get("nodes")
         .cloned()
         .ok_or_else(|| CommandError::probe_failed("snapshot probe missing nodes"))?;
-    let nodes: Vec<SnapshotNode> = serde_json::from_value(nodes)
+    let mut nodes: Vec<SnapshotNode> = serde_json::from_value(nodes)
         .map_err(|error| CommandError::probe_failed(format!("invalid snapshot nodes: {error}")))?;
     let mut scan = SnapshotScan::from_probe(&value);
     let revision = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
-    let mut nodes = nodes;
-    let frames = if query.cross_origin_frames && query.scope.is_none() {
+    let frames = if query.cross_origin_frames && query.scope.is_none() && query.scope_ref.is_none()
+    {
         let merged = snapshot_cross_origin_frames(page, query)?;
         // Frames are merged host-side: paginate the merged list here, not in the probe.
         scan = scan.unpaged(nodes.len());
@@ -5115,24 +5180,175 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
     } else {
         None
     };
-    let mut snapshot = build_snapshot_window(nodes, query, scan, MAX_SNAPSHOT_BYTES);
-    let navigation_id = {
-        let mut shared = page.shared.lock().unwrap();
-        shared.state.record_snapshot(revision);
-        shared.state.navigation_id
+    Ok(SnapshotCollection {
+        nodes,
+        scan,
+        revision,
+        frames,
+        top_level: true,
+    })
+}
+
+/// `scopeRef` `f<n>:r<m>`: the DOM probe runs in that cross-origin frame (both modes: the
+/// AX tree of an OOPIF is not reachable from the main session) and its nodes are qualified.
+fn collect_frame_scoped_snapshot(
+    page: &Page,
+    query: &SnapshotQuery,
+    reference: &str,
+) -> Result<SnapshotCollection, CommandError> {
+    check_ref(page, reference, None)?;
+    let target = ref_target(page, reference, None)?;
+    let check = target.expect();
+    let dom_query = SnapshotQuery {
+        mode: SnapshotMode::Dom,
+        cross_origin_frames: false,
+        ..query.clone()
     };
-    snapshot["revision"] = json!(revision);
-    snapshot["navigationId"] = json!(navigation_id);
-    if let Some(frames) = frames {
-        snapshot["frames"] = frames["list"].clone();
-        if frames["errors"]
-            .as_array()
-            .is_some_and(|errors| !errors.is_empty())
-        {
-            snapshot["frameErrors"] = frames["errors"].clone();
+    let body = snapshot_probe_body(&dom_query, Some((&target.local, &check)));
+    let value = run_probe(&page.shared, &target.frame, &body, Duration::from_secs(5))?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    let mut raw = value["nodes"].as_array().cloned().unwrap_or_default();
+    for node in &mut raw {
+        target.qualify(node);
+        node["crossOrigin"] = json!(true);
+        if query.mode == SnapshotMode::Ax {
+            node["derivation"] = json!("dom-js");
         }
     }
-    Ok(snapshot)
+    let nodes: Vec<SnapshotNode> = serde_json::from_value(Value::Array(raw))
+        .map_err(|error| CommandError::probe_failed(format!("invalid snapshot nodes: {error}")))?;
+    let mut scan = SnapshotScan::from_probe(&value);
+    if query.mode == SnapshotMode::Ax {
+        // AX pages are windowed by the host: hand it the probe's window as unpaged.
+        scan = scan.unpaged(nodes.len());
+    }
+    Ok(SnapshotCollection {
+        nodes,
+        scan,
+        revision: value.get("revision").and_then(Value::as_u64).unwrap_or(0),
+        frames: None,
+        top_level: false,
+    })
+}
+
+fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandError> {
+    query.validate()?;
+    // A delta needs every match: collect the first MAX_SNAPSHOT_LIMIT and page afterwards.
+    let collect_query = if query.delta {
+        SnapshotQuery {
+            limit: MAX_SNAPSHOT_LIMIT,
+            cursor: 0,
+            ..query.clone()
+        }
+    } else {
+        query.clone()
+    };
+    let collection = match query.mode {
+        SnapshotMode::Dom => collect_dom_snapshot(page, &collect_query)?,
+        SnapshotMode::Ax => ax::collect_ax_snapshot(page, &collect_query)?,
+    };
+    let full = build_snapshot_window(
+        collection.nodes.clone(),
+        &collect_query,
+        collection.scan,
+        MAX_SNAPSHOT_BYTES,
+    );
+    // The nodes as returned (filtered, windowed and redacted) are what a baseline holds.
+    let returned: Vec<SnapshotNode> =
+        serde_json::from_value(full["nodes"].clone()).unwrap_or_default();
+    let complete = collect_query.cursor == 0 && full["truncated"] == json!(false);
+    let fingerprint = nautaz_protocol::snapshot_fingerprint(query);
+    let (id, navigation_id, delta) = {
+        let mut shared = page.shared.lock().unwrap();
+        if collection.top_level {
+            shared.state.record_snapshot(collection.revision);
+        }
+        let navigation_id = shared.state.navigation_id;
+        let baselines = &mut shared.state.snapshot_baselines;
+        let id = baselines.next_id(navigation_id);
+        let since = match &query.since {
+            Some(since) => Some(nautaz_protocol::SnapshotId::parse(since)?),
+            None => None,
+        };
+        let delta = query.delta.then(|| {
+            if !complete {
+                // More matches than one collection holds: removals cannot be proven.
+                return Err("incomplete");
+            }
+            baselines
+                .baseline_for(since, navigation_id, &fingerprint)
+                .map(|baseline| {
+                    (
+                        baseline.id,
+                        nautaz_protocol::diff_snapshots(baseline, &returned, query.include_values),
+                    )
+                })
+        });
+        baselines.store(nautaz_protocol::SnapshotBaseline::from_nodes(
+            id,
+            fingerprint,
+            complete,
+            &returned,
+            query.include_values,
+        ));
+        (id, navigation_id, delta)
+    };
+    let envelope = |mut snapshot: Value| {
+        snapshot["snapshotId"] = json!(id.to_string());
+        snapshot["revision"] = json!(collection.revision);
+        snapshot["navigationId"] = json!(navigation_id);
+        if let Some(frames) = &collection.frames {
+            snapshot["frames"] = frames["list"].clone();
+            if frames["errors"]
+                .as_array()
+                .is_some_and(|errors| !errors.is_empty())
+            {
+                snapshot["frameErrors"] = frames["errors"].clone();
+            }
+        }
+        snapshot
+    };
+    let fallback = |reason: &str| {
+        // Never a wrong delta: the full page, as without `delta`, says why.
+        let mut snapshot = if query.delta {
+            build_snapshot_window(
+                collection.nodes.clone(),
+                query,
+                SnapshotScan {
+                    offset: 0,
+                    matched: Some(full["total"].as_u64().unwrap_or(0) as u32),
+                    ..collection.scan
+                },
+                MAX_SNAPSHOT_BYTES,
+            )
+        } else {
+            full.clone()
+        };
+        if query.delta {
+            snapshot["delta"] = json!({"baseline": "missing", "reason": reason});
+        }
+        envelope(snapshot)
+    };
+    match delta {
+        None => Ok(fallback("")),
+        Some(Err(reason)) => Ok(fallback(reason)),
+        Some(Ok((since, delta))) => {
+            let snapshot = json!({
+                "derivation": query.mode.derivation(),
+                "since": since.to_string(),
+                "delta": delta.to_json(),
+                "unchanged": delta.unchanged,
+                "total": full["total"].clone(),
+            });
+            if serde_json::to_vec(&snapshot).map_or(true, |bytes| bytes.len() > MAX_SNAPSHOT_BYTES)
+            {
+                return Ok(fallback("tooLarge"));
+            }
+            Ok(envelope(snapshot))
+        }
+    }
 }
 
 /// Where a `text`/`html` probe runs: the main frame, or the frame owning a ref (`f<n>:r<m>`
@@ -5308,6 +5524,10 @@ fn snapshot_cross_origin_frames(
     // Each frame probe returns its first matches unpaged; the host paginates the merge.
     let frame_query = SnapshotQuery {
         scope: None,
+        scope_ref: None,
+        mode: SnapshotMode::Dom,
+        delta: false,
+        since: None,
         cross_origin_frames: false,
         cursor: 0,
         limit: MAX_SNAPSHOT_LIMIT,
@@ -5417,7 +5637,7 @@ fn snapshot_cross_origin_frames(
         let value = run_probe(
             &page.shared,
             &frame,
-            &snapshot_probe_body(&frame_query),
+            &snapshot_probe_body(&frame_query, None),
             Duration::from_secs(5),
         )
         .unwrap_or_else(|error| json!({"error": error.message}));
@@ -5741,6 +5961,7 @@ fn plan_step_may_have_effects(step: &PlanStep) -> bool {
         step,
         PlanStep::Wait { .. }
             | PlanStep::Snapshot { .. }
+            | PlanStep::Find(_)
             | PlanStep::Text(_)
             | PlanStep::Html(_)
             | PlanStep::Meta(_)
@@ -5791,8 +6012,11 @@ impl CancelContext {
     }
 }
 
+mod ax;
 mod canopy;
 mod cookies;
+mod devtools;
+mod find;
 mod layout;
 
 /// Spec 016 D1b: input that only needs its own page (`mouseMove`, `hover`, `click`,
@@ -6721,7 +6945,7 @@ impl Engine {
             Command::Capabilities => {
                 let upload_limits = nautaz_runtime::artifact_dirs::upload_limits();
                 Ok(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
-                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","text","html","meta","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false}}),
+                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","text","html","meta","wait","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"axCrossOriginFrames":"dom-fallback","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true}}),
                 ))))))
             }
             Command::Memory { space } => {
@@ -7065,6 +7289,7 @@ impl Engine {
                     | Command::ScrollBy { space, .. }
                     | Command::Screenshot { space, .. }
                     | Command::Snapshot { space, .. }
+                    | Command::Find(FindElementsQuery { space, .. })
                     | Command::Text(TextQuery { space, .. })
                     | Command::Html(HtmlQuery { space, .. })
                     | Command::Meta(MetaQuery { space, .. })
@@ -7244,31 +7469,11 @@ impl Engine {
                         ..
                     } => perform_scroll_to(p, x, y, reference.as_deref(), edge, revision),
                     Command::ScrollBy { dx, dy, .. } => perform_scroll_by(p, dx, dy),
-                    Command::Snapshot {
-                        scope,
-                        role,
-                        text,
-                        limit,
-                        max_depth,
-                        include_values,
-                        cursor,
-                        cross_origin_frames,
-                        value_max_chars,
-                        ..
-                    } => {
-                        let query = SnapshotQuery {
-                            scope,
-                            role,
-                            text,
-                            limit,
-                            max_depth,
-                            include_values,
-                            cursor,
-                            cross_origin_frames,
-                            value_max_chars,
-                        };
+                    command @ Command::Snapshot { .. } => {
+                        let query = command.snapshot_query().expect("snapshot query");
                         take_snapshot(p, &query)
                     }
+                    Command::Find(query) => find::take_find(p, &query),
                     Command::Text(query) => take_text(p, &query),
                     Command::Html(query) => take_html(p, &query),
                     Command::Meta(query) => take_meta(p, &query),

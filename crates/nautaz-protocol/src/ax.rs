@@ -449,13 +449,34 @@ pub fn collect_ax_candidates(
     }
 }
 
+/// Spec 024 R12: a failed DevTools step of `mode:"ax"` is a typed `AX_UNAVAILABLE`, never
+/// a silent fallback to the DOM probe (the client decides whether to retry with `dom`).
+pub fn ax_unavailable(step: &str, detail: &str) -> CommandError {
+    CommandError::new(
+        "AX_UNAVAILABLE",
+        format!("accessibility tree unavailable ({step}: {detail}); retry or use mode:\"dom\""),
+    )
+    .with_details(serde_json::json!({"step": step, "retry": "mode:dom"}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     /// `(id, role, name, backend, children, ignored, properties)`.
-    fn tree(nodes: &[(&str, &str, &str, Option<i64>, &[&str], bool, Value)]) -> Vec<AxRawNode> {
+    /// `(id, role, name, backend id, child ids, ignored, properties)`.
+    type RawSpec<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<i64>,
+        &'a [&'a str],
+        bool,
+        Value,
+    );
+
+    fn tree(nodes: &[RawSpec]) -> Vec<AxRawNode> {
         let raw = json!({"nodes": nodes.iter().map(|(id, role, name, backend, children, ignored, props)| {
             let props: Vec<Value> = props.as_object().map(|map| map.iter().map(|(k, v)| json!({"name": k, "value": {"type": "x", "value": v}})).collect()).unwrap_or_default();
             json!({"nodeId": id, "ignored": ignored, "role": {"value": role}, "name": {"value": name},
@@ -855,5 +876,13 @@ mod tests {
             MAX_SNAPSHOT_NAME_CHARS as usize
         );
         assert!(got.candidates[0].name_truncated);
+    }
+
+    #[test]
+    fn s024_r12_devtools_failures_map_to_ax_unavailable() {
+        let error = ax_unavailable("Accessibility.getFullAXTree", "timed out");
+        assert_eq!(error.code, "AX_UNAVAILABLE");
+        assert!(error.message.contains("getFullAXTree") && error.message.contains("timed out"));
+        assert!(error.message.contains("mode:\"dom\""));
     }
 }
