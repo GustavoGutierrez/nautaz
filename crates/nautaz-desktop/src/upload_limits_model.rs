@@ -143,7 +143,7 @@ pub enum UploadApply {
     /// A field the protocol would refuse: the message is shown under it, nothing is sent.
     Invalid(UploadField, String),
     /// The `setUploadLimits` command to run.
-    Ready(ArtifactsQuery),
+    Ready(Box<ArtifactsQuery>),
 }
 
 fn size_error(locale: Locale, error: SizeError) -> String {
@@ -193,12 +193,12 @@ pub fn upload_input(
         return UploadApply::Unchanged;
     }
     if limits == view.default {
-        return UploadApply::Ready(upload_reset_query());
+        return UploadApply::Ready(Box::new(upload_reset_query()));
     }
     let mut query = ArtifactsQuery::new(ArtifactsAction::SetUploadLimits);
     query.max_file_bytes = Some(limits.max_file_bytes);
     query.max_total_bytes = Some(limits.max_total_bytes);
-    UploadApply::Ready(query)
+    UploadApply::Ready(Box::new(query))
 }
 
 /// «Restablecer»: forget the saved limits.
@@ -370,7 +370,7 @@ mod tests {
         let UploadApply::Ready(reset) = upload_input(es, &saved, "4 GB", "8 GB") else {
             panic!("ready")
         };
-        assert_eq!(reset, upload_reset_query());
+        assert_eq!(*reset, upload_reset_query());
         assert!(reset.validate().is_ok());
         assert_eq!(
             upload_input(es, &saved, "1 GB", "8 GB"),

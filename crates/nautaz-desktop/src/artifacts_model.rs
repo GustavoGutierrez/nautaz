@@ -153,7 +153,7 @@ pub enum ApplyInput {
     /// Not a folder the protocol accepts: the message is shown and nothing is sent.
     Invalid(String),
     /// The `setDirs` command to run.
-    Ready(ArtifactsQuery),
+    Ready(Box<ArtifactsQuery>),
 }
 
 /// Checks the folder typed for `kind` (trimmed) with the protocol's own syntax rules.
@@ -185,7 +185,7 @@ pub fn apply_input(locale: Locale, kind: ArtifactKind, text: &str) -> ApplyInput
         ArtifactKind::Evidence => query.evidence = dir,
         ArtifactKind::Baselines => query.baselines = dir,
     }
-    ApplyInput::Ready(query)
+    ApplyInput::Ready(Box::new(query))
 }
 
 /// «Restablecer» of one folder.
