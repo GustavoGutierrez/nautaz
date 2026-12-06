@@ -4,7 +4,7 @@ Three ways to express a test, cheapest first:
 
 | Style | Use when | Tool |
 | --- | --- | --- |
-| Gherkin feature | Readable acceptance tests with fixed vocabulary (forms, buttons, text, URL, console) | `nautaz gherkin` (`gherkin.md`) |
+| Gherkin feature | Readable acceptance tests with a closed, typed vocabulary (Cucumber Expressions: forms and form tables, role+name clicks, select/check/hover/drag/upload, `expect`-based assertions, embedded plans) | `nautaz gherkin` (`gherkin.md`); check steps first with `--dry-run`, browse them with `--list-steps`, fix typos with `suggest` |
 | Typed `plan` | Deterministic sequences, one round trip per page state | `plan` / MCP `run` |
 | Script with the client | Branching, loops, assertions on results, fixtures | `scripts/nautaz_client.py` or `nautaz cli` |
 
@@ -140,6 +140,7 @@ env -u WAYLAND_DISPLAY NAUTAZ_HEADLESS=1 DISPLAY=:97 python3 examples/e2e_s2_pla
 | `smoke.py`, `e2e_s1.py` | basic stdin service, isolation, cursor (`e2e_s1` also checks the physical pointer) |
 | `e2e_s2.py` | keyboard, navigation, refs, snapshot, waits, `act`, select/hover/drag, scroll, mouse |
 | `e2e_s2_cli.py`, `e2e_s2_mcp.py`, `e2e_s2_plan.py`, `e2e_s2_gherkin.py` | daemon/CLI/leases, MCP, plans, Gherkin |
+| `e2e_s3_gherkin025.py` | Gherkin spec 025: typed steps EN/ES, late element, form table, DocString, plan, mouse/upload steps, element and step errors, `--dry-run`, `--list-steps`, `suggest`, NDJSON validated with `jsonschema` |
 | `e2e_s2_capture.py`, `e2e_s2_observability.py`, `e2e_s2_metrics.py`, `e2e_s2_crux.py` | captures, resources/console/assets, lab metrics, CrUX (mocked) |
 | `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_touch.py`, `e2e_s2_frames.py` | emulation, consent, touch, cross-origin frames |
 | `e2e_s2_dialogs.py`, `e2e_s2_files.py`, `e2e_s2_cancel.py`, `e2e_s2_profiles.py` | dialogs/popups, downloads/uploads, cancellation, profiles |

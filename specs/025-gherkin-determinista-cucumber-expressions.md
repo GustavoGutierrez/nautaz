@@ -1,7 +1,10 @@
 # 025 — Gherkin determinista con Cucumber Expressions
 
-> **Estado:** in-progress — 2026-12-06 — iniciada. Primera unidad: unificar `Locator` (023) y
-> `FindLocator` (024). Depende de la 023 (hecha); usa la 024 (hecha).
+> **Estado:** in-progress — 2026-12-06 — implementada y verificada en Linux (R1–R13 con
+> evidencia; ver «Implementación»). Queda abierta solo por R14: `scripts/audit.sh` marca
+> `advisories FAILED` por avisos ajenos a esta spec (`curve25519-dalek`, `url`,
+> `pin-project-lite` *yanked*); licencias, *bans* y fuentes en verde. Depende de la 023 (hecha);
+> usa la 024 (hecha).
 
 ## Problema
 
@@ -248,6 +251,75 @@ con otra capitalización. Los contratos JSON de ambos comandos se mantienen (tod
 antes sigue siéndolo). Evidencia: `cargo test --locked` (protocolo 260), `e2e_s3_expect.py`
 77/0/0 y `e2e_s3_snapshot_ax.py` 84/0/0 con el binario `cef-engine,recording`.
 
+## Implementación (2026-12-06)
+
+Decisión P1: **opción A** (`cucumber-expressions` 0.5.0, feature `into-regex`) detrás de
+`gherkin/expr.rs` (una función `compile`); el resto del código no ve el crate. Dependencias
+nuevas en `Cargo.lock`: `cucumber-expressions` 0.5.0 (MIT OR Apache-2.0), `nom` 8.0.0 (MIT;
+queda junto a `nom` 7.1.3), `nom_locate` 5.0.0 (MIT), `derive_more` 2.1.1 (MIT), `convert_case`
+0.10.0, `bytecount` 0.6.9, `unicode-xid` 0.2.6. `regex` ya estaba en el árbol. Binario release
+sin CEF: 8 489 304 → 10 426 200 bytes (+1,94 MB, +23 %; incluye todo el código nuevo de la
+spec, no solo el crate). `scripts/audit.sh`: licencias, *bans* y fuentes OK; 194 crates con
+metadatos de licencia; `advisories FAILED` por tres avisos que no toca esta spec.
+
+Módulos (`crates/nautaz-interfaces/src/gherkin/`): `expr.rs`, `params.rs`, `args.rs`,
+`steps.rs` (65 definiciones ES/EN con id estable; detector de solapes por corpus de ejemplos al
+arrancar → `GHERKIN_REGISTRY`), `suggest.rs`, `messages.rs`; `gherkin_runner.rs` reescrito
+sobre ellos. Cucumber Messages: **35.0.0** (commit `1c414f7b` de `cucumber/messages`, solo
+cambios de Dart después); esquemas copiados sin cambios con su licencia MIT en
+`crates/nautaz-interfaces/tests/fixtures/cucumber-messages-35.0.0/`. El test los valida con un
+validador mínimo (subconjunto de JSON Schema que usan) y el E2E con `jsonschema` 4.22 de
+Python. Arreglo de paso: `client::daemon_call` conserva los detalles que el daemon aplana junto
+a `code`/`message` (antes se perdían y `EXPECT_FAILED` llegaba sin `expected`/`actual`); y el
+test `s021_r2_modern_tools_list_is_cacheable_and_typed` fijaba la versión de un `OnceLock`
+compartido después de usarlo (carrera entre tests en paralelo), corregido.
+
+| R | Estado | Evidencia |
+| --- | --- | --- |
+| R1 | hecho | `f32_step_registry_parses_spanish_and_english` intacto, `s025_r1_*`; `e2e_s2_gherkin.py` 14/14; `assets/demo.feature` 4/4, `demo_es.feature` 2/2 con CEF |
+| R2 | hecho | `s025_r2_corpus_has_exactly_one_match_per_phrase`, `s025_r2_overlap_detector_flags_a_conflicting_definition` |
+| R3 | hecho | `s025_r3_*`, `s025_state_param_maps_es_en_words`; E2E `INVALID_STEP_PARAMETER` en `--dry-run` |
+| R4 | hecho | E2E: select, check/uncheck idempotente, hover, drag, upload y aserciones en EN y ES; fallo con `EXPECT_FAILED` y `expected`/`actual` en el informe |
+| R5 | hecho | `s025_r5_*`, `s025_form_table_with_value_and_secret_headers`; E2E `form.fill`, `rows.see`, `type.doc`, `plan.run` |
+| R6 | hecho | `s025_r6_plan_docstring_is_validated_by_plan_contract` (65 pasos, `op` desconocido, `space`/`lease`) |
+| R7 | hecho | E2E: botón a los 800 ms con un contador que muta el DOM cada 50 ms; `AMBIGUOUS_ELEMENT` con 2 candidatos; `ELEMENT_NOT_FOUND` con candidatos |
+| R8 | hecho | `s025_r8_list_steps_shape_and_order` + E2E |
+| R9 | hecho | E2E sin `serve`: exit 0 (EN, ES), 1 (errores de argumento/parámetro) |
+| R10 | hecho | `s025_r10_*` + E2E `suggest` determinista |
+| R11 | hecho | `s025_r11_messages_envelopes_validate_against_schemas` + E2E (`jsonschema`, 0 errores; también con fallos: `FAILED`/`UNDEFINED`/`suggestion`) |
+| R12 | hecho | `s025_r12_dry_run_and_messages_redact_secrets`; E2E: secreto ausente de NDJSON, JSON, JUnit, stdout/stderr y logs del daemon |
+| R13 | hecho | el runner solo habla con el socket; las dependencias nuevas no hacen red ni E/S |
+| R14 | parcial | tamaño medido (arriba); `audit.sh` con `advisories FAILED` ajenos a la 025 |
+
+Desviaciones respecto al diseño:
+
+- `--list-steps` devuelve un objeto `{steps, parameterTypes, roles}`, no un array: los tipos y
+  los roles válidos hacen falta para escribir pasos sin leer código.
+- D6: sin *fallback* a `snapshot` cuando el daemon no tiene `find` (todos los daemons de esta
+  versión lo tienen).
+- Los pasos de campo solo casan `textbox`/`searchbox`/`combobox`/`spinbutton`: un
+  `contenteditable` sin rol no se encuentra (se documenta: clic + `I type`).
+- `rows.see` busca una fila cuyo nombre contenga las celdas unidas por espacios: exige celdas
+  contiguas y en orden.
+- `type.doc` envía cada salto de línea como `Enter` (`type` rechaza caracteres de control).
+- `I see "text"` pasa a ser `expect` de texto (contiene, sin distinguir mayúsculas), no `wait`.
+- `--messages`/`--json-report`/`--junit` se rechazan con `--dry-run`/`--list-steps`.
+- El rechazo de solapes no se puede provocar desde un `.feature` (el registro es estático): se
+  cubre con el test del detector, no con el E2E.
+
+Evidencia (Linux, CEF 154, headless, binario `cef-engine,recording`):
+`e2e_s3_gherkin025.py` 23/23, `e2e_s2_gherkin.py` 14/14 (ahora también sin display),
+`e2e_s3_expect.py` 77/0/0, `e2e_s3_snapshot_ax.py` 84/0/0, `e2e_s2.py --headless` 171/171;
+demos de la skill con `demo_fixture.py`: `demo_typed.feature` 2/2, `demo.feature` 4/4,
+`demo_es.feature` 2/2. `cargo test --locked` 619 (69 interfaces, 261 protocolo),
+`-p nautaz-desktop` 146, `cargo fmt --check`, clippy de `nautaz-interfaces` sin avisos,
+`cargo check --features cef-check,desktop`, `check_examples.py` 340 ejemplos / 0 fallos.
+
+Pendiente / candidatos a spec de seguimiento: alias declarativos por proyecto (P2), reutilizar
+el espacio dentro de un `Rule` (P3), `--step-timeout` (P4), secretos en `plan.run` (P5),
+rellenar `{role}` en las plantillas de `suggest` (hoy queda `{role}` literal), y localizar
+campos `contenteditable` sin rol.
+
 ## Requisitos
 
 | ID | Requisito | Criterio de aceptación |
@@ -327,7 +399,7 @@ prueba en `examples/features/` (EN y ES). Cubre R1, R4–R7, R9, R11, R12. Regre
 
 ## Preguntas abiertas
 
-- P1. Opción A (crate) u opción B (*matcher* propio) — ver D3.
+- P1. ~~Opción A (crate) u opción B (*matcher* propio)~~ — resuelta: A (ver «Implementación»).
 - P2. ¿Permitir definiciones de paso del usuario como alias declarativos (`alias "frase" =>
   id`) en un fichero junto al `.feature`? Fuera de esta spec; abre la puerta a vocabulario por
   proyecto sin código.

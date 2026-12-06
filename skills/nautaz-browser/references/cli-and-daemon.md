@@ -30,7 +30,7 @@ build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
 | `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless]` | Persistent daemon. Spaces survive between client calls. Linux only (other OSes are gated). |
 | `nautaz cli METHOD ['PARAMS_JSON'] [--socket PATH] [--connect-timeout SECS]` | One request per process. Prints the response line; exit 0 if `ok:true`, 1 if `ok:false`, 2 on usage/transport errors (`INVALID_ARGUMENT`, `SOCKET_CONNECT`, `SOCKET_IO`). |
 | `nautaz mcp [--socket PATH] [--connect-timeout SECS]` | MCP stdio server (see `mcp.md`). |
-| `nautaz gherkin FEATURE [options]` | Gherkin runner (see `gherkin.md`). |
+| `nautaz gherkin FEATURE [options]` | Gherkin runner (see `gherkin.md`). `--dry-run` resolves the steps without a daemon; `nautaz gherkin --list-steps` and `nautaz gherkin suggest TEXT` never connect. |
 | `nautaz artifacts usage\|prune [...]` | Offline retention of screenshots/recordings/evidence. |
 | `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status ...` | Offline signed updates (F46). |
 | `nautaz --service [--headless] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR]` | Legacy stdin/stdout service: one JSON request per stdin line, one response per stdout line; EOF shuts down. `cancel` here is best-effort. |

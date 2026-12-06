@@ -15,7 +15,7 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
-| 025 | [Gherkin determinista con Cucumber Expressions](025-gherkin-determinista-cucumber-expressions.md) | in-progress (2026-12-06): primero unificar `Locator` (023) y `FindLocator` (024); registro de pasos con Cucumber Expressions, pasos nuevos, tablas/DocStrings, `--list-steps`/`--dry-run`/`suggest`, NDJSON |
+| 025 | [Gherkin determinista con Cucumber Expressions](025-gherkin-determinista-cucumber-expressions.md) | in-progress (2026-12-06): implementada y verificada en Linux (localizadores unificados, 65 pasos tipados ES/EN, tablas/DocStrings, `--list-steps`/`--dry-run`/`suggest`, NDJSON 35.0.0; `e2e_s3_gherkin025.py` 23/23); abierta por avisos de `cargo deny` ajenos (R14) |
 
 
 ## Done

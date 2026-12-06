@@ -130,16 +130,27 @@ timed-out mutation as possibly applied (inspect the page).
 
 ## Gherkin runner
 
+Step errors are resolved before the scenario's space exists (`--dry-run` shows them without a
+daemon). Each failing step in the JSON report has `code` and redacted `details`.
+
 | Code | Exit | Meaning |
 | --- | --- | --- |
-| `UNKNOWN_STEP` ✓ | 1 | Step text matches no pattern |
-| `AMBIGUOUS_STEP` | 1 | Step matches several patterns |
-| `ELEMENT_NOT_FOUND` | 1 | No visible node with that exact name (and kind) |
-| `AMBIGUOUS_ELEMENT` ✓ | 1 | Several nodes share the name |
+| `UNKNOWN_STEP` ✓ | 1 | Step text matches no definition; `details.suggestions` has up to 3 closest (`id`, `lang`, `expression`, `template`, `distance`). Same list: `nautaz gherkin suggest TEXT` |
+| `AMBIGUOUS_STEP` | 1 | Step matches several definitions; `details.definitions` (`id/lang`) |
+| `INVALID_STEP_PARAMETER` ✓ | 1 | A typed parameter is out of its domain (unknown `{role}`, `{duration}` over 60000 ms, bad `{state}`, viewport out of range) |
+| `UNEXPECTED_STEP_ARGUMENT` ✓ | 1 | DataTable/DocString on a step that takes none |
+| `MISSING_STEP_ARGUMENT` ✓ | 1 | `I fill the form:`/`I see the rows:`/`I type:`/`I run the plan:` without its table or DocString |
+| `INVALID_STEP_TABLE` | 1 | Form table header is not `field`+`value`/`secret` (`campo`+`valor`/`secreto`), empty name, over 64 rows |
+| `INVALID_STEP_DOCSTRING` | 1 | DocString over 64 KiB, or the plan JSON is invalid / sets `space` or `lease` |
+| `ELEMENT_NOT_FOUND` ✓ | 1 | No element with that role/name within 5 s; `details.candidates` lists up to 5 near names |
+| `AMBIGUOUS_ELEMENT` ✓ | 1 | Several elements share the role/name; `details.candidates` (`ref`, `role`, `name`) |
+| `EXPECT_FAILED` ✓ | 1 | An assertion step failed after 5 s; `details` has `reason`, `expected`, `actual` |
+| `PLAN_FAILED` | 1 | `I run the plan:` did not complete; `details.planError`, `stoppedAt`, `failedSteps` |
 | `MISSING_BASE_URL` ✓ | 1 | Fixture/relative URL without `--base-url` |
 | `SECRET_NOT_FOUND` ✓ | 1 | Secret not given by flag or env |
 | `JAVASCRIPT_ERROR` | 1 | Console error not in the allowlist |
-| `WAIT_TIMEOUT` | 1 | `I see` / URL / load wait failed |
+| `WAIT_TIMEOUT` | 1 | Navigation/load wait failed |
+| `GHERKIN_REGISTRY` | 1 | Internal: two step definitions overlap; every step fails with it (a build defect, never a feature problem) |
 | `GHERKIN_IO` ✓, `GHERKIN_PARSE`, `INVALID_FEATURE`, `INVALID_TAG` ✓, `INVALID_SECRET` ✓, `GHERKIN_DAEMON`, `GHERKIN_REPORT` | 2 | Cannot read/parse the feature, bad Examples, bad tag or secret flag, daemon problem, report not written |
 
 ## Updates and artifacts (`nautaz update`, `nautaz artifacts`)

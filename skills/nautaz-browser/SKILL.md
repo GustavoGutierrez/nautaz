@@ -57,7 +57,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
 | A file is too big to `upload` (`UPLOAD_TOO_LARGE`) | `artifacts` `uploadLimits` (read; default 4 GiB per file, 8 GiB per upload); `setUploadLimits` only when the user asks |
 | Check that something is true (text, URL, title, count, state, value, attribute, pixels) | `expect` with one `assert` (retries until `timeoutMs`; `EXPECT_FAILED` with `expected`/`actual`/`candidates`); MCP `observe` `action:"expect"`; plan step `{"op":"expect"}`. Visual: `kind:"screenshot"` against a baseline (`updateBaseline:true` once) |
-| Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
+| Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`): closed ES/EN vocabulary of typed steps (Cucumber Expressions). Write steps from `nautaz gherkin --list-steps`, check with `--dry-run` (no daemon), fix an `UNKNOWN_STEP` with its `suggestions` or `nautaz gherkin suggest "TEXT"`; never invent a phrase. `--messages FILE` = Cucumber Messages NDJSON |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
 | What happened in a space (commands answered, navigations, dialogs, popups, downloads) | `activity` (`space`, `limit`, `since`, `kinds`); MCP `inspect` `action:"activity"`. Same log the window's Actividad tab shows; never parameters |
 | How much RAM a space or the whole app uses | `memory` (`space?`; also `status.memory`); MCP `inspect` `action:"memory"`. Process scope, PSS; never add spaces up for a total |
@@ -192,7 +192,7 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 - `references/commands.md` — all 54 methods: params, defaults, limits, examples, results
 - `references/mcp.md` — MCP tools, mapping, client config (Claude Code and generic)
 - `references/cli-and-daemon.md` — serve/cli, sockets, headless, env vars, profiles, artifacts, update
-- `references/gherkin.md` — ES/EN step vocabulary, tags, secrets, reports, worked feature
+- `references/gherkin.md` — typed ES/EN step vocabulary (Cucumber Expressions), DataTables/DocStrings, `--dry-run`/`--list-steps`/`suggest`, tags, secrets, JSON/JUnit/NDJSON reports, worked features
 - `references/testing.md` — E2E with waits/plans, evidence, repo E2E scripts and gates
 - `references/errors.md` — every error code and what to do
 - `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression
