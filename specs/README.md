@@ -51,5 +51,30 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | --- | --- | --- |
 | 020 | [Perfiles de sesión persistentes](backlog/020-perfiles-de-sesion-persistentes.md) | Pendiente de decisión; login propio en Nautaz con contexto en disco por perfil de sesión, alternativa a importar cookies de Google |
 | 022 | [Navegador agéntico con API JavaScript programable](backlog/022-api-javascript.md) | Propuesta (2026-10-21) pendiente de revisión contra el código actual; solapa con `plan`/`run`, refs y MCP |
+| 023 | [`expect`: aserciones deterministas con reintento y diferencia visual](backlog/023-expect-aserciones-deterministas.md) | Propuesta (2026-12-06) pendiente de decisión; comando `expect` (texto, URL, título, recuento, estado, valor, atributo, `not`, captura frente a referencia) por CLI, MCP y `plan`; base de la 025 |
+| 024 | [Snapshot de accesibilidad (AX), `find` y snapshots incrementales](backlog/024-snapshot-ax-find-y-delta.md) | Propuesta (2026-12-06) pendiente de decisión; `snapshot mode:"ax"` con refs de la 007, `interactiveOnly`, `delta`/`since`, comando `find`; requiere *spike* del mapeo AX → ref |
+| 025 | [Gherkin determinista con Cucumber Expressions](backlog/025-gherkin-determinista-cucumber-expressions.md) | Propuesta (2026-12-06) pendiente de decisión; depende de la 023, aprovecha la 024; decidir crate `cucumber-expressions` o *matcher* propio |
+| 026 | [Red y entorno: interceptación, emulación ampliada, MCP, HAR y traza](backlog/026-red-y-entorno.md) | Propuesta (2026-12-06) pendiente de decisión; `route` opt-in, red/CPU/geolocalización/permisos, `emulation`/`policy`/`record` por MCP, `har`, `trace` |
+| 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](backlog/027-storage-estado-y-evaluate.md) | Propuesta (2026-12-06) pendiente de decisión; `storage`, `state save/load` portátil con la política de la 017, `evaluate` en mundo aislado con doble llave |
 
-Siguiente ID libre: **023**.
+Siguiente ID libre: **028**.
+
+### Mapa de capacidades pendientes (2026-12-06)
+
+Capacidades identificadas frente a navegadores para agentes comparables (Playwright MCP, Chrome
+DevTools MCP, agent-browser, browser-use) y la spec que las recoge:
+
+| # | Capacidad | Spec |
+| --- | --- | --- |
+| 1 | Aserciones deterministas (`expect`) | 023 |
+| 2 | Árbol de accesibilidad, `find` y snapshots incrementales | 024 (Gherkin con rol y nombre: 025) |
+| 3 | Interceptación y simulación de red (`route`) | 026 |
+| 4 | `localStorage`/`sessionStorage`, IndexedDB y estado de sesión portátil | 027 |
+| 5 | Emulación de red, CPU, geolocalización y permisos; `emulation`/`policy`/`record` por MCP | 026 |
+| 6 | `evaluate` restringido | 027 |
+| 7 | HAR y traza de rendimiento | 026 |
+| 8 | Diferencia visual (capturas frente a referencia) | 023 (diferencia de snapshots: 024 `delta`) |
+
+Las 023, 024, 026 y 027 proponen el mismo módulo `engine/devtools.rs` (sesión DevTools con
+respuesta, hoy en `engine/canopy.rs`) y crecen el catálogo MCP por encima del presupuesto de la
+spec 021 (≤ 13 000 B): el nuevo presupuesto se decide una vez, para todas.
