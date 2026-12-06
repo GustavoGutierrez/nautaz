@@ -935,6 +935,15 @@ fn map_environment(
     // Spec 033 (R3): state files only by name inside the user's state folder; never an
     // absolute path from an agent.
     if command == "state" {
+        // Spec 039 (R2): the user's state key is never managed by an agent.
+        if matches!(
+            params.get("action").and_then(Value::as_str),
+            Some("keyStatus" | "keyDelete")
+        ) {
+            return Err(invalid(
+                "state keyStatus/keyDelete are not available over MCP; only the user manages the state key with `nautaz cli state`",
+            ));
+        }
         if params.contains_key("path") {
             return Err(invalid(
                 "state over MCP takes name (a file in the state folder, see artifacts dirs), never path; absolute paths are for the user's `nautaz cli state`",
@@ -2315,6 +2324,23 @@ mod tests {
                 )
                 .is_err(),
                 "{bad}"
+            );
+        }
+        // Spec 039 (R2): the state key is user-only, with or without confirm.
+        for key in [
+            json!({"action":"keyStatus"}),
+            json!({"action":"keyDelete","keyId":"0123abcd","confirm":true}),
+            json!({"action":"keyDelete","keyId":"0123abcd","confirm":true,"name":"t.json"}),
+        ] {
+            let error = map_tool_call(
+                "act",
+                &json!({"action":"state","space":"s","state":key.clone()}),
+            )
+            .unwrap_err();
+            assert!(
+                error.message.contains("not available over MCP"),
+                "{key}: {}",
+                error.message
             );
         }
         // state changes files and the space: act only.

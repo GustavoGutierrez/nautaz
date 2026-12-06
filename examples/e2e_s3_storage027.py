@@ -567,9 +567,36 @@ def spec033(session, r, fixture, origin, call, outputs, auth):
         st = c.status(s_enc)
         r.check("033 R1 the seeding page is not left as the space's URL",
                 "__nautaz_state__" not in json.dumps(st) and not st.get("url") and not st.get("navigationEvents"), [st.get("url"), st.get("title"), st.get("navigationEvents")])
+        # ---------- spec 039 R1: no way back to the seed page ----------
+        r.check("039 R1 after state load there is nothing to go back or forward to",
+                st.get("canGoBack") is False and st.get("canGoForward") is False,
+                [st.get("canGoBack"), st.get("canGoForward")])
+        before_back = len(fixture.requests)
+        call(c, "back", {"space": s_enc})
+        call(c, "forward", {"space": s_enc})
+        time.sleep(1.5)
+        st = c.status(s_enc)
+        after_back = [q for q in fixture.requests[before_back:] if q["path"] != "/favicon.ico"]
+        r.check("039 R1 back after state load sends no request to the server",
+                not after_back and not any("__nautaz_state__" in q["path"] for q in fixture.requests[before:]),
+                fixture.requests[before_back:])
+        r.check("039 R1 back after state load stays off the seed page",
+                "__nautaz_state__" not in json.dumps(st) and not st.get("url") and st.get("canGoBack") is False,
+                [st.get("url"), st.get("canGoBack"), st.get("navigationEvents")])
         c.goto(s_enc, f"{origin}/account")
         acct = json_title(c, s_enc, "acct:")
         r.check("033 R2 the decrypted session is active", acct.get("logged") is True and acct.get("theme") == "dark", acct)
+        st = c.status(s_enc)
+        r.check("039 R1 the first real page has the history of a fresh space",
+                st.get("canGoBack") is True and st.get("url", "").endswith("/account"), [st.get("url"), st.get("canGoBack")])
+        before_back = len(fixture.requests)
+        call(c, "back", {"space": s_enc})
+        time.sleep(1.5)
+        st = c.status(s_enc)
+        r.check("039 R1 back from the first page goes to about:blank, never to the seed",
+                "__nautaz_state__" not in json.dumps(st)
+                and not any("__nautaz_state__" in q["path"] for q in fixture.requests[before_back:]),
+                [st.get("url"), fixture.requests[before_back:]])
         call(c, "space.close", {"space": s_enc}, ok=None)
 
         def load_variant(name, mutate, daemon=c):
@@ -610,6 +637,34 @@ def spec033(session, r, fixture, origin, call, outputs, auth):
             keys = list((session.root / "test-keyring").glob("*.key"))
             r.check("033 R2 the key lives in the keyring, not in the file",
                     len(keys) == 1 and keys[0].read_text().strip() not in raw, [k.name for k in keys])
+
+        # ---------- spec 039 R2: key status and delete (user only) ----------
+        r.check("039 R2 capabilities describe the key actions",
+                caps["state"]["encryption"].get("key", {}).get("deleteNeedsConfirm") is True
+                and "keyDelete" in caps["state"].get("actions", []) and caps["state"]["encryption"]["key"].get("mcp") is False,
+                caps["state"].get("encryption"))
+        status_key = call(c, "state", {"action": "keyStatus"})
+        key_material = [k.read_text().strip() for k in (session.root / "test-keyring").glob("*.key")] if not real_keyring else []
+        r.check("039 R2 keyStatus: present, current id, source, ids only",
+                status_key.get("available") is True and status_key.get("present") is True
+                and status_key.get("current") == saved.get("keyId")
+                and status_key.get("keySource") == ("secret-service" if real_keyring else "test-keyring")
+                and status_key.get("label") == "Nautaz state file key"
+                and not any(m and m in json.dumps(status_key) for m in key_material), status_key)
+        code, cli_status = c.cli("state", {"action": "keyStatus"})
+        r.check("039 R2 nautaz cli state keyStatus works without a space",
+                code == 0 and cli_status.get("result", {}).get("present") is True, cli_status)
+        e = call(c, "state", {"action": "keyStatus", "space": sc}, ok=False)
+        r.check("039 R2 key actions take no space", e.get("code") == "INVALID_ARGUMENT", e)
+        e = call(c, "state", {"action": "keyDelete", "keyId": saved.get("keyId")}, ok=False)
+        r.check("039 R2 keyDelete without confirm -> STATE_KEY_CONFIRM_REQUIRED warning of unreadable files",
+                e.get("code") == "STATE_KEY_CONFIRM_REQUIRED" and "cannot be opened" in e.get("message", "")
+                and call(c, "state", {"action": "keyStatus"}).get("present") is True, e)
+        e = call(c, "state", {"action": "keyDelete", "keyId": "0123456789abcdef0123456789abcdef", "confirm": True}, ok=False)
+        r.check("039 R2 keyDelete of an unknown id -> STATE_KEY_NOT_FOUND", e.get("code") == "STATE_KEY_NOT_FOUND", e)
+        dead = call(d, "state", {"action": "keyStatus"})
+        r.check("039 R2 keyStatus without a Secret Service reports available:false with the cause",
+                dead.get("available") is False and dead.get("reason"), dead)
 
         # ---------- R3 state by name over CLI and MCP ----------
         e = call(c, "state", {"space": sc, "lease": lease, "action": "save", "name": "../escape.json", "allDomains": True}, ok=False)
@@ -653,6 +708,10 @@ def spec033(session, r, fixture, origin, call, outputs, auth):
             r.check("033 R3 a symlink in the state folder is refused over MCP",
                     is_error and "STATE_PATH_INVALID" in json.dumps(reply), reply)
             call(c, "space.close", {"space": s_evil}, ok=None)
+            for state in ({"action": "keyStatus"}, {"action": "keyDelete", "keyId": saved.get("keyId"), "confirm": True}):
+                is_error, reply = mcp_tool(mcp, "act", {"action": "state", "space": sc, "lease": lease, "state": state})
+                r.check(f"039 R2 MCP refuses state {state['action']}", is_error and "not available over MCP" in json.dumps(reply), reply)
+            r.check("039 R2 the key survives the MCP attempt", call(c, "state", {"action": "keyStatus"}).get("present") is True)
             for key, value in (("state", "deny"), ("evaluate", "main"), ("evaluate", "allow")):
                 is_error, reply = mcp_tool(mcp, "act", {"action": "policy", "space": sc, "lease": lease, "policy": {key: value}})
                 r.check(f"033 R3 policy.{key} {value} still refused over MCP", is_error and "MCP" in json.dumps(reply), reply)
@@ -724,6 +783,26 @@ def spec033(session, r, fixture, origin, call, outputs, auth):
         r.check("033 R5 the own origin still loads", json_title(c, s5, "acct:").get("logged") is False)
         routes = c.status(s5).get("routes", {})
         r.check("033 R5 status.routes counts the aborted hits", routes.get("policy") == "allow" and routes.get("hits", 0) >= 2, routes)
+
+        # ---------- spec 039 R2: deleting the key (test keyring only, never the real one) ----------
+        if not real_keyring:
+            deleted = call(c, "state", {"action": "keyDelete", "keyId": saved.get("keyId"), "confirm": True})
+            r.check("039 R2 keyDelete with confirm deletes the key and names the consequence",
+                    deleted.get("deleted") is True and deleted.get("keyId") == saved.get("keyId")
+                    and "cannot be opened" in deleted.get("warning", "")
+                    and not list((session.root / "test-keyring").glob("*.key")), deleted)
+            s_gone = c.create_space()
+            e = call(c, "state", {"space": s_gone, "action": "load", "name": "enc.json", "domains": ["tienda.localhost"]}, ok=False)
+            r.check("039 R2 a file encrypted with the deleted key -> STATE_KEY_UNAVAILABLE",
+                    e.get("code") == "STATE_KEY_UNAVAILABLE" and e.get("keyId") == saved.get("keyId"), e)
+            call(c, "space.close", {"space": s_gone}, ok=None)
+            after = call(c, "state", {"action": "keyStatus"})
+            r.check("039 R2 keyStatus after delete: no key", after.get("present") is False and after.get("current") is None, after)
+            again = call(c, "state", {"space": sc, "lease": lease, "action": "save", "name": "enc2.json",
+                                      "domains": ["tienda.localhost"], "encrypt": True})
+            r.check("039 R2 the next encrypted save creates a new key",
+                    again.get("keyId") and again.get("keyId") != saved.get("keyId")
+                    and call(c, "state", {"action": "keyStatus"}).get("current") == again.get("keyId"), again)
 
         # ---------- evidence ----------
         exported = call(c, "evidence", {"space": sc, "action": "export", "lease": lease})

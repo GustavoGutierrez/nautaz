@@ -14,8 +14,9 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use nautaz_protocol::{
-    CommandError, StateEnvelope, StateFile, parse_state_file, state_file_invalid,
-    state_key_unavailable,
+    CommandError, StateEnvelope, StateFile, StateKeyInfo, parse_state_file, state_file_invalid,
+    state_key_delete_report, state_key_not_found, state_key_status_report, state_key_unavailable,
+    valid_state_key_id,
 };
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -24,7 +25,7 @@ use zeroize::Zeroizing;
 /// Secret Service schema of the state key item.
 pub const KEY_SCHEMA: &str = "com.nautaz.StateKey";
 /// Label of the item in the user's keyring (Seahorse shows it).
-pub const KEY_LABEL: &str = "Nautaz state file key";
+pub const KEY_LABEL: &str = nautaz_protocol::STATE_KEY_LABEL;
 /// Debug builds only: a folder of key files instead of the Secret Service (E2E on machines
 /// without a keyring). Ignored in release builds.
 pub const ENV_TEST_STATE_KEYRING: &str = "NAUTAZ_TEST_STATE_KEYRING";
@@ -38,6 +39,28 @@ pub trait StateKeyStore {
     fn current_key(&self) -> Result<(String, StateKey), CommandError>;
     /// The key with this id; `Ok(None)` = the store answered and has no such key.
     fn key(&self, id: &str) -> Result<Option<StateKey>, CommandError>;
+    /// Spec 039 (R2): the ids of the Nautaz state keys in the store (never the keys).
+    fn keys(&self) -> Result<Vec<StateKeyInfo>, CommandError>;
+    /// Spec 039 (R2): delete the key with this id; `Ok(false)` = no such key.
+    fn delete(&self, id: &str) -> Result<bool, CommandError>;
+}
+
+/// Spec 039 (R2): `state keyStatus` — which state keys the user's keyring holds.
+pub fn key_status(store: &dyn StateKeyStore, key_source: &str) -> serde_json::Value {
+    state_key_status_report(key_source, store.keys())
+}
+
+/// Spec 039 (R2): `state keyDelete` (the protocol already demanded `confirm:true`).
+pub fn delete_key(
+    store: &dyn StateKeyStore,
+    key_source: &str,
+    key_id: &str,
+) -> Result<serde_json::Value, CommandError> {
+    if store.delete(key_id)? {
+        Ok(state_key_delete_report(key_source, key_id))
+    } else {
+        Err(state_key_not_found(key_id))
+    }
 }
 
 /// The store answered with an error while saving (`STATE_KEY_UNAVAILABLE`, no key id yet).
@@ -242,6 +265,44 @@ pub mod test_keyring {
                 .map_err(|reason| state_key_unavailable(id, &reason))?;
             Ok(self.read(id))
         }
+        fn keys(&self) -> Result<Vec<StateKeyInfo>, CommandError> {
+            self.check()
+                .map_err(|reason| CommandError::new("STATE_KEY_UNAVAILABLE", reason))?;
+            let current = std::fs::read_to_string(self.dir.join("current")).unwrap_or_default();
+            let mut keys: Vec<StateKeyInfo> = std::fs::read_dir(&self.dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    let id = name.strip_suffix(".key")?;
+                    valid_state_key_id(id).then(|| StateKeyInfo {
+                        key_id: id.to_string(),
+                        current: id == current.trim(),
+                    })
+                })
+                .collect();
+            keys.sort_by(|a, b| b.current.cmp(&a.current).then(a.key_id.cmp(&b.key_id)));
+            Ok(keys)
+        }
+        fn delete(&self, id: &str) -> Result<bool, CommandError> {
+            self.check()
+                .map_err(|reason| state_key_unavailable(id, &reason))?;
+            if !valid_state_key_id(id) {
+                return Ok(false);
+            }
+            let path = self.dir.join(format!("{id}.key"));
+            if !path.is_file() {
+                return Ok(false);
+            }
+            std::fs::remove_file(&path)
+                .map_err(|error| state_key_unavailable(id, &format!("test keyring: {error}")))?;
+            let current = self.dir.join("current");
+            if std::fs::read_to_string(&current).is_ok_and(|text| text.trim() == id) {
+                let _ = std::fs::remove_file(current);
+            }
+            Ok(true)
+        }
     }
 }
 
@@ -277,6 +338,15 @@ impl StateKeyStore for SecretServiceStateKeys {
         Self::bounded(move || zbus::block_on(secret_service::lookup(&owned)))
             .map_err(|reason| state_key_unavailable(id, &reason))
     }
+    fn keys(&self) -> Result<Vec<StateKeyInfo>, CommandError> {
+        Self::bounded(|| zbus::block_on(secret_service::list()))
+            .map_err(|reason| CommandError::new("STATE_KEY_UNAVAILABLE", reason))
+    }
+    fn delete(&self, id: &str) -> Result<bool, CommandError> {
+        let owned = id.to_string();
+        Self::bounded(move || zbus::block_on(secret_service::delete(&owned)))
+            .map_err(|reason| state_key_unavailable(id, &reason))
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -287,6 +357,18 @@ impl StateKeyStore for SecretServiceStateKeys {
         ))
     }
     fn key(&self, id: &str) -> Result<Option<StateKey>, CommandError> {
+        Err(state_key_unavailable(
+            id,
+            "only the Linux Secret Service is supported",
+        ))
+    }
+    fn keys(&self) -> Result<Vec<StateKeyInfo>, CommandError> {
+        Err(CommandError::new(
+            "STATE_KEY_UNAVAILABLE",
+            "only the Linux Secret Service is supported",
+        ))
+    }
+    fn delete(&self, id: &str) -> Result<bool, CommandError> {
         Err(state_key_unavailable(
             id,
             "only the Linux Secret Service is supported",
@@ -404,6 +486,61 @@ mod secret_service {
         }
     }
 
+    /// Spec 039 (R2): the ids of the unlocked Nautaz key items; the first valid one is the
+    /// key [`current`] seals with.
+    pub(super) async fn list() -> Result<Vec<StateKeyInfo>, String> {
+        let service = service().await?;
+        let (unlocked, locked) =
+            search(&service, HashMap::from([("xdg:schema", KEY_SCHEMA)])).await?;
+        if unlocked.is_empty() && !locked.is_empty() {
+            return Err("the keyring is locked; unlock it and retry".into());
+        }
+        let mut keys: Vec<StateKeyInfo> = Vec::new();
+        for item in &unlocked {
+            if let Some(id) = key_id_of(&service, item).await
+                && nautaz_protocol::valid_state_key_id(&id)
+            {
+                keys.push(StateKeyInfo {
+                    current: keys.is_empty(),
+                    key_id: id,
+                });
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Spec 039 (R2): delete the item(s) holding this key id. A keyring that wants an
+    /// interactive prompt is refused (Nautaz never shows one): delete it in Seahorse.
+    pub(super) async fn delete(id: &str) -> Result<bool, String> {
+        let service = service().await?;
+        let (unlocked, locked) = search(
+            &service,
+            HashMap::from([("xdg:schema", KEY_SCHEMA), (KEY_ID, id)]),
+        )
+        .await?;
+        if unlocked.is_empty() {
+            if !locked.is_empty() {
+                return Err("the keyring is locked; unlock it and retry".into());
+            }
+            return Ok(false);
+        }
+        for item in &unlocked {
+            let proxy = Proxy::new(&service.connection, DEST, item.as_str(), ITEM)
+                .await
+                .map_err(dbus)?;
+            let prompt: OwnedObjectPath = proxy
+                .call("Delete", &())
+                .await
+                .map_err(|error| format!("cannot delete the key item ({})", dbus(error)))?;
+            if prompt.as_str() != "/" {
+                return Err(format!(
+                    "the keyring asks for a confirmation Nautaz does not show; delete the item \"{KEY_LABEL}\" with Seahorse"
+                ));
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) async fn current() -> Result<(String, StateKey), String> {
         let service = service().await?;
         let (unlocked, locked) =
@@ -488,6 +625,27 @@ pub(crate) mod memory {
                 return Err(state_key_unavailable(id, reason));
             }
             Ok(self.keys.borrow().get(id).map(|key| Zeroizing::new(*key)))
+        }
+        fn keys(&self) -> Result<Vec<StateKeyInfo>, CommandError> {
+            if let Some(reason) = self.unavailable {
+                return Err(CommandError::new("STATE_KEY_UNAVAILABLE", reason));
+            }
+            Ok(self
+                .keys
+                .borrow()
+                .keys()
+                .enumerate()
+                .map(|(index, id)| StateKeyInfo {
+                    key_id: id.clone(),
+                    current: index == 0,
+                })
+                .collect())
+        }
+        fn delete(&self, id: &str) -> Result<bool, CommandError> {
+            if let Some(reason) = self.unavailable {
+                return Err(state_key_unavailable(id, reason));
+            }
+            Ok(self.keys.borrow_mut().remove(id).is_some())
         }
     }
 }
@@ -637,6 +795,99 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod key_management {
+    use super::memory::MemoryStateKeys;
+    use super::*;
+    use nautaz_protocol::{StateDocument, StateFile, parse_state_document};
+
+    fn file() -> StateFile {
+        StateFile::new(1_796_551_200_000, "0.3.0", vec![], vec![])
+    }
+
+    #[test]
+    fn s039_r2_status_lists_ids_and_delete_makes_files_unreadable() {
+        let store = MemoryStateKeys::default();
+        // No key yet: available, nothing present.
+        let report = key_status(&store, "test-keyring");
+        assert_eq!(report["available"], true);
+        assert_eq!(report["present"], false);
+        let (bytes, key_id) = encrypt_state(&file(), &store, 0, "0.3.0").unwrap();
+        let report = key_status(&store, "test-keyring");
+        assert_eq!(report["present"], true);
+        assert_eq!(report["current"], key_id.as_str());
+        assert_eq!(report["keys"][0]["keyId"], key_id.as_str());
+        // The report never carries key material.
+        let text = report.to_string();
+        assert!(!text.contains("0707070707"), "{text}");
+        // Deleting an id the store does not hold: STATE_KEY_NOT_FOUND, nothing removed.
+        let error = delete_key(&store, "test-keyring", "k-404").unwrap_err();
+        assert_eq!(error.code, "STATE_KEY_NOT_FOUND");
+        assert_eq!(store.keys.borrow().len(), 1);
+        // Deleting the key: the report names the consequence and the file no longer opens.
+        let deleted = delete_key(&store, "test-keyring", &key_id).unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(deleted["keyId"], key_id.as_str());
+        let StateDocument::Encrypted(envelope) = parse_state_document(&bytes).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            decrypt_state(&envelope, &store).unwrap_err().code,
+            "STATE_KEY_UNAVAILABLE"
+        );
+        assert_eq!(key_status(&store, "test-keyring")["present"], false);
+        // A keyring that does not answer: status reports it, delete fails with the cause.
+        let down = MemoryStateKeys {
+            unavailable: Some("no Secret Service on the session bus"),
+            ..Default::default()
+        };
+        let report = key_status(&down, "secret-service");
+        assert_eq!(report["available"], false);
+        assert!(
+            report["reason"]
+                .as_str()
+                .unwrap()
+                .contains("no Secret Service")
+        );
+        assert_eq!(
+            delete_key(&down, "secret-service", "k-1").unwrap_err().code,
+            "STATE_KEY_UNAVAILABLE"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn s039_r2_test_keyring_lists_and_deletes_its_key_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "nautaz-s039-keyring-{}-{}",
+            std::process::id(),
+            new_key_id().unwrap()
+        ));
+        let store = test_keyring::FolderStateKeys { dir: dir.clone() };
+        assert_eq!(store.keys().unwrap(), vec![]);
+        let (first, _) = store.current_key().unwrap();
+        assert_eq!(
+            store.keys().unwrap(),
+            vec![nautaz_protocol::StateKeyInfo {
+                key_id: first.clone(),
+                current: true
+            }]
+        );
+        assert!(!store.delete("0000").unwrap());
+        assert!(store.delete(&first).unwrap());
+        assert!(!dir.join(format!("{first}.key")).exists());
+        assert!(!dir.join("current").exists());
+        assert!(store.key(&first).unwrap().is_none());
+        // The next encrypted save makes a new key.
+        let (second, _) = store.current_key().unwrap();
+        assert_ne!(first, second);
+        // A path-like id never reaches the file system.
+        assert!(!store.delete("../current").unwrap());
+        assert!(dir.join("current").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// Manual check against the user's real Secret Service (creates the Nautaz key item once):
 /// `cargo test -p nautaz-import s033_real_secret_service -- --ignored`.
 #[cfg(all(test, target_os = "linux"))]
@@ -654,5 +905,7 @@ mod real {
         assert!(store.key("0000-not-a-key").unwrap().is_none());
         let (same, _) = store.current_key().unwrap();
         assert_eq!(same, id);
+        // Spec 039: listing is read-only (delete is never tried on the real keyring).
+        assert!(store.keys().unwrap().iter().any(|key| key.key_id == id));
     }
 }

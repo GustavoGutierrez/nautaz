@@ -1289,6 +1289,7 @@ impl Command {
             && !matches!(self, Self::Trace(query) if !query.requires_lease())
             && !matches!(self, Self::Har(_))
             && !matches!(self, Self::Storage(query) if !query.requires_lease())
+            && !matches!(self, Self::State(query) if !query.requires_lease())
     }
     /// Spec 019: the wire options of a `record` command (`None` for other commands).
     pub fn record_params(&self) -> RecordParams<'_> {
@@ -1420,7 +1421,7 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Har(query) => Some(&query.space),
         Command::Trace(query) => Some(&query.space),
         Command::Storage(query) => Some(&query.space),
-        Command::State(query) => Some(&query.space),
+        Command::State(query) => query.space(),
         Command::Evaluate(query) => Some(&query.space),
         _ => None,
     }

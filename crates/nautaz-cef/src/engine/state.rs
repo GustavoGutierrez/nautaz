@@ -110,7 +110,25 @@ impl Engine {
     }
 
     pub(super) fn execute_state(&mut self, query: StateQuery) -> Result<Value, CommandError> {
-        let page = self.pages.get(&query.space).ok_or("Unknown space")?;
+        // Spec 039 (R2): key management is about the user's keyring, not a space. The
+        // D-Bus calls run on a worker.
+        match query.action {
+            StateAction::KeyStatus => {
+                return nautaz_runtime::cooperative::offload(|| {
+                    let (store, source) = nautaz_import::state_key::default_store();
+                    Ok(nautaz_import::state_key::key_status(store.as_ref(), source))
+                });
+            }
+            StateAction::KeyDelete => {
+                let key_id = query.key_id.clone().unwrap_or_default();
+                return nautaz_runtime::cooperative::offload(move || {
+                    let (store, source) = nautaz_import::state_key::default_store();
+                    nautaz_import::state_key::delete_key(store.as_ref(), source, &key_id)
+                });
+            }
+            StateAction::Save | StateAction::Load => {}
+        }
+        let page = self.pages.get(query.space_id()).ok_or("Unknown space")?;
         {
             let mut surface = page.shared.lock().unwrap();
             surface
@@ -128,7 +146,7 @@ impl Engine {
         }
         match query.action {
             StateAction::Save => self.state_save(&query),
-            StateAction::Load => self.state_load(&query),
+            _ => self.state_load(&query),
         }
     }
 
@@ -144,8 +162,8 @@ impl Engine {
                 Some(&state_dir),
             )
         })?;
-        let cookies = self.state_read_jar(&query.space)?;
-        let page = self.pages.get(&query.space).ok_or("Unknown space")?;
+        let cookies = self.state_read_jar(query.space_id())?;
+        let page = self.pages.get(query.space_id()).ok_or("Unknown space")?;
         let mut origins = Vec::new();
         let loaded = space_origins(page);
         if !loaded.is_empty() {
@@ -212,7 +230,7 @@ impl Engine {
     }
 
     fn state_load(&mut self, query: &StateQuery) -> Result<Value, CommandError> {
-        let page = self.pages.get(&query.space).ok_or("Unknown space")?;
+        let page = self.pages.get(query.space_id()).ok_or("Unknown space")?;
         {
             let surface = page.shared.lock().unwrap();
             if surface.state.navigation_id != 0 {
@@ -273,11 +291,11 @@ impl Engine {
                     via: nautaz_protocol::SourceVia::StateFile,
                 })?;
         }
-        let (keys, failed) = self.state_set_cookies(&query.space, &selection.cookies)?;
+        let (keys, failed) = self.state_set_cookies(query.space_id(), &selection.cookies)?;
         let session = (!keys.is_empty()).then(|| {
             state_cookie_session(uuid::Uuid::new_v4().to_string(), &path, query, keys, now)
         });
-        let page = self.pages.get(&query.space).ok_or("Unknown space")?;
+        let page = self.pages.get(query.space_id()).ok_or("Unknown space")?;
         if let Some(session) = &session {
             page.shared
                 .lock()
@@ -375,11 +393,48 @@ fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), Comman
         }
         crate::pump::pause(Duration::from_millis(5));
     }
+    // Spec 039 (R1): drop the seed entries from the history so `back` can never return to
+    // `<origin>/__nautaz_state__` (nor ask a real server for it once routing is normal).
+    // `Page.resetNavigationHistory` keeps only the committed about:blank entry.
+    let history = forget_seed_history(page);
     let mut surface = page.shared.lock().unwrap();
     surface.state.restore_navigation_facts(facts);
+    if history.is_ok() {
+        surface.state.can_go_back = false;
+        surface.state.can_go_forward = false;
+    }
     surface.state_seed = false;
     drop(surface);
-    result
+    // The seed is not done unless its history is gone: a failure here fails the load.
+    result.and(history)
+}
+
+/// Spec 039 (R1): clear the back/forward list after seeding (only about:blank stays) and
+/// check that Chromium has nothing to go back to.
+fn forget_seed_history(page: &Page) -> Result<(), CommandError> {
+    let mut devtools = DevTools::open_shared(&page.browser).map_err(CommandError::from)?;
+    devtools
+        .call("Page.resetNavigationHistory", json!({}))
+        .map_err(|error| state_failed(format!("cannot clear the seed history: {error}")))?;
+    let history = devtools
+        .call("Page.getNavigationHistory", json!({}))
+        .map_err(|error| state_failed(format!("cannot read the history: {error}")))?;
+    let entries = history["entries"].as_array().map_or(0, Vec::len);
+    let seed_left = history["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|entry| {
+            entry["url"]
+                .as_str()
+                .is_some_and(|url| url.contains(STATE_SEED_PATH))
+        });
+    if entries > 1 || seed_left {
+        return Err(state_failed(format!(
+            "the seed history was not cleared ({entries} entries left)"
+        )));
+    }
+    Ok(())
 }
 
 fn wait_seed_loaded(page: &Page, origin: &str) -> Result<(), CommandError> {
@@ -456,7 +511,7 @@ impl Engine {
         capabilities["storage"] = super::storage::storage_capability();
         capabilities["state"] = json!({
             "format": nautaz_protocol::STATE_FORMAT,
-            "actions": ["save", "load"],
+            "actions": ["save", "load", "keyStatus", "keyDelete"],
             "contents": ["cookies", "localStorage"],
             "domainsRequired": true,
             "path": "absolute, explicit, outside Nautaz folders",
@@ -468,6 +523,14 @@ impl Engine {
                 "keySource": nautaz_protocol::STATE_KEY_SOURCE,
                 "default": false,
                 "portable": false,
+                // Spec 039 (R2): ids only; delete needs keyId + confirm:true; never over MCP.
+                "key": {
+                    "label": nautaz_protocol::STATE_KEY_LABEL,
+                    "actions": ["keyStatus", "keyDelete"],
+                    "deleteNeedsConfirm": true,
+                    "rotation": false,
+                    "mcp": false,
+                },
             },
             "fileMode": "0600",
             "loadInto": "fresh-space",
