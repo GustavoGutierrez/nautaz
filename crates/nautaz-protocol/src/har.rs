@@ -66,7 +66,9 @@ pub fn build_har(
     let selected: Vec<&ResourceRecord> = records
         .iter()
         .filter(|record| {
-            query.since.is_none_or(|since| record.started_at_ms >= since)
+            query
+                .since
+                .is_none_or(|since| record.started_at_ms >= since)
                 && query
                     .resource_type
                     .as_deref()
@@ -295,8 +297,14 @@ mod tests {
         assert_eq!(log["creator"], json!({"name":"Nautaz","version":"9.9.9"}));
         assert_eq!(log["pages"].as_array().unwrap().len(), 1);
         assert_eq!(log["pages"][0]["id"], "page_1");
-        assert_eq!(log["pages"][0]["startedDateTime"], "2023-11-14T22:13:20.123Z");
-        assert_eq!(log["pages"][0]["pageTimings"], json!({"onContentLoad":-1,"onLoad":-1}));
+        assert_eq!(
+            log["pages"][0]["startedDateTime"],
+            "2023-11-14T22:13:20.123Z"
+        );
+        assert_eq!(
+            log["pages"][0]["pageTimings"],
+            json!({"onContentLoad":-1,"onLoad":-1})
+        );
         let entries = log["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 3);
         // Dropped records are reported, never invented.
@@ -310,7 +318,10 @@ mod tests {
         assert_eq!(first["request"]["httpVersion"], "");
         assert_eq!(first["request"]["headers"], json!([]));
         assert_eq!(first["request"]["cookies"], json!([]));
-        assert_eq!(first["request"]["queryString"], json!([{"name":"q","value":"1"}]));
+        assert_eq!(
+            first["request"]["queryString"],
+            json!([{"name":"q","value":"1"}])
+        );
         assert_eq!(first["request"]["headersSize"], -1);
         assert_eq!(first["request"]["bodySize"], -1);
         assert_eq!(first["response"]["status"], 200);
@@ -319,7 +330,10 @@ mod tests {
         assert_eq!(first["response"]["content"]["mimeType"], "text/html");
         assert_eq!(first["response"]["content"]["size"], 1234);
         assert_eq!(first["response"]["bodySize"], 1234);
-        assert!(first["response"]["content"].get("text").is_none(), "no bodies");
+        assert!(
+            first["response"]["content"].get("text").is_none(),
+            "no bodies"
+        );
         // The response headers the buffer does record are kept.
         assert_eq!(
             first["response"]["headers"],
@@ -339,8 +353,16 @@ mod tests {
         // Redaction: the token never leaves; the route mark is kept.
         let text = doc.to_string();
         assert!(!text.contains("abc123"), "{text}");
-        assert!(entries[1]["request"]["url"].as_str().unwrap().contains("q=ok"));
-        assert_eq!(entries[1]["_nautaz"]["route"], json!({"id":"rt1","action":"fulfill"}));
+        assert!(
+            entries[1]["request"]["url"]
+                .as_str()
+                .unwrap()
+                .contains("q=ok")
+        );
+        assert_eq!(
+            entries[1]["_nautaz"]["route"],
+            json!({"id":"rt1","action":"fulfill"})
+        );
 
         // Missing data stays missing: status 0, size -1 bodySize, unknown mime.
         let third = &entries[2];
@@ -354,25 +376,52 @@ mod tests {
 
         // Filters: since, urlContains, resourceType.
         let only_api = build_har(
-            &[record(1, "https://a.test/", "main_frame", 10_000), record(2, "https://a.test/api/x", "xhr", 10_050)],
+            &[
+                record(1, "https://a.test/", "main_frame", 10_000),
+                record(2, "https://a.test/api/x", "xhr", 10_050),
+            ],
             0,
-            &HarQuery { url_contains: Some("/API/".into()), ..query() },
+            &HarQuery {
+                url_contains: Some("/API/".into()),
+                ..query()
+            },
             CONTEXT,
         );
         assert_eq!(only_api["log"]["entries"].as_array().unwrap().len(), 1);
         assert!(only_api["log"].get("comment").is_none());
         let since = build_har(
-            &[record(1, "https://a.test/", "main_frame", 10_000), record(2, "https://a.test/x", "xhr", 10_050)],
+            &[
+                record(1, "https://a.test/", "main_frame", 10_000),
+                record(2, "https://a.test/x", "xhr", 10_050),
+            ],
             0,
-            &HarQuery { since: Some(10_010), resource_type: Some("xhr".into()), ..query() },
+            &HarQuery {
+                since: Some(10_010),
+                resource_type: Some("xhr".into()),
+                ..query()
+            },
             CONTEXT,
         );
         assert_eq!(since["log"]["entries"].as_array().unwrap().len(), 1);
         // An entry before any page navigation has no pageref.
         assert!(since["log"]["entries"][0].get("pageref").is_none());
 
-        assert!(HarQuery { url_contains: Some(String::new()), ..query() }.validate().is_err());
-        assert!(HarQuery { resource_type: Some("websocket".into()), ..query() }.validate().is_err());
+        assert!(
+            HarQuery {
+                url_contains: Some(String::new()),
+                ..query()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            HarQuery {
+                resource_type: Some("websocket".into()),
+                ..query()
+            }
+            .validate()
+            .is_err()
+        );
         assert!(query().validate().is_ok());
     }
 }

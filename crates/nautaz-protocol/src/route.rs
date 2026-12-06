@@ -143,9 +143,10 @@ impl RouteQuery {
     pub fn validate(&self) -> Result<(), CommandError> {
         match self.action.as_str() {
             "add" => {
-                let rule = self.rule.as_ref().ok_or_else(|| {
-                    CommandError::invalid_argument("route add requires rule")
-                })?;
+                let rule = self
+                    .rule
+                    .as_ref()
+                    .ok_or_else(|| CommandError::invalid_argument("route add requires rule"))?;
                 if self.id.is_some() {
                     return Err(CommandError::invalid_argument("route add takes no id"));
                 }
@@ -184,13 +185,17 @@ impl RouteQuery {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RouteAction {
     /// Fail the request with this reason (one of [`ROUTE_ABORT_REASONS`]).
-    Abort { reason: String },
+    Abort {
+        reason: String,
+    },
     Fulfill {
         status: u16,
         headers: Vec<(String, String)>,
         body: Arc<Vec<u8>>,
     },
-    Continue { headers: Vec<(String, String)> },
+    Continue {
+        headers: Vec<(String, String)>,
+    },
 }
 impl RouteAction {
     pub fn name(&self) -> &'static str {
@@ -406,7 +411,8 @@ fn compile_matcher(spec: &RouteRuleSpec) -> Result<regex::Regex, CommandError> {
             ));
         }
     };
-    result.map_err(|error| CommandError::invalid_argument(format!("invalid route pattern: {error}")))
+    result
+        .map_err(|error| CommandError::invalid_argument(format!("invalid route pattern: {error}")))
 }
 
 fn rule_view(rule: &RouteRule) -> Value {
@@ -446,9 +452,7 @@ fn rule_view(rule: &RouteRule) -> Value {
                 "bodyBytes": body.len(),
             })
         }
-        RouteAction::Continue { headers } => {
-            view["continue"] = json!({"headers": names(headers)})
-        }
+        RouteAction::Continue { headers } => view["continue"] = json!({"headers": names(headers)}),
     }
     view
 }
@@ -485,7 +489,7 @@ fn validate_headers(headers: &BTreeMap<String, String>) -> Result<(), CommandErr
 }
 
 /// Standard base64 (padding optional, ASCII whitespace ignored).
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buffer = 0u32;
     let mut bits = 0u32;
@@ -684,7 +688,6 @@ pub fn route_event(decision: &RouteDecision, url: &str, method: &str, now_ms: u6
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,9 +735,15 @@ mod tests {
             bad(json!({"url":"*","urlRegex":".*","abort":"failed"})),
             "INVALID_ARGUMENT"
         );
-        assert_eq!(bad(json!({"urlRegex":"(","abort":"failed"})), "INVALID_ARGUMENT");
+        assert_eq!(
+            bad(json!({"urlRegex":"(","abort":"failed"})),
+            "INVALID_ARGUMENT"
+        );
         let long = "a".repeat(MAX_ROUTE_PATTERN_BYTES + 1);
-        assert_eq!(bad(json!({"url":long,"abort":"failed"})), "INVALID_ARGUMENT");
+        assert_eq!(
+            bad(json!({"url":long,"abort":"failed"})),
+            "INVALID_ARGUMENT"
+        );
         // Exactly one action.
         assert_eq!(bad(json!({"url":"*"})), "INVALID_ARGUMENT");
         assert_eq!(
@@ -743,8 +752,14 @@ mod tests {
         );
         assert_eq!(bad(json!({"url":"*","abort":"boom"})), "INVALID_ARGUMENT");
         // Status 100..=599.
-        assert_eq!(bad(json!({"url":"*","fulfill":{"status":99}})), "INVALID_ARGUMENT");
-        assert_eq!(bad(json!({"url":"*","fulfill":{"status":600}})), "INVALID_ARGUMENT");
+        assert_eq!(
+            bad(json!({"url":"*","fulfill":{"status":99}})),
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            bad(json!({"url":"*","fulfill":{"status":600}})),
+            "INVALID_ARGUMENT"
+        );
         assert!(validate_route_rule(&spec(json!({"url":"*","fulfill":{"status":100}}))).is_ok());
         assert!(validate_route_rule(&spec(json!({"url":"*","fulfill":{"status":599}}))).is_ok());
         // Headers: HTTP token names, no CR/LF/NUL in values.
@@ -756,22 +771,37 @@ mod tests {
             bad(json!({"url":"*","continue":{"headers":{"bad name":"1"}}})),
             "INVALID_ARGUMENT"
         );
-        assert_eq!(bad(json!({"url":"*","continue":{"headers":{}}})), "INVALID_ARGUMENT");
+        assert_eq!(
+            bad(json!({"url":"*","continue":{"headers":{}}})),
+            "INVALID_ARGUMENT"
+        );
         // Body: text xor base64, <= 1 MiB decoded, valid base64.
         let big = "x".repeat(MAX_ROUTE_BODY_BYTES + 1);
-        assert_eq!(bad(json!({"url":"*","fulfill":{"body":big}})), "INVALID_ARGUMENT");
+        assert_eq!(
+            bad(json!({"url":"*","fulfill":{"body":big}})),
+            "INVALID_ARGUMENT"
+        );
         assert_eq!(
             bad(json!({"url":"*","fulfill":{"body":"a","bodyBase64":"YQ=="}})),
             "INVALID_ARGUMENT"
         );
-        assert_eq!(bad(json!({"url":"*","fulfill":{"bodyBase64":"!!"}})), "INVALID_ARGUMENT");
+        assert_eq!(
+            bad(json!({"url":"*","fulfill":{"bodyBase64":"!!"}})),
+            "INVALID_ARGUMENT"
+        );
         // Method and resource type.
-        assert_eq!(bad(json!({"url":"*","method":"GE T","abort":"failed"})), "INVALID_ARGUMENT");
+        assert_eq!(
+            bad(json!({"url":"*","method":"GE T","abort":"failed"})),
+            "INVALID_ARGUMENT"
+        );
         assert_eq!(
             bad(json!({"url":"*","resourceType":"websocket","abort":"failed"})),
             "INVALID_ARGUMENT"
         );
-        assert_eq!(bad(json!({"url":"*","times":0,"abort":"failed"})), "INVALID_ARGUMENT");
+        assert_eq!(
+            bad(json!({"url":"*","times":0,"abort":"failed"})),
+            "INVALID_ARGUMENT"
+        );
         // A document fulfill needs an explicit content type.
         assert_eq!(
             bad(json!({"url":"*","resourceType":"main_frame","fulfill":{"body":"<p>x"}})),
@@ -781,16 +811,40 @@ mod tests {
         // Unknown fields are rejected by the wire type.
         assert!(serde_json::from_value::<RouteRuleSpec>(json!({"url":"*","bogus":1})).is_err());
         // Query shape: add needs a rule, remove an id, list/clear nothing.
-        assert!(query(json!({"space":"s","action":"add"})).unwrap().validate().is_err());
-        assert!(query(json!({"space":"s","action":"remove"})).unwrap().validate().is_err());
-        assert!(query(json!({"space":"s","action":"list","id":"rt1"})).unwrap().validate().is_err());
-        assert!(query(json!({"space":"s","action":"zap"})).unwrap().validate().is_err());
+        assert!(
+            query(json!({"space":"s","action":"add"}))
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        assert!(
+            query(json!({"space":"s","action":"remove"}))
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        assert!(
+            query(json!({"space":"s","action":"list","id":"rt1"}))
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        assert!(
+            query(json!({"space":"s","action":"zap"}))
+                .unwrap()
+                .validate()
+                .is_err()
+        );
         // Rule 33 is refused.
         let mut table = RouteTable::default();
         for _ in 0..MAX_ROUTE_RULES {
-            table.add(spec(json!({"url":"*","abort":"failed"}))).unwrap();
+            table
+                .add(spec(json!({"url":"*","abort":"failed"})))
+                .unwrap();
         }
-        let error = table.add(spec(json!({"url":"*","abort":"failed"}))).unwrap_err();
+        let error = table
+            .add(spec(json!({"url":"*","abort":"failed"})))
+            .unwrap_err();
         assert_eq!(error.code, "ROUTE_LIMIT");
     }
 
@@ -798,21 +852,41 @@ mod tests {
     fn s026_r4_first_matching_rule_wins_and_times_decrements() {
         let mut table = RouteTable::default();
         let once = table
-            .add(spec(json!({"url":"*/api/cart","times":1,"fulfill":{"status":500,"body":"{}"}})))
+            .add(spec(
+                json!({"url":"*/api/cart","times":1,"fulfill":{"status":500,"body":"{}"}}),
+            ))
             .unwrap();
         let always = table
-            .add(spec(json!({"url":"*/api/*","method":"get","abort":"failed"})))
+            .add(spec(
+                json!({"url":"*/api/*","method":"get","abort":"failed"}),
+            ))
             .unwrap();
         assert_ne!(once, always);
-        let first = table.decide(req("http://h.test/api/cart", "GET", "xhr")).unwrap();
+        let first = table
+            .decide(req("http://h.test/api/cart", "GET", "xhr"))
+            .unwrap();
         assert_eq!(first.rule, once);
-        assert!(matches!(first.action, RouteAction::Fulfill { status: 500, .. }));
+        assert!(matches!(
+            first.action,
+            RouteAction::Fulfill { status: 500, .. }
+        ));
         // The `times:1` rule is exhausted: the next request falls to the second rule.
-        let second = table.decide(req("http://h.test/api/cart", "GET", "xhr")).unwrap();
+        let second = table
+            .decide(req("http://h.test/api/cart", "GET", "xhr"))
+            .unwrap();
         assert_eq!(second.rule, always);
-        assert_eq!(second.action, RouteAction::Abort { reason: "failed".into() });
+        assert_eq!(
+            second.action,
+            RouteAction::Abort {
+                reason: "failed".into()
+            }
+        );
         // Method filter is case-insensitive; POST does not match the second rule.
-        assert!(table.decide(req("http://h.test/api/cart", "POST", "xhr")).is_none());
+        assert!(
+            table
+                .decide(req("http://h.test/api/cart", "POST", "xhr"))
+                .is_none()
+        );
         assert_eq!(table.active(), 1);
         assert_eq!(table.status(RoutePolicy::Allow).hits, 2);
         let list = table.list();
@@ -821,19 +895,29 @@ mod tests {
         assert_eq!(list["rules"][0]["exhausted"], true);
         assert_eq!(list["rules"][1]["hits"], 1);
         // Bodies are never listed, only their size.
-        assert!(list.to_string().find("\"body\"").is_none());
+        assert!(!list.to_string().contains("\"body\""));
         assert_eq!(list["rules"][0]["fulfill"]["bodyBytes"], 2);
         // Resource type filter and continue headers.
         let mut typed = RouteTable::default();
         let id = typed
-            .add(spec(json!({"url":"**","resourceType":"image","continue":{"headers":{"X-Test":"1"}}})))
+            .add(spec(
+                json!({"url":"**","resourceType":"image","continue":{"headers":{"X-Test":"1"}}}),
+            ))
             .unwrap();
-        assert!(typed.decide(req("http://h.test/a.png", "GET", "script")).is_none());
-        let hit = typed.decide(req("http://h.test/a.png", "GET", "image")).unwrap();
+        assert!(
+            typed
+                .decide(req("http://h.test/a.png", "GET", "script"))
+                .is_none()
+        );
+        let hit = typed
+            .decide(req("http://h.test/a.png", "GET", "image"))
+            .unwrap();
         assert_eq!(hit.rule, id);
         assert_eq!(
             hit.action,
-            RouteAction::Continue { headers: vec![("X-Test".into(), "1".into())] }
+            RouteAction::Continue {
+                headers: vec![("X-Test".into(), "1".into())]
+            }
         );
         // remove / clear.
         assert!(typed.remove("rt999").is_err());
@@ -841,13 +925,27 @@ mod tests {
         typed.remove(&id).unwrap();
         assert!(typed.is_empty());
         assert_eq!(table.clear(), 2);
-        assert!(table.decide(req("http://h.test/api/cart", "GET", "xhr")).is_none());
+        assert!(
+            table
+                .decide(req("http://h.test/api/cart", "GET", "xhr"))
+                .is_none()
+        );
         // Base64 body is decoded; contentType becomes a header.
         let mut bin = RouteTable::default();
-        bin.add(spec(json!({"url":"*","fulfill":{"bodyBase64":"aGk=","contentType":"text/plain"}})))
-            .unwrap();
-        match bin.decide(req("http://h.test/x", "GET", "xhr")).unwrap().action {
-            RouteAction::Fulfill { status, headers, body } => {
+        bin.add(spec(
+            json!({"url":"*","fulfill":{"bodyBase64":"aGk=","contentType":"text/plain"}}),
+        ))
+        .unwrap();
+        match bin
+            .decide(req("http://h.test/x", "GET", "xhr"))
+            .unwrap()
+            .action
+        {
+            RouteAction::Fulfill {
+                status,
+                headers,
+                body,
+            } => {
                 assert_eq!(status, 200);
                 assert_eq!(body.as_slice(), b"hi");
                 assert!(headers.contains(&("content-type".into(), "text/plain".into())));
@@ -861,27 +959,70 @@ mod tests {
         // `*` and `**` match any run of characters, `/` included; the rest is literal.
         assert!(route_glob_matches("*", "https://a.test/x"));
         assert!(route_glob_matches("**", "https://a.test/x/y?z=1"));
-        assert!(route_glob_matches("https://api.example.test/orders*", "https://api.example.test/orders?id=7"));
-        assert!(route_glob_matches("https://api.example.test/orders*", "https://api.example.test/orders/7"));
-        assert!(!route_glob_matches("https://api.example.test/orders*", "https://api.example.test/order"));
-        assert!(route_glob_matches("*/api/cart", "http://127.0.0.1:8080/api/cart"));
-        assert!(!route_glob_matches("*/api/cart", "http://127.0.0.1:8080/api/cart?x=1"));
+        assert!(route_glob_matches(
+            "https://api.example.test/orders*",
+            "https://api.example.test/orders?id=7"
+        ));
+        assert!(route_glob_matches(
+            "https://api.example.test/orders*",
+            "https://api.example.test/orders/7"
+        ));
+        assert!(!route_glob_matches(
+            "https://api.example.test/orders*",
+            "https://api.example.test/order"
+        ));
+        assert!(route_glob_matches(
+            "*/api/cart",
+            "http://127.0.0.1:8080/api/cart"
+        ));
+        assert!(!route_glob_matches(
+            "*/api/cart",
+            "http://127.0.0.1:8080/api/cart?x=1"
+        ));
         assert!(route_glob_matches("**/*.png", "https://cdn.test/img/a.png"));
-        assert!(!route_glob_matches("**/*.png", "https://cdn.test/img/a.png.html"));
+        assert!(!route_glob_matches(
+            "**/*.png",
+            "https://cdn.test/img/a.png.html"
+        ));
         // Whole-URL: no implicit prefix/suffix.
-        assert!(!route_glob_matches("api.example.test", "https://api.example.test/"));
+        assert!(!route_glob_matches(
+            "api.example.test",
+            "https://api.example.test/"
+        ));
         // `.`, `?` and `+` are literal.
-        assert!(route_glob_matches("https://a.test/q?x=1", "https://a.test/q?x=1"));
-        assert!(!route_glob_matches("https://a.test/q?x=1", "https://a.test/qax=1"));
-        assert!(!route_glob_matches("https://a.test/a.b", "https://a.test/aXb"));
+        assert!(route_glob_matches(
+            "https://a.test/q?x=1",
+            "https://a.test/q?x=1"
+        ));
+        assert!(!route_glob_matches(
+            "https://a.test/q?x=1",
+            "https://a.test/qax=1"
+        ));
+        assert!(!route_glob_matches(
+            "https://a.test/a.b",
+            "https://a.test/aXb"
+        ));
         // The fragment never takes part.
-        assert!(route_glob_matches("https://a.test/page", "https://a.test/page#top"));
+        assert!(route_glob_matches(
+            "https://a.test/page",
+            "https://a.test/page#top"
+        ));
         assert!(!route_glob_matches("*#top", "https://a.test/page#top"));
         // Regex rules search the URL without the fragment.
         let mut table = RouteTable::default();
-        table.add(spec(json!({"urlRegex":"/api/v[0-9]+/","abort":"failed"}))).unwrap();
-        assert!(table.decide(req("https://a.test/api/v2/x#frag", "GET", "xhr")).is_some());
-        assert!(table.decide(req("https://a.test/x#/api/v2/", "GET", "xhr")).is_none());
+        table
+            .add(spec(json!({"urlRegex":"/api/v[0-9]+/","abort":"failed"})))
+            .unwrap();
+        assert!(
+            table
+                .decide(req("https://a.test/api/v2/x#frag", "GET", "xhr"))
+                .is_some()
+        );
+        assert!(
+            table
+                .decide(req("https://a.test/x#/api/v2/", "GET", "xhr"))
+                .is_none()
+        );
     }
 
     #[test]
@@ -903,7 +1044,9 @@ mod tests {
         assert_eq!(event.rule, decision.rule);
         assert!(event.url.contains("q=ok"));
         let mut abort = RouteTable::default();
-        abort.add(spec(json!({"url":"*","abort":"timedout"}))).unwrap();
+        abort
+            .add(spec(json!({"url":"*","abort":"timedout"})))
+            .unwrap();
         let decision = abort.decide(req("https://a.test/", "GET", "xhr")).unwrap();
         let event = route_event(&decision, "https://a.test/", "GET", 1);
         assert_eq!(event.reason.as_deref(), Some("timedout"));
@@ -914,6 +1057,9 @@ mod tests {
             &json!({"space":"s","action":"add","rule":{"url":"*","fulfill":{"body":"TOP-SECRET-BODY","bodyBase64":"QUJD"}}}),
         );
         let text = args.to_string();
-        assert!(!text.contains("TOP-SECRET-BODY") && !text.contains("QUJD"), "{text}");
+        assert!(
+            !text.contains("TOP-SECRET-BODY") && !text.contains("QUJD"),
+            "{text}"
+        );
     }
 }

@@ -179,12 +179,18 @@ pub fn merge_emulation(state: &mut EmulationState, patch: &EmulationState) {
 // ---------------------------------------------------------------------------------------
 
 /// Spec 026 `emulation` fields beyond F29.
-pub const ENVIRONMENT_FIELDS: [&str; 4] = ["network", "cpuThrottling", "geolocation", "permissions"];
+pub const ENVIRONMENT_FIELDS: [&str; 4] =
+    ["network", "cpuThrottling", "geolocation", "permissions"];
 /// Named network profiles (ours, documented; not third-party presets).
 pub const NETWORK_PROFILES: [&str; 4] = ["offline", "slow3g", "fast3g", "none"];
 /// Permissions an agent may decide per space.
-pub const EMULATION_PERMISSIONS: [&str; 5] =
-    ["geolocation", "notifications", "camera", "microphone", "clipboard"];
+pub const EMULATION_PERMISSIONS: [&str; 5] = [
+    "geolocation",
+    "notifications",
+    "camera",
+    "microphone",
+    "clipboard",
+];
 pub const MAX_CPU_THROTTLING: f64 = 20.0;
 pub const MAX_NETWORK_LATENCY_MS: u32 = 60_000;
 pub const MAX_NETWORK_KBPS: u32 = 10_000_000;
@@ -317,7 +323,10 @@ pub fn resolve_network(spec: &NetworkSpec) -> Result<Option<NetworkEmulation>, C
             "network latencyMs must be 0..={MAX_NETWORK_LATENCY_MS}"
         )));
     }
-    for kbps in [conditions.download_kbps, conditions.upload_kbps].into_iter().flatten() {
+    for kbps in [conditions.download_kbps, conditions.upload_kbps]
+        .into_iter()
+        .flatten()
+    {
         if !(1..=MAX_NETWORK_KBPS).contains(&kbps) {
             return Err(CommandError::invalid_emulation(format!(
                 "network downloadKbps/uploadKbps must be 1..={MAX_NETWORK_KBPS} (omit for unlimited)"
@@ -333,8 +342,14 @@ pub fn resolve_network(spec: &NetworkSpec) -> Result<Option<NetworkEmulation>, C
     }))
 }
 
-fn validate_environment(environment: &EnvironmentPatch) -> Result<ResolvedEnvironment, CommandError> {
-    let network = environment.network.as_ref().map(resolve_network).transpose()?;
+fn validate_environment(
+    environment: &EnvironmentPatch,
+) -> Result<ResolvedEnvironment, CommandError> {
+    let network = environment
+        .network
+        .as_ref()
+        .map(resolve_network)
+        .transpose()?;
     if let Some(rate) = environment.cpu_throttling
         && (!rate.is_finite() || !(1.0..=MAX_CPU_THROTTLING).contains(&rate))
     {
@@ -511,23 +526,35 @@ mod tests {
             .unwrap();
         assert!(offline.offline);
         assert_eq!(offline.profile.as_deref(), Some("offline"));
-        let slow = resolve_network(&NetworkSpec::Profile("slow3g".into())).unwrap().unwrap();
-        let fast = resolve_network(&NetworkSpec::Profile("fast3g".into())).unwrap().unwrap();
+        let slow = resolve_network(&NetworkSpec::Profile("slow3g".into()))
+            .unwrap()
+            .unwrap();
+        let fast = resolve_network(&NetworkSpec::Profile("fast3g".into()))
+            .unwrap()
+            .unwrap();
         assert!(!slow.offline && slow.latency_ms > fast.latency_ms);
         assert!(slow.download_kbps.unwrap() < fast.download_kbps.unwrap());
         assert_eq!(fast.download_kbps, Some(1600));
         assert_eq!(fast.download_bytes_per_sec(), 200_000.0);
-        assert_eq!(resolve_network(&NetworkSpec::Profile("none".into())).unwrap(), None);
+        assert_eq!(
+            resolve_network(&NetworkSpec::Profile("none".into())).unwrap(),
+            None
+        );
         assert!(resolve_network(&NetworkSpec::Profile("gprs".into())).is_err());
         // Explicit conditions; absent throughput = unlimited (-1 for DevTools).
-        let custom = validate(json!({"network":{"latencyMs":150,"downloadKbps":1600,"uploadKbps":750}}))
+        let custom =
+            validate(json!({"network":{"latencyMs":150,"downloadKbps":1600,"uploadKbps":750}}))
+                .unwrap()
+                .network
+                .unwrap()
+                .unwrap();
+        assert_eq!(custom.latency_ms, 150);
+        assert!(!custom.offline && custom.profile.is_none());
+        let latency_only = validate(json!({"network":{"latencyMs":20}}))
             .unwrap()
             .network
             .unwrap()
             .unwrap();
-        assert_eq!(custom.latency_ms, 150);
-        assert!(!custom.offline && custom.profile.is_none());
-        let latency_only = validate(json!({"network":{"latencyMs":20}})).unwrap().network.unwrap().unwrap();
         assert_eq!(latency_only.download_bytes_per_sec(), -1.0);
         // Bounds.
         for bad in [
@@ -539,22 +566,50 @@ mod tests {
             json!({"cpuThrottling":21}),
             json!({"cpuThrottling":f64::NAN}),
         ] {
-            assert_eq!(validate(bad.clone()).unwrap_err().code, "INVALID_EMULATION", "{bad}");
+            assert_eq!(
+                validate(bad.clone()).unwrap_err().code,
+                "INVALID_EMULATION",
+                "{bad}"
+            );
         }
         assert!(serde_json::from_value::<NetworkSpec>(json!({"latencyMs":1,"bogus":2})).is_err());
-        assert_eq!(validate(json!({"cpuThrottling":4})).unwrap().cpu_throttling, Some(4.0));
+        assert_eq!(
+            validate(json!({"cpuThrottling":4})).unwrap().cpu_throttling,
+            Some(4.0)
+        );
         // Spec 026 fields count as fields: reset cannot be combined with them.
         assert_eq!(
-            validate_emulation_request(&EmulationState::default(), &env(json!({"cpuThrottling":2})), true)
-                .unwrap_err()
-                .code,
+            validate_emulation_request(
+                &EmulationState::default(),
+                &env(json!({"cpuThrottling":2})),
+                true
+            )
+            .unwrap_err()
+            .code,
             "INVALID_EMULATION"
         );
         // An empty request is still refused; reset alone is fine.
-        assert!(validate_emulation_request(&EmulationState::default(), &EnvironmentPatch::default(), false).is_err());
-        assert!(validate_emulation_request(&EmulationState::default(), &EnvironmentPatch::default(), true).is_ok());
+        assert!(
+            validate_emulation_request(
+                &EmulationState::default(),
+                &EnvironmentPatch::default(),
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            validate_emulation_request(
+                &EmulationState::default(),
+                &EnvironmentPatch::default(),
+                true
+            )
+            .is_ok()
+        );
         // F29 fields keep their own validation next to the new ones.
-        let dpr = EmulationState { dpr: Some(9.0), ..Default::default() };
+        let dpr = EmulationState {
+            dpr: Some(9.0),
+            ..Default::default()
+        };
         assert!(validate_emulation_request(&dpr, &env(json!({"cpuThrottling":2})), false).is_err());
         // Merge, throttled flag and `none`.
         let mut state = EmulationState::default();
@@ -579,7 +634,10 @@ mod tests {
         // Geolocation bounds: lat [-90,90], lon [-180,180], accuracy > 0.
         let tokyo = json!({"geolocation":{"latitude":35.6762,"longitude":139.6503},"permissions":{"geolocation":"grant"}});
         let resolved = validate(tokyo).unwrap();
-        assert_eq!(resolved.geolocation.unwrap().accuracy, Some(DEFAULT_GEOLOCATION_ACCURACY));
+        assert_eq!(
+            resolved.geolocation.unwrap().accuracy,
+            Some(DEFAULT_GEOLOCATION_ACCURACY)
+        );
         for edge in [(-90.0, -180.0), (90.0, 180.0), (0.0, 0.0)] {
             assert!(validate(json!({"geolocation":{"latitude":edge.0,"longitude":edge.1,"accuracy":1},"permissions":{"geolocation":"grant"}})).is_ok());
         }
@@ -592,42 +650,89 @@ mod tests {
             json!({"latitude":0,"longitude":0,"accuracy":-5}),
         ] {
             let request = json!({"geolocation":bad,"permissions":{"geolocation":"grant"}});
-            assert_eq!(validate(request.clone()).unwrap_err().code, "INVALID_EMULATION", "{request}");
+            assert_eq!(
+                validate(request.clone()).unwrap_err().code,
+                "INVALID_EMULATION",
+                "{request}"
+            );
         }
-        assert!(serde_json::from_value::<Geolocation>(json!({"latitude":1,"longitude":2,"alt":3})).is_err());
+        assert!(
+            serde_json::from_value::<Geolocation>(json!({"latitude":1,"longitude":2,"alt":3}))
+                .is_err()
+        );
         // Permissions: known names, grant|deny, non-empty.
         for bad in [
             json!({"permissions":{}}),
             json!({"permissions":{"usb":"grant"}}),
             json!({"permissions":{"camera":"allow"}}),
         ] {
-            assert_eq!(validate(bad.clone()).unwrap_err().code, "INVALID_EMULATION", "{bad}");
+            assert_eq!(
+                validate(bad.clone()).unwrap_err().code,
+                "INVALID_EMULATION",
+                "{bad}"
+            );
         }
-        let camera = validate(json!({"permissions":{"camera":"grant","notifications":"deny"}})).unwrap();
-        assert_eq!(camera.permissions.as_ref().unwrap()["camera"], PermissionSetting::Grant);
+        let camera =
+            validate(json!({"permissions":{"camera":"grant","notifications":"deny"}})).unwrap();
+        assert_eq!(
+            camera.permissions.as_ref().unwrap()["camera"],
+            PermissionSetting::Grant
+        );
         // Geolocation requires the grant (same patch or already in the state)...
         let state = EmulationState::default();
         let coords_only = validate(json!({"geolocation":{"latitude":1,"longitude":2}})).unwrap();
-        assert_eq!(check_geolocation_grant(&state, &coords_only).unwrap_err().code, "INVALID_EMULATION");
+        assert_eq!(
+            check_geolocation_grant(&state, &coords_only)
+                .unwrap_err()
+                .code,
+            "INVALID_EMULATION"
+        );
         // ...and a grant requires coordinates: never the real location.
         let grant_only = validate(json!({"permissions":{"geolocation":"grant"}})).unwrap();
-        assert_eq!(check_geolocation_grant(&state, &grant_only).unwrap_err().code, "INVALID_EMULATION");
+        assert_eq!(
+            check_geolocation_grant(&state, &grant_only)
+                .unwrap_err()
+                .code,
+            "INVALID_EMULATION"
+        );
         let both = validate(json!({"geolocation":{"latitude":1,"longitude":2},"permissions":{"geolocation":"grant"}})).unwrap();
         check_geolocation_grant(&state, &both).unwrap();
         let mut granted = EmulationState::default();
         merge_environment(&mut granted, &both);
-        assert_eq!(permission_setting(&granted, "geolocation"), PermissionSetting::Grant);
-        assert_eq!(permission_setting(&granted, "camera"), PermissionSetting::Deny);
-        assert_eq!(permission_setting(&EmulationState::default(), "geolocation"), PermissionSetting::Deny);
+        assert_eq!(
+            permission_setting(&granted, "geolocation"),
+            PermissionSetting::Grant
+        );
+        assert_eq!(
+            permission_setting(&granted, "camera"),
+            PermissionSetting::Deny
+        );
+        assert_eq!(
+            permission_setting(&EmulationState::default(), "geolocation"),
+            PermissionSetting::Deny
+        );
         // Moving to another city later needs no new grant.
-        let move_to = validate(json!({"geolocation":{"latitude":40.4168,"longitude":-3.7038}})).unwrap();
+        let move_to =
+            validate(json!({"geolocation":{"latitude":40.4168,"longitude":-3.7038}})).unwrap();
         check_geolocation_grant(&granted, &move_to).unwrap();
         // Denying geolocation while coordinates stay set is refused (ambiguous intent).
         let deny = validate(json!({"permissions":{"geolocation":"deny"}})).unwrap();
-        assert_eq!(check_geolocation_grant(&granted, &deny).unwrap_err().code, "INVALID_EMULATION");
+        assert_eq!(
+            check_geolocation_grant(&granted, &deny).unwrap_err().code,
+            "INVALID_EMULATION"
+        );
         // Permission patches merge key by key.
-        merge_environment(&mut granted, &validate(json!({"permissions":{"notifications":"grant"}})).unwrap());
-        assert_eq!(permission_setting(&granted, "geolocation"), PermissionSetting::Grant);
-        assert_eq!(permission_setting(&granted, "notifications"), PermissionSetting::Grant);
+        merge_environment(
+            &mut granted,
+            &validate(json!({"permissions":{"notifications":"grant"}})).unwrap(),
+        );
+        assert_eq!(
+            permission_setting(&granted, "geolocation"),
+            PermissionSetting::Grant
+        );
+        assert_eq!(
+            permission_setting(&granted, "notifications"),
+            PermissionSetting::Grant
+        );
     }
 }

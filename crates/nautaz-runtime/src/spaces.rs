@@ -9,8 +9,8 @@ use nautaz_protocol::{
     EmulationState, EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS,
     MAX_REDIRECTS, NavigationEvent, NavigationEventType, NetworkActivity, PagePolicies,
     PendingDialog, Phase, PopupEvent, RecordingStatus, ResourceBuffer, RouteEvent, RouteTable,
-    SecretValues, SpaceMemory,
-    StatusView, Viewport, redact_display_url, unix_time_ms, validate_reference,
+    SecretValues, SpaceMemory, StatusView, Viewport, redact_display_url, unix_time_ms,
+    validate_reference,
 };
 use serde_json::Value;
 

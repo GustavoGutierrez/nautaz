@@ -102,7 +102,10 @@ impl TraceQuery {
     pub fn category_list(&self) -> Vec<String> {
         match &self.categories {
             Some(TraceCategories::List(list)) => list.clone(),
-            _ => TRACE_DEFAULT_CATEGORIES.iter().map(|c| c.to_string()).collect(),
+            _ => TRACE_DEFAULT_CATEGORIES
+                .iter()
+                .map(|c| c.to_string())
+                .collect(),
         }
     }
 }
@@ -229,7 +232,11 @@ pub fn summarize_trace(events: &[Value]) -> TraceSummary {
                 main_threads.insert((field(event, "pid"), field(event, "tid")));
             }
             Some("TracingStartedInBrowser") => {
-                for frame in event["args"]["data"]["frames"].as_array().into_iter().flatten() {
+                for frame in event["args"]["data"]["frames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
                     if let Some(pid) = frame["processId"].as_u64() {
                         page_pids.insert(pid);
                     }
@@ -249,7 +256,8 @@ pub fn summarize_trace(events: &[Value]) -> TraceSummary {
     if first_ts == u64::MAX {
         first_ts = 0;
     }
-    let on_main = |event: &Value| main_threads.contains(&(field(event, "pid"), field(event, "tid")));
+    let on_main =
+        |event: &Value| main_threads.contains(&(field(event, "pid"), field(event, "tid")));
     // Complete spans on the main threads (B/E paired per thread and name).
     let mut spans: Vec<Span<'_>> = Vec::new();
     let mut open: BTreeMap<(u64, u64), Vec<&Value>> = BTreeMap::new();
@@ -276,7 +284,10 @@ pub fn summarize_trace(events: &[Value]) -> TraceSummary {
             Some("B") => open.entry(key).or_default().push(event),
             Some("E") => {
                 let stack = open.entry(key).or_default();
-                if let Some(index) = stack.iter().rposition(|begin| begin["name"] == event["name"]) {
+                if let Some(index) = stack
+                    .iter()
+                    .rposition(|begin| begin["name"] == event["name"])
+                {
                     let begin = stack.remove(index);
                     let ts = field(begin, "ts");
                     spans.push(Span {
@@ -297,7 +308,22 @@ pub fn summarize_trace(events: &[Value]) -> TraceSummary {
     let mut long_tasks = Vec::new();
     let mut task_total = 0u64;
     let mut blocking = 0u64;
-    for task in spans.iter().filter(|span| TASK_NAMES.contains(&span.name)) {
+    // Outermost task spans only: Chromium nests task wrappers (`RunTask` inside
+    // `ThreadControllerImpl::RunTask`, nested message loops).
+    let mut task_until: BTreeMap<(u64, u64), u64> = BTreeMap::new();
+    let tasks: Vec<&Span<'_>> = spans
+        .iter()
+        .filter(|span| TASK_NAMES.contains(&span.name))
+        .filter(|span| {
+            let until = task_until.entry((span.pid, span.tid)).or_insert(0);
+            let outermost = span.ts >= *until;
+            if outermost {
+                *until = span.ts + span.dur;
+            }
+            outermost
+        })
+        .collect();
+    for task in tasks {
         task_total += task.dur;
         if task.dur < long_threshold {
             continue;
@@ -386,9 +412,29 @@ mod tests {
             json!({"ph":"I","pid":1,"tid":1,"name":"TracingStartedInBrowser","ts":start,"args":{"data":{"frames":[{"processId":10,"url":"https://a.test/"}]}}}),
             // Long task: 200 ms with a script (150 ms, nested call) and a layout (30 ms).
             x(10, "RunTask", start + 1_000_000, 200, json!({})),
-            x(10, "FunctionCall", start + 1_010_000, 150, json!({"data":{"url":"https://a.test/app.js?token=abc123"}})),
-            x(10, "EvaluateScript", start + 1_020_000, 100, json!({"data":{"url":"https://a.test/inner.js"}})),
+            x(
+                10,
+                "FunctionCall",
+                start + 1_010_000,
+                150,
+                json!({"data":{"url":"https://a.test/app.js?token=abc123"}}),
+            ),
+            x(
+                10,
+                "EvaluateScript",
+                start + 1_020_000,
+                100,
+                json!({"data":{"url":"https://a.test/inner.js"}}),
+            ),
             x(10, "Layout", start + 1_165_000, 30, json!({})),
+            // Chromium nests task wrappers: counted once (outermost).
+            x(
+                10,
+                "ThreadControllerImpl::RunTask",
+                start + 1_000_000,
+                200,
+                json!({}),
+            ),
             // Short task with paint.
             x(10, "RunTask", start + 2_000_000, 20, json!({})),
             x(10, "Paint", start + 2_001_000, 10, json!({})),
@@ -396,7 +442,14 @@ mod tests {
             json!({"ph":"B","pid":10,"tid":1,"name":"RunTask","ts":start + 3_000_000}),
             json!({"ph":"E","pid":10,"tid":1,"name":"RunTask","ts":start + 3_060_000}),
             // Off the main thread: ignored.
-            x(10, "RunTask", start + 4_000_000, 500, json!({})).as_object().cloned().map(|mut o| { o.insert("tid".into(), json!(2)); Value::Object(o) }).unwrap(),
+            x(10, "RunTask", start + 4_000_000, 500, json!({}))
+                .as_object()
+                .cloned()
+                .map(|mut o| {
+                    o.insert("tid".into(), json!(2));
+                    Value::Object(o)
+                })
+                .unwrap(),
             // Another space's renderer: ignored.
             x(20, "RunTask", start + 1_000_000, 300, json!({})),
             json!({"ph":"I","pid":10,"tid":1,"name":"LayoutShift","ts":start + 1_500_000}),
@@ -415,7 +468,10 @@ mod tests {
         assert_eq!(first.duration_ms, 200.0);
         assert_eq!(first.start_ms, 1000.0);
         let url = first.url.as_deref().unwrap();
-        assert!(url.starts_with("https://a.test/app.js") && !url.contains("abc123"), "{url}");
+        assert!(
+            url.starts_with("https://a.test/app.js") && !url.contains("abc123"),
+            "{url}"
+        );
         assert_eq!(summary.long_tasks[1].duration_ms, 60.0);
         assert_eq!(summary.long_tasks[1].url, None);
         assert_eq!(summary.total_blocking_time_ms, 160.0);
@@ -454,7 +510,8 @@ mod tests {
         let status = query(json!({"space":"s","action":"status"}));
         assert!(status.validate().is_ok() && !status.requires_lease());
         assert!(query(json!({"space":"s","action":"stop"})).requires_lease());
-        let custom = query(json!({"space":"s","action":"start","categories":["v8","devtools.timeline"]}));
+        let custom =
+            query(json!({"space":"s","action":"start","categories":["v8","devtools.timeline"]}));
         assert!(custom.validate().is_ok());
         assert_eq!(custom.category_list(), vec!["v8", "devtools.timeline"]);
         for bad in [
@@ -464,9 +521,19 @@ mod tests {
             json!({"space":"s","action":"start","categories":["bad category"]}),
             json!({"space":"s","action":"stop","categories":"default"}),
         ] {
-            assert_eq!(query(bad.clone()).validate().unwrap_err().code, "INVALID_ARGUMENT", "{bad}");
+            assert_eq!(
+                query(bad.clone()).validate().unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
         }
-        let many: Vec<String> = (0..=MAX_TRACE_CATEGORIES).map(|i| format!("c{i}")).collect();
-        assert!(query(json!({"space":"s","action":"start","categories":many})).validate().is_err());
+        let many: Vec<String> = (0..=MAX_TRACE_CATEGORIES)
+            .map(|i| format!("c{i}"))
+            .collect();
+        assert!(
+            query(json!({"space":"s","action":"start","categories":many}))
+                .validate()
+                .is_err()
+        );
     }
 }
