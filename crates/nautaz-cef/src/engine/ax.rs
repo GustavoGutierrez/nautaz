@@ -12,14 +12,15 @@
 
 use super::devtools::DevTools;
 use super::{
-    CommandError, Page, SnapshotCollection, check_ref, collect_frame_scoped_snapshot,
-    parse_reference, probe_error, ref_check, run_probe, snapshot_cross_origin_frames,
+    CommandError, FrameBinding, FramePlacement, Page, SnapshotCollection, check_ref,
+    collect_frame_scoped_snapshot, parse_reference, probe_error, ref_check, run_probe,
+    snapshot_cross_origin_frames,
 };
 use cef::ImplBrowser;
 use nautaz_protocol::{
     AxCandidate, AxFilter, AxRawNode, MAX_SNAPSHOT_LIMIT, SnapshotMode, SnapshotNode,
-    SnapshotQuery, SnapshotScan, ax_iframe_hosts, ax_unavailable, collect_ax_candidates,
-    parse_ax_tree, parse_ax_tree_bytes,
+    SnapshotQuery, SnapshotScan, ax_iframe_hosts, ax_unavailable, collect_ax_candidates, frame_id,
+    parse_ax_tree, parse_ax_tree_bytes, qualify_frame_nodes, splice_frame_nodes,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -104,6 +105,10 @@ const STASH_FUNCTION: &str =
 /// the context of the object the function runs on, so same-process iframe elements still
 /// go one by one with [`STASH_FUNCTION`]).
 const STASH_MANY_FUNCTION: &str = "function(key, indexes, ...elements) { const top = window.top; const parked = top[key] || (top[key] = []); indexes.forEach((index, at) => { parked[index] = elements[at]; }); }";
+
+/// Spec 030 R4: the same inside a cross-origin frame, whose `window.top` is out of reach:
+/// the elements are parked on the frame's own window, where its probe reads them.
+const STASH_MANY_SELF_FUNCTION: &str = "function(key, indexes, ...elements) { const parked = window[key] || (window[key] = []); indexes.forEach((index, at) => { parked[index] = elements[at]; }); }";
 
 /// Maps the parked elements with the ordinary probe helpers (ref registry, geometry,
 /// sensitive-field detection and value redaction).
@@ -388,6 +393,32 @@ pub(super) fn map_ax_candidates(
     include_values: bool,
     value_max_chars: u32,
 ) -> Result<(Vec<Option<Value>>, u64), CommandError> {
+    map_candidates_in(
+        page,
+        tools,
+        candidates,
+        include_values,
+        value_max_chars,
+        None,
+    )
+}
+
+/// [`map_ax_candidates`] in the top document (`frame: None`) or, spec 030 R4, inside one
+/// cross-origin frame whose flat DevTools session `tools` is using: there the elements
+/// are parked on the frame's own window and that frame's probe maps them.
+fn map_candidates_in(
+    page: &Page,
+    tools: &mut DevTools,
+    candidates: &[AxCandidate],
+    include_values: bool,
+    value_max_chars: u32,
+    frame: Option<&cef::Frame>,
+) -> Result<(Vec<Option<Value>>, u64), CommandError> {
+    let stash_many = if frame.is_some() {
+        STASH_MANY_SELF_FUNCTION
+    } else {
+        STASH_MANY_FUNCTION
+    };
     let key = park_key();
     if !candidates.is_empty() {
         let resolved = step(
@@ -443,7 +474,7 @@ pub(super) fn map_ax_candidates(
                 "Runtime.callFunctionOn",
                 json!({
                     "objectId": first,
-                    "functionDeclaration": STASH_MANY_FUNCTION,
+                    "functionDeclaration": stash_many,
                     "arguments": arguments,
                     "silent": true,
                 }),
@@ -466,7 +497,10 @@ pub(super) fn map_ax_candidates(
         }
         timing_mark("callFunctionOn");
     }
-    let frame = page.browser.main_frame().ok_or("Missing frame")?;
+    let frame = match frame {
+        Some(frame) => frame.clone(),
+        None => page.browser.main_frame().ok_or("Missing frame")?,
+    };
     let value = run_probe(
         &page.shared,
         &frame,
@@ -495,6 +529,101 @@ pub(super) fn map_ax_candidates(
         })
         .unwrap_or_default();
     Ok((nodes, value["revision"].as_u64().unwrap_or(0)))
+}
+
+/// Spec 030 R4: the AX nodes of one cross-origin frame hosted by the top document. The
+/// `<iframe>` element's `frameId` is the frame's DevTools target; a flat session attached
+/// to it reads the frame's own tree, its elements are parked on the frame's window and the
+/// frame's probe maps them: refs `f<n>:r<m>` of the frame's own registry, as in `dom`.
+fn oopif_nodes(
+    page: &Page,
+    tools: &mut DevTools,
+    query: &SnapshotQuery,
+    placement: &FramePlacement,
+    binding: &FrameBinding,
+) -> Result<Vec<SnapshotNode>, CommandError> {
+    let host = ref_backend(page, tools, &binding.host_ref)?;
+    let described = step(
+        "DOM.describeNode",
+        tools.call(
+            "DOM.describeNode",
+            json!({"backendNodeId": host, "depth": 0}),
+        ),
+    )?;
+    let target = described["node"]["frameId"]
+        .as_str()
+        .ok_or_else(|| ax_unavailable("DOM.describeNode", "iframe without frameId"))?
+        .to_string();
+    let attached = step(
+        "Target.attachToTarget",
+        tools.call(
+            "Target.attachToTarget",
+            json!({"targetId": target, "flatten": true}),
+        ),
+    )?;
+    let session = attached["sessionId"]
+        .as_str()
+        .ok_or_else(|| ax_unavailable("Target.attachToTarget", "no sessionId"))?
+        .to_string();
+    tools.use_session(Some(session.clone()));
+    let result = oopif_in_session(page, tools, query, placement, binding);
+    tools.use_session(None);
+    // Detaching drops the child session's remote objects and accessibility state.
+    let _ = tools.notify("Target.detachFromTarget", json!({"sessionId": session}));
+    result
+}
+
+fn oopif_in_session(
+    page: &Page,
+    tools: &mut DevTools,
+    query: &SnapshotQuery,
+    placement: &FramePlacement,
+    binding: &FrameBinding,
+) -> Result<Vec<SnapshotNode>, CommandError> {
+    let tree = raw_step(
+        "Accessibility.getFullAXTree",
+        step(
+            "Accessibility.getFullAXTree",
+            tools.call_batch_raw(&[("Accessibility.getFullAXTree", json!({}))]),
+        )?
+        .remove(0),
+    )?;
+    let nodes = parse_ax_tree_bytes(&tree)
+        .map_err(|detail| ax_unavailable("Accessibility.getFullAXTree", &detail))?;
+    let filter = AxFilter {
+        interactive_only: query.interactive_only,
+        role: query.role.as_deref(),
+        text: query.text.as_deref(),
+        max_depth: query.max_depth,
+        excluded: &[],
+        scope: None,
+    };
+    let collection = collect_ax_candidates(&nodes, &HashMap::new(), &filter);
+    let window =
+        &collection.candidates[..collection.candidates.len().min(MAX_SNAPSHOT_LIMIT as usize)];
+    let frame = page
+        .browser
+        .frame_by_identifier(Some(&binding.cef_id.as_str().into()))
+        .ok_or_else(|| ax_unavailable("frame", "cross-origin frame is gone"))?;
+    let (mapped, _) = map_candidates_in(
+        page,
+        tools,
+        window,
+        query.include_values,
+        query.value_max_chars,
+        Some(&frame),
+    )?;
+    let local: Vec<SnapshotNode> = window
+        .iter()
+        .zip(mapped)
+        .filter_map(|(candidate, mapped)| ax_node(mapped?, candidate))
+        .collect();
+    Ok(qualify_frame_nodes(
+        local,
+        placement.number,
+        &placement.chain,
+        placement.offset,
+    ))
 }
 
 /// A probe node completed with what the AX tree knows (role, name, states, depth).
@@ -616,10 +745,42 @@ fn collect_with(
     };
     let merged = snapshot_cross_origin_frames(page, &dom_query)?;
     let ax_count = nodes.len();
-    nodes.extend(merged.nodes.into_iter().map(|mut node| {
-        node.derivation = Some("dom-js".into());
-        node
-    }));
+    let mut frame_nodes: Vec<SnapshotNode> = merged
+        .nodes
+        .into_iter()
+        .map(|mut node| {
+            node.derivation = Some("dom-js".into());
+            node
+        })
+        .collect();
+    // Spec 030 R4: a cross-origin frame hosted by the top document gets its real AX tree
+    // through its own flat DevTools session; on any failure it keeps the DOM fill.
+    let bindings = page.shared.lock().unwrap().frame_bindings.clone();
+    if !merged.placements.is_empty() {
+        // Chromium creates the DevTools targets of OOPIFs lazily: listing them makes them
+        // attachable (without it `Target.attachToTarget` finds no target).
+        let _ = tools.call("Target.getTargets", json!({}));
+    }
+    for placement in &merged.placements {
+        let Some(binding) = bindings
+            .get(&placement.number)
+            .filter(|binding| binding.root == 0)
+        else {
+            continue;
+        };
+        match oopif_nodes(page, tools, query, placement, binding) {
+            Ok(ax) => {
+                frame_nodes = splice_frame_nodes(frame_nodes, &frame_id(placement.number), ax);
+            }
+            Err(error) => tracing::debug!(
+                frame = placement.number,
+                error = %error.message,
+                "ax: cross-origin frame keeps the DOM fill"
+            ),
+        }
+    }
+    timing_mark("crossOriginFrames");
+    nodes.extend(frame_nodes);
     Ok(SnapshotCollection {
         nodes,
         scan: SnapshotScan {

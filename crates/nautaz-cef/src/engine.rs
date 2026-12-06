@@ -5568,6 +5568,16 @@ struct CrossOriginMerge {
     listing: Value,
     truncated: bool,
     depth_truncated: bool,
+    /// Spec 030 R4: each probed frame with its hosting `<iframe>` chain and top-level
+    /// offset (`snapshot mode:"ax"` replaces its DOM fill with its own AX tree).
+    placements: Vec<FramePlacement>,
+}
+
+/// Spec 030 R4: where one cross-origin frame sits (see [`CrossOriginMerge`]).
+struct FramePlacement {
+    number: u32,
+    chain: String,
+    offset: (i32, i32),
 }
 
 /// F24: run the snapshot probe inside each cross-origin frame (CEF routes
@@ -5588,6 +5598,7 @@ fn snapshot_cross_origin_frames(
     let mut hosts_by_root: HashMap<u32, Vec<Value>> = HashMap::new();
     let mut nodes = Vec::new();
     let mut probe_errors = Vec::new();
+    let mut placements = Vec::new();
     // Each frame probe returns its first matches unpaged; the host paginates the merge.
     let frame_query = SnapshotQuery {
         scope: None,
@@ -5695,6 +5706,11 @@ fn snapshot_cross_origin_frames(
         );
         offsets.insert(entry.number, offset);
         chains.insert(entry.number, chain.clone());
+        placements.push(FramePlacement {
+            number: entry.number,
+            chain: chain.clone(),
+            offset,
+        });
         let Some(frame) = page
             .browser
             .frame_by_identifier(Some(&entry.cef_id.as_str().into()))
@@ -5740,6 +5756,7 @@ fn snapshot_cross_origin_frames(
         listing,
         truncated,
         depth_truncated,
+        placements,
     })
 }
 

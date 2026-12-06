@@ -28,6 +28,16 @@ wrap_dev_tools_message_observer! {
         results: DevToolsSlots,
     }
     impl DevToolsMessageObserver {
+        // Spec 030 R4: CEF reports method results of flat child sessions (OOPIF targets,
+        // `sessionId`) only as raw messages, never through `on_dev_tools_method_result`.
+        fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> ::std::os::raw::c_int {
+            if let Some((id, success, body)) = message.and_then(child_session_result)
+                && id >= DEVTOOLS_ID_BASE
+            {
+                self.results.lock().unwrap().insert(id, (success, body));
+            }
+            0
+        }
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
             if message_id >= DEVTOOLS_ID_BASE {
                 self.results.lock().unwrap().insert(message_id, (success != 0, result.map(<[u8]>::to_vec).unwrap_or_default()));
@@ -36,12 +46,34 @@ wrap_dev_tools_message_observer! {
     }
 }
 
+/// `(id, success, result or error JSON)` of a method result that carries a `sessionId`;
+/// `None` for events and for results of the page's own session. Cheap on the many
+/// messages that are not ours: only an `{"id":` answer is parsed.
+fn child_session_result(message: &[u8]) -> Option<(i32, bool, Vec<u8>)> {
+    if !message.starts_with(b"{\"id\":") {
+        return None;
+    }
+    let tail = &message[message.len().saturating_sub(96)..];
+    if !tail.windows(12).any(|window| window == b"\"sessionId\":") {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(message).ok()?;
+    let id = i32::try_from(value["id"].as_i64()?).ok()?;
+    let (success, body) = match value.get("error") {
+        Some(error) => (false, error.to_string()),
+        None => (true, value["result"].to_string()),
+    };
+    Some((id, success, body.into_bytes()))
+}
+
 /// Raw DevTools session for one request sequence; the observer unregisters on drop.
 pub(super) struct DevTools {
     host: cef::BrowserHost,
     results: DevToolsSlots,
     _registration: cef::Registration,
     next: i32,
+    /// Spec 030 R4: flat child session (an OOPIF target) every call goes to, if any.
+    session: Option<String>,
 }
 impl DevTools {
     pub(super) fn open(browser: &Browser, first_id: i32) -> Result<Self, String> {
@@ -56,6 +88,7 @@ impl DevTools {
             results,
             _registration: registration,
             next: first_id,
+            session: None,
         })
     }
 
@@ -68,7 +101,13 @@ impl DevTools {
     fn send(&mut self, method: &str, params: &Value) -> Result<i32, String> {
         self.next += 1;
         let id = self.next;
-        let message = json!({"id": id, "method": method, "params": params}).to_string();
+        let message = match &self.session {
+            Some(session) => {
+                json!({"id": id, "sessionId": session, "method": method, "params": params})
+            }
+            None => json!({"id": id, "method": method, "params": params}),
+        }
+        .to_string();
         if self.host.send_dev_tools_message(Some(message.as_bytes())) == 0 {
             return Err(format!("{method} was rejected"));
         }
@@ -93,6 +132,12 @@ impl DevTools {
         } else {
             Self::outcome(method, false, &bytes).map(|_| Vec::new())
         }
+    }
+
+    /// Spec 030 R4: route the next calls to a flat child session (`Target.attachToTarget`
+    /// with `flatten:true`), or back to the page's own session with `None`.
+    pub(super) fn use_session(&mut self, session: Option<String>) {
+        self.session = session;
     }
 
     /// Spec 030 R1: send without waiting (cleanup whose answer nobody reads). DevTools

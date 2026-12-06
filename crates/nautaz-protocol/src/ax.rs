@@ -290,6 +290,9 @@ pub struct AxCandidate {
     /// Spec 030 R1: backend id of the `<iframe>` whose same-process document holds the
     /// node; `None` for the top document.
     pub frame_host: Option<i64>,
+    /// Spec 030 R2: inside the UA popup of a native `<select>` (`MenuListPopup`): chosen
+    /// with `select` on the combobox, never clicked, so `interactiveOnly` drops it.
+    pub in_select_popup: bool,
 }
 
 /// Filters of one AX walk. `excluded` drops whole subtrees (the Canopy host); `scope`
@@ -356,6 +359,7 @@ struct Context {
     tree: usize,
     depth: u32,
     fold_target: Option<usize>,
+    in_select_popup: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -424,6 +428,9 @@ impl<'a> Walk<'a> {
             let mut children_ctx = ctx;
             let mut descend = true;
             let role = node.role.as_str();
+            if role == "MenuListPopup" {
+                children_ctx.in_select_popup = true;
+            }
             let name = collapse(&node.name);
             if node.ignored || AX_ROOT_ROLES.contains(&role) {
                 // Transparent: children take this node's place.
@@ -451,11 +458,13 @@ impl<'a> Walk<'a> {
                     editable,
                     focusable: node.properties.get("focusable") == Some(&Value::Bool(true)),
                     frame_host: self.hosts[ctx.tree],
+                    in_select_popup: ctx.in_select_popup,
                 });
                 children_ctx = Context {
                     tree: ctx.tree,
                     depth: ctx.depth + 1,
                     fold_target: Some(self.out.len() - 1),
+                    in_select_popup: children_ctx.in_select_popup,
                 };
                 // The UA's inner editor of a text field is not page content.
                 if editable && AX_TEXT_CONTROL_ROLES.contains(&role) {
@@ -502,6 +511,7 @@ pub fn collect_ax_candidates(
         tree: 0,
         depth: 0,
         fold_target: None,
+        in_select_popup: false,
     };
     match filter.scope {
         None => {
@@ -542,7 +552,8 @@ pub fn collect_ax_candidates(
         })
         .filter(|candidate| {
             !filter.interactive_only
-                || is_interactive(&candidate.role, candidate.editable, candidate.focusable)
+                || (!candidate.in_select_popup
+                    && is_interactive(&candidate.role, candidate.editable, candidate.focusable))
         })
         .collect();
     AxCollection {
@@ -550,6 +561,46 @@ pub fn collect_ax_candidates(
         depth_truncated: walk.depth_truncated,
         scope_found,
     }
+}
+
+/// Spec 030 R4: put the AX nodes of one cross-origin frame (`f<n>`, read through the
+/// frame's own DevTools session) in place of the nodes the DOM probe filled it with. They
+/// go where that frame's first node was or, when it had none, before the first node of a
+/// later frame; nodes of other frames and of the top document stay as they are.
+pub fn splice_frame_nodes(
+    merged: Vec<SnapshotNode>,
+    frame_id: &str,
+    ax: Vec<SnapshotNode>,
+) -> Vec<SnapshotNode> {
+    let number = |id: &str| {
+        id.strip_prefix('f')
+            .and_then(|digits| digits.parse::<u32>().ok())
+    };
+    let wanted = number(frame_id);
+    let at = merged
+        .iter()
+        .position(|node| node.frame_id.as_deref() == Some(frame_id))
+        .or_else(|| {
+            merged.iter().position(|node| {
+                matches!(
+                    (node.frame_id.as_deref().and_then(number), wanted),
+                    (Some(other), Some(wanted)) if other > wanted
+                )
+            })
+        })
+        .unwrap_or(merged.len());
+    let mut out = Vec::with_capacity(merged.len() + ax.len());
+    let mut ax = Some(ax);
+    for (index, node) in merged.into_iter().enumerate() {
+        if index == at {
+            out.extend(ax.take().unwrap_or_default());
+        }
+        if node.frame_id.as_deref() != Some(frame_id) {
+            out.push(node);
+        }
+    }
+    out.extend(ax.take().unwrap_or_default());
+    out
 }
 
 /// Spec 024 R12: a failed DevTools step of `mode:"ax"` is a typed `AX_UNAVAILABLE`, never
@@ -1020,5 +1071,106 @@ mod tests {
         assert_eq!(parse_ax_tree_bytes(br#"{"nodes": []}"#).unwrap(), vec![]);
         assert_eq!(parse_ax_tree_bytes(b"{}").unwrap(), vec![]);
         assert!(parse_ax_tree_bytes(b"not json").is_err());
+    }
+
+    fn frame_node(reference: &str, frame_id: Option<&str>, name: &str) -> SnapshotNode {
+        let mut node: SnapshotNode = serde_json::from_value(json!({
+            "ref": reference, "path": "", "tag": "button", "role": "button", "name": name,
+            "rect": {"x": 0, "y": 0, "width": 10, "height": 10}, "editable": false,
+            "visible": true, "depth": 0, "childCount": 0
+        }))
+        .unwrap();
+        node.frame_id = frame_id.map(str::to_string);
+        node.cross_origin = frame_id.is_some();
+        node
+    }
+
+    #[test]
+    fn s030_r4_oopif_ax_nodes_replace_its_dom_fill_in_place() {
+        // The DOM probe filled two cross-origin frames; the AX tree of f1 (read through its
+        // own DevTools session) replaces f1's nodes where they were, f2 keeps its fill.
+        let merged = vec![
+            frame_node("f1:r1", Some("f1"), "dom a"),
+            frame_node("f1:r2", Some("f1"), "dom b"),
+            frame_node("f2:r1", Some("f2"), "dom c"),
+        ];
+        let ax = vec![
+            frame_node("f1:r2", Some("f1"), "ax b"),
+            frame_node("f1:r3", Some("f1"), "ax new"),
+        ];
+        let out = splice_frame_nodes(merged.clone(), "f1", ax.clone());
+        let names: Vec<&str> = out.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, vec!["ax b", "ax new", "dom c"]);
+        // A frame that had no DOM fill (e.g. interactiveOnly matched nothing there) gets
+        // its AX nodes before the frames that come after it.
+        let out = splice_frame_nodes(vec![frame_node("f2:r1", Some("f2"), "dom c")], "f1", ax);
+        let names: Vec<&str> = out.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, vec!["ax b", "ax new", "dom c"]);
+        // No AX nodes for the frame: its fill goes away (the tree says it has none).
+        let out = splice_frame_nodes(merged, "f1", vec![]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "dom c");
+    }
+
+    #[test]
+    fn s030_r2_interactive_only_skips_the_options_of_a_native_select() {
+        // A native <select> is a combobox whose options live in the UA popup
+        // (`MenuListPopup`): they are chosen with `select` on the combobox and have no box
+        // to click, so `interactiveOnly` lists the combobox only. ARIA listbox options
+        // are real page elements and stay. Without the filter the options still show.
+        let main = tree(&[
+            (
+                "1",
+                "RootWebArea",
+                "",
+                Some(1),
+                &["2", "6"],
+                false,
+                json!({}),
+            ),
+            (
+                "2",
+                "combobox",
+                "País",
+                Some(2),
+                &["3"],
+                false,
+                json!({"focusable": true}),
+            ),
+            (
+                "3",
+                "MenuListPopup",
+                "",
+                Some(3),
+                &["4", "5"],
+                false,
+                json!({}),
+            ),
+            (
+                "4",
+                "option",
+                "Perú",
+                Some(4),
+                &[],
+                false,
+                json!({"selected": true}),
+            ),
+            ("5", "option", "Chile", Some(5), &[], false, json!({})),
+            ("6", "listbox", "Colores", Some(6), &["7"], false, json!({})),
+            ("7", "option", "Rojo", Some(7), &[], false, json!({})),
+        ]);
+        let interactive = AxFilter {
+            interactive_only: true,
+            ..all()
+        };
+        let got = collect_ax_candidates(&main, &HashMap::new(), &interactive);
+        let names: Vec<&str> = got.candidates.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["País", "Colores", "Rojo"]);
+        let got = collect_ax_candidates(&main, &HashMap::new(), &all());
+        let names: Vec<&str> = got.candidates.iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            names.contains(&"Perú") && names.contains(&"Chile"),
+            "{names:?}"
+        );
     }
 }

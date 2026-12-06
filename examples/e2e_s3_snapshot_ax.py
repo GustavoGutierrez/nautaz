@@ -12,6 +12,17 @@ real CEF and local fixtures only.
   DOM probe and flagged `derivation:"dom-js"`.
 - `snapshotId`, capabilities, plan steps, evidence and MCP `observe` (compact view).
 
+Spec 030:
+- R4: a cross-origin iframe gets its real AX tree through its own DevTools session (roles,
+  states, `f<n>:r<m>` refs equal to `dom`, act by ref); `scopeRef` there keeps the DOM fill.
+- R2: every row of an `interactiveOnly` snapshot stays actionable by ref; the MCP compact
+  view turns the rows into an action list.
+- R6: `act` `include.snapshot` returns a `snapshotId` a delta can start from; other
+  parameters never evict a baseline; `delta` without `since` uses the latest with the same
+  parameters.
+- R3: with the debug-only `NAUTAZ_TEST_AX_FAULT=getFullAXTree`, a real DevTools error is
+  `AX_UNAVAILABLE` (`snapshot` and `find`), never a silent DOM fallback.
+
 Headless, never a window; never pass --xephyr.
 
 Usage:
@@ -19,6 +30,7 @@ Usage:
   env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_snapshot_ax.py $PWD/target/debug/nautaz
 """
 import json
+import os
 import pathlib
 
 from gate_common import Daemon, Fixture, Mcp, run_gate, wait_until
@@ -67,14 +79,42 @@ closed.innerHTML = '<button id=cb>Botón cerrado</button>';
 closed.getElementById('cb').addEventListener('click', () => { closedClicks++; show(); });
 </script>"""
 INNER = "<!doctype html><meta charset=utf-8><title>Inner</title><button>Botón interno</button><input aria-label='Campo interno'>"
-XINNER = "<!doctype html><meta charset=utf-8><title>X</title><button>Botón externo</button>"
+XINNER = """<!doctype html><meta charset=utf-8><title>X</title>
+<button onclick="this.textContent='Externo pulsado'">Botón externo</button>
+<div role=switch aria-checked=false tabindex=0>Modo externo</div>
+<label>Campo externo <input></label>"""
+CONTROLS = """<!doctype html><meta charset=utf-8><title>Controles</title>
+<style>body{font:14px sans-serif} .tall{height:1400px}</style>
+<main><h1>Controles</h1>
+<form onsubmit="event.preventDefault()">
+<label>Nombre <input data-c></label>
+<label>Buscar <input type=search data-c></label>
+<label>Cantidad <input type=number data-c></label>
+<label>Notas <textarea data-c></textarea></label>
+<label><input type=checkbox data-c> Acepto</label>
+<label><input type=radio name=r data-c> Uno</label>
+<label>País <select data-c><option>Perú</option><option>Chile</option></select></label>
+<button type=button data-c>Guardar</button>
+<a href="#ancla" data-c>Enlace</a>
+<div role=button tabindex=0 data-c>Botón ARIA</div>
+<div role=tab tabindex=0 data-c>Pestaña</div>
+<div class=tall></div>
+<button type=button data-c>Abajo del todo</button>
+</form></main>
+<script>
+window.hits = new Set();
+for (const el of document.querySelectorAll('[data-c]')) {
+  const mark = () => { window.hits.add(el); document.title = 'hits:' + window.hits.size; };
+  el.addEventListener('click', mark); el.addEventListener('input', mark); el.addEventListener('change', mark);
+}
+</script>"""
 OTHER = "<!doctype html><meta charset=utf-8><title>Otra</title><button>Otro</button>"
 
 
 def body(session, results):
     xfx = Fixture({"/xinner": XINNER})
     cross = xfx.base.replace("127.0.0.1", "localhost")
-    fx = Fixture({"/": MAIN.replace("CROSS", cross), "/inner": INNER, "/other": OTHER})
+    fx = Fixture({"/": MAIN.replace("CROSS", cross), "/inner": INNER, "/other": OTHER, "/controls": CONTROLS})
     daemon = Daemon(session, extra_args=["--headless"])
     check = results.check
     check("daemon ready", daemon.ready())
@@ -269,14 +309,34 @@ def body(session, results):
     check("R4 find never matches the Canopy host", canopy_find["total"] == 0, canopy_find)
     daemon.try_call("canopy", {"space": space, "action": "reset"})
 
-    # --- cross-origin fallback -------------------------------------------------------
+    # --- R4: cross-origin frame with its own AX tree --------------------------------------
     merged = daemon.call("snapshot", {"space": space, "mode": "ax", "crossOriginFrames": True, "limit": 500})
     ext = by_name(merged, "Botón externo", "button")
-    check("cross-origin node via DOM fallback", ext and ext.get("derivation") == "dom-js" and ext.get("crossOrigin") is True and ext["ref"].startswith("f"), ext)
+    check("R4 cross-origin node from its own AX tree", ext and "derivation" not in ext and ext.get("crossOrigin") is True and ext["ref"].startswith("f"), ext)
+    ext_switch = by_name(merged, "Modo externo", "switch")
+    check("R4 cross-origin role=switch with its AX state", ext_switch and ext_switch.get("states", {}).get("checked") is False and "derivation" not in ext_switch, ext_switch)
+    ext_field = by_name(merged, "Campo externo", "textbox")
+    check("R4 cross-origin textbox named by its label", ext_field is not None and ext_field["ref"].startswith("f"), ext_field)
+    check("R4 no DOM fill left for that frame", not any(n.get("derivation") == "dom-js" for n in merged["nodes"]),
+          [n for n in merged["nodes"] if n.get("derivation")])
+    dom_merged = daemon.call("snapshot", {"space": space, "crossOriginFrames": True, "limit": 500})
+    dom_ext = next((n for n in dom_merged["nodes"] if n.get("crossOrigin") and n.get("tag") == "button"), None)
+    check("R4 same f<n>:r<m> ref in dom and ax", ext and dom_ext and ext["ref"] == dom_ext["ref"], [ext, dom_ext])
+    check("R4 cross-origin rect is top-level", ext and dom_ext and ext["rect"] == dom_ext["rect"], [ext and ext.get("rect"), dom_ext and dom_ext.get("rect")])
     check("AX nodes keep ax derivation", by_name(merged, "Entrar", "button") and "derivation" not in by_name(merged, "Entrar", "button"), by_name(merged, "Entrar", "button"))
+    xinter = daemon.call("snapshot", {"space": space, "mode": "ax", "crossOriginFrames": True, "interactiveOnly": True, "limit": 500})
+    xroles = {n.get("role") for n in xinter["nodes"] if n.get("crossOrigin")}
+    check("R4 interactiveOnly inside the cross-origin frame", {"button", "switch", "textbox"} <= xroles, xroles)
     if ext:
+        clicked = daemon.try_call("click", {"space": space, "ref": ext["ref"]})
+        check("R4 click by a cross-origin AX ref", clicked[0], clicked)
+        renamed = wait_until(lambda: by_name(daemon.call("snapshot", {"space": space, "mode": "ax", "crossOriginFrames": True, "limit": 500}), "Externo pulsado", "button"), timeout=3)
+        check("R4 the click reached the cross-origin page", renamed and renamed["ref"] == ext["ref"], renamed)
         fscoped = daemon.call("snapshot", {"space": space, "mode": "ax", "scopeRef": ext["ref"]})
-        check("scopeRef in a cross-origin frame", fscoped["count"] >= 1 and all(n.get("derivation") == "dom-js" for n in fscoped["nodes"]), fscoped)
+        check("scopeRef in a cross-origin frame keeps the DOM fill", fscoped["count"] >= 1 and all(n.get("derivation") == "dom-js" for n in fscoped["nodes"]), fscoped)
+    if ext_field:
+        filled = daemon.try_call("fill", {"space": space, "ref": ext_field["ref"], "text": "hola"})
+        check("R4 fill by a cross-origin AX ref", filled[0], filled)
 
     # --- plan, evidence ---------------------------------------------------------------
     daemon.call("evidence", {"space": space, "action": "start"})
@@ -298,17 +358,76 @@ def body(session, results):
         error, compact = mcp.tool("observe", {"action": "snapshot", "space": space, "mode": "ax", "interactiveOnly": True})
         check("MCP observe ax snapshot", not error and compact.get("detail") == "compact" and compact.get("derivation") == "ax", compact)
         node = next((n for n in compact.get("nodes", []) if n.get("name") == "Recordarme"), None)
-        check("MCP compact keeps states", node and "states" in node and isinstance(node.get("rect"), list), node)
+        check("MCP compact keeps states", node and "states" in node, node)
+        # Spec 030 R2: an interactiveOnly result is a flat action list (no depth/rect rows).
+        check("R2 MCP interactiveOnly rows", compact.get("interactiveOnly") is True and node and "rect" not in node and "depth" not in node, node)
         error, found = mcp.tool("observe", {"action": "find", "space": space, "role": "button", "name": "Entrar"})
         check("MCP observe find", not error and found.get("total") == 1 and isinstance(found["matches"][0]["rect"], list), found)
         error, mdelta = mcp.tool("observe", {"action": "snapshot", "space": space, "mode": "ax", "interactiveOnly": True, "delta": True})
         check("MCP observe delta", not error and "delta" in mdelta, mdelta)
+        # R2: every control of an interactiveOnly snapshot keeps an actionable ref.
+        daemon.goto(space, fx.base + "/controls")
+        rows_error, rows = mcp.tool("observe", {"action": "snapshot", "space": space, "mode": "ax", "interactiveOnly": True, "limit": 500})
+        full = daemon.call("snapshot", {"space": space, "mode": "ax", "interactiveOnly": True, "limit": 500})
+        check("R2 MCP rows for every control", not rows_error and rows.get("count") == full["count"] and [r["ref"] for r in rows["nodes"]] == [n["ref"] for n in full["nodes"]], rows)
+        expected = 12
+        acted = []
+        for row in rows.get("nodes", []):
+            role = row.get("role")
+            if role in ("textbox", "searchbox", "spinbutton"):
+                params = {"space": space, "ref": row["ref"], "text": "7" if role == "spinbutton" else "x"}
+                ok = daemon.try_call("fill", params)
+            elif role == "combobox":
+                ok = daemon.try_call("select", {"space": space, "ref": row["ref"], "label": "Chile"})
+            else:
+                ok = daemon.try_call("click", {"space": space, "ref": row["ref"]})
+            acted.append((row.get("role"), row.get("name"), ok[0], None if ok[0] else ok[1]))
+        hits = wait_until(lambda: daemon.call("status", {"space": space}).get("title") == f"hits:{expected}", timeout=3)
+        check("R2 every interactiveOnly row is actionable by ref", len(acted) == expected and all(a[2] for a in acted) and hits,
+              [acted, daemon.call("status", {"space": space}).get("title")])
+
+        # R6: act include.snapshot gives a baseline; another parameter set never evicts.
+        base = daemon.call("snapshot", {"space": space, "mode": "ax", "interactiveOnly": True, "limit": 500})
+        guardar = by_name(base, "Guardar", "button")
+        last = None
+        for _ in range(3):
+            last = daemon.call("act", {"space": space, "action": {"kind": "click", "ref": guardar["ref"]}, "include": {"snapshot": True}})
+        act_id = (last or {}).get("snapshot", {}).get("snapshotId")
+        check("R6 act include.snapshot returns a snapshotId", isinstance(act_id, str) and ":" in act_id, last and last.get("snapshot", {}).keys())
+        kept = daemon.call("snapshot", {"space": space, "mode": "ax", "interactiveOnly": True, "delta": True, "since": base["snapshotId"]})
+        check("R6 three act snapshots do not evict the ax baseline", "nodes" not in kept and kept.get("since") == base["snapshotId"], kept.get("delta"))
+        latest = daemon.call("snapshot", {"space": space, "mode": "ax", "interactiveOnly": True, "delta": True})
+        check("R6 delta without since uses the latest with the same parameters", "nodes" not in latest and latest.get("since") == kept["snapshotId"], [latest.get("since"), latest.get("delta")])
+        chained = daemon.call("snapshot", {"space": space, "delta": True, "since": act_id})
+        check("R6 delta chained from an act snapshot", "nodes" not in chained and chained.get("since") == act_id, chained.get("delta"))
         listed = mcp.rpc("tools/list")
         size = len(json.dumps({"tools": listed["result"]["tools"]}, separators=(",", ":")))
-        check("MCP tools/list within budget", size <= 13500, size)
+        check("MCP tools/list within budget", size <= 14000, size)
     finally:
         mcp.close()
     daemon.shutdown()
+
+    # --- R3: a real DevTools failure is AX_UNAVAILABLE (debug-only fault hook) ------------
+    os.environ["NAUTAZ_TEST_AX_FAULT"] = "getFullAXTree"
+    try:
+        faulty = Daemon(session, name="fault", extra_args=["--headless"])
+    finally:
+        del os.environ["NAUTAZ_TEST_AX_FAULT"]
+    check("R3 fault daemon ready", faulty.ready())
+    fspace = faulty.create_space(800, 600)
+    faulty.goto(fspace, fx.base + "/")
+    failed = faulty.call("snapshot", {"space": fspace, "mode": "ax"}, ok=False)
+    check("R3 snapshot ax is AX_UNAVAILABLE from the real DevTools error",
+          failed.get("code") == "AX_UNAVAILABLE" and failed.get("step") == "Accessibility.getFullAXTree"
+          and "frameId" in failed.get("message", ""), failed)
+    check("R3 no silent DOM fallback (no nodes)", "nodes" not in failed and failed.get("retry") == "mode:dom", failed)
+    ffind = faulty.call("find", {"space": fspace, "locator": {"role": "button", "name": "Entrar"}, "mode": "ax"}, ok=False)
+    check("R3 find ax is AX_UNAVAILABLE", ffind.get("code") == "AX_UNAVAILABLE", ffind)
+    fdom = faulty.call("snapshot", {"space": fspace})
+    check("R3 dom mode unaffected", fdom.get("derivation") == "dom-js" and fdom["count"] > 0, fdom.get("count"))
+    fdomfind = faulty.call("find", {"space": fspace, "locator": {"role": "button", "name": "Entrar"}})
+    check("R3 find dom unaffected", fdomfind["total"] == 1, fdomfind)
+    faulty.shutdown()
     fx.close()
     xfx.close()
 
