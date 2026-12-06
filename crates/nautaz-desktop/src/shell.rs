@@ -42,6 +42,8 @@ pub(crate) struct SpaceView {
     pub canopy: Vec<nautaz_protocol::CanopyTool>,
     /// Spec 018: cookie imports of the space (`status.cookieSessions`, never values).
     pub cookie_sessions: Vec<nautaz_protocol::CookieSession>,
+    /// Spec 026: `status.routes` (badge «Red simulada» while rules are active).
+    pub routes: nautaz_protocol::RouteStatus,
 }
 
 /// Control channel the window really has (spec §6.1 "estado de conexión").

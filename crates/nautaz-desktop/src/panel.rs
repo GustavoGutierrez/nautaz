@@ -839,6 +839,24 @@ impl Viewer {
             );
             right_limit = chip.left() - 8.0;
         }
+        // Spec 026: «Red simulada» while an agent intercepts this space's network.
+        if let Some(badge) = crate::network_ui::badge(locale, &space.routes) {
+            let full = crate::canopy_ui::chip_width(ui, &badge.label);
+            let compact = right_limit - (row.left() + 34.0) - full < 120.0;
+            let shown = crate::canopy_ui::CanopyIndicator {
+                label: if compact { String::new() } else { badge.label },
+                tooltip: badge.tooltip,
+            };
+            let chip = crate::canopy_ui::paint_chip(
+                ui,
+                base.with("network-chip"),
+                right_limit,
+                mid,
+                &shown,
+                palette,
+            );
+            right_limit = chip.left() - 8.0;
+        }
         // Spec 018: session chip (connected imports); click opens the "…" menu.
         if let Some(chip) =
             crate::session_model::chip(locale, &space.cookie_sessions, &self.sessions.picker)
