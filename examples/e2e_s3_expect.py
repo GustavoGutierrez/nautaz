@@ -10,6 +10,11 @@
 - MCP `observe` action `expect` (pass and isError with details) and the CLI.
 - Visual: missing baseline, create, pass, fail with actual/diff PNGs (0600), masks,
   element mode, `not` rejected, `updateBaseline` lease-gated.
+- Spec 029: `crossOriginFrames` (state/value/attribute/count/text inside an OOPIF, frameId
+  in candidates, refs that act, unchanged default, cost with several frames), a mask over a
+  clock that changes every 100 ms, antialias detection (default on, `ignoreAntialiasing`
+  opt-out), the configurable baselines folder (`artifacts setDirs baselines`, the
+  `--baselines-dir` flag) and retention that prunes `diffs/` but never the baselines.
 
 Runs headless without any window (`serve --headless` when DISPLAY is unset); never pass
 --xephyr.
@@ -22,6 +27,7 @@ import json
 import os
 import pathlib
 import stat
+import subprocess
 import threading
 import time
 
@@ -69,6 +75,310 @@ INNER = """<!doctype html><meta charset="utf-8"><body>
 
 def page(color):
     return BLOCKS.replace("{a}", color)
+
+
+# Spec 029 R1: a top document on 127.0.0.1 with an iframe from localhost (another site, so
+# Chromium site isolation puts it out of process).
+XTOP = """<!doctype html><html><head><meta charset="utf-8"><title>XTop</title></head><body>
+<h1>Arriba</h1><button id="help">Ayuda</button>
+<iframe id="x" src="__CROSS__/xchild" width="520" height="320"></iframe>
+</body></html>"""
+
+XTOP_MANY = """<!doctype html><html><head><meta charset="utf-8"><title>XMany</title></head><body>
+__FRAMES__</body></html>"""
+
+XCHILD = """<!doctype html><html><head><meta charset="utf-8"><title>XChild</title></head><body>
+<button id="pay">Pagar</button> <button id="off" disabled>Bloqueado dentro</button>
+<label for="dest">Destino</label> <input id="dest" value="Lima">
+<a id="link" href="/ayuda" data-kind="help">Ayuda</a>
+<ul><li class="xi">uno</li><li class="xi">dos</li></ul>
+<p id="out">Dentro del marco</p>
+<script>
+document.getElementById('pay').addEventListener('click', () => {
+  document.getElementById('out').textContent = 'Pagado dentro';
+});
+</script></body></html>"""
+
+# Spec 029 R2: a clock that changes every 100 ms next to a static block.
+CLOCK = """<!doctype html><html><head><meta charset="utf-8"><title>Clock</title>
+<style>html,body{margin:0;background:#fff}
+#clock{position:absolute;left:20px;top:20px;width:260px;height:40px;font:28px monospace;color:#111}
+#static{position:absolute;left:20px;top:90px;width:200px;height:60px;background:#2a6}
+</style></head><body><div id="clock" role="timer" aria-label="Reloj">0</div><div id="static"></div>
+<script>
+const clock = document.getElementById('clock');
+const start = performance.now();
+setInterval(() => { clock.textContent = String(Math.round(performance.now() - start)); }, 100);
+</script></body></html>"""
+
+# Spec 029 R4: the same dark block, the second one shifted by half a pixel, which leaves
+# antialiased (grey) edge columns where the first had sharp ones.
+AA = """<!doctype html><html><head><meta charset="utf-8"><title>AA</title>
+<style>html,body{margin:0;background:#fff}
+#a{position:absolute;left:40px;top:30px;width:200px;height:100px;background:#123;
+   transform:translateX(__SHIFT__px)}
+</style></head><body><div id="a"></div></body></html>"""
+
+
+def cross_origin(d, fx, r):
+    """R1: locators inside a cross-origin iframe (OOPIF)."""
+    port = fx.base.rsplit(":", 1)[1]
+    cross = f"http://localhost:{port}"
+    fx.pages["/xtop"] = XTOP.replace("__CROSS__", cross)
+    fx.pages["/xchild"] = XCHILD
+    frames = "".join(
+        f'<iframe src="{cross}/xchild?n={n}" width="300" height="200"></iframe>' for n in range(4)
+    )
+    fx.pages["/xmany"] = XTOP_MANY.replace("__FRAMES__", frames)
+    space = d.create_space(900, 600)
+    d.goto(space, fx.base + "/xtop")
+    wait_frames = wait_frame_loaded(d, space)
+    r.check("R1 fixture: the iframe is cross-origin (OOPIF)", wait_frames, wait_frames)
+
+    pay = {"kind": "state", "locator": {"role": "button", "name": "Pagar"}, "state": "enabled"}
+    default = expect(d, space, pay, ok=False)
+    r.check("R1 default unchanged: without crossOriginFrames the OOPIF button is noMatch",
+            default.get("reason") == "noMatch", default)
+    ok = expect(d, space, pay, crossOriginFrames=True)
+    actual = ok.get("actual", {})
+    r.check("R1 state enabled inside the OOPIF passes with an f<n>:r<m> ref and frameId",
+            ok["passed"] and str(actual.get("ref", "")).startswith("f") and ":" in actual.get("ref", "")
+            and actual.get("frameId") == actual["ref"].split(":")[0], ok)
+    disabled = expect(d, space, {"kind": "state", "locator": {"role": "button", "name": "Bloqueado dentro"},
+                                 "state": "disabled"}, crossOriginFrames=True)
+    r.check("R1 state disabled inside the OOPIF", disabled["passed"], disabled)
+    enabled_bad = expect(d, space, {"kind": "state", "locator": {"role": "button", "name": "Bloqueado dentro"},
+                                    "state": "enabled"}, ok=False, crossOriginFrames=True)
+    r.check("R1 state mismatch inside the OOPIF -> EXPECT_FAILED mismatch",
+            enabled_bad.get("reason") == "mismatch" and enabled_bad.get("actual", {}).get("frameId"), enabled_bad)
+
+    value = expect(d, space, {"kind": "value", "locator": {"role": "textbox", "name": "Destino"},
+                              "value": "Lima"}, crossOriginFrames=True)
+    r.check("R1 value inside the OOPIF passes", value["passed"], value)
+    value_bad = expect(d, space, {"kind": "value", "locator": {"role": "textbox", "name": "Destino"},
+                                  "value": "Paris"}, ok=False, crossOriginFrames=True)
+    r.check("R1 value mismatch inside the OOPIF shows the actual value",
+            value_bad.get("reason") == "mismatch" and value_bad.get("actual", {}).get("value") == "Lima", value_bad)
+
+    attr = expect(d, space, {"kind": "attribute", "locator": {"selector": "#link"}, "name": "data-kind",
+                             "value": "help"}, crossOriginFrames=True)
+    r.check("R1 attribute by selector inside the OOPIF passes", attr["passed"], attr)
+    attr_bad = expect(d, space, {"kind": "attribute", "locator": {"selector": "#link"}, "name": "href",
+                                 "value": "/otra"}, ok=False, crossOriginFrames=True)
+    r.check("R1 attribute mismatch inside the OOPIF", attr_bad.get("reason") == "mismatch", attr_bad)
+
+    count = expect(d, space, {"kind": "count", "locator": {"selector": "li.xi"}, "equals": 2},
+                   crossOriginFrames=True)
+    r.check("R1 count by selector counts the OOPIF elements", count["passed"], count)
+    count_bad = expect(d, space, {"kind": "count", "locator": {"selector": "li.xi"}, "equals": 3},
+                       ok=False, crossOriginFrames=True)
+    r.check("R1 count mismatch -> actual count 2", count_bad.get("actual", {}).get("count") == 2, count_bad)
+    count_default = expect(d, space, {"kind": "count", "locator": {"selector": "li.xi"}, "equals": 0})
+    r.check("R1 default count does not see the OOPIF (0)", count_default["passed"], count_default)
+
+    text = expect(d, space, {"kind": "text", "text": "Dentro del marco"}, crossOriginFrames=True)
+    r.check("R1 page text includes the OOPIF text with crossOriginFrames", text["passed"], text)
+    text_default = expect(d, space, {"kind": "text", "text": "Dentro del marco"}, ok=False)
+    r.check("R1 page text without the option stays the top document", text_default.get("reason") == "mismatch",
+            text_default)
+
+    amb = expect(d, space, {"kind": "state", "locator": {"text": "Ayuda"}, "state": "visible"}, ok=False,
+                 crossOriginFrames=True)
+    candidates = amb.get("candidates", [])
+    r.check("R1 ambiguous across documents: candidates name the frame of the OOPIF match",
+            amb.get("reason") == "ambiguous" and any(c.get("frameId") for c in candidates)
+            and any("frameId" not in c for c in candidates), amb)
+    near = expect(d, space, {"kind": "state", "locator": {"role": "button", "name": "Pagarx"}, "state": "visible"},
+                  ok=False, crossOriginFrames=True)
+    r.check("R1 noMatch suggestions include OOPIF buttons with frameId",
+            near.get("reason") == "noMatch" and any(c.get("frameId") for c in near.get("candidates", [])), near)
+
+    if actual.get("ref"):
+        d.call("click", {"space": space, "ref": actual["ref"]})
+        paid = expect(d, space, {"kind": "text", "text": "Pagado dentro"}, crossOriginFrames=True)
+        r.check("R1 the returned frame ref acts (click inside the OOPIF)", paid["passed"], paid)
+    by_ref = d.call("expect", {"space": space, "crossOriginFrames": True,
+                               "assert": {"kind": "state", "locator": {"ref": "f1:r1"}, "state": "visible"}}, ok=False)
+    r.check("R1 crossOriginFrames with a ref locator -> INVALID_ARGUMENT", by_ref["code"] == "INVALID_ARGUMENT", by_ref)
+    shot = d.call("expect", {"space": space, "crossOriginFrames": True,
+                             "assert": {"kind": "screenshot", "baseline": "x"}}, ok=False)
+    r.check("R1 crossOriginFrames with screenshot -> INVALID_ARGUMENT", shot["code"] == "INVALID_ARGUMENT", shot)
+    step = d.call("plan", {"space": space, "steps": [
+        {"op": "expect", "crossOriginFrames": True,
+         "assert": {"kind": "count", "locator": {"selector": "li.xi"}, "equals": 2}}]})
+    r.check("R1 plan step expect accepts crossOriginFrames", step["steps"][0]["ok"], step)
+
+    # Cost (open question of the spec): one evaluation with 1 and with 4 OOPIFs.
+    def timed(locator, equals):
+        best = None
+        for _ in range(5):
+            res = d.call("expect", {"space": space, "timeoutMs": 0, "crossOriginFrames": True,
+                                    "assert": {"kind": "count", "locator": locator, "equals": equals}})
+            best = res["elapsedMs"] if best is None else min(best, res["elapsedMs"])
+        return best
+    plain = min(d.call("expect", {"space": space, "timeoutMs": 0,
+                                  "assert": {"kind": "count", "locator": {"selector": "li.xi"}, "equals": 0}})["elapsedMs"]
+                for _ in range(5))
+    one = timed({"selector": "li.xi"}, 2)
+    d.goto(space, fx.base + "/xmany")
+    wait_frame_loaded(d, space, count=4)
+    first = d.call("expect", {"space": space, "timeoutMs": 3000, "crossOriginFrames": True,
+                              "assert": {"kind": "count", "locator": {"selector": "li.xi"}, "equals": 8}})
+    four = timed({"selector": "li.xi"}, 8)
+    print(f"R1 cost: no frames {plain} ms, 1 OOPIF {one} ms, 4 OOPIFs {four} ms "
+          f"(first call with binding {first['elapsedMs']} ms)", flush=True)
+    r.check("R1 four OOPIFs: count sums every frame (8) and one evaluation stays < 1 s",
+            first["passed"] and four is not None and four < 1000, (first, four))
+    return {"plain": plain, "one": one, "four": four, "firstBinding": first["elapsedMs"]}
+
+
+def wait_frame_loaded(d, space, count=1, timeout=15):
+    """The cross-origin iframes are in the frame tree (and loaded)."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        listing = d.call("frames", {"space": space}).get("frames", [])
+        cross = [f for f in listing if f.get("crossOrigin") and "xchild" in (f.get("url") or "")]
+        if len(cross) >= count:
+            time.sleep(0.5)
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def visual_followup(session, d, fx, r, shots):
+    """R2 (animated mask), R4 (antialiasing), R5 (baselines folder), R6 (retention)."""
+    fx.pages["/clock"] = CLOCK
+    fx.pages["/aa0"] = AA.replace("__SHIFT__", "0")
+    fx.pages["/aa1"] = AA.replace("__SHIFT__", "0.5")
+    space = d.create_space(400, 200)
+
+    # --- R2: mask over content that changes every 100 ms ---------------------------------
+    d.goto(space, fx.base + "/clock")
+    time.sleep(0.4)
+    clock_mask = [{"x": 15, "y": 15, "width": 280, "height": 55}]
+    d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "clock",
+                                                  "updateBaseline": True}})
+    unmasked = d.call("expect", {"space": space, "timeoutMs": 1500,
+                                 "assert": {"kind": "screenshot", "baseline": "clock"}}, ok=False)
+    r.check("R2 clock without mask: every capture differs -> EXPECT_FAILED with diffPixels > 0",
+            unmasked.get("reason") == "mismatch" and unmasked.get("actual", {}).get("diffPixels", 0) > 0
+            and unmasked.get("attempts", 0) >= 3, unmasked)
+    masked = d.call("expect", {"space": space, "timeoutMs": 0,
+                               "assert": {"kind": "screenshot", "baseline": "clock", "mask": clock_mask}})
+    r.check("R2 clock with a rectangle mask passes on the first capture (0 diff, masked > 0)",
+            masked["passed"] and masked["attempts"] == 1 and masked["actual"]["diffPixels"] == 0
+            and masked["actual"]["maskedPixels"] > 0, masked)
+    clock_ref = ref_of(d, space, "#clock")
+    if clock_ref:
+        steady = [d.call("expect", {"space": space, "timeoutMs": 0,
+                                    "assert": {"kind": "screenshot", "baseline": "clock",
+                                               "mask": [{"ref": clock_ref}]}})
+                  for _ in range(5)]
+        r.check("R2 clock with a ref mask passes 5 times in a row while it keeps ticking",
+                all(item["passed"] for item in steady), steady[-1])
+    else:
+        r.gap("R2 ref mask", "snapshot returned no node for #clock")
+
+    # --- R4: antialias detection -------------------------------------------------------------
+    caps = d.call("capabilities")["expect"]["visual"]
+    r.check("R4 capabilities.expect.visual.antialiasDetection:true (default ignore)",
+            caps.get("antialiasDetection") is True and caps.get("ignoreAntialiasingDefault") is True, caps)
+    d.goto(space, fx.base + "/aa0")
+    d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "aa", "updateBaseline": True}})
+    d.goto(space, fx.base + "/aa1")
+    time.sleep(0.3)
+    detected = d.call("expect", {"space": space, "timeoutMs": 0, "assert": {"kind": "screenshot", "baseline": "aa",
+                                                                           "maxDiffRatio": 1}})
+    counted = d.call("expect", {"space": space, "timeoutMs": 0, "assert": {"kind": "screenshot", "baseline": "aa",
+                                                                          "maxDiffRatio": 1,
+                                                                          "ignoreAntialiasing": False}})
+    det, cnt = detected["actual"], counted["actual"]
+    print(f"R4 half-pixel shift: default diff={det['diffPixels']} aa={det['antialiasedPixels']}; "
+          f"ignoreAntialiasing:false diff={cnt['diffPixels']} aa={cnt['antialiasedPixels']}", flush=True)
+    r.check("R4 a half-pixel shift yields antialiased pixels that the default ignores",
+            det["antialiasedPixels"] > 0 and det["diffPixels"] < cnt["diffPixels"]
+            and cnt["antialiasedPixels"] == 0, (det, cnt))
+    r.check("R4 ignoreAntialiasing:false counts them (expected echoes the flag)",
+            counted["expected"].get("ignoreAntialiasing") is False
+            and cnt["diffPixels"] == det["diffPixels"] + det["antialiasedPixels"], counted)
+    strict = d.call("expect", {"space": space, "timeoutMs": 0, "assert": {"kind": "screenshot", "baseline": "aa",
+                                                                         "ignoreAntialiasing": False}}, ok=False)
+    diff_png = pathlib.Path(strict.get("actual", {}).get("diffPath", "/nonexistent"))
+    r.check("R4 opt-out fails strictly and still writes the diff PNG", strict.get("reason") == "mismatch"
+            and diff_png.is_file(), strict)
+
+    # --- R5: configurable baselines folder ----------------------------------------------------
+    dirs = d.call("artifacts", {"action": "dirs"})["dirs"]
+    base_row = dirs.get("baselines", {})
+    r.check("R5 artifacts dirs lists baselines, default under screenshots (nothing moved)",
+            base_row.get("via") == "default" and base_row.get("path") == str(shots / "baselines")
+            and base_row.get("defaultUnder") == "screenshots" and base_row.get("flag") == "--baselines-dir"
+            and base_row.get("env") == "NAUTAZ_BASELINES_DIR", base_row)
+    repo = session.root / "repo" / "visual-baselines"
+    changed = d.call("artifacts", {"action": "setDirs", "baselines": str(repo)})
+    r.check("R5 setDirs baselines applies at once (via config)",
+            changed["dirs"]["baselines"]["via"] == "config" and changed["dirs"]["baselines"]["path"] == str(repo),
+            changed["dirs"]["baselines"])
+    d.goto(space, fx.base + "/aa0")
+    made = d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "repo-aa",
+                                                         "updateBaseline": True}})
+    r.check("R5 updateBaseline writes into the configured folder",
+            (repo / "repo-aa.png").is_file() and (repo / "repo-aa.json").is_file()
+            and made.get("baselinePath") == str(repo / "repo-aa.png")
+            and not (shots / "baselines" / "repo-aa.png").exists(), made)
+    again = d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "repo-aa"}})
+    r.check("R5 comparison reads from the configured folder", again["passed"], again)
+    old = d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "aa"}}, ok=False)
+    r.check("R5 the old folder is not read while another is configured (migration = copy the files)",
+            old["code"] == "EXPECT_BASELINE_MISSING", old)
+    d.call("artifacts", {"action": "reset", "kinds": ["baselines"]})
+    back = d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "aa"}})
+    r.check("R5 reset baselines -> back to <screenshots>/baselines", back["passed"], back)
+
+    # --- R6: retention prunes diffs/, never baselines -----------------------------------------
+    diffs = sorted((shots / "diffs").glob("*.png"))
+    baselines = sorted((shots / "baselines").iterdir())
+    old_time = time.time() - 7200
+    for path in diffs + baselines + sorted(repo.iterdir()):
+        os.utime(path, (old_time, old_time))
+    env = session.env(display=False)
+    usage = subprocess.run([str(session.binary), "artifacts", "usage"], capture_output=True, text=True,
+                           env=env, timeout=30)
+    usage_json = json.loads(usage.stdout.strip().splitlines()[-1]) if usage.stdout.strip() else {}
+    r.check("R6 artifacts usage lists the baselines folder as never pruned",
+            str(shots / "baselines") in usage_json.get("neverPruned", []), usage_json)
+    prune = subprocess.run([str(session.binary), "artifacts", "prune", "--max-age-hours", "1"],
+                           capture_output=True, text=True, env=env, timeout=30)
+    pruned = json.loads(prune.stdout.strip().splitlines()[-1]) if prune.stdout.strip() else {}
+    deleted = [path for unit in pruned.get("deleted", []) for path in unit["paths"]]
+    r.check("R6 prune deletes every old diff PNG (actual + diff per comparison)",
+            len(diffs) >= 2 and all(not path.exists() for path in diffs)
+            and all(str(path) in deleted for path in diffs), (len(diffs), pruned.get("deleted", [])[:3]))
+    r.check("R6 prune never touches the baselines (default and configured folder)",
+            all(path.exists() for path in baselines) and all(path.exists() for path in repo.iterdir())
+            and not any("/baselines/" in path or "visual-baselines" in path for path in deleted),
+            [str(p) for p in baselines])
+    after = d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "aa"}})
+    r.check("R6 a pruned diffs folder does not affect comparisons", after["passed"], after)
+
+
+def baselines_flag(session, fx, r):
+    """R5: `--baselines-dir` at startup wins over the saved folder."""
+    flagged = session.root / "flag-baselines"
+    d = Daemon(session, name="flag", extra_args=("--headless", "--baselines-dir", str(flagged))
+               if not os.environ.get("DISPLAY") else ("--baselines-dir", str(flagged)))
+    assert d.ready(), d.stderr_path.read_text()
+    try:
+        row = d.call("artifacts", {"action": "dirs"})["dirs"]["baselines"]
+        r.check("R5 --baselines-dir: via flag", row["via"] == "flag" and row["path"] == str(flagged), row)
+        space = d.create_space(400, 200)
+        d.goto(space, fx.base + "/aa0")
+        d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "flagged",
+                                                      "updateBaseline": True}})
+        r.check("R5 --baselines-dir: references written there",
+                (flagged / "flagged.png").is_file(), sorted(p.name for p in flagged.glob("*")))
+    finally:
+        d.shutdown()
 
 
 def expect(d, space, assertion, ok=True, **extra):
@@ -410,8 +720,16 @@ def body(session, r):
         r.check("lease: updateBaseline with the lease -> baselineUpdated", updated.get("baselineUpdated") is True, updated)
         bad_name = d.call("expect", {"space": vspace, "assert": {"kind": "screenshot", "baseline": "../x"}}, ok=False)
         r.check("visual: unsafe baseline name -> INVALID_ARGUMENT", bad_name["code"] == "INVALID_ARGUMENT", bad_name)
+        d.call("space.release", {"space": vspace, "lease": lease})
+
+        # --- spec 029 ----------------------------------------------------------------------------
+        cross_origin(d, fx, r)
+        visual_followup(session, d, fx, r, shots)
     finally:
         d.shutdown()
+    try:
+        baselines_flag(session, fx, r)
+    finally:
         fx.close()
 
 

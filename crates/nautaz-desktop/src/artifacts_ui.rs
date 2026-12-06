@@ -608,10 +608,7 @@ impl Viewer {
                 ),
                 ApplyInput::Ready(query) => {
                     self.artifacts.busy += 1;
-                    Some(ArtifactsHook::Run(
-                        ArtifactsRequest::Query(Box::new(query)),
-                        id,
-                    ))
+                    Some(ArtifactsHook::Run(ArtifactsRequest::Query(query), id))
                 }
             };
         }
@@ -701,10 +698,7 @@ impl Viewer {
                 ),
                 Some(UploadApply::Ready(query)) => {
                     self.artifacts.busy += 1;
-                    Some(ArtifactsHook::Run(
-                        ArtifactsRequest::Query(Box::new(query)),
-                        id,
-                    ))
+                    Some(ArtifactsHook::Run(ArtifactsRequest::Query(query), id))
                 }
             };
         }
@@ -849,7 +843,7 @@ impl Viewer {
                 .clicked();
             });
             if apply && let ApplyInput::Ready(query) = self.check_artifact_dir(kind) {
-                self.submit_artifacts(ArtifactsRequest::Query(Box::new(query)), None);
+                self.submit_artifacts(ArtifactsRequest::Query(query), None);
             }
             if open {
                 self.open_artifact_folder(kind, false);
@@ -1027,7 +1021,7 @@ impl Viewer {
             .clicked();
         });
         if apply && let Some(UploadApply::Ready(query)) = self.check_upload_limits() {
-            self.submit_artifacts(ArtifactsRequest::Query(Box::new(query)), None);
+            self.submit_artifacts(ArtifactsRequest::Query(query), None);
         }
         if reset {
             self.submit_artifacts(

@@ -44,7 +44,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `ACT_TIMEOUT` ✓ | `act` wait/frame not reached; `actionApplied:true` | The action was sent: inspect before repeating |
 | `CANCELLED` | `cancel` hit a running `wait`/`act`/`expect` (`cancelledAt`, `effectsMayHaveApplied`, `actionCompleted`) | Inspect the page |
 | `EXPECT_FAILED` | `expect` assertion not met in `timeoutMs`; details `reason` (`mismatch`/`noMatch`/`ambiguous`/`sizeMismatch`/`environmentMismatch`), `expected`, `actual` (sensitive values `[redacted]`), `attempts`, `candidates?`, `lastProbeError?`; visual failures add `actualPath`/`diffPath` | Read `actual` and `candidates`; `ambiguous` → tighten the locator; `noMatch` → pick a candidate; do not just raise the timeout |
-| `EXPECT_BASELINE_MISSING` | Visual `expect` without `<screenshots>/baselines/<baseline>.png` (`path` in details) | Create it once with `updateBaseline:true` (needs the lease if the space is claimed) |
+| `EXPECT_BASELINE_MISSING` | Visual `expect` without `<baselines>/<baseline>.png` (default `<screenshots>/baselines`, configurable with `artifacts setDirs` `baselines`; `path` in details) | Create it once with `updateBaseline:true` (needs the lease if the space is claimed); after moving the folder, copy the old PNG + JSON pairs |
 | `EXPECT_BASELINE_INVALID` | The baseline file is not a readable PNG | Recreate it with `updateBaseline:true` |
 | `PLAN_TIMEOUT` ✓ | Plan deadline exceeded (inside `planError`) | Read `steps`; resume from `stoppedAt` |
 | `PLAN_CANCELLED` | Plan cancelled (`cancelled`, `completedSteps`, `effectsMayHaveApplied`) | Inspect the page |

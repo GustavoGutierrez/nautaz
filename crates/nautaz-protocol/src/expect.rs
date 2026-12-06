@@ -30,6 +30,9 @@ pub const EXPECT_PROBE_MATCH_LIMIT: usize = EXPECT_MAX_CANDIDATES + 1;
 /// Masks per visual assertion.
 pub const EXPECT_MAX_MASKS: usize = 16;
 pub const EXPECT_DEFAULT_THRESHOLD: f64 = 0.1;
+/// Spec 029 (P6): antialiased pixels are reported apart and do not fail a visual
+/// assertion unless `ignoreAntialiasing:false`.
+pub const EXPECT_DEFAULT_IGNORE_ANTIALIASING: bool = true;
 
 pub const EXPECT_KINDS: [&str; 8] = [
     "text",
@@ -188,6 +191,10 @@ pub enum Assertion {
         mask: Vec<MaskArea>,
         #[serde(default)]
         update_baseline: bool,
+        /// Spec 029: `false` counts antialiased pixels as differences (pixelmatch
+        /// `includeAA`); default [`EXPECT_DEFAULT_IGNORE_ANTIALIASING`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ignore_antialiasing: Option<bool>,
     },
 }
 
@@ -210,6 +217,10 @@ pub struct ExpectQuery {
     pub lease: Option<String>,
     #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
     pub as_var: Option<String>,
+    /// Spec 029 R1: also resolve the locator (or read the page text) inside cross-origin
+    /// frames (OOPIF), like `snapshot crossOriginFrames`. Opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cross_origin_frames: bool,
 }
 
 /// Why an attempt did not pass.
@@ -253,6 +264,10 @@ pub struct ElementObservation {
     pub has_attribute: bool,
     pub attribute: Option<String>,
     pub text: Option<String>,
+    /// Spec 029 R1: the cross-origin frame (`f<n>`) of the element; `None` in the main
+    /// document and its same-origin frames.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_id: Option<String>,
 }
 
 /// What one attempt saw: host state (URL/title) plus the probe's page text or elements.
@@ -465,6 +480,23 @@ impl ExpectQuery {
                 "expect pollMs must be {EXPECT_MIN_POLL_MS}..={EXPECT_MAX_POLL_MS}"
             )));
         }
+        if self.cross_origin_frames {
+            let applies = match &self.assertion {
+                Assertion::Text { locator: None, .. } => true,
+                Assertion::Url { .. } | Assertion::Title { .. } | Assertion::Screenshot { .. } => {
+                    false
+                }
+                _ => !matches!(
+                    self.locator().map(Locator::strategy),
+                    Some(Ok(LocatorStrategy::Ref { .. }))
+                ),
+            };
+            if !applies {
+                return Err(CommandError::invalid_argument(
+                    "crossOriginFrames applies to role/name, text and selector locators and to page text (not url, title, screenshot or a ref, which already names its frame)",
+                ));
+            }
+        }
         if self.lease.is_some() && !self.requires_lease() {
             return Err(CommandError::invalid_argument(
                 "expect only takes a lease with updateBaseline (it is read-only otherwise)",
@@ -598,6 +630,16 @@ impl ExpectQuery {
     }
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)
+    }
+    /// Spec 029: whether a visual assertion ignores antialiased pixels.
+    pub fn ignore_antialiasing(&self) -> bool {
+        match &self.assertion {
+            Assertion::Screenshot {
+                ignore_antialiasing,
+                ..
+            } => ignore_antialiasing.unwrap_or(EXPECT_DEFAULT_IGNORE_ANTIALIASING),
+            _ => EXPECT_DEFAULT_IGNORE_ANTIALIASING,
+        }
     }
     pub fn effective_poll_ms(&self) -> u64 {
         let poll = self.poll_ms.unwrap_or(DEFAULT_POLL_MS);
@@ -740,6 +782,7 @@ impl ExpectQuery {
                     "mode": screenshot_mode(*mode, reference.as_deref(), clip.as_ref()).as_str(),
                     "threshold": threshold.unwrap_or(EXPECT_DEFAULT_THRESHOLD),
                     "masks": mask.len(),
+                    "ignoreAntialiasing": self.ignore_antialiasing(),
                 });
                 if let Some(reference) = reference {
                     value["ref"] = json!(reference);
@@ -803,7 +846,11 @@ fn candidate(element: &ElementObservation) -> Value {
         .chars()
         .take(EXPECT_CANDIDATE_NAME_CHARS)
         .collect();
-    json!({"ref": element.reference, "role": element.role, "name": name})
+    let mut value = json!({"ref": element.reference, "role": element.role, "name": name});
+    if let Some(frame) = &element.frame_id {
+        value["frameId"] = json!(frame);
+    }
+    value
 }
 
 fn candidates(elements: &[ElementObservation]) -> Vec<Value> {
@@ -824,6 +871,9 @@ enum Raw {
 
 fn element_actual(query: &ExpectQuery, element: &ElementObservation) -> (Raw, bool) {
     let mut actual = json!({"ref": element.reference});
+    if let Some(frame) = &element.frame_id {
+        actual["frameId"] = json!(frame);
+    }
     let sensitive = sensitive_element(element);
     let decide = |passed: bool, actual: Value| {
         if passed {
@@ -1332,6 +1382,7 @@ pub fn expect_capability() -> Value {
         "kinds": EXPECT_KINDS,
         "states": EXPECT_STATES,
         "locators": LOCATOR_STRATEGIES,
+        "crossOriginFrames": "opt-in",
         "match": ["contains", "exact", "equals", "regex"],
         "not": true,
         "defaultTimeoutMs": DEFAULT_TIMEOUT_MS,
@@ -1340,13 +1391,17 @@ pub fn expect_capability() -> Value {
         "lease": "updateBaseline only",
         "visual": {
             "modes": ["viewport", "element", "clip"],
-            "baselines": "<screenshots>/baselines/<name>.png",
+            "baselines": "<baselines>/<name>.png",
+            "baselinesDefault": "<screenshots>/baselines",
+            "baselinesConfig": "artifacts setDirs baselines | --baselines-dir | NAUTAZ_BASELINES_DIR",
             "diffs": "<screenshots>/diffs",
+            "diffsRetention": "artifacts prune (baselines never)",
             "distance": "yiq",
             "defaultThreshold": EXPECT_DEFAULT_THRESHOLD,
             "minPollMs": EXPECT_VISUAL_MIN_POLL_MS,
             "maxMasks": EXPECT_MAX_MASKS,
-            "antialiasDetection": false,
+            "antialiasDetection": true,
+            "ignoreAntialiasingDefault": EXPECT_DEFAULT_IGNORE_ANTIALIASING,
         },
     })
 }
@@ -1399,6 +1454,7 @@ pub fn visual_outcome(query: &ExpectQuery, check: &VisualCheck) -> ExpectOutcome
                 "width": diff.width,
                 "height": diff.height,
                 "maskedPixels": diff.masked_pixels,
+                "antialiasedPixels": diff.antialiased_pixels,
             });
             if diff_passes(diff, max_pixels, max_ratio) {
                 ExpectOutcome {
@@ -2034,6 +2090,7 @@ mod tests {
             height: 10,
             diff_pixels: 3,
             masked_pixels: 4,
+            antialiased_pixels: 0,
         };
         let pass = visual_outcome(
             &query,
@@ -2042,7 +2099,7 @@ mod tests {
         assert!(pass.passed);
         assert_eq!(
             pass.actual,
-            json!({"diffPixels":3,"diffRatio":0.03,"width":10,"height":10,"maskedPixels":4})
+            json!({"diffPixels":3,"diffRatio":0.03,"width":10,"height":10,"maskedPixels":4,"antialiasedPixels":0})
         );
         let strict = q(json!({"space":"s","assert":{"kind":"screenshot","baseline":"home"}}));
         let fail = visual_outcome(
@@ -2057,7 +2114,7 @@ mod tests {
         );
         assert_eq!(
             strict.expected_json(false),
-            json!({"baseline":"home","mode":"viewport","threshold":0.1,"maxDiffPixels":0,"masks":0})
+            json!({"baseline":"home","mode":"viewport","threshold":0.1,"maxDiffPixels":0,"masks":0,"ignoreAntialiasing":true})
         );
         let size = visual_outcome(
             &strict,
@@ -2093,7 +2150,7 @@ mod tests {
         );
         assert_eq!(
             element.expected_json(false),
-            json!({"baseline":"btn","mode":"element","ref":"r3","threshold":0.2,"maxDiffPixels":0,"masks":1})
+            json!({"baseline":"btn","mode":"element","ref":"r3","threshold":0.2,"maxDiffPixels":0,"masks":1,"ignoreAntialiasing":true})
         );
     }
 
@@ -2341,5 +2398,145 @@ mod tests {
         // The plan it derives parses back.
         let plan: Vec<PlanStep> = serde_json::from_value(plan.clone()).unwrap();
         plan.iter().for_each(|step| step.validate().unwrap());
+    }
+
+    #[test]
+    fn s029_r1_cross_origin_frames_is_opt_in_for_locators_and_page_text() {
+        // Off by default; accepted with role/name, text and selector locators and with the
+        // page text assertion.
+        let plain = q(
+            json!({"space":"s","assert":{"kind":"state","locator":{"role":"button","name":"Pagar"},"state":"enabled"}}),
+        );
+        assert!(!plain.cross_origin_frames);
+        for assertion in [
+            json!({"kind":"state","locator":{"role":"button","name":"Pagar"},"state":"enabled"}),
+            json!({"kind":"count","locator":{"selector":"li"},"min":1}),
+            json!({"kind":"value","locator":{"text":"Ciudad"},"value":"x"}),
+            json!({"kind":"attribute","locator":{"selector":"#a"},"name":"href"}),
+            json!({"kind":"text","text":"Hola"}),
+        ] {
+            let query = q(json!({"space":"s","assert":assertion,"crossOriginFrames":true}));
+            assert!(query.cross_origin_frames, "{assertion}");
+        }
+        // Meaningless with the host state, a ref (it already names its frame) or a capture.
+        for assertion in [
+            json!({"kind":"url","url":"x"}),
+            json!({"kind":"title","title":"x"}),
+            json!({"kind":"state","locator":{"ref":"f1:r2"},"state":"visible"}),
+            json!({"kind":"screenshot","baseline":"home"}),
+        ] {
+            let error = query(json!({"space":"s","assert":assertion,"crossOriginFrames":true}))
+                .unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{assertion}");
+            assert!(
+                error.message.contains("crossOriginFrames"),
+                "{}",
+                error.message
+            );
+        }
+        // `false` is always accepted (the default spelled out).
+        assert!(
+            query(json!({"space":"s","assert":{"kind":"url","url":"x"},"crossOriginFrames":false}))
+                .is_ok()
+        );
+        // Plan steps carry it through.
+        let step: PlanStep = serde_json::from_value(json!({"op":"expect","assert":{"kind":"count","locator":{"selector":"li"},"min":1},"crossOriginFrames":true})).unwrap();
+        step.validate().unwrap();
+        let PlanStep::Expect(step) = step else {
+            panic!("expect step")
+        };
+        assert!(step.cross_origin_frames);
+    }
+
+    #[test]
+    fn s029_r1_candidates_and_actual_name_the_frame() {
+        let query = q(
+            json!({"space":"s","assert":{"kind":"state","locator":{"role":"button","name":"Pagar"},"state":"enabled"},"crossOriginFrames":true}),
+        );
+        let mut framed = element("f1:r3");
+        framed.frame_id = Some("f1".into());
+        // Ambiguous across the main document and an OOPIF: candidates carry frameId.
+        let outcome = compare(&query, &with(vec![element("r2"), framed.clone()]));
+        assert_eq!(outcome.reason, Some(ExpectReason::Ambiguous));
+        assert_eq!(
+            outcome.candidates,
+            vec![
+                json!({"ref":"r2","role":"textbox","name":"Ciudad"}),
+                json!({"ref":"f1:r3","role":"textbox","name":"Ciudad","frameId":"f1"}),
+            ]
+        );
+        // A unique match inside the frame passes and says where it is.
+        let outcome = compare(&query, &with(vec![framed.clone()]));
+        assert!(outcome.passed);
+        assert_eq!(outcome.actual["ref"], "f1:r3");
+        assert_eq!(outcome.actual["frameId"], "f1");
+        // noMatch suggestions keep the frame too.
+        let observation = ExpectObservation {
+            near: vec![framed],
+            ..Default::default()
+        };
+        let outcome = compare(&query, &observation);
+        assert_eq!(outcome.reason, Some(ExpectReason::NoMatch));
+        assert_eq!(outcome.candidates[0]["frameId"], "f1");
+        // The probe's JSON shape parses (`frameId` is optional).
+        let parsed: ElementObservation =
+            serde_json::from_value(json!({"ref":"r1","frameId":"f2"})).unwrap();
+        assert_eq!(parsed.frame_id.as_deref(), Some("f2"));
+        let parsed: ElementObservation = serde_json::from_value(json!({"ref":"r1"})).unwrap();
+        assert_eq!(parsed.frame_id, None);
+    }
+
+    #[test]
+    fn s029_r4_ignore_antialiasing_is_an_opt_out_flag() {
+        let visual = |extra: Value| {
+            let mut value = json!({"space":"s","assert":{"kind":"screenshot","baseline":"home"}});
+            for (key, item) in extra.as_object().unwrap() {
+                value["assert"][key] = item.clone();
+            }
+            query(value)
+        };
+        let default = visual(json!({})).unwrap();
+        assert_eq!(
+            default.ignore_antialiasing(),
+            EXPECT_DEFAULT_IGNORE_ANTIALIASING
+        );
+        assert!(
+            default.ignore_antialiasing(),
+            "antialias detection is on by default"
+        );
+        let off = visual(json!({"ignoreAntialiasing":false})).unwrap();
+        assert!(!off.ignore_antialiasing());
+        assert_eq!(off.expected_json(false)["ignoreAntialiasing"], false);
+        assert_eq!(default.expected_json(false)["ignoreAntialiasing"], true);
+        // Only for visual assertions.
+        assert!(
+            query(
+                json!({"space":"s","assert":{"kind":"text","text":"x","ignoreAntialiasing":true}})
+            )
+            .is_err()
+        );
+        let capability = expect_capability();
+        assert_eq!(capability["visual"]["antialiasDetection"], true);
+        assert_eq!(capability["visual"]["ignoreAntialiasingDefault"], true);
+        assert_eq!(capability["crossOriginFrames"], "opt-in");
+        assert_eq!(capability["visual"]["baselines"], "<baselines>/<name>.png");
+    }
+
+    #[test]
+    fn s029_r4_visual_outcome_reports_antialiased_pixels() {
+        let query = q(json!({"space":"s","assert":{"kind":"screenshot","baseline":"home"}}));
+        let diff = VisualDiff {
+            width: 10,
+            height: 10,
+            diff_pixels: 0,
+            masked_pixels: 0,
+            antialiased_pixels: 7,
+        };
+        let outcome = visual_outcome(
+            &query,
+            &VisualCheck::Compared(VisualCompare::Compared(diff)),
+        );
+        assert!(outcome.passed);
+        assert_eq!(outcome.actual["antialiasedPixels"], 7);
     }
 }

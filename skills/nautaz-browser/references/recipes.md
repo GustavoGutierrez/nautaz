@@ -295,8 +295,24 @@ what changes on its own (clocks, ads):
 {"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"home-hero","maxDiffRatio":0.001,"mask":[{"x":0,"y":0,"width":300,"height":40}]}}}
 ```
 
-Baselines live in `<screenshots>/baselines/`; a failure writes the actual and diff PNGs under
-`<screenshots>/diffs/`. MCP: `observe` `action:"expect"`; in `run` as an `expect` step.
+Baselines live in `<screenshots>/baselines/` (keep them in the project with
+`artifacts setDirs` `baselines` or `--baselines-dir`); a failure writes the actual and diff
+PNGs under `<screenshots>/diffs/`, which `nautaz artifacts prune` cleans (baselines never).
+Antialiased edge pixels are ignored by default (`ignoreAntialiasing:false` to count them).
+MCP: `observe` `action:"expect"`; in `run` as an `expect` step.
+
+A clock or a counter in the page: mask it by ref, then the comparison is stable:
+
+```json
+{"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"dashboard","mask":[{"ref":"r9"}]}}}
+```
+
+Inside a payment or login iframe from another site: add `crossOriginFrames:true` (refs come
+back as `f<n>:r<m>` with `frameId`):
+
+```json
+{"method":"expect","params":{"space":"SP","crossOriginFrames":true,"assert":{"kind":"value","locator":{"role":"textbox","name":"Card number"},"value":"4242","match":"contains"}}}
+```
 
 ## 15. Mock an API response or force an error (`route`)
 

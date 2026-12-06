@@ -33,12 +33,14 @@ use std::sync::{OnceLock, RwLock};
 pub const CONFIG_FILE: &str = "artifacts.json";
 pub const ENV_CONFIG_DIR: &str = "NAUTAZ_CONFIG_DIR";
 
-pub fn category(kind: ArtifactKind) -> Category {
+/// Retention category of a kind; `None` for the visual references (never pruned).
+pub fn category(kind: ArtifactKind) -> Option<Category> {
     match kind {
-        ArtifactKind::Screenshots => Category::Screenshots,
-        ArtifactKind::Recordings => Category::Recordings,
-        ArtifactKind::Pdf => Category::Pdf,
-        ArtifactKind::Evidence => Category::Evidence,
+        ArtifactKind::Screenshots => Some(Category::Screenshots),
+        ArtifactKind::Recordings => Some(Category::Recordings),
+        ArtifactKind::Pdf => Some(Category::Pdf),
+        ArtifactKind::Evidence => Some(Category::Evidence),
+        ArtifactKind::Baselines => None,
     }
 }
 
@@ -393,37 +395,59 @@ impl ArtifactRegistry {
         (self.env)(crate::retention::ENV_ARTIFACTS).is_some_and(|value| !value.is_empty())
     }
 
-    /// Effective folder of `kind` and its origin.
+    /// Effective folder of `kind` and its origin. A kind with a
+    /// [`ArtifactKind::default_parent`] (baselines) defaults to a sub-folder of its
+    /// parent's effective folder, reported as `default`.
     pub fn resolve(&self, kind: ArtifactKind) -> (PathBuf, DirVia) {
         let env = (self.env)(kind.env());
+        let parent = kind.default_parent().map(|parent| self.dir(parent));
         let (dir, via) = resolve_kind_dir(
             kind,
             DirSources {
                 flag: self.flags.get(&kind).map(PathBuf::as_path),
                 env: env.as_deref(),
                 saved: self.saved.dirs.get(&kind).map(String::as_str),
-                artifacts_env: self.artifacts_env(),
-                base: &self.base,
+                artifacts_env: parent.is_none() && self.artifacts_env(),
+                base: parent.as_deref().unwrap_or(&self.base),
             },
         );
         (absolute(&dir), via)
+    }
+
+    /// The folder of `kind` without flag, env or saved setting.
+    fn default_dir(&self, kind: ArtifactKind) -> PathBuf {
+        let parent = kind.default_parent().map(|parent| self.dir(parent));
+        let (dir, _) = resolve_kind_dir(
+            kind,
+            DirSources {
+                flag: None,
+                env: None,
+                saved: None,
+                artifacts_env: parent.is_none() && self.artifacts_env(),
+                base: parent.as_deref().unwrap_or(&self.base),
+            },
+        );
+        absolute(&dir)
     }
 
     pub fn dir(&self, kind: ArtifactKind) -> PathBuf {
         self.resolve(kind).0
     }
 
-    /// The retention layout of the effective folders (strict when the user chose them).
+    /// The retention layout of the effective folders (strict when the user chose them);
+    /// the baselines folder is protected, never a category.
     pub fn layout(&self) -> Layout {
         Layout {
             dirs: ArtifactKind::ALL
                 .iter()
-                .map(|kind| {
+                .filter_map(|kind| {
+                    let category = category(*kind)?;
                     let (dir, via) = self.resolve(*kind);
                     let strict = matches!(via, DirVia::Flag | DirVia::Env | DirVia::Config);
-                    (category(*kind), dir, strict)
+                    Some((category, dir, strict))
                 })
                 .collect(),
+            protected: vec![self.dir(ArtifactKind::Baselines)],
         }
     }
 
@@ -496,13 +520,8 @@ impl ArtifactRegistry {
                     "overriddenBy": if overridden { json!(via) } else { Value::Null },
                     "flag": kind.flag(),
                     "env": kind.env(),
-                    "default": resolve_kind_dir(kind, DirSources {
-                        flag: None,
-                        env: None,
-                        saved: None,
-                        artifacts_env: self.artifacts_env(),
-                        base: &self.base,
-                    }).0.display().to_string(),
+                    "default": self.default_dir(kind).display().to_string(),
+                    "defaultUnder": kind.default_parent().map(ArtifactKind::as_str),
                 }),
             );
         }
@@ -1119,6 +1138,78 @@ mod tests {
         let (dir, via) = registry.resolve(ArtifactKind::Screenshots);
         assert_eq!(via, DirVia::Flag);
         assert!(dir.is_absolute() && dir.ends_with("shots"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s029_r5_baselines_follow_screenshots_unless_configured() {
+        let root = temp("baselines");
+        let config = root.join("cfg/artifacts.json");
+        let base = root.join("artifacts");
+        let make = |flags: BTreeMap<ArtifactKind, PathBuf>, env: EnvReader| {
+            ArtifactRegistry::new(flags, None, Some(config.clone()), base.clone(), env)
+        };
+        let baselines = ArtifactKind::Baselines;
+        // Default: `<screenshots>/baselines`, so nothing moves for existing users.
+        let mut registry = make(BTreeMap::new(), env_of(&[]));
+        assert_eq!(
+            registry.resolve(baselines),
+            (base.join("baselines"), DirVia::Default)
+        );
+        // It follows a moved screenshots folder.
+        let shots = root.join("Pictures");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.screenshots = Some(shots.display().to_string());
+        registry.execute(&set).unwrap();
+        assert_eq!(
+            registry.resolve(baselines),
+            (shots.join("baselines"), DirVia::Default)
+        );
+        let view = registry.view();
+        assert_eq!(
+            view["dirs"]["baselines"]["default"],
+            shots.join("baselines").display().to_string()
+        );
+        assert_eq!(view["dirs"]["baselines"]["defaultUnder"], "screenshots");
+        // Saved folder (e.g. inside the user's repository).
+        let repo = root.join("repo/visual-baselines");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.baselines = Some(repo.display().to_string());
+        let view = registry.execute(&set).unwrap();
+        assert_eq!(view["dirs"]["baselines"]["via"], "config");
+        assert_eq!(registry.dir(baselines), repo);
+        assert_eq!(make(BTreeMap::new(), env_of(&[])).dir(baselines), repo);
+        // Env beats saved, the flag beats env.
+        let env = make(
+            BTreeMap::new(),
+            env_of(&[("NAUTAZ_BASELINES_DIR", "/srv/ci/baselines")]),
+        );
+        assert_eq!(
+            env.resolve(baselines),
+            (PathBuf::from("/srv/ci/baselines"), DirVia::Env)
+        );
+        let mut flags = BTreeMap::new();
+        flags.insert(baselines, PathBuf::from("/flag/baselines"));
+        let flagged = make(flags, env_of(&[("NAUTAZ_BASELINES_DIR", "/env")]));
+        assert_eq!(flagged.resolve(baselines).1, DirVia::Flag);
+        // Retention never measures or prunes it: it is protected, not a category.
+        let layout = registry.layout();
+        assert!(layout.dirs.iter().all(|(_, dir, _)| dir != &repo));
+        assert!(layout.protected.contains(&repo));
+        // Reset brings back the default under screenshots.
+        let mut reset = ArtifactsQuery::new(ArtifactsAction::Reset);
+        reset.kinds = Some(vec![baselines]);
+        registry.execute(&reset).unwrap();
+        assert_eq!(
+            registry.resolve(baselines),
+            (shots.join("baselines"), DirVia::Default)
+        );
+        assert!(
+            registry
+                .layout()
+                .protected
+                .contains(&shots.join("baselines"))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

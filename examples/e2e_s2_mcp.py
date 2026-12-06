@@ -402,6 +402,32 @@ def main():
             (resources, console, assets),
         )
 
+        # Spec 029 R3: observe expect (pass, EXPECT_FAILED grouped in details) and an expect step in run.
+        passed, expect_ok = tool("observe", {"action": "expect", "space": space,
+                                             "assert": {"kind": "text", "text": "Submitted"}})
+        check("029 observe expect passes (isError false)",
+              passed.get("isError") is False and expect_ok.get("passed") is True, expect_ok)
+        failed, expect_bad = tool("observe", {"action": "expect", "space": space, "timeoutMs": 300,
+                                              "assert": {"kind": "title", "title": "Nope"}})
+        bad = expect_bad.get("error", {})
+        check("029 observe expect failure -> isError with EXPECT_FAILED and grouped details",
+              failed.get("isError") is True and bad.get("code") == "EXPECT_FAILED"
+              and bad.get("details", {}).get("reason") == "mismatch"
+              and bad["details"].get("actual", {}).get("title") == "Submitted"
+              and "expected" in bad["details"] and bad["details"].get("attempts", 0) >= 1, expect_bad)
+        _, expect_plan = tool("run", {"space": space, "steps": [
+            {"op": "expect", "assert": {"kind": "url", "url": "/submitted", "match": "contains"}},
+            {"op": "expect", "assert": {"kind": "title", "title": "Submitted"}}]})
+        check("029 run with expect steps completes",
+              expect_plan.get("completed") is True and all(step.get("ok") for step in expect_plan.get("steps", [])),
+              expect_plan)
+        failed_plan, failed_plan_body = tool("run", {"space": space, "steps": [
+            {"op": "expect", "timeoutMs": 0, "assert": {"kind": "title", "title": "Nope"}}]})
+        failed_step = (failed_plan_body.get("steps") or failed_plan_body.get("error", {}).get("details", {}).get("steps") or [{}])[0]
+        check("029 run with a failing expect step reports EXPECT_FAILED with details",
+              "EXPECT_FAILED" in json.dumps(failed_plan_body) and '"mismatch"' in json.dumps(failed_plan_body),
+              (failed_plan.get("isError"), failed_plan_body, failed_step))
+
         # Spec 026 (D6): emulation/policy/route through act; route list/har/trace/record through inspect.
         _, emulated = tool("act", {"action": "emulation", "space": space, "emulation": {
             "geolocation": {"latitude": 35.6762, "longitude": 139.6503}, "permissions": {"geolocation": "grant"},
@@ -575,6 +601,20 @@ def main():
             mdaemon_error.get("isError") is True and "structuredContent" not in mdaemon_error,
             mdaemon_error,
         )
+        mexpect = mtool("observe", {"action": "expect", "space": space,
+                                    "assert": {"kind": "url", "url": "/submitted", "match": "contains"}})
+        check("029 modern observe expect passes in structuredContent",
+              mexpect.get("isError") is False and mexpect.get("structuredContent", {}).get("passed") is True, mexpect)
+        mexpect_bad = mtool("observe", {"action": "expect", "space": space, "timeoutMs": 300,
+                                        "assert": {"kind": "title", "title": "Nope"}})
+        mbad = json.loads(mexpect_bad["content"][0]["text"]).get("error", {}) if mexpect_bad.get("content") else {}
+        check("029 modern observe expect failure -> isError, EXPECT_FAILED, details, no structuredContent",
+              mexpect_bad.get("isError") is True and "structuredContent" not in mexpect_bad
+              and mbad.get("code") == "EXPECT_FAILED" and mbad.get("details", {}).get("reason") == "mismatch", mexpect_bad)
+        mplan = mtool("run", {"space": space, "steps": [
+            {"op": "expect", "assert": {"kind": "title", "title": "Submitted"}}]})
+        check("029 modern run with an expect step",
+              mplan.get("isError") is False and mplan.get("structuredContent", {}).get("completed") is True, mplan)
         legacy_init = mrpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "x", "version": "1"}})
         check(
             "021 initialize still answers the legacy revision in the same process",

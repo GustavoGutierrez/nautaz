@@ -108,7 +108,7 @@ pub fn run(options: &ArtifactsOptions) -> i32 {
     if options.action == ArtifactsAction::Usage {
         println!(
             "{}",
-            json!({"ok": true, "dir": dir, "dirs": dirs_json(&layout), "units": units.len(), "usage": before.to_json()})
+            json!({"ok": true, "dir": dir, "dirs": dirs_json(&layout), "neverPruned": layout.protected, "units": units.len(), "usage": before.to_json()})
         );
         return 0;
     }
@@ -135,6 +135,7 @@ pub fn run(options: &ArtifactsOptions) -> i32 {
             "ok": failures.is_empty(),
             "dir": dir,
             "dirs": dirs_json(&layout),
+            "neverPruned": layout.protected,
             "dryRun": options.dry_run,
             "deleted": deleted,
             "freedBytes": plan.freed_bytes(),
