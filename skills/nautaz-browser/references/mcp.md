@@ -137,7 +137,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `html` | `space`, `selector`, `ref`, `revision`, `all`, `index`, `mode` (`outer`/`inner`), `cursor`, `maxChars`, `pretty`, `strip`, `maxDepth`, `frames` | `html` |
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
 | `pdf` | `space`, `media`, `paper`, `paperWidth`, `paperHeight`, `landscape`, `preferCssPageSize`, `margins`, `scale`, `printBackground`, `pageRanges`, `headerFooter`, `tagged`, `outline`, `lease` | `pdf` |
-| `expect` | `space`, `assert` (required object, see `commands.md` § expect), `not`, `timeoutMs`, `pollMs`, `lease` (only `updateBaseline`) | `expect` |
+| `expect` | `space`, `assert` (required object, see `commands.md` § expect), `not`, `timeoutMs`, `pollMs`, `crossOriginFrames`, `lease` (only `updateBaseline`) | `expect` |
 
 ### `act` (direct commands, not the F54 `act` command)
 

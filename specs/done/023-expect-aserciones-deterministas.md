@@ -4,7 +4,7 @@
 > (`e2e_s3_expect.py` 77/0/0, regresiones en verde; ver «Evidencia»); cerrada por decisión del
 > usuario con la evidencia automática. Lo no cubierto (iframes cross-origin, máscara animada,
 > `e2e_s2_mcp.py`) y las preguntas P6/P7 pasan a la spec 029
-> ([`backlog/029-expect-seguimiento.md`](../backlog/029-expect-seguimiento.md)). Base para la
+> ([`029-expect-seguimiento.md`](029-expect-seguimiento.md)). Base para la
 > 025 (Gherkin); incluye la capacidad 8 (diferencia visual).
 
 ## Problema

@@ -353,7 +353,7 @@ redacted for sensitive fields and typed secrets.
 
 `space`, `assert` (required), `not` (false), `timeoutMs` (0–30000, default 5000; 0 = one
 attempt), `pollMs` (10–1000, default 100; ≥ 250 for screenshots), `lease?` (only
-`updateBaseline`).
+`updateBaseline`), `crossOriginFrames` (false; also look inside cross-origin iframes).
 
 | `assert.kind` | Fields | Passes when |
 | --- | --- | --- |
@@ -364,7 +364,7 @@ attempt), `pollMs` (10–1000, default 100; ≥ 250 for screenshots), `lease?` (
 | `state` | `locator`, `state` (`visible`, `hidden`, `enabled`, `disabled`, `checked`, `unchecked`, `focused`, `editable`) | the single match is in that state (`hidden` also passes with no match) |
 | `value` | `locator`, `value`, `match?` (default `exact`; `contains`, `regex`) | the single match's form value matches |
 | `attribute` | `locator`, `name`, `value?`, `match?` | the attribute is present (and matches `value`) |
-| `screenshot` | `baseline` (`[a-z0-9._-]`, ≤ 64), `mode?` (`viewport`/`element`/`clip`), `ref?`/`revision?`, `clip?`, `threshold?` (0–1, default 0.1), `maxDiffPixels?` (default 0) or `maxDiffRatio?`, `mask?` (≤ 16 of `{ref}` or `{x,y,width,height}` in viewport CSS px), `updateBaseline?` | the capture matches `<screenshots>/baselines/<baseline>.png` (YIQ distance per pixel) |
+| `screenshot` | `baseline` (`[a-z0-9._-]`, ≤ 64), `mode?` (`viewport`/`element`/`clip`), `ref?`/`revision?`, `clip?`, `threshold?` (0–1, default 0.1), `maxDiffPixels?` (default 0) or `maxDiffRatio?`, `mask?` (≤ 16 of `{ref}` or `{x,y,width,height}` in viewport CSS px), `ignoreAntialiasing?` (default true), `updateBaseline?` | the capture matches `<baselines>/<baseline>.png` (YIQ distance per pixel; antialiased edge pixels do not count unless `ignoreAntialiasing:false`) |
 
 `locator` (shared with `find` and Gherkin, spec 025): exactly one of `{ref, revision?}`,
 `{role, name?, exact?}` (`exact` default true), `{name, exact?}` (any element with a
@@ -375,6 +375,15 @@ collapsed, `exact:true` = whole string, case-sensitive; `exact:false` = case-ins
 substring. Strings up to 2000 characters. Non-ref locators only see visible elements; a ref
 without `revision` that is gone counts as no match.
 
+`crossOriginFrames:true` (spec 029) runs the same probe inside every cross-origin iframe
+(OOPIF, up to 16, like `snapshot` F24) for `role`/`name`/`text`/`selector` locators and for
+page `text`: matches there get `f<n>:r<m>` refs (they act like snapshot refs) and `frameId`
+in `actual` and in `candidates`; `count` sums every document; page text appends each frame's
+text. Rejected (`INVALID_ARGUMENT`) with `url`, `title`, `screenshot` and `ref` locators (an
+`f<n>:r<m>` ref already reaches its frame). Off by default: without it nothing changes. Cost
+measured: one evaluation ~9 ms with 1 OOPIF, ~11 ms with 4 (2 ms without frames); the first
+call binds the frames (~60 ms).
+
 ```json
 {"method":"expect","params":{"space":"SP","assert":{"kind":"text","text":"Pedido confirmado"}}}
 {"method":"expect","params":{"space":"SP","assert":{"kind":"url","url":"/checkout/done","match":"contains"},"timeoutMs":10000}}
@@ -384,6 +393,8 @@ without `revision` that is gone counts as no match.
 {"method":"expect","params":{"space":"SP","assert":{"kind":"attribute","locator":{"ref":"r12"},"name":"aria-expanded","value":"true"}}}
 {"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"home-hero","updateBaseline":true}}}
 {"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"home-hero","maxDiffRatio":0.001,"mask":[{"x":0,"y":0,"width":300,"height":40}]}}}
+{"method":"expect","params":{"space":"SP","crossOriginFrames":true,"assert":{"kind":"state","locator":{"role":"button","name":"Pagar"},"state":"enabled"}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"logo","ignoreAntialiasing":false}}}
 ```
 
 ```jsonc
@@ -402,7 +413,14 @@ passes because the locator matches nothing (except `state:"hidden"` and `count`)
 rejected for `screenshot`. Visual: `updateBaseline:true` writes the PNG and a `.json` sidecar
 (size, dpr, mode, redacted URL) → `baselineCreated`/`baselineUpdated`; a missing baseline is
 `EXPECT_BASELINE_MISSING`; a failure writes `<screenshots>/diffs/<id>-actual.png` and
-`-diff.png` (red = different, blue = masked) and returns `actualPath`/`diffPath` in `actual`.
+`-diff.png` (red = different, yellow = antialiased and ignored, blue = masked) and returns
+`actualPath`/`diffPath` in `actual` (plus `diffPixels`, `antialiasedPixels`, `maskedPixels`).
+Masks are how to compare pages with clocks, counters or animations: mask the moving element
+(`{ref}`) or its rectangle. Baselines folder (spec 029): `<screenshots>/baselines` by default;
+`artifacts setDirs` `baselines`, `--baselines-dir` or `NAUTAZ_BASELINES_DIR` move it (for
+example into the project repository). Changing it moves nothing: copy the existing
+`<name>.png` + `<name>.json` pairs yourself. `artifacts prune` deletes old `diffs/` files and
+never the baselines.
 Canopy overlays are hidden for the capture (`overlaysHidden:true`). A running `expect` stops on
 `cancel` (`CANCELLED`). Plan step: `{"op":"expect","assert":…}` (no `space`/`lease`).
 
@@ -1154,7 +1172,7 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 
 ### `artifacts` (no space, no lease)
 
-`action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`: absolute folders)
+`action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`, `baselines`: absolute folders)
 / `reset` (`kinds?`, default all) / `setDefaults` (`format`/`codec`, or `reset:true`)
 / `uploadLimits` (read) / `setUploadLimits` (`maxFileBytes`/`maxTotalBytes` in bytes, or
 `reset:true`). Every action answers with the same view.
@@ -1173,7 +1191,8 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 ```jsonc
 {"dirs":{"recordings":{"path":"/home/me/Videos/nautaz","via":"config","saved":"/home/me/Videos/nautaz",
   "overriddenBy":null,"flag":"--recordings-dir","env":"NAUTAZ_RECORDINGS_DIR","default":"/…/artifacts/recordings"},
-  "screenshots":{…},"pdf":{…},"evidence":{…}},
+  "screenshots":{…},"pdf":{…},"evidence":{…},
+  "baselines":{"path":"/…/artifacts/screenshots/baselines","via":"default","defaultUnder":"screenshots",…}},
  "base":"/…/artifacts","config":"/home/me/.config/nautaz/artifacts.json",
  "recordingDefaults":{"format":"mp4","codec":"vp9","via":"config"},
  "uploadLimits":{"maxFileBytes":524288000,"maxTotalBytes":1073741824,

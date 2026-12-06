@@ -1,8 +1,11 @@
 # 029 — Seguimiento de `expect`: iframes cross-origin, máscaras animadas y referencias
 
-> **Estado:** backlog — 2026-12-06 — creada al cerrar la spec 023
-> ([`done/023-expect-aserciones-deterministas.md`](../done/023-expect-aserciones-deterministas.md))
-> con lo que quedó sin cubrir y las preguntas abiertas P6 y P7. No bloquea la 025 (Gherkin).
+> **Estado:** done — 2026-12-06 — cerrada con evidencia automática en Linux (CEF 154): R1–R6
+> verificados. `crossOriginFrames` en `expect`, máscara sobre un reloj de 100 ms, `expect` en
+> `e2e_s2_mcp.py` (dos eras), antialias tipo *pixelmatch* por defecto (P6), carpeta `baselines`
+> configurable (P7) y poda de `diffs/` sin tocar referencias. `cargo test --locked` 655,
+> `e2e_s3_expect.py` 117/0/0, `e2e_s2_mcp.py --headless` 65/65. Creada al cerrar la 023
+> ([`023-expect-aserciones-deterministas.md`](023-expect-aserciones-deterministas.md)).
 
 ## Problema
 
@@ -57,3 +60,70 @@ aplazadas:
 `cargo test --locked` en verde (TDD de R4 si aplica), `e2e_s3_expect.py` ampliado (R1, R2,
 R6), `e2e_s2_mcp.py --headless` ampliado (R3) y regresiones `e2e_s2_frames.py` y
 `e2e_s2.py --headless`.
+
+## Decisiones (2026-12-06)
+
+- **R1 — `crossOriginFrames` en `expect`.** Opt-in en la consulta (`ExpectQuery.crossOriginFrames`,
+  también en pasos de `plan` y en MCP `observe`), igual que `snapshot` F24. Con la opción, el
+  mismo probe de observación se ejecuta en cada iframe cross-origin enlazado a su `<iframe>`
+  (hasta `MAX_PROBED_FRAMES` = 16); los frames sin enlace se enlazan una sola vez con la
+  maquinaria de F24 (`snapshot_cross_origin_frames`) y no se reintenta el mismo conjunto en cada
+  intento. Los elementos encontrados llevan ref `f<n>:r<m>` (accionable) y `frameId` en
+  `actual` y en `candidates`; `count` suma todos los documentos; el texto de página añade el de
+  cada frame. Se rechaza (`INVALID_ARGUMENT`) con `url`, `title`, `screenshot` y localizador
+  `ref` (una ref `f<n>:r<m>` ya llega a su frame). Sin la opción no cambia nada. Coste medido
+  (headless, debug): una evaluación 2 ms sin frames, 9 ms con 1 OOPIF y 11 ms con 4; la primera
+  llamada enlaza los frames (~58 ms). No hace falta un límite propio aparte de los 16 frames de F24.
+- **R2 — Máscaras sobre contenido animado.** Sin cambios de código: E2E con un reloj que cambia
+  cada 100 ms. Sin máscara falla siempre (`mismatch`, varios intentos); con una máscara de
+  rectángulo pasa al primer intento con 0 píxeles distintos; con una máscara por `ref` pasa 5
+  veces seguidas mientras el reloj sigue avanzando.
+- **R4 (P6) — Detección de antialias tipo *pixelmatch*, activa por defecto.** Se adopta el
+  algoritmo de *pixelmatch* (vecindario 3×3, brillo, como mucho 2 hermanos iguales y
+  `has_many_siblings` en las dos imágenes) en `nautaz-protocol/src/visual_diff.rs` con TDD; los
+  píxeles de antialias no cuentan como diferencia, se informan en `actual.antialiasedPixels` y se
+  pintan amarillos en el PNG de diferencias. `assert.ignoreAntialiasing:false` los cuenta (opt-out);
+  `capabilities.expect.visual.antialiasDetection:true` e `ignoreAntialiasingDefault:true`. Queda
+  activa por defecto porque la batería visual existente de `e2e_s3_expect.py` sigue en verde con
+  ella (los bloques sólidos no tienen bordes de antialias) y el caso real (un bloque desplazado
+  medio píxel) da 200 píxeles de antialias que antes fallaban la comparación. SSIM se descarta:
+  es una medida global que no dice qué píxeles cambiaron, no encaja con `maxDiffPixels` ni con
+  las máscaras y es más cara; P6 queda cerrada.
+- **R5 (P7) — Carpeta de referencias configurable.** Nuevo tipo `baselines` en `artifacts`
+  (spec 019): `--baselines-dir` > `NAUTAZ_BASELINES_DIR` > guardada (`artifacts setDirs`
+  `baselines`, `artifacts.json`) > por defecto. El valor por defecto sigue siendo
+  `<screenshots>/baselines` (sigue a la carpeta de capturas efectiva; `artifacts dirs` lo marca con
+  `defaultUnder:"screenshots"`), así que nadie tiene que migrar. Motivo: las referencias se
+  versionan con el proyecto del usuario y deben poder vivir en su repositorio. Migración: cambiar
+  la carpeta no mueve nada; copiar los pares `<nombre>.png` + `<nombre>.json` a la carpeta nueva
+  (mientras otra carpeta está configurada, la antigua no se lee: `EXPECT_BASELINE_MISSING`). La
+  sección «Grabaciones y capturas» de la ventana no muestra esta carpeta (se configura por socket,
+  CLI o variable; el texto ES/EN ya existe en `i18n.rs` para el modelo).
+- **R6 — Retención de `diffs/`.** La retención F47 (`artifacts usage|prune` y las cuotas)
+  cuenta y poda `<screenshots>/diffs/` como capturas (una unidad por comparación:
+  `<uuid>-actual.png` + `<uuid>-diff.png`, solo nombres de Nautaz) y **nunca** la carpeta de
+  referencias, aunque esté dentro de la carpeta de capturas o la comparta (`Layout.protected`,
+  `neverPruned` en la salida). TDD en `nautaz-runtime/src/retention.rs`.
+- **R3 — MCP.** `observe` `expect` reenvía también `crossOriginFrames`. El catálogo no cambia
+  (`crossOriginFrames` ya era una propiedad de `observe` y `ignoreAntialiasing` va dentro de
+  `assert`): `tools/list` 2025-11-25 mide 13 919 B (tope 14 000).
+
+## Evidencia (Linux, CEF 154, 2026-12-06)
+
+- `cargo test --locked`: 655 (106 raíz + 2 arquitectura + 3 contrato + 24 import + 73 interfaces + 290 protocolo + 112 runtime + 10 theme + 35 update); `cargo test --locked -p nautaz-desktop`: 148.
+  TDD nuevo: `nautaz-protocol` (`s029_r1_*` ×2, `s029_r4_*` ×5, `s029_r5_*`), `nautaz-runtime`
+  (`s029_r5_*`, `s029_r6_*` ×2) y `nautaz-interfaces` (`s029_observe_expect_forwards_cross_origin_frames`).
+- `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_expect.py`: 117/0/0 (antes 77):
+  R1 (estado, valor, atributo, conteo y texto dentro de un OOPIF, pasan y fallan; `frameId` en
+  candidatos; la ref devuelta hace clic dentro del frame; sin la opción igual que la 023; coste
+  con 1 y 4 OOPIF), R2, R4 (200 píxeles de antialias ignorados; con el opt-out cuentan y falla),
+  R5 (`setDirs`, `reset`, `--baselines-dir`) y R6 (`artifacts prune` borra los diffs viejos y
+  conserva las referencias por defecto y la carpeta configurada).
+- `e2e_s2_mcp.py --headless`: 65/65 (antes 58): `observe` `expect` que pasa y que falla con
+  `details` agrupados e `isError:true`, pasos `expect` en `run` (incluido uno que falla), en las
+  dos eras.
+- Regresiones: `e2e_s2.py --headless` 171/171, `e2e_s3_gherkin025.py` 23/23,
+  `e2e_s3_linux.py` 46/0/1 (GAP de siempre: SIGKILL deja el perfil temporal),
+  `DISPLAY=:1 e2e_s2_frames.py` 25/25.
+- `cargo fmt --check`, `cargo check --locked --features cef-check,desktop`, clippy de los crates
+  tocados, `scripts/audit.sh` y `check_examples.py` (432 ejemplos, 0 fallos) limpios.
