@@ -16,7 +16,6 @@
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
 | 028 | [Windows y macOS: builds y paquetes en el CI de release](028-windows-y-macos.md) | in-progress: alcance redefinido (2026-12-06): compilar y empaquetar Windows x86_64 (DLL + bootstrap de CEF, NSIS por usuario, zip) y macOS Apple Silicon (`.app` + `.dmg` sin firmar) en `release-linux.yml`; build cruzado de Windows verificado en local (exports `RunWinMain`/`RunConsoleMain`, instalador 146,8 MB, zip 210,7 MB); pendiente la primera corrida del CI (`windows` nativo y `macos`); ejecución real y firma en la 034 |
-| 030 | [Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto](030-snapshot-ax-seguimiento.md) | in-progress (2026-12-06): perfilado de la latencia de `ax`, `interactiveOnly` en formularios, E2E de `AX_UNAVAILABLE`, AX de OOPIF, un solo `find`, líneas base y modo por defecto |
 
 
 ## Done
@@ -49,6 +48,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](done/027-storage-estado-y-evaluate.md) | Spec | `storage` (localStorage/sessionStorage/IndexedDB de orígenes cargados), archivo de estado `nautaz.state/v1` con la política de cookies de la 017, `evaluate` en mundo aislado con doble llave; `e2e_s3_storage027.py` 91/0/0, 643 tests; seguimiento en la 033 |
 | 025 | [Gherkin determinista con Cucumber Expressions](done/025-gherkin-determinista-cucumber-expressions.md) | Spec | Registro de 65 pasos ES/EN con Cucumber Expressions y parámetros tipados, localizador unificado (023/024), DataTables, DocStrings, `--list-steps`, `--dry-run`, `suggest`, NDJSON (Messages 35.0.0); `e2e_s3_gherkin025.py` 23/23, 619 tests, `audit.sh` limpio; seguimiento en la 031 |
 | 026 | [Red y entorno: interceptación, emulación ampliada, MCP, HAR y traza](done/026-red-y-entorno.md) | Spec | `route` opt-in (abort/fulfill/continue), red/CPU/geolocalización/permisos por espacio, `har`, `trace`, MCP (D6), «Red simulada»; `e2e_s3_network.py` 56/0/1 (GAP = *service worker*), `e2e_s3_network_window.py` 6/6, `e2e_s2_mcp.py --headless` 58/58, `e2e_s2.py --headless` 171/171; seguimiento en la [032](backlog/032-red-y-entorno-seguimiento.md) |
+| 030 | [Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto](done/030-snapshot-ax-seguimiento.md) | Spec | `ax` −25–35 % de latencia, filas de acción MCP con `interactiveOnly` (20–45 % del DOM compacto), `AX_UNAVAILABLE` con un fallo real, árbol AX de los iframes cross-origin por sesión DevTools, un solo `find`, líneas base por parámetros; `e2e_s3_snapshot_ax.py` 106/0/0, 652 tests; `dom` sigue por defecto (decisión en la 036) |
 
 > La documentación operativa vive en [Operación y evidencia](../docs/operacion-y-evidencia.md) y no consume ID de spec.
 
@@ -63,8 +63,9 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 032 | [Seguimiento de red y entorno: plan, MCP, `fulfill` desde archivo, carpetas y *service workers*](backlog/032-red-y-entorno-seguimiento.md) | Creada al cerrar la 026: pasos de plan `route`/`emulation` (D5), `claim`/`release` por MCP (P7), `fulfill` desde archivo (P1), `consent` solo `reject` por MCP (P6), carpetas y retención de HAR y trazas, `fetch` de *service workers*, icono de «Red simulada» |
 | 033 | [Seguimiento de almacenamiento, estado y `evaluate`](backlog/033-storage-estado-seguimiento.md) | Creada al cerrar la 027: revisión del chip en la ventana, cifrado opcional del archivo de estado, `state` por MCP en carpeta configurada, `world:"main"`, red a terceros con `evaluate` |
 | 034 | [Windows y macOS: ejecución real, firma, notarización y actualización](backlog/034-windows-y-macos-ejecucion-y-firma.md) | Creada al redefinir la 028 (2026-12-06): F40/F41 con los gates de `bootstrap.rs` quitados solo con evidencia, firma y notarización, F46 sin symlinks, `platforms`, render; bloqueada por máquinas y certificados |
+| 036 | [Snapshot AX: modo por defecto, coste fijo y OOPIF anidados](backlog/036-snapshot-ax-modo-por-defecto.md) | Creada al cerrar la 030: decisión del usuario sobre `ax` por defecto (P1), `ax` ≤ 2× `dom` en páginas pequeñas, OOPIF anidados y `scopeRef` cross-origin con árbol AX, bench con varios iframes |
 
-Siguiente ID libre: **035**.
+Siguiente ID libre: **037** (la 035 queda reservada para el trabajo en paralelo sobre la 029).
 
 ### Mapa de capacidades pendientes (2026-12-06)
 

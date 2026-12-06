@@ -66,3 +66,92 @@ Notas:
   sin el filtro sí aparece.
 - El coste de `ax` es el mapeo AX → ref (DevTools en tubería + un probe), lineal en los nodos
   de la página devuelta; `find` en modo DOM no usa DevTools.
+
+## Spec 030: latencia, filas de acción y orden (2026-12-06)
+
+Mismo script, ampliado: `dom-100`/`ax-100` (`limit:100`), `engineMedianMs` (el `duration_ms`
+que el propio daemon mide al ejecutar la orden, sin el *tick* de sondeo del socket que redondea
+la latencia de pared de una orden rápida a ~10/20 ms) y `order` (P6). 15 corridas, mediana,
+*headless*, máquina con carga media 5–8. «Antes» = binario de depuración de `develop` a7b75ad;
+«después» = esta rama, depuración y release (`cargo build --release --locked --features
+cef-engine,recording`). Datos en bruto: `bench/results/2026-12-06-snapshot-ax-030/`
+(`before-debug.json`, `after-debug.json`, `after-release.json`).
+
+```bash
+export LD_LIBRARY_PATH=$PWD/target/release
+env -u DISPLAY -u WAYLAND_DISPLAY python3 bench/snapshot_modes.py $PWD/target/release/nautaz --runs 15
+```
+
+### R1: latencia de `ax` frente a `dom`
+
+Perfil (traza `ax timings` con `NAUTAZ_LOG=nautaz_cef=debug`, catálogo, `limit:100`, depuración):
+antes ~42 ms dentro del motor: `Accessibility.getFullAXTree` ~20 ms (de ellos ~8 ms en
+convertir ~300 KB de JSON a `Value`), cierre (`releaseObjectGroup` + `Accessibility.disable`
+en serie) 5,8 ms, búsqueda del host de Canopy 2,2 ms, `DOM.resolveNode` 3–4 ms,
+`Runtime.callFunctionOn` (uno por nodo) 4–6 ms y el probe de mapeo 6–9 ms. Cambios: el árbol se
+deserializa a estructuras tipadas (`parse_ax_tree_bytes`) en vez de `Value`; el árbol y la
+búsqueda de Canopy van en una sola tubería; todos los elementos del documento principal se
+aparcan con un único `Runtime.callFunctionOn`; el probe ya no recalcula nombre ni rol (vienen
+del árbol AX); el cierre se envía sin esperar respuesta. Después: árbol 8 ms, *parse* 5 ms,
+`callFunctionOn` 2,9 ms, cierre 1,5 ms, Canopy 0.
+
+Mediana en ms (motor / pared):
+
+| Página | Build | `dom-100` | `ax-100` | `ax-100`/`dom-100` | `dom` | `ax` | `ax`/`dom` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Catálogo | antes, depuración | 12,5 / 20,5 | 45,1 / 51,6 | 3,6× / 2,5× | 17,9 / 28,3 | 61,0 / 69,1 | 3,4× / 2,4× |
+| | después, depuración | 14,2 / 20,7 | 28,1 / 35,7 | 2,0× / 1,7× | 19,7 / 28,1 | 40,5 / 49,5 | 2,1× / 1,8× |
+| | después, release | 11,6 / 18,5 | 19,6 / 24,5 | 1,7× / 1,3× | 12,3 / 20,2 | 25,8 / 33,1 | 2,1× / 1,6× |
+| Formulario | antes, depuración | 14,2 / 20,1 | 42,5 / 50,3 | 3,0× / 2,5× | 14,5 / 21,0 | 42,8 / 51,8 | 3,0× / 2,5× |
+| | después, depuración | 14,3 / 20,3 | 28,2 / 35,3 | 2,0× / 1,7× | 14,7 / 20,6 | 30,8 / 37,9 | 2,1× / 1,8× |
+| | después, release | 11,6 / 20,2 | 22,3 / 27,3 | 1,9× / 1,4× | 11,8 / 20,4 | 20,8 / 30,3 | 1,8× / 1,5× |
+| Artículo | antes, depuración | 12,3 / 20,1 | 44,8 / 54,1 | 3,6× / 2,7× | 13,3 / 20,8 | 48,8 / 55,6 | 3,7× / 2,7× |
+| | después, depuración | 13,3 / 21,6 | 29,0 / 39,5 | 2,2× / 1,8× | 14,5 / 20,8 | 33,8 / 41,5 | 2,3× / 2,0× |
+| | después, release | 7,7 / 12,3 | 19,2 / 22,2 | 2,5× / 1,8× | 9,1 / 15,1 | 22,7 / 30,0 | 2,5× / 2,0× |
+| SPA | antes, depuración | 9,0 / 15,0 | 26,1 / 33,1 | 2,9× / 2,2× | 6,8 / 15,0 | 26,5 / 33,3 | 3,9× / 2,2× |
+| | después, depuración | 7,5 / 11,5 | 19,4 / 27,2 | 2,6× / 2,4× | 8,4 / 14,5 | 20,1 / 26,8 | 2,4× / 1,8× |
+| | después, release | 4,9 / 10,2 | 14,2 / 21,0 | 2,9× / 2,1× | 7,0 / 10,6 | 13,4 / 20,5 | 1,9× / 1,9× |
+
+`ax` baja un 25–35 % en depuración (catálogo `ax-100` 45 → 28 ms de motor). La meta ≤ 2× se
+cumple en pared en catálogo, formulario y artículo, y en motor en catálogo y formulario; no en
+las páginas pequeñas (SPA, artículo en release), donde `dom` tarda 5–9 ms y `ax` conserva un
+coste fijo de ~10 ms: el árbol (5–8 ms) más la ida y vuelta del probe de mapeo. Quitar esa ida
+y vuelta (aparcar y mapear en una sola evaluación) queda para la spec 036.
+
+### R2: `interactiveOnly` como filas de acción
+
+En la vista compacta MCP, con `interactiveOnly:true` cada nodo es una fila de acción (`ref`,
+`role`, `name`, `states`, `value` y marcas no por defecto; sin `depth`, `rect` ni el
+`editable:true` que ya implica un rol de texto). La respuesta del daemon no cambia. Tokens MCP
+de `ax`+`interactiveOnly` frente al DOM compacto:
+
+| Página | Antes | Después |
+| --- | ---: | ---: |
+| Catálogo | 61 % | 31 % |
+| Formulario | 96 % | 45 % |
+| Artículo | 36 % | 20 % |
+| SPA | 46 % | 26 % |
+
+Meta ≤ 60 % cumplida en las cuatro. Además las opciones de un `<select>` nativo (que viven en
+el desplegable del agente de usuario y se eligen con `select` sobre el combobox) salen de
+`interactiveOnly` (catálogo 130 → 128 nodos). E2E: en una página con 12 controles (texto,
+búsqueda, número, área, casilla, radio, `select`, botones, enlace, `role=button`, `role=tab` y
+un botón fuera de la vista), cada fila se acciona por su ref y todos los manejadores se
+disparan.
+
+### P6: orden por documento o por caja
+
+`order` compara el orden de documento de los nodos `ax`+`interactiveOnly` con el orden de
+pintado/caja (arriba-abajo, luego izquierda-derecha, como browser-use):
+
+| Página | Nodos | Pares invertidos |
+| --- | ---: | ---: |
+| Catálogo | 128 | 0,75 % |
+| Formulario | 85 | 0,03 % |
+| Artículo | 65 | 0 % |
+| SPA | 26 | 0 % |
+
+(En el catálogo 122 nodos cambian de índice porque el desplazamiento de unos pocos corre a los
+demás, pero solo el 0,75 % de los pares se invierte.) Los bytes no dependen del orden.
+Decisión: orden de documento, que es el de lectura de las tecnologías de asistencia y el mismo
+de `dom`.

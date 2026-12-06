@@ -1,7 +1,9 @@
 # 030 — Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto
 
-> **Estado:** in-progress — 2026-12-06 — en ejecución. Creada al cerrar la spec 024
-> ([`done/024-snapshot-ax-find-y-delta.md`](done/024-snapshot-ax-find-y-delta.md)) con lo que
+> **Estado:** done — 2026-12-06 — R1–R6 con evidencia (ver «Estado de la implementación»);
+> R7 decidido sin cambiar el modo por defecto, pendiente del usuario en la
+> [036](../backlog/036-snapshot-ax-modo-por-defecto.md). Creada al cerrar la spec 024
+> ([`024-snapshot-ax-find-y-delta.md`](024-snapshot-ax-find-y-delta.md)) con lo que
 > quedó por debajo de la meta, lo no cubierto por E2E y sus preguntas abiertas P1–P3, P5 y P6.
 > La unificación de `FindLocator` (024) y `Locator` (023) no está aquí: la hace la spec 025.
 
@@ -44,3 +46,71 @@ La 024 se cerró con R1–R14 verificados (`e2e_s3_snapshot_ax.py` 84/0/0, regre
 `interactiveOnly`, orden), bench actualizado en `docs/benchmarks-snapshot-ax.md`,
 `e2e_s3_snapshot_ax.py` ampliado (R2, R3, R4) y regresiones `e2e_s2_refs007.py`,
 `e2e_s2_frames.py`, `e2e_s3_canopy.py`, `e2e_s2_mcp.py --headless`.
+
+## Decisiones
+
+- **R1 (latencia).** Perfilado con una traza por pasos (`ax timings`, nivel `debug` de
+  `nautaz_cef`, `NAUTAZ_LOG=nautaz_cef=debug`). Lo caro era convertir el árbol (~300 KB) a
+  `Value`, el cierre en serie, la búsqueda aparte del host de Canopy y un `callFunctionOn` por
+  nodo. Se cambió: árbol tipado (`parse_ax_tree_bytes`), árbol + Canopy en una tubería
+  (`call_batch_raw`), un solo `callFunctionOn` para aparcar los elementos del documento
+  principal (uno por elemento si falla, y en iframes same-process), probe sin recalcular nombre
+  ni rol, cierre sin esperar (`notify`). Resultado: −25–35 % en depuración; ≤ 2× en pared salvo
+  la SPA (2,1–2,4×); en tiempo de motor ≤ 2× en catálogo y formulario, 2,2–2,9× en las páginas
+  pequeñas por un coste fijo de ~10 ms. Ese resto va a la 036 (R2).
+- **R2 (`interactiveOnly`, P6).** El ahorro que faltaba estaba en la vista compacta MCP, no en
+  el filtro: con `interactiveOnly:true` cada nodo es una fila de acción (sin `depth`, `rect` ni
+  el `editable:true` implícito; el resultado marca `"interactiveOnly":true`). Las opciones de un
+  `<select>` nativo (`MenuListPopup`) salen del filtro: no tienen caja que pulsar y se eligen
+  con `select`. Orden: de documento (P6), porque el orden de caja solo invierte el 0–0,75 % de
+  los pares en las cuatro páginas y no ahorra bytes.
+- **R3 (`AX_UNAVAILABLE`).** Gancho de fallo solo en builds de depuración
+  (`#[cfg(debug_assertions)]`; el paquete se compila en release, donde no existe):
+  `NAUTAZ_TEST_AX_FAULT=getFullAXTree` pide el árbol de un `frameId` inexistente y Chromium
+  devuelve un error real, que llega como `AX_UNAVAILABLE` con `step` y `retry:"mode:dom"`, sin
+  nodos; `dom` sigue funcionando.
+- **R4 (OOPIF, P3).** CEF 154 permite sesiones planas por objetivo: `Target.getTargets` (los
+  objetivos de OOPIF se crean al listarlos), `DOM.describeNode` del `<iframe>` anfitrión da el
+  `frameId` (= `targetId`), `Target.attachToTarget {flatten:true}` y los mensajes con
+  `sessionId`. Sus respuestas solo llegan por `on_dev_tools_message` (nunca por
+  `on_dev_tools_method_result`), así que el observador las enruta. Cada iframe cross-origin
+  alojado por el documento principal se lee con su árbol AX, se mapea con el probe de su propio
+  frame (refs `f<n>:r<m>` iguales a `dom`, rect al nivel superior) y sustituye en su sitio al
+  relleno DOM. Límites (a la 036): OOPIF anidados en otro OOPIF y `scopeRef` sobre una ref
+  `f<n>:r<m>` siguen con el probe DOM (`derivation:"dom-js"`); si la sesión falla, el frame
+  conserva el relleno DOM (no es `AX_UNAVAILABLE`). `capabilities.snapshot.axCrossOriginFrames`
+  pasa de `"dom-fallback"` a `"frame-session"` con `axCrossOriginFallback:"dom-js"`.
+- **R5 (un solo `find`, P5).** Canopy `find` construye el `Locator` del núcleo
+  (`FindQuery::core_locator`; `name`/`text` por subcadena) y llama al mismo probe que `find`
+  (`scan_dom`, con o sin frames); el runtime de Canopy solo resuelve las refs devueltas, las
+  numera y las resalta. Mismo contrato de respuesta.
+- **R6 (líneas base, P2).** Dos por conjunto de parámetros (modo, filtros, alcance) y hasta
+  cuatro conjuntos por espacio (`MAX_SNAPSHOT_BASELINES` 2 → 8; `capabilities.snapshot`
+  añade `baselinesPerParameters` y `parameterSets`): un snapshot con otros parámetros nunca
+  expulsa tu línea base, y `delta` sin `since` usa la última con los mismos parámetros. `act`
+  con `include.snapshot` ya devolvía `snapshotId` (usa `take_snapshot`); se mantiene booleano y
+  su snapshot por defecto es su propio conjunto.
+- **R7 (modo por defecto, P1).** `dom` sigue siendo el modo por defecto. R2 se cumple, pero R1
+  no del todo y el cambio necesita la aprobación del usuario: queda como decisión pendiente en
+  la [036](../backlog/036-snapshot-ax-modo-por-defecto.md).
+
+## Estado de la implementación
+
+| ID | Estado | Evidencia |
+| --- | --- | --- |
+| R1 | Hecho (meta parcial; resto en la 036) | Perfil y tabla antes/después en depuración y release en `docs/benchmarks-snapshot-ax.md`; `bench/results/2026-12-06-snapshot-ax-030/`; TDD `s030_r1_typed_tree_parse_equals_the_value_parse` |
+| R2 | Hecho | Tokens MCP 31/45/20/26 % del DOM compacto (meta ≤ 60 %); E2E «R2 every interactiveOnly row is actionable by ref» (12 controles) y «R2 MCP rows»; TDD `s030_r2_*` (compacto y `<select>`) |
+| R3 | Hecho | E2E con un daemon `NAUTAZ_TEST_AX_FAULT=getFullAXTree`: `snapshot` y `find` `ax` → `AX_UNAVAILABLE` sin nodos, `dom` intacto |
+| R4 | Hecho (OOPIF de primer nivel; anidados en la 036) | E2E «R4 …»: botón, `switch` con su estado y campo nombrado por su `<label>` del iframe cross-origin desde su árbol AX, misma ref y rect que `dom`, `interactiveOnly` dentro del frame, clic y `fill` por esa ref; TDD `s030_r4_oopif_ax_nodes_replace_its_dom_fill_in_place` |
+| R5 | Hecho | `e2e_s3_canopy.py` 60/0; TDD `s030_r5_canopy_find_matches_through_the_core_locator` |
+| R6 | Hecho | E2E «R6 …» (tres `act` con `include.snapshot` no expulsan la base `ax`, `delta` sin `since`, delta encadenado desde el `snapshotId` de `act`); TDD `s030_r6_*` |
+| R7 | Decidido: sin cambio; pendiente del usuario en la 036 | — |
+
+Verificación (2026-12-06, Linux, CEF 154 real, *headless*): `e2e_s3_snapshot_ax.py` 106/0/0;
+regresiones `e2e_s2_refs007.py` 78/78 (una primera corrida dio 76/2 en el primer clic tras
+cargar; dos repeticiones 78/78), `e2e_s2_frames.py` 25/25 (`DISPLAY=:1`, `--service`, sin
+ventana), `e2e_s3_canopy.py` 60/0, `e2e_s2_mcp.py --headless` 58/58, `e2e_s2.py --headless`
+171/171, `e2e_s3_gherkin025.py` 23/23. `cargo test --locked` 652 (+7 protocolo, +2
+interfaces), `-p nautaz-desktop` 148, `cargo check --features cef-check,desktop`, `cargo fmt
+--check`, `cargo clippy --all-targets -D warnings` y `-p nautaz-cef`, `scripts/audit.sh`
+limpios; `check_examples.py` 430/0. Catálogo MCP sin cambios.

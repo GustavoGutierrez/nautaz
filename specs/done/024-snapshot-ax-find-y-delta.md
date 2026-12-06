@@ -5,7 +5,7 @@
 > implementación»), fusionada con la 023 en `develop` (`d6306e4`); cerrada por decisión del
 > usuario. Lo pendiente (latencia 2,3× frente a ≤ 2×, `interactiveOnly` en formularios, E2E de
 > `AX_UNAVAILABLE`, árbol AX de OOPIF, un solo `find`, P1/P2/P6) pasa a la spec 030
-> ([`030-snapshot-ax-seguimiento.md`](../030-snapshot-ax-seguimiento.md)); la
+> ([`030-snapshot-ax-seguimiento.md`](030-snapshot-ax-seguimiento.md)); la
 > unificación de localizadores, a la 025.
 
 ## Problema

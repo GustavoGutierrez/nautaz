@@ -132,7 +132,7 @@ Always follow `navigate` with `wait` (`load`, a selector, text or URL).
 | `valueMaxChars` | 500 | 1–20,000 |
 | `crossOriginFrames` | false | also probe cross-origin frames (refs `f<n>:r<m>`); ignored when `scope` is set |
 | `mode` | `dom` | `dom` (DOM probe) or `ax` (Chromium accessibility tree, spec 024) |
-| `interactiveOnly` | false | only what you can act on: interactive roles (`button`, `link`, `textbox`, `checkbox`, …), editable or `tabindex>=0` |
+| `interactiveOnly` | false | only what you can act on: interactive roles (`button`, `link`, `textbox`, `checkbox`, …), editable or `tabindex>=0`; in `ax` the options of a native `<select>` are left out (choose them with `select` on the combobox); the result says `"interactiveOnly":true` |
 | `scopeRef` | none | a ref as subtree root (exclusive with `scope`); gone → `STALE_REFERENCE` |
 | `delta` | false | only what changed since a baseline (`since` or the latest one with the same params); not with `cursor` |
 | `since` | none | a `snapshotId` (`"<navigationId>:<n>"`); needs `delta` |
@@ -172,16 +172,24 @@ each node to the same ref registry, so a ref from `ax` and from `dom` for the sa
 the same and acts the same. `role`/`name` are the computed ones (labels, `aria-*`, hidden
 content dropped), nodes carry `states` (`checked`/`pressed` true/false/`"mixed"`, `expanded`,
 `selected`, `disabled`, `focused`, `required`, `invalid`, `level`) and `derivation:"ax"`.
-Same-origin iframes and closed shadow roots are included; cross-origin frames have no tree in
-this session: with `crossOriginFrames:true` the DOM probe fills them and each such node says
-`"derivation":"dom-js"`. A DevTools failure is `AX_UNAVAILABLE` (never a silent fallback).
+Same-origin iframes and closed shadow roots are included. Cross-origin frames (spec 030):
+with `crossOriginFrames:true`, a frame hosted by the top document is read through its own
+DevTools session (its real AX tree: roles, names, `states`), with the same `f<n>:r<m>` refs as
+`dom`; a frame nested in another cross-origin frame, or one whose session fails, keeps the DOM
+probe fill and each such node says `"derivation":"dom-js"`. `scopeRef` on an `f<n>:r<m>` ref
+uses the DOM probe too. A DevTools failure of the page itself is `AX_UNAVAILABLE` (never a
+silent fallback).
 
 Every snapshot has `snapshotId`. With `delta:true` the result has no `nodes` but
 `{"since","delta":{"added":[…nodes],"removed":["r7"],"changed":[{"ref","states"|"name"|"role"|"value"(+"rect")}],"moved":["r9"]},"unchanged":N}`
 (`moved`: only the position changed, e.g. a layout shift; snapshot again if you need rects).
 When the baseline cannot be used the result is the full page plus
 `"delta":{"baseline":"missing","reason":"navigated"|"parameters"|"evicted"|"incomplete"|"tooLarge"}`.
-Two baselines per space are kept, in memory, never with values (only a hash).
+Baselines (spec 030): the last two of each parameter set (mode, filters, scope), for up to four
+sets per space, in memory, never with values (only a hash). A different set never evicts
+yours: the default snapshot `act` returns with `include.snapshot` is its own set (and has a
+`snapshotId` you can pass as `since`). `delta:true` without `since` diffs against the latest
+baseline with the same parameters.
 
 Refs (spec 007): a ref stays valid while its element stays connected to the same document, and
 the same element keeps the same ref across snapshots. A removed/replaced element, a navigation
@@ -1272,7 +1280,7 @@ with `pointer-events:none`.
 | `color` | target, `includeOverlays?` | `{color:{rendered:{hex,rgb,hsl},source,point,devicePixel,frameGeneration,overlaysHidden,element,css,cssColors,contrast}}` |
 | `font` | `ref` or `selector` | `{font:{declared,families,size,weight,style,lineHeight,…,fontFaces:[{family,urls}],documentFonts,preloads,rendered:[{familyName,postScriptName,isCustomFont,glyphCount}],renderedFrom?}}` |
 | `xray` | `on?` (true), `maxElements?` (1500, ≤5000) | `{summary:{elements,totalElements,byTag,hidden,fixedOrSticky,zeroSizeWithChildren,overflowing,outsideDocumentWidth,documentOverflowX,truncated}}` |
-| `find` | one of `selector`/`text`/`role` (+`name`), `limit?` (50, ≤200), `highlight?`, `frames?` | `{matches:[{index,ref,tag,selector,name,rect,viewport,visible,inViewport}],total,truncated}` |
+| `find` | one of `selector`/`text`/`role` (+`name`), `limit?` (50, ≤200), `highlight?`, `frames?` | `{matches:[{index,ref,tag,selector,name,rect,viewport,visible,inViewport}],total,truncated}`; matches with the core `find` (same roles and name rule; here `name`/`text` are case-insensitive substrings), Canopy adds numbering and the highlight (spec 030) |
 | `grid` | `on?`, `size?` (8; 2–512), `color?`, `columns?` (1–24), `gutter?`, `maxWidth?`, `margin?` | `{grid:{on,config}}` |
 | `cssGrid` | `ref` or `selector` | `{cssGrid:{grid,columns,rows,areas,columnGap,rowGap,autoFlow,items}}` |
 | `breakpoints` | `draw?` | `{breakpoints:{breakpoints:[{px,kinds,rules}],current:{width,above,below},unreadableStylesheets}}` |

@@ -265,14 +265,21 @@ Find one control without a full snapshot, act on it, then read only what changed
 {"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true}}
 {"method":"click","params":{"space":"SP","ref":"r4"}}
 {"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true,"delta":true,"since":"3:2"}}
+{"method":"act","params":{"space":"SP","action":{"kind":"click","ref":"r9"},"include":{"snapshot":true}}}
+{"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true,"delta":true}}
 ```
 
 `find` returns `total` and refs (exact name by default for role+name; `text` matches
 partially). Each snapshot has a `snapshotId` (`"<navigationId>:<n>"`); pass the previous one
 as `since` with `delta:true` to get `added`/`removed`/`changed`/`moved`. If the baseline is
 gone (navigation), you get a full snapshot instead of a wrong delta. Refs are the same in
-`dom` and `ax` modes. MCP: `observe` `action:"find"` and `observe snapshot` with the same
-fields.
+`dom` and `ax` modes. Without `since`, `delta:true` uses the latest snapshot with the same
+parameters, so the default snapshot of `act` `include.snapshot` (its own `snapshotId`, usable
+as `since` for a default `delta`) never pushes out your `ax` baseline. MCP: `observe`
+`action:"find"` and `observe snapshot` with the same fields; with `interactiveOnly` the
+compact nodes are rows (`ref`, `role`, `name`, `states`), about half the tokens of a DOM
+snapshot even on a long form. Cross-origin frames (`crossOriginFrames:true`) come from their
+own accessibility tree too.
 
 ## 14. Verify outcomes with `expect` (and visual regression)
 
