@@ -8,7 +8,7 @@ description = "Nautaz inbound interfaces: CLI, MCP, Gherkin and the socket clien
 [features]
 default = ["mcp", "gherkin"]
 mcp = []
-gherkin = ["dep:gherkin", "dep:url"]
+gherkin = ["dep:gherkin", "dep:url", "dep:cucumber-expressions", "dep:regex"]
 
 [dependencies]
 nautaz-protocol = { path = "../nautaz-protocol" }
@@ -16,3 +16,7 @@ nautaz-runtime = { path = "../nautaz-runtime" }
 serde_json = "1"
 gherkin = { version = "0.16", optional = true }
 url = { version = "2", optional = true }
+# Spec 025: Cucumber Expressions -> anchored regex, behind `gherkin/expr.rs` (one module, so a
+# hand-written matcher can replace it). Not the `cucumber` runner crate.
+cucumber-expressions = { version = "0.5", features = ["into-regex"], optional = true }
+regex = { version = "1", optional = true }

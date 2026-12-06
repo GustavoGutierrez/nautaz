@@ -8,4 +8,6 @@ pub mod client;
 pub mod mcp;
 
 #[cfg(feature = "gherkin")]
+pub mod gherkin;
+#[cfg(feature = "gherkin")]
 pub mod gherkin_runner;

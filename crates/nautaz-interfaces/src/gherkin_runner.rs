@@ -1,10 +1,19 @@
-//! F32 native Gherkin runner. Pure parsing/registry/report logic lives here;
-//! the daemon transport is exercised by E2E.
+//! F32 native Gherkin runner; spec 025 makes it deterministic: steps resolve through the
+//! static Cucumber Expressions registry (`crate::gherkin`), arguments (DataTables and
+//! DocStrings) always mean something, and elements are located with `find`/`expect`.
+//! Pure parsing/registry/report logic is unit-tested; the daemon transport is exercised
+//! by E2E.
 
-use crate::cli::GherkinOptions;
+use crate::cli::{GherkinMode, GherkinOptions};
 use crate::client::daemon_call;
+use crate::gherkin::args::{FormValue, StepArgument};
+use crate::gherkin::expr::Capture;
+use crate::gherkin::messages::{self, MessageInput, PickleRun};
+use crate::gherkin::params::canonical_secret_name;
+use crate::gherkin::steps::{Resolved, registry};
+use crate::gherkin::suggest;
 use gherkin::{Feature, GherkinEnv, Scenario, Step};
-use nautaz_protocol::CommandError;
+use nautaz_protocol::{CommandError, ElementState, is_interactive_role};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,28 +21,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use url::Url;
 
+pub use crate::gherkin::steps::{StepAction, parse_step};
+
 pub const STEP_TIMEOUT_MS: u64 = 5_000;
 pub const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
 pub const DEFAULT_VIEWPORT_HEIGHT: u32 = 800;
-pub const MAX_WAIT_MS: u64 = 60_000;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StepAction {
-    CleanSpace { width: u32, height: u32 },
-    Fixture { path: String },
-    Navigate { url: String },
-    Fill { field: String, value: String },
-    FillSecret { field: String, secret: String },
-    ClickButton { name: String },
-    Click { name: String },
-    Type { text: String },
-    Press { key: String },
-    See { text: String },
-    UrlContains { text: String },
-    WaitMs { ms: u64 },
-    Capture,
-    NoConsoleErrors,
-}
+pub const MAX_WAIT_MS: u64 = crate::gherkin::params::MAX_WAIT_MS;
+/// Pause between two lookups while an element step waits for its element.
+pub const LOCATE_POLL_MS: u64 = 100;
+/// Candidates listed by `ELEMENT_NOT_FOUND`/`AMBIGUOUS_ELEMENT`.
+pub const MAX_ELEMENT_CANDIDATES: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpandedScenario {
@@ -42,18 +39,52 @@ pub struct ExpandedScenario {
     pub background: Vec<Step>,
     pub steps: Vec<Step>,
     pub line: usize,
+    /// Outline row this scenario comes from (its source line), for Cucumber Messages.
+    pub example_row_line: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StepResult {
     pub keyword: String,
     pub text: String,
+    /// `passed`, `failed` or `skipped` (after a failure or a load error; skipped steps
+    /// appear only in Cucumber Messages, not in the JSON/JUnit/human reports).
     pub status: String,
     pub duration_ms: u64,
     pub error: Option<String>,
+    /// Source line of the step.
+    pub line: usize,
+    /// Error code (`UNKNOWN_STEP`, `EXPECT_FAILED`, …).
+    pub code: Option<String>,
+    /// Structured error details (`expected`/`actual`/`candidates`/`suggestions`), redacted.
+    pub details: Option<Value>,
+    /// `id/lang` of the definitions the text matched (0 = undefined, 2+ = ambiguous).
+    pub definitions: Vec<String>,
+    /// Typed parameter values as `(parameter type, capture)`.
+    pub captures: Vec<(String, Capture)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl StepResult {
+    fn new(step: &Step, status: &str) -> Self {
+        Self {
+            keyword: step.keyword.trim().to_string(),
+            text: step.value.clone(),
+            status: status.to_string(),
+            duration_ms: 0,
+            error: None,
+            line: step.position.line,
+            code: None,
+            details: None,
+            definitions: Vec::new(),
+            captures: Vec::new(),
+        }
+    }
+    fn reported(&self) -> bool {
+        self.status != "skipped"
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScenarioResult {
     pub name: String,
     pub tags: Vec<String>,
@@ -207,232 +238,26 @@ impl SecretStore {
     }
 }
 
-fn canonical_secret_name(name: &str) -> String {
-    name.trim()
-        .to_ascii_uppercase()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '_'
+impl SecretStore {
+    /// Redact every string of a JSON value (details, Cucumber Messages).
+    pub fn redact_value(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.redact(text)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.redact_value(item)).collect())
             }
-        })
-        .collect()
-}
-
-pub fn parse_step(text: &str) -> Result<StepAction, CommandError> {
-    let text = text.trim();
-    let mut candidates = Vec::new();
-
-    if let Some(action) = parse_clean_space(text) {
-        candidates.push(action);
-    }
-    for (prefix, action) in [
-        ("la aplicación de fixture en ", "fixture"),
-        ("the fixture app at ", "fixture"),
-        ("navego a ", "navigate"),
-        ("I navigate to ", "navigate"),
-    ] {
-        if let Some(value) = quoted_after(text, prefix) {
-            candidates.push(match action {
-                "fixture" => StepAction::Fixture { path: value },
-                _ => StepAction::Navigate { url: value },
-            });
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, item)| (key.clone(), self.redact_value(item)))
+                    .collect(),
+            ),
+            other => other.clone(),
         }
-    }
-    for (prefix, secret) in [("completo el campo ", false), ("I fill ", false)] {
-        if let Some(action) = parse_fill(text, prefix, secret) {
-            candidates.push(action);
-        }
-    }
-    if let Some((field, secret)) = parse_secret_fill(text) {
-        candidates.push(StepAction::FillSecret { field, secret });
-    }
-    for (prefix, action) in [
-        ("pulso el botón ", "button"),
-        ("I click the button ", "button"),
-        ("hago clic en ", "click"),
-        ("I click ", "click"),
-    ] {
-        if let Some(value) = quoted_after(text, prefix) {
-            if action == "button" {
-                candidates.push(StepAction::ClickButton { name: value });
-            } else if action == "click" {
-                candidates.push(StepAction::Click { name: value });
-            }
-        }
-    }
-    for prefix in ["escribo ", "I type "] {
-        if let Some(value) = quoted_after(text, prefix) {
-            candidates.push(StepAction::Type { text: value });
-        }
-    }
-    for prefix in ["pulso ", "I press "] {
-        if let Some(value) = press_after(text, prefix) {
-            candidates.push(StepAction::Press { key: value });
-        }
-    }
-    for (prefix, action) in [
-        ("aparece ", "see"),
-        ("I see ", "see"),
-        ("la URL contiene ", "url"),
-        ("the URL contains ", "url"),
-    ] {
-        if let Some(value) = quoted_after(text, prefix) {
-            if action == "see" {
-                candidates.push(StepAction::See { text: value });
-            } else {
-                candidates.push(StepAction::UrlContains { text: value });
-            }
-        }
-    }
-    for prefix in ["espero ", "I wait "] {
-        if let Some(value) = wait_after(text, prefix) {
-            candidates.push(StepAction::WaitMs { ms: value });
-        }
-    }
-    if matches!(text, "capturo evidencia" | "I capture evidence") {
-        candidates.push(StepAction::Capture);
-    }
-    if matches!(
-        text,
-        "no hay errores JavaScript no permitidos" | "there are no unexpected JavaScript errors"
-    ) {
-        candidates.push(StepAction::NoConsoleErrors);
-    }
-
-    unique_action(candidates)
-}
-
-fn unique_action(candidates: Vec<StepAction>) -> Result<StepAction, CommandError> {
-    match candidates.len() {
-        0 => Err(CommandError::new(
-            "UNKNOWN_STEP",
-            "step does not match the runner registry",
-        )),
-        1 => Ok(candidates.into_iter().next().unwrap()),
-        count => Err(CommandError::new(
-            "AMBIGUOUS_STEP",
-            format!("step matches {count} registered patterns"),
-        )),
     }
 }
 
-fn quoted_after(text: &str, prefix: &str) -> Option<String> {
-    let rest = text.strip_prefix(prefix)?;
-    let (value, tail) = take_quoted(rest.trim_start())?;
-    if !tail.trim().is_empty() {
-        return None;
-    }
-    Some(value)
-}
-
-fn take_quoted(input: &str) -> Option<(String, &str)> {
-    let input = input.strip_prefix('"')?;
-    let mut escaped = false;
-    for (index, character) in input.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if character == '\\' {
-            escaped = true;
-            continue;
-        }
-        if character == '"' {
-            let value = input[..index].replace("\\\"", "\"");
-            return Some((value, &input[index + 1..]));
-        }
-    }
-    None
-}
-
-fn parse_fill(text: &str, prefix: &str, _secret: bool) -> Option<StepAction> {
-    let rest = text.strip_prefix(prefix)?;
-    let (field, tail) = take_quoted(rest.trim_start())?;
-    let conjunction = if prefix.starts_with("I ") {
-        "with "
-    } else {
-        "con "
-    };
-    let tail = tail.trim_start().strip_prefix(conjunction)?;
-    let (value, tail) = take_quoted(tail.trim_start())?;
-    if !tail.trim().is_empty() {
-        return None;
-    }
-    Some(StepAction::Fill { field, value })
-}
-
-fn parse_secret_fill(text: &str) -> Option<(String, String)> {
-    for prefix in ["completo el campo ", "I fill "] {
-        let Some(rest) = text.strip_prefix(prefix) else {
-            continue;
-        };
-        let Some((field, tail)) = take_quoted(rest.trim_start()) else {
-            continue;
-        };
-        let conjunction = if prefix.starts_with("I ") {
-            "with secret "
-        } else {
-            "con el secreto "
-        };
-        let Some(tail) = tail.trim_start().strip_prefix(conjunction) else {
-            continue;
-        };
-        let Some((secret, tail)) = take_quoted(tail.trim_start()) else {
-            continue;
-        };
-        if tail.trim().is_empty() {
-            return Some((field, secret));
-        }
-    }
-    None
-}
-
-fn press_after(text: &str, prefix: &str) -> Option<String> {
-    let rest = text.strip_prefix(prefix)?.trim();
-    if rest.is_empty() || rest.starts_with("el botón ") || rest.starts_with("the button ") {
-        return None;
-    }
-    if let Some(quoted) = rest
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        && !quoted.is_empty()
-    {
-        return Some(quoted.to_string());
-    }
-    Some(rest.to_string())
-}
-
-fn parse_clean_space(text: &str) -> Option<StepAction> {
-    for (prefix, separator) in [
-        ("un espacio limpio de ", " por "),
-        ("a clean space of ", " by "),
-    ] {
-        let Some(rest) = text.strip_prefix(prefix) else {
-            continue;
-        };
-        let (width, height) = rest.split_once(separator)?;
-        let width = width.trim().parse::<u32>().ok()?;
-        let height = height.trim().parse::<u32>().ok()?;
-        if width == 0 || height == 0 {
-            return None;
-        }
-        return Some(StepAction::CleanSpace { width, height });
-    }
-    None
-}
-
-fn wait_after(text: &str, prefix: &str) -> Option<u64> {
-    let rest = text.strip_prefix(prefix)?.trim();
-    let rest = rest.strip_suffix("ms")?.trim();
-    rest.parse::<u64>()
-        .ok()
-        .filter(|value| *value <= MAX_WAIT_MS)
-}
-
-fn parse_feature_text(text: &str) -> Result<Feature, CommandError> {
+/// The feature language: the `# language:` header, else the first of `en`, `es` that parses.
+fn parse_feature_with_language(text: &str) -> Result<(Feature, String), CommandError> {
     let language = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("# language:"))
@@ -451,7 +276,7 @@ fn parse_feature_text(text: &str) -> Result<Feature, CommandError> {
             )
         })?;
         match Feature::parse(text, env) {
-            Ok(feature) => return Ok(feature),
+            Ok(feature) => return Ok((feature, language.to_string())),
             Err(error) => last_error = Some(format!("{error:?}")),
         }
     }
@@ -464,14 +289,18 @@ fn parse_feature_text(text: &str) -> Result<Feature, CommandError> {
     ))
 }
 
-fn parse_feature_file(path: &Path) -> Result<Feature, CommandError> {
-    let text = std::fs::read_to_string(path).map_err(|error| {
+#[cfg(test)]
+fn parse_feature_text(text: &str) -> Result<Feature, CommandError> {
+    parse_feature_with_language(text).map(|(feature, _)| feature)
+}
+
+fn read_feature(path: &Path) -> Result<String, CommandError> {
+    std::fs::read_to_string(path).map_err(|error| {
         CommandError::new(
             "GHERKIN_IO",
             format!("could not read feature {}: {error}", path.display()),
         )
-    })?;
-    parse_feature_text(&text)
+    })
 }
 
 fn expand_feature(feature: &Feature) -> Result<Vec<ExpandedScenario>, CommandError> {
@@ -532,15 +361,16 @@ fn expand_scenario(
             background: background.to_vec(),
             steps: scenario.steps.clone(),
             line: scenario.position.line,
+            example_row_line: None,
         }]);
     }
     let mut expanded = Vec::new();
     for examples in &scenario.examples {
-        let rows = examples
+        let table = examples
             .table
             .as_ref()
-            .map(|table| table.rows.as_slice())
             .ok_or_else(|| CommandError::new("INVALID_FEATURE", "Examples without a data table"))?;
+        let rows = table.rows.as_slice();
         if rows.len() < 2 {
             return Err(CommandError::new(
                 "INVALID_FEATURE",
@@ -548,7 +378,7 @@ fn expand_scenario(
             ));
         }
         let headers = &rows[0];
-        for row in &rows[1..] {
+        for (index, row) in rows.iter().enumerate().skip(1) {
             if row.len() != headers.len() {
                 return Err(CommandError::new(
                     "INVALID_FEATURE",
@@ -579,16 +409,33 @@ fn expand_scenario(
                 background: background.to_vec(),
                 steps,
                 line: scenario.position.line,
+                example_row_line: Some(table.position.line + index),
             });
         }
     }
     Ok(expanded)
 }
 
+/// Outline placeholders `<col>` in the step text, its DataTable cells and its DocString.
 fn substitute_step(step: &Step, values: &BTreeMap<&str, &str>) -> Step {
+    let apply = |text: &str| {
+        let mut text = text.to_string();
+        for (name, value) in values {
+            text = text.replace(&format!("<{name}>"), value);
+        }
+        text
+    };
     let mut step = step.clone();
-    for (name, value) in values {
-        step.value = step.value.replace(&format!("<{name}>"), value);
+    step.value = apply(&step.value);
+    if let Some(docstring) = &step.docstring {
+        step.docstring = Some(apply(docstring));
+    }
+    if let Some(table) = &mut step.table {
+        for row in &mut table.rows {
+            for cell in row.iter_mut() {
+                *cell = apply(cell);
+            }
+        }
     }
     step
 }
@@ -624,7 +471,7 @@ pub fn json_report(feature: &str, path: &str, scenarios: &[ScenarioResult]) -> V
         .count();
     let steps = scenarios
         .iter()
-        .map(|scenario| scenario.steps.len())
+        .map(|scenario| scenario.steps.iter().filter(|step| step.reported()).count())
         .sum::<usize>();
     let failed = scenarios.len() - passed;
     json!({
@@ -643,13 +490,25 @@ pub fn json_report(feature: &str, path: &str, scenarios: &[ScenarioResult]) -> V
             "status": if scenario.passed() { "passed" } else { "failed" },
             "durationMs": scenario.duration_ms,
             "error": scenario.error,
-            "steps": scenario.steps.iter().map(|step| json!({
-                "keyword": step.keyword,
-                "text": step.text,
-                "status": step.status,
-                "durationMs": step.duration_ms,
-                "error": step.error
-            })).collect::<Vec<_>>()
+            "steps": scenario.steps.iter().filter(|step| step.reported()).map(|step| {
+                let mut entry = json!({
+                    "keyword": step.keyword,
+                    "text": step.text,
+                    "status": step.status,
+                    "durationMs": step.duration_ms,
+                    "error": step.error
+                });
+                if let [definition] = step.definitions.as_slice() {
+                    entry["definition"] = json!(definition);
+                }
+                if let Some(code) = &step.code {
+                    entry["code"] = json!(code);
+                }
+                if let Some(details) = &step.details {
+                    entry["details"] = details.clone();
+                }
+                entry
+            }).collect::<Vec<_>>()
         })).collect::<Vec<_>>()
     })
 }
@@ -686,7 +545,7 @@ pub fn junit_report(feature: &str, scenarios: &[ScenarioResult]) -> String {
             xml_escape(feature),
             xml_escape(&scenario.name)
         ));
-        if !scenario.tags.is_empty() || !scenario.steps.is_empty() {
+        if !scenario.tags.is_empty() || scenario.steps.iter().any(StepResult::reported) {
             xml.push_str("    <properties>\n");
             for tag in &scenario.tags {
                 xml.push_str(&format!(
@@ -694,7 +553,12 @@ pub fn junit_report(feature: &str, scenarios: &[ScenarioResult]) -> String {
                     xml_escape(tag)
                 ));
             }
-            for (index, step) in scenario.steps.iter().enumerate() {
+            for (index, step) in scenario
+                .steps
+                .iter()
+                .filter(|step| step.reported())
+                .enumerate()
+            {
                 xml.push_str(&format!(
                     "      <property name=\"step.{index}\" value=\"{} {}: {} ({} ms)\"/>\n",
                     xml_escape(&step.keyword),
@@ -706,7 +570,7 @@ pub fn junit_report(feature: &str, scenarios: &[ScenarioResult]) -> String {
             xml.push_str("    </properties>\n");
         }
         let mut output = String::new();
-        for step in &scenario.steps {
+        for step in scenario.steps.iter().filter(|step| step.reported()) {
             output.push_str(&format!(
                 "{} {}: {} ({})\n",
                 step.keyword, step.text, step.status, step.duration_ms
@@ -755,6 +619,12 @@ fn redact_report(report: &mut RunReport, secrets: &SecretStore) {
             if let Some(error) = &step.error {
                 step.error = Some(secrets.redact(error));
             }
+            if let Some(details) = &step.details {
+                step.details = Some(secrets.redact_value(details));
+            }
+            for (_, capture) in &mut step.captures {
+                capture.value = secrets.redact(&capture.value);
+            }
         }
     }
 }
@@ -768,7 +638,7 @@ pub fn human_summary(report: &RunReport) -> String {
             scenario.name,
             scenario.duration_ms
         ));
-        for step in &scenario.steps {
+        for step in scenario.steps.iter().filter(|step| step.reported()) {
             output.push_str(&format!(
                 "    {} {} {} ({} ms)\n",
                 if step.error.is_none() { "PASS" } else { "FAIL" },
@@ -792,6 +662,92 @@ pub fn human_summary(report: &RunReport) -> String {
         report.duration_ms
     ));
     output
+}
+
+/// One step resolved against the registry before anything runs.
+struct Prepared<'a> {
+    step: &'a Step,
+    resolved: Result<Resolved, CommandError>,
+    /// `id/lang` of every definition the text matched (for messages, even when ambiguous).
+    definitions: Vec<String>,
+}
+
+fn definition_key(id: &str, lang: &str) -> String {
+    format!("{id}/{lang}")
+}
+
+/// Resolve a step: registry match, typed parameters, declared argument.
+fn prepare(step: &Step) -> Prepared<'_> {
+    let argument = StepArgument::from_step(step);
+    let (resolved, definitions) = match registry() {
+        Ok(registry) => {
+            let definitions = registry
+                .matching(&step.value)
+                .into_iter()
+                .map(|index| {
+                    let def = registry.defs[index];
+                    definition_key(def.id, def.lang.as_str())
+                })
+                .collect();
+            (
+                registry.resolve(&step.value, argument.as_ref()),
+                definitions,
+            )
+        }
+        Err(error) => (Err(error), Vec::new()),
+    };
+    Prepared {
+        step,
+        resolved,
+        definitions,
+    }
+}
+
+/// Which roles an element step accepts for a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Roles<'a> {
+    Exact(&'a str),
+    /// textbox, searchbox, combobox, spinbutton.
+    Field,
+    Checkable,
+    Choice,
+    /// Any role; several matches narrow to the interactive ones.
+    Any,
+}
+
+impl Roles<'_> {
+    fn accepts(self, role: &str) -> bool {
+        match self {
+            Self::Exact(wanted) => role == wanted,
+            Self::Field => matches!(role, "textbox" | "searchbox" | "combobox" | "spinbutton"),
+            Self::Checkable => matches!(
+                role,
+                "checkbox" | "radio" | "switch" | "menuitemcheckbox" | "menuitemradio"
+            ),
+            Self::Choice => matches!(role, "combobox" | "listbox"),
+            Self::Any => true,
+        }
+    }
+    fn label(self) -> String {
+        match self {
+            Self::Exact(role) => role.to_string(),
+            Self::Field => "field".into(),
+            Self::Checkable => "checkbox".into(),
+            Self::Choice => "select".into(),
+            Self::Any => "element".into(),
+        }
+    }
+}
+
+/// Candidate list of an element error: `{ref, role, name}`.
+fn candidates(matches: &[Value]) -> Value {
+    Value::Array(
+        matches
+            .iter()
+            .take(MAX_ELEMENT_CANDIDATES)
+            .map(|found| json!({"ref": found["ref"], "role": found["role"], "name": found["name"]}))
+            .collect(),
+    )
 }
 
 struct Runner {
@@ -836,37 +792,57 @@ impl Runner {
 
     fn run_scenario(&self, scenario: &ExpandedScenario) -> Result<ScenarioResult, CommandError> {
         let started = Instant::now();
-        let viewport = scenario_viewport(scenario);
-        let space = self.create_space(viewport.0, viewport.1)?;
-        let mut steps = Vec::new();
+        let all: Vec<&Step> = scenario
+            .background
+            .iter()
+            .chain(scenario.steps.iter())
+            .collect();
+        let prepared: Vec<Prepared> = all.iter().map(|step| prepare(step)).collect();
+        let mut steps: Vec<StepResult> = Vec::new();
         let mut error = None;
-        for step in scenario.background.iter().chain(scenario.steps.iter()) {
-            let step_started = Instant::now();
-            let action = parse_step(&step.value);
-            let (status, step_error) = match action {
-                Ok(action) => match self.execute_step(&space, &action, step) {
-                    Ok(()) => ("passed".to_string(), None),
-                    Err(step_error) => ("failed".to_string(), Some(step_error)),
-                },
-                Err(step_error) => ("failed".to_string(), Some(step_error)),
-            };
-            let step_error = step_error.map(|error| {
-                self.secrets.redact(&format!(
-                    "line {}: {}: {}",
-                    step.position.line, error.code, error.message
-                ))
-            });
-            steps.push(StepResult {
-                keyword: step.keyword.trim().to_string(),
-                text: self.secrets.redact(&step.value),
-                status,
-                duration_ms: step_started.elapsed().as_millis() as u64,
-                error: step_error.clone(),
-            });
-            if let Some(step_error) = step_error {
-                error = Some(step_error);
-                break;
+        // Load errors (unknown, ambiguous, bad parameter or argument) fail the scenario
+        // before a space is created: nothing runs.
+        if let Some(bad) = prepared.iter().position(|item| item.resolved.is_err()) {
+            for (index, item) in prepared.iter().enumerate() {
+                let mut result = StepResult::new(item.step, "skipped");
+                result.definitions = item.definitions.clone();
+                if let Ok(resolved) = &item.resolved {
+                    result.captures = resolved.captures.clone();
+                }
+                if index == bad
+                    && let Err(step_error) = &item.resolved
+                {
+                    self.fail(&mut result, step_error);
+                }
+                steps.push(result);
             }
+            return Ok(ScenarioResult {
+                name: self.secrets.redact(&scenario.name),
+                tags: scenario.tags.clone(),
+                steps,
+                duration_ms: started.elapsed().as_millis() as u64,
+                error: None,
+            });
+        }
+        let viewport = scenario_viewport(&prepared);
+        let space = self.create_space(viewport.0, viewport.1)?;
+        for item in &prepared {
+            let mut result = StepResult::new(item.step, "skipped");
+            result.definitions = item.definitions.clone();
+            let Ok(resolved) = &item.resolved else {
+                unreachable!("load errors handled above")
+            };
+            result.captures = resolved.captures.clone();
+            if error.is_none() {
+                let step_started = Instant::now();
+                match self.execute_step(&space, &resolved.action) {
+                    Ok(()) => result.status = "passed".into(),
+                    Err(step_error) => self.fail(&mut result, &step_error),
+                }
+                result.duration_ms = step_started.elapsed().as_millis() as u64;
+                error = result.error.clone();
+            }
+            steps.push(result);
         }
         let close = self.call("space.close", json!({"space": space}));
         if let Err(close_error) = close {
@@ -878,21 +854,145 @@ impl Runner {
                 error = Some(message);
             }
         }
+        let steps_failed = steps.iter().any(|step| step.error.is_some());
         Ok(ScenarioResult {
             name: self.secrets.redact(&scenario.name),
             tags: scenario.tags.clone(),
             steps,
             duration_ms: started.elapsed().as_millis() as u64,
-            error,
+            error: if steps_failed { None } else { error },
         })
     }
 
-    fn execute_step(
+    /// Mark a step failed with `line N: CODE: message` and redacted details.
+    fn fail(&self, result: &mut StepResult, error: &CommandError) {
+        result.status = "failed".into();
+        result.code = Some(error.code.clone());
+        result.error = Some(self.secrets.redact(&format!(
+            "line {}: {}: {}",
+            result.line, error.code, error.message
+        )));
+        result.details = error
+            .details
+            .as_ref()
+            .map(|details| self.secrets.redact_value(details));
+    }
+
+    /// `find` with a role+name or name-only locator (visible matches only).
+    fn find(&self, space: &str, locator: Value, limit: u32) -> Result<Vec<Value>, CommandError> {
+        let result = self.call(
+            "find",
+            json!({"space": space, "locator": locator, "limit": limit}),
+        )?;
+        Ok(result
+            .get("matches")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Spec 025 D6: one path for every element step. `find` by accessible name (and role
+    /// when the step names one), retried until the element appears or `STEP_TIMEOUT_MS`
+    /// passes. Returns a ref in identity mode (no `revision`): mutations elsewhere in the
+    /// page between locating and acting never cause `STALE_REFERENCE`.
+    fn locate(&self, space: &str, roles: Roles, name: &str) -> Result<String, CommandError> {
+        let locator = match roles {
+            Roles::Exact(role) => json!({"role": role, "name": name}),
+            _ => json!({"name": name}),
+        };
+        let deadline = Instant::now() + Duration::from_millis(STEP_TIMEOUT_MS);
+        loop {
+            let found: Vec<Value> = self
+                .find(space, locator.clone(), 50)?
+                .into_iter()
+                .filter(|found| roles.accepts(found["role"].as_str().unwrap_or("")))
+                .collect();
+            let chosen: Vec<&Value> = if found.len() > 1 && roles == Roles::Any {
+                found
+                    .iter()
+                    .filter(|found| is_interactive_role(found["role"].as_str().unwrap_or("")))
+                    .collect()
+            } else {
+                found.iter().collect()
+            };
+            match chosen.as_slice() {
+                [one] => {
+                    return one["ref"]
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| CommandError::new("ELEMENT_NOT_FOUND", "match has no ref"));
+                }
+                [] if found.is_empty() => {}
+                _ => {
+                    return Err(CommandError::new(
+                        "AMBIGUOUS_ELEMENT",
+                        format!(
+                            "{} {name:?} matched {} elements",
+                            roles.label(),
+                            found.len()
+                        ),
+                    )
+                    .with_details(json!({"candidates": candidates(&found)})));
+                }
+            }
+            if Instant::now() >= deadline {
+                let near = self
+                    .find(
+                        space,
+                        json!({"name": name, "exact": false}),
+                        MAX_ELEMENT_CANDIDATES as u32,
+                    )
+                    .unwrap_or_default();
+                return Err(CommandError::new(
+                    "ELEMENT_NOT_FOUND",
+                    format!(
+                        "{} {name:?} was not found within {STEP_TIMEOUT_MS} ms",
+                        roles.label()
+                    ),
+                )
+                .with_details(json!({"candidates": candidates(&near)})));
+            }
+            std::thread::sleep(Duration::from_millis(LOCATE_POLL_MS));
+        }
+    }
+
+    /// `expect` with the step timeout; `EXPECT_FAILED` keeps `expected`/`actual` details.
+    fn expect(&self, space: &str, assertion: Value, not: bool) -> Result<Value, CommandError> {
+        self.call(
+            "expect",
+            json!({"space": space, "assert": assertion, "not": not, "timeoutMs": STEP_TIMEOUT_MS}),
+        )
+    }
+
+    fn checked(
         &self,
         space: &str,
-        action: &StepAction,
-        _step: &Step,
-    ) -> Result<(), CommandError> {
+        reference: &str,
+        state: ElementState,
+        timeout: u64,
+    ) -> Result<bool, CommandError> {
+        let result = self.call(
+            "expect",
+            json!({"space": space, "assert": {"kind": "state", "state": state.as_str(),
+                   "locator": {"ref": reference}}, "timeoutMs": timeout}),
+        );
+        match result {
+            Ok(_) => Ok(true),
+            Err(error) if error.code == "EXPECT_FAILED" && timeout == 0 => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn fill_value(&self, space: &str, field: &str, value: &str) -> Result<(), CommandError> {
+        let reference = self.locate(space, Roles::Field, field)?;
+        self.call(
+            "fill",
+            json!({"space": space, "ref": reference, "text": value}),
+        )?;
+        Ok(())
+    }
+
+    fn execute_step(&self, space: &str, action: &StepAction) -> Result<(), CommandError> {
         match action {
             StepAction::CleanSpace { width, height } => {
                 self.call(
@@ -915,54 +1015,166 @@ impl Runner {
                 self.call("navigate", json!({"space": space, "url": url}))?;
                 self.wait_condition(space, json!({"kind": "load"}), STEP_TIMEOUT_MS)?;
             }
-            StepAction::Fill { field, value } => {
-                let (reference, revision) = self.find_field(space, field)?;
-                self.call(
-                    "fill",
-                    json!({"space": space, "ref": reference, "revision": revision, "text": value}),
-                )?;
-            }
+            StepAction::Fill { field, value } => self.fill_value(space, field, value)?,
             StepAction::FillSecret { field, secret } => {
                 let value = self.secrets.resolve(secret)?;
-                let (reference, revision) = self.find_field(space, field)?;
-                self.call(
-                    "fill",
-                    json!({"space": space, "ref": reference, "revision": revision, "text": value}),
-                )?;
+                self.fill_value(space, field, &value)?;
             }
-            StepAction::ClickButton { name } => {
-                let (reference, revision) = self.find_clickable(space, name, true)?;
-                self.call(
-                    "click",
-                    json!({"space": space, "ref": reference, "revision": revision}),
-                )?;
+            StepAction::FormFill { rows } => {
+                for row in rows {
+                    let value = match &row.value {
+                        FormValue::Text(text) => text.clone(),
+                        FormValue::Secret(name) => self.secrets.resolve(name)?,
+                    };
+                    self.fill_value(space, &row.field, &value)?;
+                }
             }
-            StepAction::Click { name } => {
-                let (reference, revision) = self.find_clickable(space, name, false)?;
-                self.call(
-                    "click",
-                    json!({"space": space, "ref": reference, "revision": revision}),
-                )?;
-            }
+            StepAction::ClickButton { name } => self.click(space, Roles::Exact("button"), name)?,
+            StepAction::ClickRole { role, name } => self.click(space, Roles::Exact(role), name)?,
+            StepAction::Click { name } => self.click(space, Roles::Any, name)?,
             StepAction::Type { text } => {
                 self.call("type", json!({"space": space, "text": text}))?;
+            }
+            StepAction::TypeDoc { text } => {
+                // `type` refuses control characters: each new line is an Enter key press.
+                for (index, line) in text.split('\n').enumerate() {
+                    if index > 0 {
+                        self.call("press", json!({"space": space, "key": "Enter"}))?;
+                    }
+                    if !line.is_empty() {
+                        self.call("type", json!({"space": space, "text": line}))?;
+                    }
+                }
             }
             StepAction::Press { key } => {
                 self.call("press", json!({"space": space, "key": key}))?;
             }
             StepAction::See { text } => {
-                self.wait_condition(
-                    space,
-                    json!({"kind": "text", "text": text}),
-                    STEP_TIMEOUT_MS,
-                )?;
+                self.expect(space, json!({"kind": "text", "text": text}), false)?;
+            }
+            StepAction::NotSee { text } => {
+                self.expect(space, json!({"kind": "text", "text": text}), true)?;
             }
             StepAction::UrlContains { text } => {
-                self.wait_condition(
+                self.expect(
                     space,
-                    json!({"kind": "url", "url": text, "mode": "contains"}),
-                    STEP_TIMEOUT_MS,
+                    json!({"kind": "url", "url": text, "match": "contains"}),
+                    false,
                 )?;
+            }
+            StepAction::UrlIs { url } => {
+                let url = resolve_url(self.base_url.as_ref(), url).unwrap_or_else(|_| url.clone());
+                self.expect(
+                    space,
+                    json!({"kind": "url", "url": url, "match": "equals"}),
+                    false,
+                )?;
+            }
+            StepAction::TitleIs { title } => {
+                self.expect(
+                    space,
+                    json!({"kind": "title", "title": title, "match": "equals"}),
+                    false,
+                )?;
+            }
+            StepAction::WaitElement { role, name } | StepAction::ExpectVisible { role, name } => {
+                self.expect(
+                    space,
+                    json!({"kind": "state", "state": "visible", "locator": {"role": role, "name": name}}),
+                    false,
+                )?;
+            }
+            StepAction::ExpectState { role, name, state } => {
+                self.expect(
+                    space,
+                    json!({"kind": "state", "state": state.as_str(), "locator": {"role": role, "name": name}}),
+                    false,
+                )?;
+            }
+            StepAction::ExpectValue { field, value } => {
+                let reference = self.locate(space, Roles::Field, field)?;
+                self.expect(
+                    space,
+                    json!({"kind": "value", "value": value, "match": "exact", "locator": {"ref": reference}}),
+                    false,
+                )?;
+            }
+            StepAction::ExpectCount { count, role } => {
+                self.expect(
+                    space,
+                    json!({"kind": "count", "equals": count, "locator": {"role": role}}),
+                    false,
+                )?;
+            }
+            StepAction::SeeRows { rows } => {
+                for cells in rows {
+                    self.expect(
+                        space,
+                        json!({"kind": "count", "min": 1,
+                               "locator": {"role": "row", "name": cells.join(" "), "exact": false}}),
+                        false,
+                    )?;
+                }
+            }
+            StepAction::Select { option, field } => {
+                let reference = self.locate(space, Roles::Choice, field)?;
+                self.call(
+                    "select",
+                    json!({"space": space, "ref": reference, "label": option}),
+                )?;
+            }
+            StepAction::Check { name } | StepAction::Uncheck { name } => {
+                let wanted = if matches!(action, StepAction::Check { .. }) {
+                    ElementState::Checked
+                } else {
+                    ElementState::Unchecked
+                };
+                let reference = self.locate(space, Roles::Checkable, name)?;
+                // Idempotent: click only when the state differs (there is no `check` command).
+                if !self.checked(space, &reference, wanted, 0)? {
+                    self.call("click", json!({"space": space, "ref": reference}))?;
+                    self.checked(space, &reference, wanted, STEP_TIMEOUT_MS)?;
+                }
+            }
+            StepAction::Hover { name } => {
+                let reference = self.locate(space, Roles::Any, name)?;
+                self.call("hover", json!({"space": space, "ref": reference}))?;
+            }
+            StepAction::Drag { from, to } => {
+                let from = self.locate(space, Roles::Any, from)?;
+                let to = self.locate(space, Roles::Any, to)?;
+                self.call(
+                    "drag",
+                    json!({"space": space, "from": {"ref": from}, "to": {"ref": to}}),
+                )?;
+            }
+            StepAction::Upload { file, field } => {
+                let reference = self.locate(space, Roles::Any, field)?;
+                self.call("upload", json!({"space": space, "files": [file]}))?;
+                self.call("click", json!({"space": space, "ref": reference}))?;
+            }
+            StepAction::RunPlan { params } => {
+                let mut params = params.clone();
+                params.insert("space".into(), json!(space));
+                let result = self.call("plan", Value::Object(params))?;
+                if result.get("completed").and_then(Value::as_bool) != Some(true) {
+                    let plan_error = result.get("planError").cloned().unwrap_or(Value::Null);
+                    let reason = match (&plan_error["code"], &plan_error["message"]) {
+                        (Value::String(code), Value::String(message)) => {
+                            format!("{code}: {message}")
+                        }
+                        _ => format!("{} failed step(s)", result["failedSteps"]),
+                    };
+                    return Err(CommandError::new(
+                        "PLAN_FAILED",
+                        format!("the plan did not complete: {reason}"),
+                    )
+                    .with_details(json!({
+                        "stoppedAt": result["stoppedAt"],
+                        "failedSteps": result["failedSteps"],
+                        "planError": plan_error,
+                    })));
+                }
             }
             StepAction::WaitMs { ms } => {
                 std::thread::sleep(Duration::from_millis(*ms));
@@ -1006,6 +1218,12 @@ impl Runner {
         Ok(())
     }
 
+    fn click(&self, space: &str, roles: Roles, name: &str) -> Result<(), CommandError> {
+        let reference = self.locate(space, roles, name)?;
+        self.call("click", json!({"space": space, "ref": reference}))?;
+        Ok(())
+    }
+
     fn wait_condition(
         &self,
         space: &str,
@@ -1022,106 +1240,48 @@ impl Runner {
             Err(CommandError::new("WAIT_TIMEOUT", "condition did not match"))
         }
     }
-
-    fn snapshot_nodes(&self, space: &str) -> Result<(Vec<Value>, u64), CommandError> {
-        let snapshot = self.call(
-            "snapshot",
-            json!({"space": space, "limit": 500, "includeValues": false}),
-        )?;
-        let nodes = snapshot
-            .get("nodes")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let revision = snapshot
-            .get("revision")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        Ok((nodes, revision))
-    }
-
-    fn find_field(&self, space: &str, name: &str) -> Result<(String, u64), CommandError> {
-        let (nodes, revision) = self.snapshot_nodes(space)?;
-        let matches: Vec<&Value> = nodes
-            .iter()
-            .filter(|node| {
-                node.get("name").and_then(Value::as_str) == Some(name)
-                    && node.get("visible").and_then(Value::as_bool) == Some(true)
-                    && (node.get("editable").and_then(Value::as_bool) == Some(true)
-                        || matches!(
-                            node.get("role").and_then(Value::as_str),
-                            Some("textbox" | "searchbox" | "combobox" | "spinbutton")
-                        ))
-            })
-            .collect();
-        unique_node(matches, revision, name, "field")
-    }
-
-    fn find_clickable(
-        &self,
-        space: &str,
-        name: &str,
-        button_only: bool,
-    ) -> Result<(String, u64), CommandError> {
-        let (nodes, revision) = self.snapshot_nodes(space)?;
-        let matches: Vec<&Value> = nodes
-            .iter()
-            .filter(|node| {
-                node.get("name").and_then(Value::as_str) == Some(name)
-                    && node.get("visible").and_then(Value::as_bool) == Some(true)
-                    && (!button_only
-                        || node.get("role").and_then(Value::as_str) == Some("button")
-                        || node.get("tag").and_then(Value::as_str) == Some("button"))
-            })
-            .collect();
-        unique_node(matches, revision, name, "clickable element")
-    }
 }
 
-fn unique_node(
-    nodes: Vec<&Value>,
-    revision: u64,
-    name: &str,
-    label: &str,
-) -> Result<(String, u64), CommandError> {
-    match nodes.len() {
-        0 => Err(CommandError::new(
-            "ELEMENT_NOT_FOUND",
-            format!("{label} {name:?} was not found"),
-        )),
-        1 => {
-            let reference = nodes[0]
-                .get("ref")
-                .and_then(Value::as_str)
-                .ok_or_else(|| CommandError::new("ELEMENT_NOT_FOUND", "node has no ref"))?;
-            Ok((reference.to_string(), revision))
-        }
-        count => Err(CommandError::new(
-            "AMBIGUOUS_ELEMENT",
-            format!("{label} {name:?} matched {count} nodes"),
-        )),
-    }
-}
-
-fn scenario_viewport(scenario: &ExpandedScenario) -> (u32, u32) {
-    for step in scenario.background.iter().chain(scenario.steps.iter()) {
-        if let Ok(StepAction::CleanSpace { width, height }) = parse_step(&step.value) {
-            return (width, height);
+fn scenario_viewport(prepared: &[Prepared]) -> (u32, u32) {
+    for item in prepared {
+        if let Ok(Resolved {
+            action: StepAction::CleanSpace { width, height },
+            ..
+        }) = &item.resolved
+        {
+            return (*width, *height);
         }
     }
     (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
 }
 
-pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
-    let feature = parse_feature_file(&options.feature)?;
+/// A loaded feature: parsed, expanded and filtered by tags.
+struct Loaded {
+    source: String,
+    feature: Feature,
+    language: String,
+    scenarios: Vec<ExpandedScenario>,
+}
+
+fn load(options: &GherkinOptions) -> Result<Loaded, CommandError> {
+    let source = read_feature(&options.feature)?;
+    let (feature, language) = parse_feature_with_language(&source)?;
     let scenarios = expand_feature(&feature)?;
     let filter = TagFilter::parse(&options.tags)?;
-    let scenarios: Vec<ExpandedScenario> = scenarios
+    let scenarios = scenarios
         .into_iter()
         .filter(|scenario| filter.matches(&scenario.tags))
         .collect();
-    let secrets = SecretStore::from_cli(&options.secrets)?;
-    let base_url = match options.base_url.as_deref() {
+    Ok(Loaded {
+        source,
+        feature,
+        language,
+        scenarios,
+    })
+}
+
+fn base_url(options: &GherkinOptions) -> Result<Option<Url>, CommandError> {
+    match options.base_url.as_deref() {
         Some(base) => {
             let url = Url::parse(base).map_err(|error| {
                 CommandError::invalid_argument(format!("--base-url is invalid: {error}"))
@@ -1131,55 +1291,227 @@ pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
                     "--base-url must use http or https",
                 ));
             }
-            Some(url)
+            Ok(Some(url))
         }
-        None => None,
-    };
+        None => Ok(None),
+    }
+}
+
+/// A run: the report plus what Cucumber Messages need.
+pub struct Execution {
+    pub report: RunReport,
+    loaded_source: String,
+    loaded_feature: Feature,
+    language: String,
+    scenarios: Vec<ExpandedScenario>,
+    started: std::time::SystemTime,
+    finished: std::time::SystemTime,
+    secrets: SecretStore,
+}
+
+pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
+    execute_run(options).map(|execution| execution.report)
+}
+
+fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
+    let loaded = load(options)?;
+    let secrets = SecretStore::from_cli(&options.secrets)?;
     let runner = Runner {
         socket: options.socket.clone(),
-        base_url,
+        base_url: base_url(options)?,
         secrets,
         allow_console_errors: options.allow_console_errors.clone(),
     };
+    let started_at = std::time::SystemTime::now();
     let started = Instant::now();
     let mut results = Vec::new();
-    for scenario in &scenarios {
+    for scenario in &loaded.scenarios {
         results.push(runner.run_scenario(scenario)?);
     }
     let mut report = RunReport {
-        feature: feature.name,
+        feature: loaded.feature.name.clone(),
         path: options.feature.display().to_string(),
         scenarios: results,
         duration_ms: started.elapsed().as_millis() as u64,
     };
     redact_report(&mut report, &runner.secrets);
-    Ok(report)
+    Ok(Execution {
+        report,
+        loaded_source: loaded.source,
+        loaded_feature: loaded.feature,
+        language: loaded.language,
+        scenarios: loaded.scenarios,
+        started: started_at,
+        finished: std::time::SystemTime::now(),
+        secrets: runner.secrets,
+    })
+}
+
+/// Spec 025 `--dry-run`: resolve every selected step without the daemon. Secrets are
+/// checked by name only; output text is redacted with the `--secret` values given.
+pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> {
+    let loaded = load(options)?;
+    let secrets = SecretStore::from_cli(&options.secrets)?;
+    let mut ok = true;
+    let scenarios: Vec<Value> = loaded
+        .scenarios
+        .iter()
+        .map(|scenario| {
+            let steps: Vec<Value> = scenario
+                .background
+                .iter()
+                .chain(scenario.steps.iter())
+                .map(|step| {
+                    let item = prepare(step);
+                    let mut entry = json!({
+                        "line": step.position.line,
+                        "keyword": step.keyword.trim(),
+                        "text": step.value,
+                    });
+                    match &item.resolved {
+                        Ok(resolved) => {
+                            entry["id"] = json!(resolved.def.id);
+                            entry["lang"] = json!(resolved.def.lang.as_str());
+                            entry["args"] = Value::Array(
+                                resolved.args.iter().map(|arg| arg.to_json()).collect(),
+                            );
+                            if let Some(argument) = StepArgument::from_step(step) {
+                                entry["argument"] = json!(argument.kind().as_str());
+                            }
+                        }
+                        Err(error) => {
+                            ok = false;
+                            entry["error"] = json!({"code": error.code, "message": error.message});
+                            if let Some(details) = &error.details {
+                                entry["error"]["details"] = details.clone();
+                            }
+                        }
+                    }
+                    secrets.redact_value(&entry)
+                })
+                .collect();
+            json!({
+                "name": secrets.redact(&scenario.name),
+                "line": scenario.line,
+                "tags": scenario.tags,
+                "steps": steps,
+            })
+        })
+        .collect();
+    Ok((
+        json!({
+            "feature": secrets.redact(&loaded.feature.name),
+            "path": options.feature.display().to_string(),
+            "status": if ok { "resolved" } else { "unresolved" },
+            "scenarios": scenarios,
+        }),
+        ok,
+    ))
+}
+
+fn message_input<'a>(execution: &'a Execution, uri: &'a str) -> MessageInput<'a> {
+    MessageInput {
+        uri,
+        source: &execution.loaded_source,
+        feature: &execution.loaded_feature,
+        language: &execution.language,
+        pickles: execution
+            .scenarios
+            .iter()
+            .zip(&execution.report.scenarios)
+            .map(|(scenario, result)| PickleRun { scenario, result })
+            .collect(),
+        started: execution.started,
+        finished: execution.finished,
+        success: execution.report.passed(),
+    }
+}
+
+fn write_report(path: &Path, content: &str) -> Result<(), i32> {
+    std::fs::write(path, content).map_err(|error| {
+        eprintln!("GHERKIN_REPORT: {}: {error}", path.display());
+        2
+    })
+}
+
+fn print_json(value: &Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into())
+    );
 }
 
 pub fn run(options: &GherkinOptions) -> i32 {
-    match execute(options) {
-        Ok(report) => {
-            print!("{}", human_summary(&report));
-            if let Some(path) = &options.json_report
-                && let Err(error) = std::fs::write(
-                    path,
-                    serde_json::to_string_pretty(&json_report(
-                        &report.feature,
-                        &report.path,
-                        &report.scenarios,
-                    ))
-                    .unwrap_or_else(|_| "{}".into()),
-                )
-            {
-                eprintln!("GHERKIN_REPORT: {}: {error}", path.display());
-                return 2;
+    match &options.mode {
+        GherkinMode::ListSteps => match registry() {
+            Ok(registry) => {
+                print_json(&registry.list());
+                0
+            }
+            Err(error) => {
+                eprintln!("{}: {}", error.code, error.message);
+                2
+            }
+        },
+        GherkinMode::Suggest(text) => match registry() {
+            Ok(registry) => {
+                let suggestions = suggest::suggest(text, &registry.defs, suggest::MAX_SUGGESTIONS);
+                print_json(&json!({
+                    "text": text,
+                    "matches": registry.matching(text).len(),
+                    "suggestions": suggestions.iter().map(suggest::Suggestion::to_json).collect::<Vec<_>>(),
+                }));
+                0
+            }
+            Err(error) => {
+                eprintln!("{}: {}", error.code, error.message);
+                2
+            }
+        },
+        GherkinMode::DryRun => match dry_run(options) {
+            Ok((value, ok)) => {
+                print_json(&value);
+                if ok { 0 } else { 1 }
+            }
+            Err(error) => {
+                eprintln!("{}: {}", error.code, error.message);
+                2
+            }
+        },
+        GherkinMode::Run => run_feature(options),
+    }
+}
+
+fn run_feature(options: &GherkinOptions) -> i32 {
+    match execute_run(options) {
+        Ok(execution) => {
+            let report = &execution.report;
+            print!("{}", human_summary(report));
+            if let Some(path) = &options.json_report {
+                let content = serde_json::to_string_pretty(&json_report(
+                    &report.feature,
+                    &report.path,
+                    &report.scenarios,
+                ))
+                .unwrap_or_else(|_| "{}".into());
+                if let Err(code) = write_report(path, &content) {
+                    return code;
+                }
             }
             if let Some(path) = &options.junit_report
-                && let Err(error) =
-                    std::fs::write(path, junit_report(&report.feature, &report.scenarios))
+                && let Err(code) =
+                    write_report(path, &junit_report(&report.feature, &report.scenarios))
             {
-                eprintln!("GHERKIN_REPORT: {}: {error}", path.display());
-                return 2;
+                return code;
+            }
+            if let Some(path) = &options.messages {
+                let uri = options.feature.display().to_string();
+                let envelopes = messages::envelopes(&message_input(&execution, &uri));
+                let ndjson =
+                    messages::to_ndjson(&envelopes, |value| execution.secrets.redact_value(value));
+                if let Err(code) = write_report(path, &ndjson) {
+                    return code;
+                }
             }
             if report.passed() { 0 } else { 1 }
         }
@@ -1210,6 +1542,22 @@ Característica: Login
       | a@example.test |
       | b@example.test |
 "#;
+
+    /// F32 helper kept for the original registry test: several candidate actions for one
+    /// text are `AMBIGUOUS_STEP` (the registry reports the same code with ids).
+    fn unique_action(candidates: Vec<StepAction>) -> Result<StepAction, CommandError> {
+        match candidates.len() {
+            0 => Err(CommandError::new(
+                "UNKNOWN_STEP",
+                "step does not match the runner registry",
+            )),
+            1 => Ok(candidates.into_iter().next().unwrap()),
+            count => Err(CommandError::new(
+                "AMBIGUOUS_STEP",
+                format!("step matches {count} registered patterns"),
+            )),
+        }
+    }
 
     #[test]
     fn f32_step_registry_parses_spanish_and_english() {
@@ -1354,6 +1702,11 @@ Característica: Login
                     status: "passed".into(),
                     duration_ms: 2,
                     error: None,
+                    line: 0,
+                    code: None,
+                    details: None,
+                    definitions: Vec::new(),
+                    captures: Vec::new(),
                 },
                 StepResult {
                     keyword: "Entonces".into(),
@@ -1361,6 +1714,11 @@ Característica: Login
                     status: "failed".into(),
                     duration_ms: 3,
                     error: Some("expected <x> & y".into()),
+                    line: 0,
+                    code: None,
+                    details: None,
+                    definitions: Vec::new(),
+                    captures: Vec::new(),
                 },
             ],
             duration_ms: 5,
@@ -1378,5 +1736,353 @@ Característica: Login
         assert!(xml.contains("<failure"));
         assert!(xml.contains("tests=\"1\""));
         assert!(xml.contains("failures=\"1\""));
+    }
+
+    const S025_FEATURE: &str = r#"@demo
+Feature: Messages <demo>
+
+  Background:
+    Given a clean space of 800 by 600
+
+  @outline
+  Scenario Outline: Form for <who>
+    Given the fixture app at "/form"
+    When I fill the form:
+      | field | value   |
+      | Email | <email> |
+    And I type:
+      """
+      hola <who>
+      s3cr3t-value
+      """
+    Then I see "Hi <who>"
+    And I type "s3cr3t-value"
+
+    Examples:
+      | who | email          |
+      | Ana | ana@example.test |
+
+  Scenario: Unknown and plan
+    Given I run the plan:
+      ```json
+      {"steps":[{"op":"press","key":"Tab"}]}
+      ```
+    When I clik the button "Entrar"
+    Then I see "x"
+"#;
+
+    fn simulate(scenario: &ExpandedScenario) -> ScenarioResult {
+        let mut steps = Vec::new();
+        let mut failed = false;
+        for step in scenario.background.iter().chain(scenario.steps.iter()) {
+            let item = prepare(step);
+            let mut result = StepResult::new(step, if failed { "skipped" } else { "passed" });
+            result.definitions = item.definitions.clone();
+            result.duration_ms = 3;
+            match &item.resolved {
+                Ok(resolved) => result.captures = resolved.captures.clone(),
+                Err(error) if !failed => {
+                    result.status = "failed".into();
+                    result.code = Some(error.code.clone());
+                    result.error = Some(format!(
+                        "line {}: {}: {}",
+                        result.line, error.code, error.message
+                    ));
+                    result.details = error.details.clone();
+                    failed = true;
+                }
+                Err(_) => {}
+            }
+            steps.push(result);
+        }
+        ScenarioResult {
+            name: scenario.name.clone(),
+            tags: scenario.tags.clone(),
+            steps,
+            duration_ms: 10,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn s025_r5_outline_substitutes_in_tables_and_docstrings() {
+        let scenarios = expand_feature(&parse_feature_text(S025_FEATURE).unwrap()).unwrap();
+        let outline = &scenarios[0];
+        assert_eq!(outline.name, "Form for <who> [Ana | ana@example.test]");
+        let form = &outline.steps[1];
+        assert_eq!(
+            form.table.as_ref().unwrap().rows[1],
+            vec!["Email", "ana@example.test"]
+        );
+        let typed = &outline.steps[2];
+        assert!(typed.docstring.as_ref().unwrap().contains("hola Ana"));
+        assert_eq!(outline.steps[3].value, "I see \"Hi Ana\"");
+        let resolved = prepare(form).resolved.unwrap();
+        assert!(matches!(
+            resolved.action,
+            StepAction::FormFill { ref rows } if rows[0].value == FormValue::Text("ana@example.test".into())
+        ));
+        assert_eq!(
+            outline.example_row_line,
+            Some(23),
+            "line of the Examples body row"
+        );
+    }
+
+    /// Minimal JSON Schema (draft 2020-12 subset used by cucumber/messages) validator.
+    fn schema_check(
+        dir: &Path,
+        file: &str,
+        schema: &Value,
+        value: &Value,
+        path: &str,
+    ) -> Result<(), String> {
+        if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            if let Some(name) = reference.strip_prefix("#/definitions/") {
+                let root: Value =
+                    serde_json::from_str(&std::fs::read_to_string(dir.join(file)).unwrap())
+                        .unwrap();
+                return schema_check(dir, file, &root["definitions"][name], value, path);
+            }
+            let target = reference.trim_start_matches("./");
+            let root: Value = serde_json::from_str(
+                &std::fs::read_to_string(dir.join(target)).map_err(|e| format!("{target}: {e}"))?,
+            )
+            .unwrap();
+            return schema_check(dir, target, &root, value, path);
+        }
+        if let Some(kind) = schema.get("type").and_then(Value::as_str) {
+            let ok = match kind {
+                "string" => value.is_string(),
+                "integer" => value.is_i64() || value.is_u64(),
+                "number" => value.is_number(),
+                "boolean" => value.is_boolean(),
+                "array" => value.is_array(),
+                "object" => value.is_object(),
+                other => return Err(format!("{path}: unsupported type {other}")),
+            };
+            if !ok {
+                return Err(format!("{path}: expected {kind}, got {value}"));
+            }
+        }
+        if let Some(options) = schema.get("enum").and_then(Value::as_array)
+            && !options.contains(value)
+        {
+            return Err(format!("{path}: {value} not in {options:?}"));
+        }
+        if let Some(minimum) = schema.get("minimum").and_then(Value::as_f64)
+            && value.as_f64().is_some_and(|number| number < minimum)
+        {
+            return Err(format!("{path}: below minimum"));
+        }
+        if let Some(maximum) = schema.get("maximum").and_then(Value::as_f64)
+            && value.as_f64().is_some_and(|number| number > maximum)
+        {
+            return Err(format!("{path}: above maximum"));
+        }
+        if let Some(items) = value.as_array() {
+            if let Some(min) = schema.get("minItems").and_then(Value::as_u64)
+                && (items.len() as u64) < min
+            {
+                return Err(format!("{path}: fewer than {min} items"));
+            }
+            if let Some(item_schema) = schema.get("items") {
+                for (index, item) in items.iter().enumerate() {
+                    schema_check(dir, file, item_schema, item, &format!("{path}[{index}]"))?;
+                }
+            }
+        }
+        if let Some(object) = value.as_object() {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            for required in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let key = required.as_str().unwrap();
+                if !object.contains_key(key) {
+                    return Err(format!("{path}: missing required {key}"));
+                }
+            }
+            for (key, item) in object {
+                match properties.and_then(|properties| properties.get(key)) {
+                    Some(property) => {
+                        schema_check(dir, file, property, item, &format!("{path}.{key}"))?
+                    }
+                    None if schema.get("additionalProperties") == Some(&Value::Bool(false)) => {
+                        return Err(format!("{path}: unknown property {key}"));
+                    }
+                    None => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn s025_execution(secret: &str) -> (Vec<Value>, SecretStore) {
+        let (feature, language) = parse_feature_with_language(S025_FEATURE).unwrap();
+        let scenarios = expand_feature(&feature).unwrap();
+        let results: Vec<ScenarioResult> = scenarios.iter().map(simulate).collect();
+        let secrets = SecretStore::from_cli(&[format!("TOKEN={secret}")]).unwrap();
+        let input = MessageInput {
+            uri: "features/demo.feature",
+            source: S025_FEATURE,
+            feature: &feature,
+            language: &language,
+            pickles: scenarios
+                .iter()
+                .zip(&results)
+                .map(|(scenario, result)| PickleRun { scenario, result })
+                .collect(),
+            started: std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+            finished: std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_001),
+            success: false,
+        };
+        (messages::envelopes(&input), secrets)
+    }
+
+    #[test]
+    fn s025_r11_messages_envelopes_validate_against_schemas() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cucumber-messages-35.0.0");
+        let envelope_schema: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("Envelope.schema.json")).unwrap(),
+        )
+        .unwrap();
+        let (envelopes, _) = s025_execution("unused-secret");
+        for (index, envelope) in envelopes.iter().enumerate() {
+            assert_eq!(
+                envelope.as_object().unwrap().len(),
+                1,
+                "one message per envelope"
+            );
+            schema_check(
+                &dir,
+                "Envelope.schema.json",
+                &envelope_schema,
+                envelope,
+                &format!("#{index}"),
+            )
+            .unwrap_or_else(|error| panic!("{error}\n{envelope:#}"));
+        }
+        for broken in [
+            json!({"testRunFinished": {"timestamp": {"seconds": 1, "nanos": 0}}}),
+            json!({"testStepFinished": {"testCaseStartedId": "1", "testStepId": "2",
+                "timestamp": {"seconds": 1, "nanos": 0},
+                "testStepResult": {"duration": {"seconds": 0, "nanos": 0}, "status": "BOGUS"}}}),
+            json!({"pickle": {"id": "1"}, "extra": 1}),
+        ] {
+            assert!(
+                schema_check(&dir, "Envelope.schema.json", &envelope_schema, &broken, "#").is_err(),
+                "the validator rejects {broken}"
+            );
+        }
+        let kinds: Vec<&str> = envelopes
+            .iter()
+            .map(|envelope| {
+                envelope
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .unwrap()
+                    .as_str()
+            })
+            .collect();
+        assert_eq!(&kinds[..3], ["meta", "source", "gherkinDocument"]);
+        assert_eq!(kinds.iter().filter(|kind| **kind == "pickle").count(), 2);
+        assert_eq!(kinds.iter().filter(|kind| **kind == "testCase").count(), 2);
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|kind| **kind == "stepDefinition")
+                .count(),
+            crate::gherkin::steps::definitions().len()
+        );
+        assert_eq!(kinds.last(), Some(&"testRunFinished"));
+        let statuses: Vec<&str> = envelopes
+            .iter()
+            .filter_map(|envelope| envelope.get("testStepFinished"))
+            .map(|finished| finished["testStepResult"]["status"].as_str().unwrap())
+            .collect();
+        assert!(
+            statuses.contains(&"PASSED")
+                && statuses.contains(&"UNDEFINED")
+                && statuses.contains(&"SKIPPED")
+        );
+        assert!(
+            kinds.contains(&"suggestion"),
+            "undefined steps carry suggestions"
+        );
+        assert_eq!(envelopes[0]["meta"]["protocolVersion"], "35.0.0");
+        let rerun = s025_execution("unused-secret").0;
+        assert_eq!(envelopes, rerun, "deterministic ids and order");
+    }
+
+    #[test]
+    fn s025_r12_dry_run_and_messages_redact_secrets() {
+        let (envelopes, secrets) = s025_execution("s3cr3t-value");
+        let ndjson = messages::to_ndjson(&envelopes, |value| secrets.redact_value(value));
+        assert!(!ndjson.contains("s3cr3t-value"));
+        assert!(ndjson.contains("[redacted]"));
+        assert_eq!(ndjson.lines().count(), envelopes.len());
+
+        let path = std::env::temp_dir().join(format!("nautaz-s025-{}.feature", std::process::id()));
+        std::fs::write(&path, S025_FEATURE).unwrap();
+        let options = GherkinOptions {
+            mode: GherkinMode::DryRun,
+            socket: std::path::PathBuf::new(),
+            feature: path.clone(),
+            base_url: None,
+            secrets: vec!["TOKEN=s3cr3t-value".into()],
+            allow_console_errors: Vec::new(),
+            tags: Vec::new(),
+            json_report: None,
+            junit_report: None,
+            messages: None,
+            connect_timeout: None,
+        };
+        let (value, ok) = dry_run(&options).unwrap();
+        std::fs::remove_file(&path).ok();
+        let text = value.to_string();
+        assert!(!ok, "the unknown step makes the dry run fail");
+        assert!(!text.contains("s3cr3t-value"));
+        assert!(text.contains("[redacted]"));
+        let steps = &value["scenarios"][0]["steps"];
+        assert_eq!(steps[0]["id"], "space.clean");
+        assert_eq!(steps[2]["id"], "form.fill");
+        assert_eq!(steps[2]["argument"], "dataTable");
+        let unknown = &value["scenarios"][1]["steps"][2];
+        assert_eq!(unknown["error"]["code"], "UNKNOWN_STEP");
+        assert_eq!(
+            unknown["error"]["details"]["suggestions"][0]["id"],
+            "click.role"
+        );
+    }
+
+    #[test]
+    fn s025_load_error_fails_the_scenario_before_any_daemon_call() {
+        let runner = Runner {
+            socket: std::path::PathBuf::from("/nonexistent/nautaz-s025.sock"),
+            base_url: None,
+            secrets: SecretStore::from_cli(&[]).unwrap(),
+            allow_console_errors: Vec::new(),
+        };
+        let scenarios = expand_feature(&parse_feature_text(S025_FEATURE).unwrap()).unwrap();
+        let result = runner.run_scenario(&scenarios[1]).unwrap();
+        assert!(!result.passed());
+        let statuses: Vec<&str> = result
+            .steps
+            .iter()
+            .map(|step| step.status.as_str())
+            .collect();
+        assert_eq!(statuses, ["skipped", "skipped", "failed", "skipped"]);
+        assert_eq!(result.steps[2].code.as_deref(), Some("UNKNOWN_STEP"));
+        let report = json_report("F", "f", &[result]);
+        assert_eq!(
+            report["summary"]["steps"], 1,
+            "skipped steps stay out of the JSON report"
+        );
     }
 }

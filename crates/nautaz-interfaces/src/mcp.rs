@@ -1800,6 +1800,9 @@ mod tests {
 
     #[test]
     fn s021_r2_modern_tools_list_is_cacheable_and_typed() {
+        // The version is a process-wide `OnceLock` another test sets; fix it before the
+        // first call so both responses below see the same value under parallel tests.
+        set_version("9.9.9-test");
         let response = server()
             .handle(modern("tools/list", json!(1), None))
             .unwrap();

@@ -39,9 +39,24 @@ pub struct McpOptions {
     pub connect_timeout: Option<Duration>,
 }
 
+/// Spec 025: what `nautaz gherkin` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GherkinMode {
+    /// Run the feature through the daemon.
+    Run,
+    /// `--dry-run`: resolve every step without the daemon.
+    DryRun,
+    /// `--list-steps`: print the vocabulary (no feature, no daemon).
+    ListSteps,
+    /// `suggest "TEXT"`: closest definitions for a step text.
+    Suggest(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GherkinOptions {
+    pub mode: GherkinMode,
     pub socket: PathBuf,
+    /// Empty for `--list-steps` and `suggest`.
     pub feature: PathBuf,
     pub base_url: Option<String>,
     pub secrets: Vec<String>,
@@ -49,6 +64,8 @@ pub struct GherkinOptions {
     pub tags: Vec<String>,
     pub json_report: Option<PathBuf>,
     pub junit_report: Option<PathBuf>,
+    /// `--messages FILE`: Cucumber Messages NDJSON.
+    pub messages: Option<PathBuf>,
     pub connect_timeout: Option<Duration>,
 }
 
@@ -194,7 +211,28 @@ pub fn parse_invocation(
                 connect_timeout,
             }))
         }
+        Some("gherkin") if args.get(1).map(String::as_str) == Some("suggest") => {
+            let text = match &args[2..] {
+                [text] => text.clone(),
+                _ => return Err(invalid("gherkin suggest takes exactly one step text")),
+            };
+            Ok(Invocation::Gherkin(GherkinOptions {
+                mode: GherkinMode::Suggest(text),
+                socket: PathBuf::new(),
+                feature: PathBuf::new(),
+                base_url: None,
+                secrets: Vec::new(),
+                allow_console_errors: Vec::new(),
+                tags: Vec::new(),
+                json_report: None,
+                junit_report: None,
+                messages: None,
+                connect_timeout: None,
+            }))
+        }
         Some("gherkin") => {
+            let mut mode = GherkinMode::Run;
+            let mut messages = None;
             let mut socket = None;
             let mut feature = None;
             let mut base_url = None;
@@ -252,6 +290,24 @@ pub fn parse_invocation(
                     index += 2;
                     continue;
                 }
+                if arg == "--messages" {
+                    messages = Some(PathBuf::from(take_value("--messages")?));
+                    index += 2;
+                    continue;
+                }
+                if arg == "--dry-run" || arg == "--list-steps" {
+                    let wanted = if arg == "--dry-run" {
+                        GherkinMode::DryRun
+                    } else {
+                        GherkinMode::ListSteps
+                    };
+                    if mode != GherkinMode::Run && mode != wanted {
+                        return Err(invalid("--dry-run and --list-steps are exclusive"));
+                    }
+                    mode = wanted;
+                    index += 1;
+                    continue;
+                }
                 if let Some(value) = arg.strip_prefix("--socket=") {
                     socket = Some(PathBuf::from(value));
                 } else if let Some(value) = arg.strip_prefix("--base-url=") {
@@ -266,6 +322,8 @@ pub fn parse_invocation(
                     json_report = Some(PathBuf::from(value));
                 } else if let Some(value) = arg.strip_prefix("--junit=") {
                     junit_report = Some(PathBuf::from(value));
+                } else if let Some(value) = arg.strip_prefix("--messages=") {
+                    messages = Some(PathBuf::from(value));
                 } else if arg.starts_with('-') {
                     return Err(invalid(format!("unknown gherkin option {arg:?}")));
                 } else if feature.is_some() {
@@ -275,11 +333,31 @@ pub fn parse_invocation(
                 }
                 index += 1;
             }
+            if mode != GherkinMode::Run
+                && (messages.is_some() || json_report.is_some() || junit_report.is_some())
+            {
+                return Err(invalid(
+                    "--messages, --json-report and --junit need a run (not --dry-run/--list-steps)",
+                ));
+            }
+            if mode == GherkinMode::ListSteps {
+                if feature.is_some() {
+                    return Err(invalid("--list-steps takes no feature file"));
+                }
+                feature = Some(PathBuf::new());
+            }
             let Some(feature) = feature else {
                 return Err(invalid("gherkin requires a feature file"));
             };
-            let socket = resolve_socket_path(socket.as_deref(), xdg_runtime, user)?;
+            // Only a run talks to the daemon: --dry-run/--list-steps never need a socket.
+            let socket = if mode == GherkinMode::Run {
+                resolve_socket_path(socket.as_deref(), xdg_runtime, user)?
+            } else {
+                socket.unwrap_or_default()
+            };
             Ok(Invocation::Gherkin(GherkinOptions {
+                mode,
+                messages,
                 socket,
                 feature,
                 base_url,
@@ -721,6 +799,49 @@ mod tests {
             parse_invocation(&args(&[]), None, None).unwrap(),
             Invocation::Native
         ));
+    }
+
+    #[test]
+    fn s025_cli_gherkin_list_steps_dry_run_messages_and_suggest() {
+        let mode = |list: &[&str]| match parse_invocation(&args(list), None, None) {
+            Ok(Invocation::Gherkin(options)) => Ok(options),
+            Ok(other) => panic!("unexpected invocation: {other:?}"),
+            Err(error) => Err(error),
+        };
+        let list = mode(&["gherkin", "--list-steps"]).unwrap();
+        assert_eq!(list.mode, GherkinMode::ListSteps);
+        let dry = mode(&["gherkin", "f.feature", "--dry-run"]).unwrap();
+        assert_eq!(dry.mode, GherkinMode::DryRun);
+        assert_eq!(dry.feature, Path::new("f.feature"));
+        let run = mode(&[
+            "gherkin",
+            "f.feature",
+            "--socket",
+            "/tmp/g.sock",
+            "--messages",
+            "m.ndjson",
+        ])
+        .unwrap();
+        assert_eq!(run.mode, GherkinMode::Run);
+        assert_eq!(run.messages.as_deref(), Some(Path::new("m.ndjson")));
+        let suggest = mode(&["gherkin", "suggest", "I clik \"x\""]).unwrap();
+        assert_eq!(suggest.mode, GherkinMode::Suggest("I clik \"x\"".into()));
+        for bad in [
+            &["gherkin", "--list-steps", "f.feature"][..],
+            &["gherkin", "f.feature", "--dry-run", "--list-steps"],
+            &["gherkin", "suggest"],
+            &["gherkin", "suggest", "a", "b"],
+            &["gherkin", "--dry-run"],
+            &[
+                "gherkin",
+                "f.feature",
+                "--dry-run",
+                "--messages=/tmp/m.ndjson",
+            ],
+            &["gherkin", "--list-steps", "--junit", "r.xml"],
+        ] {
+            assert_eq!(mode(bad).unwrap_err().code, "INVALID_ARGUMENT", "{bad:?}");
+        }
     }
 
     #[cfg(unix)]
