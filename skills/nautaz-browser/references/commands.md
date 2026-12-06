@@ -172,12 +172,13 @@ each node to the same ref registry, so a ref from `ax` and from `dom` for the sa
 the same and acts the same. `role`/`name` are the computed ones (labels, `aria-*`, hidden
 content dropped), nodes carry `states` (`checked`/`pressed` true/false/`"mixed"`, `expanded`,
 `selected`, `disabled`, `focused`, `required`, `invalid`, `level`) and `derivation:"ax"`.
-Same-origin iframes and closed shadow roots are included. Cross-origin frames (spec 030):
-with `crossOriginFrames:true`, a frame hosted by the top document is read through its own
-DevTools session (its real AX tree: roles, names, `states`), with the same `f<n>:r<m>` refs as
-`dom`; a frame nested in another cross-origin frame, or one whose session fails, keeps the DOM
-probe fill and each such node says `"derivation":"dom-js"`. `scopeRef` on an `f<n>:r<m>` ref
-uses the DOM probe too. A DevTools failure of the page itself is `AX_UNAVAILABLE` (never a
+Same-origin iframes and closed shadow roots are included. Cross-origin frames (specs 030,
+036): with `crossOriginFrames:true`, every cross-origin frame, also one nested in another
+cross-origin frame, is read through its own DevTools session (its real AX tree: roles, names,
+`states`), with the same `f<n>:r<m>` refs and rects as `dom`. `scopeRef` on an `f<n>:r<m>` ref
+reads that frame's AX tree the same way (run a `crossOriginFrames:true` snapshot first so the
+ref exists). Only a frame whose session fails keeps the DOM probe fill, and each such node says
+`"derivation":"dom-js"`. A DevTools failure of the page itself is `AX_UNAVAILABLE` (never a
 silent fallback).
 
 Every snapshot has `snapshotId`. With `delta:true` the result has no `nodes` but

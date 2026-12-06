@@ -155,3 +155,102 @@ pintado/caja (arriba-abajo, luego izquierda-derecha, como browser-use):
 demás, pero solo el 0,75 % de los pares se invierte.) Los bytes no dependen del orden.
 Decisión: orden de documento, que es el de lectura de las tecnologías de asistencia y el mismo
 de `dom`.
+
+## Spec 036: coste fijo, OOPIF y tabla para decidir el modo por defecto (2026-12-06)
+
+Mismo script, ampliado con `crossOriginFrames` (R5: una página con 1 y con 4 iframes de otro
+sitio, `localhost` frente a `127.0.0.1`, cada uno un OOPIF con cinco controles). 15 corridas,
+mediana, *headless*, carga media 3–6. «Antes» = `develop` df232fd; «después» = esta rama.
+Depuración y release (`cargo build [--release] --locked --features cef-engine,recording`).
+Datos en bruto: `bench/results/2026-12-06-snapshot-ax-036/` (`before-debug.json`,
+`after-debug.json`, `before-release.json`, `after-release.json`; la primera línea es el aviso
+de sesión del script, el JSON empieza en `{`).
+
+### R2: aparcar y mapear en una sola evaluación
+
+Antes, tras `DOM.resolveNode`, un `Runtime.callFunctionOn` aparcaba los elementos en `window`
+y un segundo probe por `execute_java_script` + canal `console.log` los mapeaba. Ahora el probe
+de siempre (misma plantilla, registro de refs de la 007, suelo de refs y redacción) es el cuerpo
+de ese único `Runtime.callFunctionOn`: los elementos van como argumentos y la carga vuelve por
+valor (`returnByValue`). Si esa llamada falla, se aparcan uno a uno y se usa el probe por
+consola como antes (no se pierde ningún nodo). La resolución de un `scopeRef` también pasa de
+probe + `Runtime.evaluate` a un solo `Runtime.evaluate`.
+
+Mediana en ms, `limit:500` (motor / pared) y razón `ax`/`dom`:
+
+| Página | Build | `dom` antes | `ax` antes | razón antes | `dom` después | `ax` después | razón después |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SPA | release | 5,2 / 10,1 | 11,6 / 20,3 | 2,2× / 2,0× | 5,2 / 10,2 | 9,3 / 10,2 | **1,8× / 1,0×** |
+| | depuración | 6,5 / 10,7 | 18,7 / 24,0 | 2,9× / 2,2× | 6,5 / 10,2 | 13,8 / 20,4 | 2,1× / 2,0× |
+| Artículo | release | 7,6 / 10,5 | 19,6 / 28,7 | 2,6× / 2,7× | 7,6 / 16,6 | 17,3 / 20,2 | 2,3× / 1,2× |
+| | depuración | 12,0 / 20,9 | 30,1 / 40,4 | 2,5× / 1,9× | 13,8 / 21,2 | 29,4 / 41,0 | 2,1× / 1,9× |
+| Catálogo | release | 10,0 / 20,1 | 23,5 / 31,7 | 2,4× / 1,6× | 10,3 / 20,2 | 20,9 / 30,6 | 2,0× / 1,5× |
+| | depuración | 14,8 / 20,4 | 35,0 / 40,7 | 2,4× / 2,0× | 14,7 / 20,5 | 33,3 / 40,8 | 2,3× / 2,0× |
+| Formulario | release | 11,6 / 20,1 | 18,5 / 21,5 | 1,6× / 1,1× | 11,5 / 20,3 | 15,9 / 20,5 | 1,4× / 1,0× |
+| | depuración | 13,9 / 20,3 | 22,8 / 30,1 | 1,6× / 1,5× | 13,7 / 20,3 | 24,3 / 30,6 | 1,8× / 1,5× |
+
+(La latencia de pared redondea al *tick* de sondeo del socket, ~10 ms; las diferencias de
+±1–2 ms en depuración son ruido de una máquina con carga.)
+
+Perfil del artículo después (release, traza `ax timings`, 15 corridas): árbol AX 6,8 ms,
+*parse* 0,5, `DOM.resolveNode` 2,3, la llamada de mapeo 6,8 ms (2,4 fijos —ida y vuelta,
+compilación y argumentos— medidos con un cuerpo vacío, y 4,4 del trabajo por nodo, el mismo JS
+que hace el probe DOM) y cierre 0,5. Ya no hay ida y vuelta por consola (`mapProbe` no aparece).
+Lo que queda por encima de 2× en el artículo es `Accessibility.getFullAXTree` de Chromium
+(143 nodos con párrafos largos) más `DOM.resolveNode`, ninguno evitable sin perder el mapeo a
+las refs de la 007. Hipótesis descartada: dejar `Accessibility` habilitado entre llamadas (sin
+`Accessibility.disable` en el cierre) no abarata el árbol (6,7–6,8 ms igual), así que el cierre
+sigue apagándolo.
+
+Resultado: `ax` ≤ 2× `dom` en tiempo de motor en release en la SPA (1,8×), el formulario (1,4×)
+y el catálogo (2,0×); el artículo queda en 2,3× (2,1× en depuración) y la SPA en depuración en
+2,1×. En pared, ≤ 2× en todas las páginas y builds.
+
+### R5: coste de `crossOriginFrames` en `ax`
+
+Mediana en ms (motor / pared). `dom-frames` = `dom` con `crossOriginFrames:true`; `ax-frames`
+= `ax` con `crossOriginFrames:true`; `ax` = sin frames, como referencia.
+
+| Iframes | Build | `ax` (sin frames) | `dom-frames` | `ax-frames` antes | `ax-frames` después |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | release | 9,9 / 13,9 | 16,0 / 19,3 | 33,1 / 40,0 | 36,2 / 41,8 |
+| | depuración | 15,2 / 20,0 | 15,1 / 18,0 | 32,8 / 40,7 | 44,2 / 48,2 |
+| 4 | release | 19,0 / 23,8 | 19,2 / 25,0 | 120,2 / 126,5 | 105,4 / 112,2 |
+| | depuración | 23,1 / 30,3 | 15,1 / 20,4 | 106,9 / 111,5 | 106,6 / 110,6 |
+
+Cada OOPIF leído por su propia sesión cuesta ~20–25 ms (release y depuración por igual:
+`Target.attachToTarget`, la resolución del `<iframe>` anfitrión, `DOM.describeNode`, el árbol,
+`DOM.resolveNode`, el mapeo y `Target.detachFromTarget`, cada uno con ida y vuelta al renderer
+del iframe), frente a 2–3 ms del relleno DOM; es lineal en el número de iframes. Los 5 nodos de
+cada iframe salen de su árbol AX (`axFrameNodes` 5 y 20, ningún relleno `dom-js`). Bytes: 2 957
+frente a 3 140 (1 iframe) y 8 336 frente a 8 456 (4); tokens MCP compactos 599 frente a 608 y
+1 653 frente a 1 641: el coste es solo de latencia. Con `crossOriginFrames` en páginas con
+muchos iframes conviene `scopeRef` sobre el iframe que interesa (spec 036 R4) o `find`.
+
+### Tabla para decidir el modo por defecto (R1, pendiente del usuario)
+
+Release, después, mediana de 15 corridas. Bytes y tokens del resultado del daemon; «MCP» =
+tokens de la vista compacta de `observe` (lo que lee el modelo); latencia motor / pared en ms.
+
+| Página (nodos dom / ax / ax interactivos) | Modo | Bytes | Tokens | Tokens MCP | ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Catálogo (195 / 258 / 128) | `dom` | 42 460 | 14 350 | 6 502 | 10,3 / 20,2 |
+| | `ax` | 42 622 | 14 315 | 6 516 | 20,9 / 30,6 |
+| | `ax` + `interactiveOnly` | 26 773 | 8 991 | 2 032 (31 %) | 15,6 / 20,1 |
+| Formulario (88 / 89 / 85) | `dom` | 17 199 | 5 601 | 3 012 | 11,5 / 20,3 |
+| | `ax` | 17 278 | 5 632 | 3 043 | 15,9 / 20,5 |
+| | `ax` + `interactiveOnly` | 16 306 | 5 323 | 1 349 (45 %) | 15,8 / 22,0 |
+| Artículo (143 / 143 / 65) | `dom` | 43 475 | 12 873 | 5 805 | 7,6 / 16,6 |
+| | `ax` | 43 271 | 12 847 | 5 836 | 17,3 / 20,2 |
+| | `ax` + `interactiveOnly` | 13 796 | 4 700 | 1 146 (20 %) | 14,1 / 20,2 |
+| SPA (54 / 54 / 26) | `dom` | 12 668 | 4 195 | 1 747 | 5,2 / 10,2 |
+| | `ax` | 12 799 | 4 204 | 1 822 | 9,3 / 10,2 |
+| | `ax` + `interactiveOnly` | 6 068 | 1 974 | 449 (26 %) | 7,5 / 10,4 |
+
+(Porcentaje = tokens MCP frente a los del `dom` compacto.) Lectura: `ax` completo pesa lo mismo
+que `dom` en bytes y tokens; cuesta 1,4–2,3× de motor en release (1,0–1,5× en pared) y aporta
+rol/nombre accesibles reales, `states`, shadow cerrado y el árbol AX de los iframes
+cross-origin. El ahorro llega con `ax` + `interactiveOnly` (20–45 % de los tokens del `dom`
+compacto, con latencia de pared igual a `dom`). Cambiar el modo por defecto cambiaría el
+`derivation` del resultado y el conjunto y el orden de nodos para quien no pase `mode`: es
+decisión del usuario (R1 de la spec 036); `dom` sigue por defecto.
