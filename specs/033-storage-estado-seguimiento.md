@@ -1,6 +1,6 @@
 # 033 — Seguimiento de almacenamiento, estado y `evaluate`: ventana, cifrado, MCP y mundo principal
 
-> **Estado:** backlog — 2026-12-06 — creada al cerrar la spec 027
+> **Estado:** in-progress — 2026-12-06 — en ejecución (R1–R5). Creada al cerrar la spec 027
 > ([`done/027-storage-estado-y-evaluate.md`](../done/027-storage-estado-y-evaluate.md)) con la
 > revisión visual que quedó sin hacer y sus preguntas abiertas P2, P4, P6 y P7.
 

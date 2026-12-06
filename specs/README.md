@@ -15,6 +15,7 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
+| 033 | [Seguimiento de almacenamiento, estado y `evaluate`](033-storage-estado-seguimiento.md) | in-progress (2026-12-06): chip del archivo de estado en la ventana (R1), cifrado opcional AES-256-GCM con clave del Secret Service (R2), `state` por MCP en la carpeta `state` (R3), `world:"main"` con tercera llave (R4), receta `route` para terceros con `evaluate` (R5) |
 
 
 ## Done
@@ -61,7 +62,6 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | --- | --- | --- |
 | 020 | [Perfiles de sesión persistentes](backlog/020-perfiles-de-sesion-persistentes.md) | Pendiente de decisión; login propio en Nautaz con contexto en disco por perfil de sesión, alternativa a importar cookies de Google |
 | 022 | [Navegador agéntico con API JavaScript programable](backlog/022-api-javascript.md) | Propuesta (2026-10-21) pendiente de revisión contra el código actual; solapa con `plan`/`run`, refs y MCP |
-| 033 | [Seguimiento de almacenamiento, estado y `evaluate`](backlog/033-storage-estado-seguimiento.md) | Creada al cerrar la 027: revisión del chip en la ventana, cifrado opcional del archivo de estado, `state` por MCP en carpeta configurada, `world:"main"`, red a terceros con `evaluate` |
 | 034 | [Windows y macOS: ejecución real, firma, notarización y actualización](backlog/034-windows-y-macos-ejecucion-y-firma.md) | Creada al redefinir la 028 (2026-12-06): F40/F41 con los gates de `bootstrap.rs` quitados solo con evidencia, firma y notarización, F46 sin symlinks, `platforms`, render; bloqueada por máquinas y certificados |
 | 036 | [Snapshot AX: modo por defecto, coste fijo y OOPIF anidados](backlog/036-snapshot-ax-modo-por-defecto.md) | Creada al cerrar la 030: decisión del usuario sobre `ax` por defecto (P1), `ax` ≤ 2× `dom` en páginas pequeñas, OOPIF anidados y `scopeRef` cross-origin con árbol AX, bench con varios iframes |
 

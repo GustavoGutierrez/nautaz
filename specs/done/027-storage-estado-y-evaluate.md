@@ -5,7 +5,7 @@
 > `e2e_s2_mcp.py --headless` 58/58, `e2e_s2.py --headless` 171/171, 643 tests; texto del chip de
 > sesión con TDD; ver «Implementación y evidencia»). La revisión visual en la ventana y las
 > preguntas P2, P4, P6 y P7 pasan a la spec 033
-> ([`backlog/033-storage-estado-seguimiento.md`](../backlog/033-storage-estado-seguimiento.md)).
+> ([`033-storage-estado-seguimiento.md`](../033-storage-estado-seguimiento.md)).
 > Agrupa las capacidades 4 (almacenamiento web y guardar/cargar el estado de sesión) y 6
 > (`evaluate` restringido) del mapa de `specs/README.md`.
 
