@@ -5359,6 +5359,11 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
     };
     let envelope = |mut snapshot: Value| {
         snapshot["snapshotId"] = json!(id.to_string());
+        if query.interactive_only {
+            // Spec 030 R2: the result says it is a flat list of controls (the MCP compact
+            // view turns its nodes into action rows).
+            snapshot["interactiveOnly"] = json!(true);
+        }
         snapshot["revision"] = json!(collection.revision);
         snapshot["navigationId"] = json!(navigation_id);
         if let Some(frames) = &collection.frames {
