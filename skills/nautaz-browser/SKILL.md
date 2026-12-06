@@ -4,7 +4,7 @@ description: "Trigger: control Nautaz browser, web E2E tests, Gherkin features, 
 license: Proprietary
 metadata:
   author: Nautaz
-  version: "2.0"
+  version: "2.1"
 ---
 
 ## Activation Contract
@@ -25,6 +25,11 @@ socket; never use OS mouse/keyboard or screen tools for it.
 - Consent is opt-in: never accept cookie/marketing banners unless the user asked; prefer `reject`.
 - If other agents may share a space, `space.claim` it and send `lease` on every mutation.
 - Verify with `wait`/`snapshot`; never assume an action worked, never invent missing data.
+- **Navigate without screenshots.** Never take a screenshot to find out where you are, what
+  is on the page, where to click or whether an action worked: use the structured commands in
+  "Screenshot-free loop" below. Screenshots are only for a visual question the user asked
+  (layout, colours, "show me") or a final visual artifact. Never click by coordinates read
+  off an image when a `ref` exists.
 - Never pass `--no-sandbox` or `--xephyr`; run headless in automation.
 - Importing browser cookies reads the user's real sessions: only for sites the task needs
   (`domains`), never `allDomains:true` or another profile without the user's say-so.
@@ -59,7 +64,28 @@ socket; never use OS mouse/keyboard or screen tools for it.
 
 Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`): **plan** (fewest round trips) >
 **snapshot + refs** (filtered by `role`/`text`/`scope`/`limit`) > **act** (heavy responses) >
-**screenshots** (only for visual checks; images dominate cost).
+**screenshots** (only for visual questions; never to navigate, see "Screenshot-free loop").
+
+## Screenshot-free loop
+
+Every question an agent asks while navigating has a structured, cheaper answer than an image:
+
+| Question | Ask Nautaz (CLI method / MCP tool) |
+| --- | --- |
+| Where am I? Did it load or fail? | `status` (URL, title, `phase`, `navigationEvents`, `dialog`) / MCP `observe status` |
+| What can I click or fill here? | `snapshot` filtered by `role`/`text`/`scope`, small `limit` → refs / MCP `observe snapshot` |
+| Is element X there, how many, is it visible? | `canopy` `find` (`selector`/`text`/`role`+`name`) → `total`, refs, `inViewport` / MCP `inspect` `action:"canopy"` |
+| What does the page say? | `text` (`scope`, `format:"markdown"`, `cursor` to page) / MCP `observe text` |
+| Exact markup of one block | `html` with `selector`/`ref` + `strip` |
+| Did my action work? | `wait` on `text`/`selector`/`role`/`url`/`networkQuiet`, then a filtered `snapshot` or `status` |
+| Why is it broken? | `console` (`level:"error"`), `resources` (`summaryOnly`), `status.dialog`, `frames` |
+| Several known steps | one `plan` (CLI) / `run` (MCP) with `wait` steps: one round trip |
+
+Rules of thumb: act by `ref`, not coordinates (refs scroll into view and hit-test); pair each
+mutation with a `wait` condition instead of looking; keep snapshots filtered and compact (MCP
+default; `detail:"full"` only when you need `path`/`rect`); on `STALE_REFERENCE` re-snapshot,
+do not screenshot. Nautaz has no arbitrary JavaScript `eval`: compose the commands above
+(`plan`/`run`) instead.
 
 ## Execution Steps
 
