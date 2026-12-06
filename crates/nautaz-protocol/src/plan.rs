@@ -1655,9 +1655,15 @@ mod s032_tests {
             {"op":"route","action":"add","rule":{"url":"${base}/api","fulfill":{"status":500}}},
             {"op":"emulation","cpuThrottling":2}
         ]});
+        // A command before the plan in the same millisecond is not one of its steps.
+        let earlier = json!({"space":"s","url":"http://127.0.0.1:9/"});
+        recorder.record_command("navigate", &earlier, Ok(()), 1, None, 10, 1_000);
         recorder.record_command("route", &add, Ok(()), 1, None, 11, 1_001);
         recorder.record_command("emulation", &emulation, Ok(()), 1, None, 12, 1_002);
         recorder.record_command("plan", &planned, Ok(()), 5, None, 13, 1_000);
+        // A plan whose steps were not recorded (other ops before it) is still expanded.
+        let other = json!({"space":"s","steps":[{"op":"scrollBy","dy":100}]});
+        recorder.record_command("plan", &other, Ok(()), 1, None, 14, 1_002);
         let plan = derive_reexecution_plan(recorder.entries());
         let ops: Vec<&str> = plan["plan"]["steps"]
             .as_array()
@@ -1665,7 +1671,11 @@ mod s032_tests {
             .iter()
             .map(|s| s["op"].as_str().unwrap())
             .collect();
-        assert_eq!(ops, ["route", "emulation"], "{plan}");
+        assert_eq!(
+            ops,
+            ["navigate", "route", "emulation", "scrollBy"],
+            "{plan}"
+        );
         assert!(!plan.to_string().contains("${base}"), "{plan}");
     }
 }

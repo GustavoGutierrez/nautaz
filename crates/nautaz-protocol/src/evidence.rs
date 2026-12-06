@@ -932,6 +932,35 @@ impl PlanBuilder {
     }
 }
 
+/// Spec 032: whether the commands right before `plan` are its own steps (recorded by the
+/// engine while the plan ran): they started no earlier than the plan and their ops are the
+/// plan's first steps, in order.
+fn plan_steps_recorded(
+    entries: &[EvidenceEntry],
+    plan: &EvidenceEntry,
+    args: &Map<String, Value>,
+) -> bool {
+    let step_ops: Vec<&str> = args
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.get("op").and_then(Value::as_str))
+        .collect();
+    let before: Vec<&EvidenceEntry> = entries
+        .iter()
+        .filter(|inner| inner.kind == "command" && inner.seq < plan.seq)
+        .collect();
+    (1..=step_ops.len().min(before.len())).rev().any(|count| {
+        let run = &before[before.len() - count..];
+        run.iter().all(|inner| inner.at_ms >= plan.at_ms)
+            && run
+                .iter()
+                .zip(&step_ops)
+                .all(|(inner, op)| inner.op.as_deref() == Some(*op))
+    })
+}
+
 /// Derive the re-execution plan: successful recorded commands that map to F19 `plan`
 /// steps, in order. Typed text and redacted URLs become `${secret_N}` variables declared
 /// in `secrets` (`valueFromSecret`); their values are never part of the evidence.
@@ -961,14 +990,7 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
         // Spec 032: the engine records each plan step as its own command, then the plan
         // (at its end, with its start time). Those concrete steps already carry the
         // substituted values; expanding the plan again would repeat them with `${name}`.
-        if op == "plan"
-            && entries.iter().any(|inner| {
-                inner.kind == "command"
-                    && inner.seq < entry.seq
-                    && inner.at_ms >= entry.at_ms
-                    && inner.op.as_deref() != Some("plan")
-            })
-        {
+        if op == "plan" && plan_steps_recorded(entries, entry, args) {
             continue;
         }
         builder.duration_ms += entry.duration_ms.unwrap_or(0);
