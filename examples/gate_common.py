@@ -121,7 +121,7 @@ def terminate(process, timeout=8):
 class Daemon:
     """One `nautaz serve` process with its own socket and (optional) persistent profile."""
 
-    def __init__(self, session, name="a", profile=None, extra_args=()):
+    def __init__(self, session, name="a", profile=None, extra_args=(), extra_env=None):
         self.session = session
         self.socket_path = session.root / "sockets" / f"{name}.sock"
         self.name = name
@@ -134,7 +134,8 @@ class Daemon:
         self.stderr_path = session.root / f"serve-{name}.stderr"
         with open(self.stdout_path, "wb") as out, open(self.stderr_path, "wb") as err:
             self.process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=session.env()
+                command, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                env={**session.env(), **(extra_env or {})},
             )
         session.processes.append(self.process)
 

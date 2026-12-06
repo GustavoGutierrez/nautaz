@@ -784,11 +784,7 @@ pub fn validate_route_rule(spec: &RouteRuleSpec) -> Result<(), CommandError> {
         }
     }
     if let Some(next) = &spec.continue_with {
-        if next.headers.is_empty() {
-            return Err(CommandError::invalid_argument(
-                "continue requires at least one header",
-            ));
-        }
+        // Spec 033 (R5): no headers = pass the request through unchanged.
         validate_headers(&next.headers)?;
     }
     Ok(())
@@ -896,10 +892,10 @@ mod tests {
             bad(json!({"url":"*","continue":{"headers":{"bad name":"1"}}})),
             "INVALID_ARGUMENT"
         );
-        assert_eq!(
-            bad(json!({"url":"*","continue":{"headers":{}}})),
-            "INVALID_ARGUMENT"
-        );
+        // Spec 033 (R5): an empty continue is a plain pass-through, the allow rule of a
+        // "only my origin" list placed before a catch-all abort.
+        assert!(validate_route_rule(&spec(json!({"url":"*","continue":{"headers":{}}}))).is_ok());
+        assert!(validate_route_rule(&spec(json!({"url":"*","continue":{}}))).is_ok());
         // Body: text xor base64, <= 1 MiB decoded, valid base64.
         let big = "x".repeat(MAX_ROUTE_BODY_BYTES + 1);
         assert_eq!(
