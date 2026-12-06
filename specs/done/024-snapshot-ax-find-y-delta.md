@@ -1,7 +1,12 @@
 # 024 — Snapshot de accesibilidad (AX), `find` y snapshots incrementales
 
-> **Estado:** in-progress — 2026-12-06 — implementada en Linux (R1–R14 con evidencia, ver «Estado de la implementación»); fusionada con la 023 en `develop` (2026-12-06); falta la revisión.
-> Independiente; la spec 025 (Gherkin) la aprovecha para localizar por rol y nombre.
+> **Estado:** done — 2026-12-06 — R1–R14 con evidencia automática (`e2e_s3_snapshot_ax.py`
+> 84/0/0, regresiones en verde, bench en `docs/benchmarks-snapshot-ax.md`; ver «Estado de la
+> implementación»), fusionada con la 023 en `develop` (`d6306e4`); cerrada por decisión del
+> usuario. Lo pendiente (latencia 2,3× frente a ≤ 2×, `interactiveOnly` en formularios, E2E de
+> `AX_UNAVAILABLE`, árbol AX de OOPIF, un solo `find`, P1/P2/P6) pasa a la spec 030
+> ([`backlog/030-snapshot-ax-seguimiento.md`](../backlog/030-snapshot-ax-seguimiento.md)); la
+> unificación de localizadores, a la 025.
 
 ## Problema
 

@@ -16,7 +16,6 @@
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
 
-| 024 | [Snapshot de accesibilidad (AX), `find` y snapshots incrementales](024-snapshot-ax-find-y-delta.md) | in-progress: `snapshot mode:"ax"` (árbol AX de Chromium con las refs de la spec 007; iframes same-origin y shadow cerrado; OOPIF con relleno DOM marcado), `interactiveOnly`, `scopeRef`, `delta`/`since` con `baseline:"missing"`, comando `find`, MCP `observe find`, pasos de plan; `e2e_s3_snapshot_ax.py` headless en verde, catálogo MCP +362 B; mediciones en `docs/benchmarks-snapshot-ax.md` |
 
 ## Done
 
@@ -44,6 +43,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 019 | [Grabación con cursor y acciones, MP4 y carpetas configurables](done/019-grabacion-con-cursor-mp4-y-carpetas.md) | Spec | Verificada manualmente por el usuario (2026-12-06); cursor del agente y marcas de acciones en los vídeos por defecto (deslizamiento suavizado, ondas de clic, arrastre, rueda, táctil, rótulo de teclas/escritura con `•••` para lo sensible), `format:"mp4"` (VP9 nativo con muxer propio; H.264 con el `ffmpeg` del sistema), comando `artifacts` (carpetas por tipo flag/env/guardada/`NAUTAZ_ARTIFACTS`, en caliente; formato por defecto), Preferencias «Grabaciones y capturas»; `e2e_s3_recording019.py` 41/41 headless, `e2e_s2_recording.py` 30/30; falta la revisión manual |
 | 021 | [MCP 2026-07-28 y respuestas más eficientes](done/021-mcp-2026.md) | Spec | Hosts reales: Claude Code 2.1.337 (2026-07-28) y SDK oficial TS 1.32.2 (2025-11-25); `nautaz mcp` de doble era (2025-11-25 con `initialize` intacto; 2026-07-28 sin handshake: `server/discover`, `_meta` por petición, `resultType`, caché, `-32022`), anotaciones, `structuredContent` en 2026-07-28, catálogo −42 %, snapshot compacto −57 % (`detail:"full"` para el JSON completo), captura como imagen MCP con `inline:true`; `e2e_s2_mcp.py --headless` 51/51, 506 tests |
 | 023 | [`expect`: aserciones deterministas con reintento y diferencia visual](done/023-expect-aserciones-deterministas.md) | Spec | `expect` (texto, URL, título, conteo, estado, valor, atributo, `not`, reintento) y diferencia visual con referencias y máscaras; `e2e_s3_expect.py` 77/0/0, 559 tests; seguimiento en la 029 |
+| 024 | [Snapshot de accesibilidad (AX), `find` y snapshots incrementales](done/024-snapshot-ax-find-y-delta.md) | Spec | `snapshot mode:"ax"` con las mismas refs que DOM, `interactiveOnly`, `scopeRef`, `delta` (con `moved`) y `find`; `e2e_s3_snapshot_ax.py` 84/0/0, 589 tests; `find` 0,5–1,7 % y `delta` 2–6 % de un snapshot; seguimiento en la 030 |
 
 > La documentación operativa vive en [Operación y evidencia](../docs/operacion-y-evidencia.md) y no consume ID de spec.
 
@@ -58,8 +58,9 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](backlog/027-storage-estado-y-evaluate.md) | Propuesta (2026-12-06) pendiente de decisión; `storage`, `state save/load` portátil con la política de la 017, `evaluate` en mundo aislado con doble llave |
 | 028 | [Windows y macOS: escritorio, firma, notarización y actualización](backlog/028-windows-y-macos.md) | Separada de la 004 (2026-12-06); F40, F41, F46 Windows/macOS, firma y notarización, workflow `platforms`; bloqueada por máquinas, CI y certificados |
 | 029 | [Seguimiento de `expect`: iframes cross-origin, máscaras animadas y referencias](backlog/029-expect-seguimiento.md) | Creada al cerrar la 023: localizadores en OOPIF, máscara sobre contenido animado, `e2e_s2_mcp.py`, P6 antialias/SSIM, P7 carpeta de referencias, poda de `diffs/` |
+| 030 | [Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto](backlog/030-snapshot-ax-seguimiento.md) | Creada al cerrar la 024: latencia `ax` ≤ 2×, `interactiveOnly` en formularios, E2E de `AX_UNAVAILABLE`, AX de OOPIF, un solo `find`, líneas base y modo por defecto |
 
-Siguiente ID libre: **030**.
+Siguiente ID libre: **031**.
 
 ### Mapa de capacidades pendientes (2026-12-06)
 
