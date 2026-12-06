@@ -1,6 +1,6 @@
 # 026 — Red y entorno: interceptación, emulación ampliada, MCP, HAR y traza
 
-> **Estado:** in-progress — 2026-12-06 — implementada en Linux (CEF 154): `route`, emulación de red/CPU/geolocalización/permisos, `har`, `trace`, MCP (D6) y distintivo «Red simulada». E2E `e2e_s3_network.py` 56/0/1, `e2e_s3_network_window.py` 6/6. Pendiente: pasos de plan `route`/`emulation` (D5), `claim`/`release` en MCP (P7) y P1/P6.
+> **Estado:** done — 2026-12-06 — cerrada con evidencia automática tras fusionar en `develop` (merge `e0f267b`, con la 025): `route`, emulación de red/CPU/geolocalización/permisos, `har`, `trace`, MCP (D6) y distintivo «Red simulada» en Linux (CEF 154). `cargo test --locked` 629, `e2e_s3_network.py` 56/0/1 (GAP = `fetch` de *service worker*, R13 medido), `e2e_s3_network_window.py` 6/6, `e2e_s2_mcp.py --headless` 58/58 (catálogo 13 589 B, tope 14 000), `e2e_s2.py --headless` 171/171, `e2e_s2_emulation.py` 17/17, `e2e_s3_expect.py` 77/0, `e2e_s3_gherkin025.py` 23/23, `e2e_s2_gherkin.py` 14/14, `check_examples.py` 0 fallos, `scripts/audit.sh` limpio. Seguimiento (D5, P1, P6, P7, carpetas/retención de HAR y trazas, *service workers*, icono) en [`backlog/032`](../backlog/032-red-y-entorno-seguimiento.md).
 
 ## Problema
 
@@ -105,7 +105,7 @@ Hechos medidos antes de implementar; cambian el diseño donde se indica.
 
 Respuestas: P2 perfiles propios (`offline`, `slow3g`, `fast3g`, `none`) y valores numéricos.
 P3 sin cabeceras ni cuerpos en v1 (solo cabeceras de caché ya registradas). P4 y P5 arriba.
-P1, P6 y P7 siguen abiertas (seguimiento).
+P1, P6 y P7 siguen abiertas (seguimiento en la [032](../backlog/032-red-y-entorno-seguimiento.md)).
 
 ## Diseño
 
