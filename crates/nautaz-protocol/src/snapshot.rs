@@ -228,7 +228,11 @@ fn snapshot_value_is_sensitive(node: &SnapshotNode) -> bool {
     if !form_value {
         return false;
     }
-    let hint = format!("{} {} {}", node.tag, node.role, node.name).to_lowercase();
+    sensitive_field_hint(&node.tag, &node.role, &node.name)
+}
+/// Host-side heuristic: a form field whose tag/role/name suggests a secret.
+pub(crate) fn sensitive_field_hint(tag: &str, role: &str, name: &str) -> bool {
+    let hint = format!("{tag} {role} {name}").to_lowercase();
     [
         "password", "passwd", "secret", "token", "api key", "api_key", "api-key", "email",
         "e-mail", "credit", "card", "cvv", "cvc", "ssn", "one-time",

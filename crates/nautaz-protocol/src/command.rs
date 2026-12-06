@@ -497,6 +497,9 @@ pub enum Command {
     /// Spec 008: print the whole document to `<artifacts>/pdf/<uuid>.pdf` (print pipeline).
     #[serde(rename = "pdf")]
     Pdf(PdfQuery),
+    /// Spec 023: one deterministic assertion, retried until `timeoutMs`.
+    #[serde(rename = "expect")]
+    Expect(Box<ExpectQuery>),
     /// Spec 015: Canopy design tools (inspect, measure, rulers, grid, X-Ray, drawings…).
     #[serde(rename = "canopy")]
     Canopy(Box<CanopyQuery>),
@@ -751,6 +754,10 @@ impl Command {
                 query.validate()?;
             }
             Self::Pdf(query) => {
+                require_command_space(&query.space, &query.as_var)?;
+                query.validate()?;
+            }
+            Self::Expect(query) => {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
@@ -1135,6 +1142,7 @@ impl Command {
             && !matches!(self, Self::Layout { action, fit_viewport, .. }
                 if !layout_requires_lease(action, *fit_viewport))
             && !matches!(self, Self::Canopy(query) if !query.requires_lease())
+            && !matches!(self, Self::Expect(query) if !query.requires_lease())
             && !matches!(self, Self::Cookies(query) if !query.requires_lease())
     }
     /// Spec 019: the wire options of a `record` command (`None` for other commands).
@@ -1200,6 +1208,7 @@ impl Command {
             | Self::Act { lease, .. }
             | Self::Layout { lease, .. } => lease.as_deref(),
             Self::Pdf(query) => query.lease.as_deref(),
+            Self::Expect(query) => query.lease.as_deref(),
             Self::Canopy(query) => query.lease.as_deref(),
             Self::Cookies(query) => query.lease.as_deref(),
             _ => None,
@@ -1253,6 +1262,7 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Html(query) => Some(&query.space),
         Command::Meta(query) => Some(&query.space),
         Command::Pdf(query) => Some(&query.space),
+        Command::Expect(query) => Some(&query.space),
         Command::Canopy(query) => Some(&query.space),
         Command::Cookies(query) => query.space.as_deref(),
         _ => None,

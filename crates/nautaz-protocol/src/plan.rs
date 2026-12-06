@@ -161,6 +161,8 @@ pub enum PlanStep {
     Pdf(PdfQuery),
     /// Spec 015: Canopy tools with the plan's space and lease.
     Canopy(Box<CanopyQuery>),
+    /// Spec 023: one read-only assertion; texts, names, selectors and refs accept `${name}`.
+    Expect(Box<ExpectQuery>),
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -213,6 +215,7 @@ impl PlanStep {
             Self::Meta(_) => "meta",
             Self::Pdf(_) => "pdf",
             Self::Canopy(_) => "canopy",
+            Self::Expect(_) => "expect",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -240,6 +243,7 @@ impl PlanStep {
             Self::Meta(query) => query.as_var.as_deref(),
             Self::Pdf(query) => query.as_var.as_deref(),
             Self::Canopy(query) => query.as_var.as_deref(),
+            Self::Expect(query) => query.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -252,6 +256,7 @@ impl PlanStep {
             Self::Meta(query) => Some(&query.space),
             Self::Pdf(query) => Some(&query.space),
             Self::Canopy(query) => Some(&query.space),
+            Self::Expect(query) => Some(&query.space),
             _ => None,
         };
         if step_space.is_some_and(|space| !space.is_empty()) {
@@ -261,6 +266,7 @@ impl PlanStep {
         }
         if matches!(self, Self::Pdf(query) if query.lease.is_some())
             || matches!(self, Self::Canopy(query) if query.lease.is_some())
+            || matches!(self, Self::Expect(query) if query.lease.is_some())
         {
             return Err(CommandError::invalid_argument(
                 "plan steps use the plan's lease; remove `lease` from the step",
@@ -305,6 +311,7 @@ impl PlanStep {
             Self::Meta(query) => Self::Meta(query.clone()),
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
+            Self::Expect(query) => Self::Expect(Box::new(neutralize_expect(query))),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: if url.contains("${") {
                     "http://placeholder".into()
@@ -539,6 +546,17 @@ impl PlanStep {
                 as_var: None,
                 ..query.clone()
             }),
+            Self::Expect(query) => {
+                let timeout_ms = effective_wait_timeout(query.timeout_ms, remaining_ms)
+                    .ok_or_else(|| CommandError::plan_timeout(0, remaining_ms))?;
+                Command::Expect(Box::new(ExpectQuery {
+                    space: space.to_string(),
+                    lease: query.requires_lease().then(lease).flatten(),
+                    as_var: None,
+                    timeout_ms: Some(timeout_ms),
+                    ..(**query).clone()
+                }))
+            }
             Self::Navigate { url, .. } => Command::Navigate {
                 space: space.to_string(),
                 url: url.clone(),
@@ -765,6 +783,7 @@ impl PlanStep {
             Self::Meta(query) => Self::Meta(query.clone()),
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
+            Self::Expect(query) => Self::Expect(Box::new(interpolate_expect(query, variables)?)),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: text(url)?,
                 as_var: as_var.clone(),
@@ -944,6 +963,162 @@ impl PlanStep {
             Self::Layout { .. } => self.clone(),
         })
     }
+}
+
+fn neutral(value: &str, with: &str) -> String {
+    if value.contains("${") {
+        with.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn map_expect(
+    query: &ExpectQuery,
+    text: &dyn Fn(&str, &str) -> Result<String, CommandError>,
+    locator: &dyn Fn(&Locator) -> Result<Locator, CommandError>,
+) -> Result<ExpectQuery, CommandError> {
+    let optional = |value: &Option<String>, with: &str| -> Result<Option<String>, CommandError> {
+        value.as_deref().map(|value| text(value, with)).transpose()
+    };
+    let assertion = match &query.assertion {
+        Assertion::Text {
+            text: expected,
+            mode,
+            ignore_case,
+            locator: element,
+        } => Assertion::Text {
+            text: text(expected, "text")?,
+            mode: *mode,
+            ignore_case: *ignore_case,
+            locator: element.as_ref().map(locator).transpose()?,
+        },
+        Assertion::Url { url, mode } => Assertion::Url {
+            url: text(url, "http://placeholder")?,
+            mode: *mode,
+        },
+        Assertion::Title { title, mode } => Assertion::Title {
+            title: text(title, "title")?,
+            mode: *mode,
+        },
+        Assertion::Count {
+            locator: element,
+            equals,
+            min,
+            max,
+        } => Assertion::Count {
+            locator: locator(element)?,
+            equals: *equals,
+            min: *min,
+            max: *max,
+        },
+        Assertion::State {
+            locator: element,
+            state,
+        } => Assertion::State {
+            locator: locator(element)?,
+            state: *state,
+        },
+        Assertion::Value {
+            locator: element,
+            value,
+            mode,
+        } => Assertion::Value {
+            locator: locator(element)?,
+            value: text(value, "value")?,
+            mode: *mode,
+        },
+        Assertion::Attribute {
+            locator: element,
+            name,
+            value,
+            mode,
+        } => Assertion::Attribute {
+            locator: locator(element)?,
+            name: text(name, "name")?,
+            value: optional(value, "value")?,
+            mode: *mode,
+        },
+        Assertion::Screenshot {
+            baseline,
+            mode,
+            reference,
+            revision,
+            clip,
+            threshold,
+            max_diff_pixels,
+            max_diff_ratio,
+            mask,
+            update_baseline,
+        } => Assertion::Screenshot {
+            baseline: text(baseline, "baseline")?,
+            mode: *mode,
+            reference: optional(reference, "r1")?,
+            revision: *revision,
+            clip: clip.clone(),
+            threshold: *threshold,
+            max_diff_pixels: *max_diff_pixels,
+            max_diff_ratio: *max_diff_ratio,
+            mask: mask
+                .iter()
+                .map(|area| {
+                    Ok(MaskArea {
+                        reference: optional(&area.reference, "r1")?,
+                        ..area.clone()
+                    })
+                })
+                .collect::<Result<Vec<_>, CommandError>>()?,
+            update_baseline: *update_baseline,
+        },
+    };
+    Ok(ExpectQuery {
+        assertion,
+        ..query.clone()
+    })
+}
+
+fn neutralize_expect(query: &ExpectQuery) -> ExpectQuery {
+    map_expect(query, &|value, with| Ok(neutral(value, with)), &|locator| {
+        Ok(locator.neutralized())
+    })
+    .unwrap_or_else(|_| query.clone())
+}
+
+fn interpolate_expect(
+    query: &ExpectQuery,
+    variables: &BTreeMap<String, String>,
+) -> Result<ExpectQuery, CommandError> {
+    map_expect(
+        query,
+        &|value, _| interpolate(value, variables),
+        &|locator| locator.interpolate(variables),
+    )
+}
+
+/// Whether a plan step may change page or space state (cancellation reports it). Reads
+/// (`wait`, `snapshot`, `text`, `expect`…) never do.
+pub fn plan_step_has_effects(step: &PlanStep) -> bool {
+    !matches!(
+        step,
+        PlanStep::Wait { .. }
+            | PlanStep::Snapshot { .. }
+            | PlanStep::Text(_)
+            | PlanStep::Html(_)
+            | PlanStep::Meta(_)
+            | PlanStep::Pdf(_)
+            | PlanStep::Screenshot { .. }
+            | PlanStep::Expect(_)
+    ) && !matches!(step, PlanStep::Canopy(query) if !query.requires_lease())
+}
+
+/// The `error` object of a failed plan step: code, message and, when present, the
+/// (already redacted) `details` such as `EXPECT_FAILED` expected/actual.
+pub fn plan_step_error(error: &CommandError) -> serde_json::Value {
+    let mut value = serde_json::json!({"code": error.code, "message": error.message});
+    if let Some(details) = &error.details {
+        value["details"] = details.clone();
+    }
+    value
 }
 
 pub fn valid_variable_name(name: &str) -> bool {

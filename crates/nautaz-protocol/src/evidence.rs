@@ -379,6 +379,34 @@ impl EvidenceRecorder {
         self.push(entry, started_mono_ms, started_unix_ms)
     }
 
+    /// Spec 023: attach the outcome of an `expect` command (`data.assertion`, already
+    /// redacted and bounded). A sensitive assertion also redacts `assert.value` in `args`.
+    pub fn record_assertion(&mut self, seq: u64, assertion: Value) {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.seq == seq) else {
+            return;
+        };
+        if assertion["expected"]["value"] == json!(REDACTED)
+            && let Some(Value::Object(assert)) =
+                entry.args.as_mut().and_then(|args| args.get_mut("assert"))
+            && assert.contains_key("value")
+        {
+            assert.insert("value".into(), json!(REDACTED));
+        }
+        let bytes = serde_json::to_vec(&assertion).map(|b| b.len()).unwrap_or(0);
+        let assertion = if bytes > MAX_EVIDENCE_ARGS_BYTES {
+            json!({
+                "passed": assertion["passed"],
+                "kind": assertion["kind"],
+                "reason": assertion.get("reason").cloned().unwrap_or(Value::Null),
+                "truncated": true,
+                "bytes": bytes,
+            })
+        } else {
+            assertion
+        };
+        entry.data = Some(json!({"assertion": assertion}));
+    }
+
     /// Whether one more frame may be written; `Err` carries the drop reason.
     pub fn frame_slot(&self) -> Result<(), &'static str> {
         if !self.config.capture_frames {
@@ -617,6 +645,8 @@ fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
         "touch" => &["gesture"],
         "scrollTo" => &["x", "y", "ref", "edge"],
         "scrollBy" => &["dx", "dy"],
+        // Spec 023: assertions replay as checks (never `updateBaseline`, see PlanBuilder).
+        "expect" => &["assert", "not", "timeoutMs", "pollMs"],
         "canopy" => &[
             "action",
             "verb",
@@ -695,7 +725,20 @@ impl PlanBuilder {
                 .zip(value.get("to"))
                 .is_some_and(|(f, t)| f.get("ref").is_some() || t.get("ref").is_some())
         };
+        if op == "expect"
+            && let Some(Value::Object(assert)) = step.get_mut("assert")
+        {
+            assert.remove("updateBaseline");
+        }
+        let expect_ref = step.get("assert").is_some_and(|assert| {
+            assert.get("ref").is_some()
+                || assert["locator"].get("ref").is_some()
+                || assert["mask"]
+                    .as_array()
+                    .is_some_and(|mask| mask.iter().any(|area| area.get("ref").is_some()))
+        });
         let portable = !step.contains_key("ref")
+            && !expect_ref
             && !has_drag_ref(&step)
             && !step
                 .get("gesture")
