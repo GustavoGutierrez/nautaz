@@ -15,7 +15,7 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
-| 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](027-storage-estado-y-evaluate.md) | in-progress (2026-12-06): `storage`, `state save/load` con la política de la 017, `evaluate` en mundo aislado con doble llave |
+| 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](027-storage-estado-y-evaluate.md) | in-progress (2026-12-06): implementada y verificada headless (`e2e_s3_storage027.py` 91/0/0); falta la revisión manual en la ventana |
 
 
 ## Done

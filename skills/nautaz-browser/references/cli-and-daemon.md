@@ -27,7 +27,7 @@ build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
 
 | Invocation | Purpose |
 | --- | --- |
-| `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless]` | Persistent daemon. Spaces survive between client calls. Linux only (other OSes are gated). |
+| `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless] [--allow-evaluate]` | Persistent daemon. Spaces survive between client calls. Linux only (other OSes are gated). |
 | `nautaz cli METHOD ['PARAMS_JSON'] [--socket PATH] [--connect-timeout SECS]` | One request per process. Prints the response line; exit 0 if `ok:true`, 1 if `ok:false`, 2 on usage/transport errors (`INVALID_ARGUMENT`, `SOCKET_CONNECT`, `SOCKET_IO`). |
 | `nautaz mcp [--socket PATH] [--connect-timeout SECS]` | MCP stdio server (see `mcp.md`). |
 | `nautaz gherkin FEATURE [options]` | Gherkin runner (see `gherkin.md`). `--dry-run` resolves the steps without a daemon; `nautaz gherkin --list-steps` and `nautaz gherkin suggest TEXT` never connect. |
@@ -36,8 +36,14 @@ build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
 | `nautaz --service [--headless] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR]` | Legacy stdin/stdout service: one JSON request per stdin line, one response per stdout line; EOF shuts down. `cancel` here is best-effort. |
 | `nautaz [--socket PATH \| --no-socket] [--profile DIR] ...` (desktop build, no subcommand) | The visible Nautaz window. It reads stdin **and** serves the daemon socket (default endpoint below), so `nautaz cli`/`mcp`/`gherkin` drive the window you are watching. stdin EOF only stops reading stdin. |
 
-Flags accept `--flag value` and `--flag=value` (except `--headless`). `cli`, `mcp` and `gherkin`
-never start CEF and never need a display.
+Flags accept `--flag value` and `--flag=value` (except the switches `--headless` and
+`--allow-evaluate`). `cli`, `mcp` and `gherkin` never start CEF and never need a display.
+
+`--allow-evaluate` (spec 027; also the window and `--service`, or `NAUTAZ_ALLOW_EVALUATE=1`) is
+the process half of the `evaluate` double key: without it `evaluate` answers
+`EVALUATE_DISABLED` and `policy {evaluate:"allow"}` is refused. Only the user starts Nautaz with
+it; no socket, CLI or MCP request can turn it on, and each space still needs
+`nautaz cli policy '{"space":"SP","evaluate":"allow"}'`. An agent never adds it on its own.
 
 ```bash
 nautaz cli capabilities
@@ -149,6 +155,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.s
 | `NAUTAZ_SECRET_<NAME>` | Gherkin secret values (see `gherkin.md`) |
 | `NAUTAZ_THEME` | `light`/`dark` for the desktop window only |
 | `NAUTAZ_NO_SOCKET` | `1` keeps the desktop window stdin-only (no socket); `--socket` wins |
+| `NAUTAZ_ALLOW_EVALUATE` | `1`/`true` = `--allow-evaluate` (the user's decision; see above) |
 
 A write that would exceed its quota fails with `QUOTA_EXCEEDED`; usage and quotas are in
 `capabilities.artifacts`. Nothing is pruned automatically.

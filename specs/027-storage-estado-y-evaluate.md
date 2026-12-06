@@ -1,7 +1,8 @@
 # 027 — Acceso a la página: almacenamiento, estado de sesión y `evaluate` restringido
 
-> **Estado:** in-progress — 2026-12-06 — iniciada: spikes con CEF 154, TDD de la lógica pura en
-> `nautaz-protocol` y motor por DevTools. Agrupa las capacidades 4 (almacenamiento web y
+> **Estado:** in-progress — 2026-12-06 — implementada y verificada en Linux headless (R1–R13:
+> `e2e_s3_storage027.py` 91/0/0, regresiones en verde; ver «Implementación y evidencia»). Falta
+> la verificación manual en la ventana antes de cerrarla. Agrupa las capacidades 4 (almacenamiento web y
 > guardar/cargar el estado de sesión) y 6 (`evaluate` restringido) del mapa de `specs/README.md`.
 
 ## Problema
@@ -279,7 +280,7 @@ Casos que deben fallar primero (`nautaz-protocol`, `s027_*`):
 
 ## Pruebas E2E
 
-`examples/e2e_s3_storage_eval.py` (nuevo, headless): fixture con login que guarda la sesión en
+`examples/e2e_s3_storage027.py` (headless): fixture con login que guarda la sesión en
 cookie + `localStorage`, IndexedDB de prueba, global «secreto» de la página. Arranca `serve`
 con y sin `--allow-evaluate`. Cubre R1–R13. Regresiones: `e2e_s3_cookies.py`,
 `e2e_s2_evidence.py`, `e2e_s2_mcp.py --headless`.
@@ -287,8 +288,60 @@ con y sin `--allow-evaluate`. Cubre R1–R13. Regresiones: `e2e_s3_cookies.py`,
 ## Evidencia esperada
 
 - `cargo test --locked` con los `s027_*`.
-- `e2e_s3_storage_eval.py` N/0 y regresiones en verde.
+- `e2e_s3_storage027.py` N/0 y regresiones en verde.
 - Búsqueda documentada de valores sensibles en todas las salidas (R2, R8, R12): cero apariciones.
+
+## Implementación y evidencia (2026-12-06)
+
+Código: `nautaz-protocol/src/{storage,state,evaluate}.rs` (+ `command.rs`, `plan.rs`,
+`evidence.rs`, `dialogs.rs` `PagePolicies`, `cookies.rs` `SourceVia::StateFile` y
+`CookieSession.source`), `nautaz-cef/src/engine/{storage,state,evaluate}.rs` (+
+`devtools.rs` `call_for`, `cookies.rs` lectura con valores y escritura del estado,
+`bootstrap.rs` el interruptor), `nautaz-interfaces` (`serve --allow-evaluate`, MCP),
+`nautaz-runtime/src/artifact_dirs.rs` (`protected_roots`) y `nautaz-desktop` (sesión
+«archivo de estado · nombre.json»).
+
+| R | Estado | Evidencia |
+| --- | --- | --- |
+| R1 | hecho | E2E: `list`/`get`/`set`/`remove`/`clear`, la página ve el `set`, `sessionStorage` y `localStorage` aislados por espacio, `STORAGE_ORIGIN_NOT_LOADED` |
+| R2 | hecho | TDD `s027_r2_*`; E2E: `auth_token` sin tamaño, `get` `[redacted]`, `set` sensible rastreado, ausente de toda salida |
+| R3 | hecho | E2E: base `app` v3, almacenes `orders`/`drafts`, recuentos e índices, sin valores |
+| R4 | hecho | E2E: `set` sin lease → `LEASE_REQUIRED`, lecturas sin lease |
+| R5 | hecho | TDD `s027_r5_state_path_rules`; E2E: 0600, `STATE_EXISTS`, `overwrite`, relativa, carpeta de artefactos, enlace simbólico, inexistente |
+| R6 | hecho | TDD `s027_r6_*`; E2E: dominios obligatorios, filtro, `cf_clearance` nunca (`DEVICE_BOUND_SKIPPED`), Google fuera (`SENSITIVE_SKIPPED`) y con `allowSensitive` `SOURCE_SIGNOUT_RISK` |
+| R7 | hecho | TDD `s027_r7_*`; E2E: `STATE_SPACE_NOT_FRESH`, sesión `stateFile` en `status.cookieSessions`, la cuenta del fixture abre con la sesión cargada y `cookies clear` la quita; la siembra no envió ninguna petición al fixture |
+| R8 | hecho | TDD `s027_evidence_*`; E2E: búsqueda de los 7 valores secretos en todas las respuestas, `status`, consola, actividad, `timeline.json` y logs del daemon: cero apariciones |
+| R9 | hecho | TDD `s027_r9_*`, CLI `s027_r9_allow_evaluate_is_a_user_only_process_switch`, MCP `s027_d5_*`; E2E: `EVALUATE_DISABLED` (también al abrir la política), `POLICY_DENY`, `policy.evaluate` rechazado por MCP |
+| R10 | hecho | E2E: `window.appSecret` indefinido para el script, el global del script invisible para la página, DOM común en ambos sentidos |
+| R11 | hecho | TDD `s027_r11_*`; E2E: `while(true){}` → `EVALUATE_TIMEOUT` en ~0,5 s y la página responde, promesa pendiente → `EVALUATE_TIMEOUT`, `EVALUATE_RESULT_TOO_LARGE`, código > 16 KiB, `EVALUATE_EXCEPTION` de una línea |
+| R12 | hecho | TDD `s027_r12_*`; E2E: claves sensibles, JWT y secreto rastreado redactados; evidencia con código, `arg` redactado, `resultBytes`/`resultSha256` |
+| R13 | hecho | TDD `s027_r13_*`; E2E: plan sin `allowEvaluate` → `INVALID_ARGUMENT`, con él se ejecuta; MCP `run` lo rechaza |
+
+Pruebas: `cargo test --locked` 643 (11 `s027_*` en protocolo, 1 en CLI, 1 en MCP),
+`-p nautaz-desktop` 148. E2E headless: `e2e_s3_storage027.py` 91/0/0; regresiones
+`e2e_s3_cookies.py` 65/0/0, `e2e_s2_evidence.py` 21/21 (`--service`, `DISPLAY=:1`),
+`e2e_s2_mcp.py --headless` 58/58, `e2e_s2.py --headless` 171/171, `e2e_s3_network.py` 56/0/1
+(GAP de la 026: *service worker*). Catálogo MCP: 13 589 → 13 911 B, dentro del tope de 14 000.
+
+Decisiones y desviaciones:
+
+- `list` no da el tamaño de una entrada sensible (el ejemplo de D1 lo mostraba): un tamaño
+  revela la longitud del secreto. La evidencia de un `set` tampoco.
+- `storage` solo alcanza orígenes con documento en el espacio (P1: no; el *spike* mostró que
+  DevTools no llega a otros) → `STORAGE_ORIGIN_NOT_LOADED` con `loaded`.
+- P3 resuelto: `state load` navega el espacio nuevo a `<origen>/__nautaz_state__`, que responde
+  Nautaz (`ResourceHandler` de la 026) mientras aborta cualquier otra petición, escribe con
+  `DOMStorage.setDOMStorageItem` y deja el espacio en `about:blank`.
+- `evaluate` usa siempre `Runtime.evaluate` (la función se envuelve como expresión) porque
+  `callFunctionOn` no tiene `timeout`; una promesa que no se resuelve se corta con el plazo de la
+  llamada DevTools (`timeoutMs` + 1 s). CEF 154 responde «Internal error» al cortar un bucle:
+  se traduce a `EVALUATE_TIMEOUT`.
+- Frames de `evaluate`: `f0` y frames del mismo proceso; los cross-origin (OOPIF) →
+  `UNSUPPORTED_FRAME`.
+- P2: sin `world:"main"`. P4: sin cifrado (portabilidad). P5: `policy.state` sigue en `allow`
+  (con lease). P6: `state` no va por MCP.
+- La carpeta de descargas también está prohibida para archivos de estado (la página escribe
+  ahí).
 
 ## Riesgos
 

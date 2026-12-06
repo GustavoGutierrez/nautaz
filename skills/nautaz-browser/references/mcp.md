@@ -163,10 +163,12 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, and `inspect`/`find`/`measure`/`breakpoints` with `highlight`/`draw`) | `canopy` |
 | `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
 | `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, … or `reset:true` | `emulation` |
-| `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …) | `policy` |
+| `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate` and `state` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI) | `policy` |
 | `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
+| `storage` | `storage` (object: `action` `set` + `items`, `remove` + `keys`, or `clear`; `origin?`, `area?`) — `list`/`get`/`indexedDb` go to `inspect` | `storage` |
+| `evaluate` | `evaluate` (object: `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?`). Announced always; answers `EVALUATE_DISABLED` unless the user started Nautaz with `--allow-evaluate`, and `POLICY_DENY` unless the user allowed the space. Never ask to enable it | `evaluate` |
 
-The parameters of `emulation`, `policy`, `route`, `record`, `har` and `trace` travel in one
+The parameters of `emulation`, `policy`, `route`, `storage`, `evaluate`, `record`, `har` and `trace` travel in one
 object named after the command (as with `canopy`/`cookies`); `space`/`lease` stay top-level and
 are rejected inside it. The arguments are validated like the daemon does before it is called
 (`-32602` for an invalid value, `route list` sent to `act` or `route add` sent to `inspect`).
@@ -174,7 +176,8 @@ are rejected inside it. The arguments are validated like the daemon does before 
 ### `run`
 
 `space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
-only) → `plan`. Same step ops as `commands.md` § plan (including `expect`).
+only) → `plan`. Same step ops as `commands.md` § plan (including `expect`), except `evaluate`:
+a `run` with an `evaluate` step (or `allowEvaluate`) is rejected with `-32602`.
 
 A failed `expect` (`EXPECT_FAILED`, `EXPECT_BASELINE_*`) is `isError:true` and its text keeps
 the details: `{"error":{"code","message","details":{"reason","expected","actual","candidates"?…}}}`.
@@ -198,6 +201,7 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `record` | `space`, `lease`, `record` (object: `action` `start`/`stop`/`status` + options) | `record` (like `evidence`: an artifact, the page is untouched) |
 | `har` | `space`, `har?` (object: `since`, `urlContains`, `resourceType`) | `har` (file path; no bodies) |
 | `trace` | `space`, `lease`, `trace` (object: `action` `start`/`stop`/`status`, `categories`) | `trace` (one per process) |
+| `storage` | `space`, `storage` (object: `action` `list`/`get` + `keys`/`indexedDb`, `origin?`, `area?`, `cursor?`, `limit?`) | `storage` (no lease; sensitive values `[redacted]`) |
 | `artifacts` | — | `artifacts` `action:"dirs"` (spec 019: effective output folders and the default recording format; read-only — changing them is the user's call, through the CLI/socket `artifacts` command) |
 
 A Canopy read sent to `act`, or an overlay change sent to `inspect`, is rejected with `-32602`
@@ -207,7 +211,9 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 
 ### Not exposed over MCP
 
-`act` (F54 composite), `consent` (accepting or rejecting cookies and marketing is the user's
+`state` (state files hold credentials in the user's folders: `-32602` pointing to the
+CLI `state` command), `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
+cannot open evaluate for itself), `act` (F54 composite), `consent` (accepting or rejecting cookies and marketing is the user's
 decision), `crux` (needs a key from the environment and external network), `cancel` (the MCP
 server is sequential and does not read stdin during a call, so a cancel tool could never run in
 time), `space.claim`/`space.release`, `shutdown`, and resource record listings. Use
@@ -252,6 +258,9 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"trace","space":"SP","trace":{"action":"start"}}}}
 {"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"trace","space":"SP","trace":{"action":"stop"}}}}
 {"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"record","space":"SP","record":{"action":"start","format":"mp4"}}}}
+{"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"storage","space":"SP","storage":{"action":"get","keys":["theme"]}}}}
+{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"act","arguments":{"action":"storage","space":"SP","storage":{"action":"set","items":{"theme":"dark"}}}}}
+{"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"act","arguments":{"action":"evaluate","space":"SP","evaluate":{"function":"(sel) => document.querySelectorAll(sel).length","arg":"h2"}}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200},"inline":true}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}

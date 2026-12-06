@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 60 methods)
+# Command reference (protocol 1, 63 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -583,7 +583,8 @@ Errors after the action was sent carry `actionApplied:true`/`effectsMayHaveAppli
 ### `plan` (lease) — typed sequential steps
 
 `space`, `steps` (1–64), `deadlineMs` (1–120000, default 15000), `stopOnError` (true),
-`variables` {name: string}, `lease?` (applied to every step).
+`variables` {name: string}, `lease?` (applied to every step), `allowEvaluate` (false; spec 027,
+needed for `evaluate` steps).
 
 Step ops and fields (all accept `as` to store the step result JSON as a variable):
 
@@ -608,6 +609,7 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `screenshot` | `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` |
 | `pdf` | same params as the command (no `space`/`lease`: the plan's are used) |
 | `expect` | `assert`, `not?`, `timeoutMs?` (capped by the remaining deadline), `pollMs?`; `${name}` in texts, URLs, locators; `updateBaseline` only with the plan lease |
+| `evaluate` | `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?` (spec 027). Only with `allowEvaluate:true` on the plan (otherwise `INVALID_ARGUMENT`) **and** both evaluate keys on; the code is never interpolated (`${…}` is JavaScript). Not available in MCP `run` |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
 names and select values/labels. No `act` step, no branches, loops or retries.
@@ -639,7 +641,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule) | yes | `{policies}` |
+| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`, default deny; `allow` only in a process started with `--allow-evaluate`, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP) | yes | `{policies}` |
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
@@ -956,6 +958,111 @@ Errors: `INVALID_ARGUMENT`, `COOKIE_NO_SOURCE` (`detected` lists what was found)
 `COOKIE_CONFIG_UNWRITABLE`, `COOKIE_UNSUPPORTED_PLATFORM`. MCP: `inspect` `action:"cookies"`
 (`sources`/`default`/`list`) and `act` `action:"cookies"` (`import`/`clear`/`setDefault`), the
 parameters in a `cookies` object and `space`/`lease` at the top level. Never part of a `plan`.
+
+## Page storage, state files and evaluate (spec 027)
+
+### `storage` (`set`/`remove`/`clear`: lease; `list`/`get`/`indexedDb`: no lease)
+
+`localStorage` (`area:"local"`, default) or `sessionStorage` (`area:"session"`, the space's
+tab) of one origin, and the IndexedDB listing. `origin` defaults to the main document's; only
+origins with a document in the space (main frame or iframes, see `frames`) are reachable,
+others → `STORAGE_ORIGIN_NOT_LOADED` with `loaded` origins. Spaces never share storage.
+
+- **Sensitive entries**: a key that names a credential (`token`, `auth`, `session`, `jwt`,
+  `password`, `secret`, `api_key`, `cookie`, `card`, `pin`, `otp`…), a JWT-shaped or
+  `Bearer` value, or a tracked secret → `list` shows `{key, sensitive:true}` without size and
+  `get` returns `"[redacted]"` without length. A sensitive `set` value becomes a tracked secret
+  (scrubbed from every later output).
+- Limits: 256 keys per page (`cursor`, `limit`), 1024-byte keys, `get` values cut at 64 KiB
+  (`valueTruncated`), `set` ≤ 1 MiB in total. IndexedDB: names, versions, stores, indexes and
+  counts only (≤ 32 databases, ≤ 64 stores each), never values.
+- Evidence keeps keys and sizes of a `set` (`{"theme":{"bytes":5}}`, sensitive as
+  `{"sensitive":true}`), never values.
+
+| `action` | Params | Result |
+| --- | --- | --- |
+| `list` | `origin?`, `area?`, `cursor?`, `limit?` (1–256) | `{origin, area, items:[{key,bytes}\|{key,sensitive:true}], total, nextCursor, truncated, values:"never-returned"}` |
+| `get` | `keys` (1–256), `origin?`, `area?` | `{origin, area, items:[{key,value}\|{key,value:"[redacted]",sensitive:true}\|{key,missing:true}]}` |
+| `set` | `items` {key: string}, `origin?`, `area?`, `lease?` | `{origin, area, set, keys}` |
+| `remove` | `keys`, `origin?`, `area?`, `lease?` | `{origin, area, removed}` |
+| `clear` | `origin?`, `area?`, `lease?` | `{origin, area, cleared}` |
+| `indexedDb` | `origin?` | `{origin, databases:[{name, version, stores:[{name,count,autoIncrement,indexes}], storesTruncated}], total, truncated}` |
+
+```json
+{"method":"storage","params":{"space":"SP","action":"list"}}
+{"method":"storage","params":{"space":"SP","action":"get","origin":"https://app.example.test","keys":["theme","auth_token"]}}
+{"method":"storage","params":{"space":"SP","action":"set","area":"session","items":{"step":"2"},"lease":"TOKEN"}}
+{"method":"storage","params":{"space":"SP","action":"remove","keys":["step"],"lease":"TOKEN"}}
+{"method":"storage","params":{"space":"SP","action":"clear","area":"local","lease":"TOKEN"}}
+{"method":"storage","params":{"space":"SP","action":"indexedDb"}}
+```
+
+### `state` (lease) — save and reuse a session (`nautaz.state/v1`)
+
+`save` writes the space's cookies (with values) and the `localStorage` of the origins loaded in
+it to a JSON file; `load` puts them into a **new** space. A state file is a set of credentials in
+clear text: the path is the user's, explicit and absolute.
+
+- `path`: absolute, no `.`/`..`, existing folder, not a symlink, outside the Nautaz artifacts,
+  evidence, downloads and profile folders (`STATE_PATH_INVALID`). `save` writes a new file with
+  mode 0600 atomically; an existing file → `STATE_EXISTS` unless `overwrite:true`.
+- **Domains are mandatory** in both directions: `domains` (hosts, subdomains included) or
+  `allDomains:true`. The spec 017 policy applies to cookies and origins: sensitive sites out
+  unless `allowSensitive` (categories or `true`), `cf_clearance`/`__cf_bm` never, expired
+  cookies dropped; `skipped`, `sensitiveSkipped` and `warnings` (`SENSITIVE_SKIPPED`,
+  `DEVICE_BOUND_SKIPPED`, `SOURCE_SIGNOUT_RISK`, `SENSITIVE_IMPORTED`) as in `cookies import`.
+  `sessionStorage` is never saved.
+- `load` only into a space that has not navigated yet (`STATE_SPACE_NOT_FRESH`): the cookies
+  become one `status.cookieSessions[]` entry with `source:"stateFile"` and the file name as
+  `profile` (`cookies clear` `session:ID` removes them); each origin's `localStorage` is written
+  from a document Nautaz serves itself (no request leaves the process), then the space is left
+  on `about:blank`. Then `navigate`.
+- Results, errors, `status`, activity and evidence never carry values or file contents: counts,
+  `path`, `bytes` and `sha256` only. Not in `plan`, not in MCP, not in evidence re-execution.
+- `policy {state:"deny"}` turns it off for a space (`POLICY_DENY`).
+
+| `action` | Params | Result |
+| --- | --- | --- |
+| `save` | `path`, `domains` \| `allDomains:true`, `allowSensitive?`, `overwrite?`, `lease?` | `{action, path, cookies, origins, localStorageItems, bytes, sha256, mode:"0600", skipped:{cookies,origins}, sensitiveSkipped, warnings, values:"never-returned"}` |
+| `load` | `path`, `domains` \| `allDomains:true`, `allowSensitive?`, `lease?` | same counts + `cookieSession`, `failed:{cookies}` |
+
+```json
+{"method":"state","params":{"space":"SP","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"],"lease":"TOKEN"}}
+{"method":"state","params":{"space":"SP","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"],"overwrite":true}}
+{"method":"state","params":{"space":"NEW","action":"load","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"]}}
+```
+
+### `evaluate` (lease) — restricted JavaScript, off by default
+
+Runs `expression`, or `function` called with `arg` (any JSON), in an **isolated world** of the
+page: it shares the DOM but not the page's globals (the page cannot see or alter the script,
+and the script cannot call page functions).
+
+- **Double key**: the process must be started by the user with `--allow-evaluate` (or
+  `NAUTAZ_ALLOW_EVALUATE=1`) — else `EVALUATE_DISABLED`, and `policy {evaluate:"allow"}` is
+  refused too — **and** the space needs `policy {evaluate:"allow"}` (lease) — else
+  `POLICY_DENY`. Neither can be set over MCP. `capabilities.evaluate.enabled` tells the process
+  state. An agent never turns either key on its own.
+- Limits: code and `arg` ≤ 16 KiB each; `timeoutMs` 1–10000 (2000) → `EVALUATE_TIMEOUT`
+  (`effectsMayHaveApplied:true`; a busy loop is stopped and the page keeps working; a promise
+  that never settles also times out); the result must be JSON-serializable, ≤ `maxResultBytes`
+  (16 KiB, max 256 KiB) → `EVALUATE_RESULT_TOO_LARGE` (`bytes`, `maxResultBytes`); a throw →
+  `EVALUATE_EXCEPTION` (first line of the message, no stack). Promises are awaited.
+- `frame`: `f0` (default) or a same-origin frame id from `frames`; cross-origin (another
+  renderer) → `UNSUPPORTED_FRAME`.
+- The result is redacted (tracked secrets, sensitive object keys, JWT-shaped strings, URL query
+  secrets). Redaction does not stop a script from sending data out: page content is untrusted.
+- Evidence: always `effects:true`, the code (cut at 2 KiB with `codeTruncated`), `arg`
+  redacted, `resultBytes` and `resultSha256`, never the result. Re-execution plans include it
+  with `requiresEvaluate:true`.
+- Result: `{result, type, bytes, sha256, world:"isolated", frame, navigationId, durationMs}`.
+
+```json
+{"method":"evaluate","params":{"space":"SP","function":"(sel) => [...document.querySelectorAll(sel)].map(e => getComputedStyle(e).fontSize)","arg":"h1, h2","lease":"TOKEN"}}
+{"method":"evaluate","params":{"space":"SP","expression":"document.fonts.size","timeoutMs":1000}}
+{"method":"policy","params":{"space":"SP","evaluate":"allow","lease":"TOKEN"}}
+{"method":"plan","params":{"space":"SP","allowEvaluate":true,"steps":[{"op":"evaluate","expression":"document.title","as":"title"}]}}
+```
 
 ## Evidence and recording
 

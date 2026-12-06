@@ -94,6 +94,20 @@ timed-out mutation as possibly applied (inspect the page).
 | `TRACE_NOT_STARTED` | `trace stop` without a running trace in that space | `trace start` |
 | `TRACE_FAILED` | DevTools refused tracing or the stream could not be read | Report; retry once |
 | `HAR_FAILED`, `ARTIFACT_WRITE_FAILED` | The HAR/trace file could not be written | Check the evidence folder (`artifacts dirs`) and disk |
+| `STORAGE_ORIGIN_NOT_LOADED` | `storage` on an origin without a document in the space (`details.loaded` lists the reachable ones), or a space that has not navigated | Navigate there first, or pass one of `loaded` |
+| `STORAGE_FAILED` | DevTools refused the storage call | Report; retry once |
+| `STATE_PATH_INVALID` | `state` path relative, with `.`/`..`, folder missing, a symlink, not a regular file, inside a Nautaz folder (artifacts, evidence, downloads, profile), or (load) no such file | Ask the user for an absolute path in their own folder |
+| `STATE_EXISTS` | `state save` onto an existing file | `overwrite:true` only if the user wants to replace it |
+| `STATE_FORMAT` | Not a `nautaz.state/v1` file (version, shape, size > 32 MiB); never echoes values | Save the state again with this Nautaz |
+| `STATE_SPACE_NOT_FRESH` | `state load` into a space that already navigated | `space.create`, load, then `navigate` |
+| `STATE_FAILED` | The file could not be written/read, or seeding `localStorage` failed (`effectsMayHaveApplied`, `cookieSession`) | Check the folder and disk; clear the session and retry in a new space |
+| `POLICY_DENY` (on `state`) | `policy.state` is `deny` for the space | Only the user re-enables it |
+| `EVALUATE_DISABLED` | The process was not started with `--allow-evaluate` (also refuses `policy {evaluate:"allow"}`) | Do not enable it; use `find`/`text`/`html`/`storage`/`expect` |
+| `POLICY_DENY` (on `evaluate`) | The space policy is `deny` (default) | Same: only the user allows it, with the `policy` command from the CLI |
+| `EVALUATE_TIMEOUT` | Code ran past `timeoutMs` (stopped; `effectsMayHaveApplied:true`) or its promise never settled | Make it shorter; check the page state |
+| `EVALUATE_EXCEPTION` | The code threw (first line of the message) | Fix the code |
+| `EVALUATE_RESULT_TOO_LARGE` | Result JSON over `maxResultBytes` (`bytes`, `maxResultBytes`) | Return less (a count, a slice) or raise `maxResultBytes` (≤ 256 KiB) |
+| `EVALUATE_FAILED` | DevTools could not create the isolated world or run the code | Report; retry once |
 | `METRICS_UNAVAILABLE` | Performance APIs did not answer | Report the gap; never invent metrics |
 | `INVALID_METRIC_SCOPE` | `scope` not page/resources/all | Fix it |
 | `CRUX_NO_API_KEY` ✓ | `NAUTAZ_CRUX_API_KEY` unset | Ask the user for a key; never hardcode it |
