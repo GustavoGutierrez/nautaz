@@ -1,8 +1,8 @@
 # 027 — Acceso a la página: almacenamiento, estado de sesión y `evaluate` restringido
 
-> **Estado:** backlog — 2026-12-06 — propuesta pendiente de decisión. No iniciada. Agrupa las
-> capacidades 4 (almacenamiento web y guardar/cargar el estado de sesión) y 6 (`evaluate`
-> restringido) del mapa de `specs/README.md`.
+> **Estado:** in-progress — 2026-12-06 — iniciada: spikes con CEF 154, TDD de la lógica pura en
+> `nautaz-protocol` y motor por DevTools. Agrupa las capacidades 4 (almacenamiento web y
+> guardar/cargar el estado de sesión) y 6 (`evaluate` restringido) del mapa de `specs/README.md`.
 
 ## Problema
 
@@ -56,6 +56,43 @@ Fuera:
 | 020 (perfiles de sesión persistentes) | Complementaria. 020 = contextos duraderos en disco (iniciar sesión una vez dentro de Nautaz, como un perfil de Chrome). 027 = instantáneas portátiles en un archivo que se cargan en un espacio efímero. No se solapan ni se modifican entre sí |
 | 022 (API JavaScript programable) | 027 implementa solo la primitiva de página `evaluate` (RF-037 y §4.10 de la 022) con la política restrictiva que la propia 022 recomienda en §8.2 («`pageEvaluateReadOnly` no puede garantizarse mediante una simple inspección textual»: aquí `evaluate` se trata siempre como capacidad de escritura). No implementa el SDK, el *runtime* Node ni `cdp()`. Un `page.evaluate` futuro de la 022 se apoyaría en este comando |
 | 026 (red y entorno) | Comparte la sesión `DevTools` extraída (`engine/devtools.rs`) y el patrón de opt-in por `policy` con lease |
+
+## Spikes con CEF 154 (2026-12-06)
+
+Medidos con un comando DevTools temporal (retirado tras el *spike*) sobre `serve --headless` y
+fixtures locales; cambian el diseño donde se indica.
+
+- **`DOMStorage` por espacio.** `DOMStorage.enable` + `getDOMStorageItems`/`setDOMStorageItem`/
+  `removeDOMStorageItem` funcionan por la sesión DevTools de la página, tanto con
+  `storageId.securityOrigin` como con `storageKey` (`<origen>/`); `isLocalStorage:false` da el
+  `sessionStorage` de la pestaña. Un origen **sin documento cargado en el espacio** responde
+  `Frame not found for the given storage id` (también en un espacio nuevo): `DOMStorage` solo
+  alcanza orígenes con un *frame* vivo. Los espacios están aislados (un tercer espacio no ve el
+  `localStorage` del primero: un `RequestContext` en memoria por espacio). Respuesta a P1: solo
+  orígenes del árbol de *frames* del espacio (`STORAGE_ORIGIN_NOT_LOADED` si no).
+- **`IndexedDB`.** `requestDatabaseNames` (con `securityOrigin` o `storageKey`), `requestDatabase`
+  (almacenes, versión, `keyPath`) y `getMetadata` (`entriesCount`) funcionan sin leer valores.
+- **P3, `localStorage` de un origen no cargado (`state load`).** Mecanismo validado: el motor
+  navega el espacio nuevo a `<origen>/__nautaz_state__` y responde con su propio
+  `ResourceHandler` (un documento vacío, como `fulfill` de la 026: **sin red**, 0 peticiones al
+  servidor, funciona también con un origen `https` inexistente), escribe con
+  `DOMStorage.setDOMStorageItem` y pasa al siguiente origen; al terminar carga `about:blank`. Una
+  navegación posterior al origen real lee los valores. El documento sintético pide `favicon.ico`
+  al origen: el motor bloquea cualquier otra petición del espacio mientras siembra y el documento
+  declara `<link rel=icon href="data:,">`.
+- **Mundo aislado.** `Page.getFrameTree` da el `frameId` DevTools; `Page.createIsolatedWorld
+  {frameId, worldName, grantUniveralAccess:false}` devuelve un `executionContextId` y
+  `Runtime.evaluate {contextId, returnByValue, awaitPromise}` corre ahí: el script ve el DOM
+  (`document.title`) pero no `window.appSecret` de la página (`undefined`), y la página no ve
+  `window.mine` del script. Una excepción llega como `exceptionDetails` (con pila: Nautaz solo
+  devuelve la primera línea). Valores no serializables (nodos, funciones) llegan como `{}`.
+- **Tiempo.** `Runtime.evaluate` con `timeout:500` corta `while(true){}` en ≈0,51 s
+  (`Execution was terminated`) y la página y el contexto siguen respondiendo (`1+1` → 2, fase
+  `loaded`). `Runtime.callFunctionOn` no acepta `timeout`: `function` + `arg` se ejecutan como
+  expresión `(<function>)(<arg JSON>)` por `Runtime.evaluate`. Una promesa que nunca se resuelve
+  no la corta `timeout`: la corta el plazo de la llamada DevTools (`timeoutMs` + 1 s).
+- **Frames.** El árbol de la sesión de la página no incluye los OOPIF (otro proceso): `evaluate`
+  admite `f0` y *frames* del mismo proceso; un OOPIF responde `UNSUPPORTED_FRAME`.
 
 ## Estado actual verificado
 

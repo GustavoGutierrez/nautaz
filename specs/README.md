@@ -15,6 +15,7 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
+| 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](027-storage-estado-y-evaluate.md) | in-progress (2026-12-06): `storage`, `state save/load` con la política de la 017, `evaluate` en mundo aislado con doble llave |
 
 
 ## Done
@@ -55,7 +56,6 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | --- | --- | --- |
 | 020 | [Perfiles de sesión persistentes](backlog/020-perfiles-de-sesion-persistentes.md) | Pendiente de decisión; login propio en Nautaz con contexto en disco por perfil de sesión, alternativa a importar cookies de Google |
 | 022 | [Navegador agéntico con API JavaScript programable](backlog/022-api-javascript.md) | Propuesta (2026-10-21) pendiente de revisión contra el código actual; solapa con `plan`/`run`, refs y MCP |
-| 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](backlog/027-storage-estado-y-evaluate.md) | Propuesta (2026-12-06) pendiente de decisión; `storage`, `state save/load` portátil con la política de la 017, `evaluate` en mundo aislado con doble llave |
 | 028 | [Windows y macOS: escritorio, firma, notarización y actualización](backlog/028-windows-y-macos.md) | Separada de la 004 (2026-12-06); F40, F41, F46 Windows/macOS, firma y notarización, workflow `platforms`; bloqueada por máquinas, CI y certificados |
 | 029 | [Seguimiento de `expect`: iframes cross-origin, máscaras animadas y referencias](backlog/029-expect-seguimiento.md) | Creada al cerrar la 023: localizadores en OOPIF, máscara sobre contenido animado, `e2e_s2_mcp.py`, P6 antialias/SSIM, P7 carpeta de referencias, poda de `diffs/` |
 | 030 | [Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto](backlog/030-snapshot-ax-seguimiento.md) | Creada al cerrar la 024: latencia `ax` ≤ 2×, `interactiveOnly` en formularios, E2E de `AX_UNAVAILABLE`, AX de OOPIF, un solo `find`, líneas base y modo por defecto |
