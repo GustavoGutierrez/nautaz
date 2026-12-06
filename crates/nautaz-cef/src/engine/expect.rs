@@ -2,18 +2,25 @@
 //! counts); the pass/fail decision, `not`, redaction and messages are pure
 //! (`nautaz_protocol::expect`). Retries poll like `wait`: cancellation generations,
 //! renderer crash, cooperative pump/sleep (spec 016) and a bounded deadline.
+//!
+//! Spec 029: `crossOriginFrames:true` runs the same probe inside every cross-origin frame
+//! (OOPIF), like `snapshot` F24, and merges the matches with `f<n>:r<m>` refs and
+//! `frameId`; visual references live in the configurable baselines folder; antialiased
+//! pixels are ignored unless `ignoreAntialiasing:false`.
 
 use super::{
     CONTENT_HELPERS, CancelContext, CaptureClip, CaptureImage, CaptureMode, CommandError, Engine,
-    FIRST_FRAME_TIMEOUT, Page, check_ref, element_image, probe_error, ref_target,
-    require_top_level_ref, run_probe, unix_time_ms, wait_first_frame, write_png,
+    FIRST_FRAME_TIMEOUT, MAX_PROBED_FRAMES, Page, SnapshotQuery, check_ref, element_image,
+    enumerate_frames, frame_by_number, probe_error, ref_target, require_top_level_ref, run_probe,
+    snapshot_cross_origin_frames, unix_time_ms, wait_first_frame, write_png,
 };
 use cef::ImplBrowser;
 use nautaz_protocol::{
-    Assertion, BaselineMeta, ElementObservation, ExpectObservation, ExpectOutcome, ExpectQuery,
-    LocatorStrategy, MaskArea, PixelRect, VisualCheck, compare, compare_images,
-    environment_mismatch, expect_failure, expect_success, frame_reference, mask_in_image,
-    redact_display_url, render_diff_image, screenshot_mode, visual_outcome,
+    Assertion, BaselineMeta, DiffOptions, EXPECT_MAX_CANDIDATES, EXPECT_PROBE_MATCH_LIMIT,
+    ElementObservation, ExpectObservation, ExpectOutcome, ExpectQuery, LocatorStrategy, MaskArea,
+    PixelRect, VisualCheck, compare, compare_images_with, environment_mismatch, expect_failure,
+    expect_success, frame_id, frame_reference, mask_in_image, redact_display_url,
+    render_diff_image_with, screenshot_mode, visual_outcome,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -140,8 +147,130 @@ fn elapsed_ms(started: Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
 
-/// One observation: URL/title from the host state, the rest from the probe.
-fn observe(page: &Page, query: &ExpectQuery) -> Result<ExpectObservation, CommandError> {
+/// Spec 029 R1: cross-origin frames of the page with a binding to their hosting
+/// `<iframe>` (what makes `f<n>:r<m>` refs actionable). Frames still unbound are bound
+/// once through the F24 snapshot machinery; `tried` remembers which set was already tried
+/// so a frame that cannot be hosted does not cost a snapshot per attempt.
+fn bound_cross_origin_frames(page: &Page, tried: &mut Option<Vec<u32>>) -> Vec<u32> {
+    let entries = enumerate_frames(page);
+    let cross: Vec<&super::FrameEntry> = entries
+        .iter()
+        .filter(|entry| entry.cross_origin)
+        .take(MAX_PROBED_FRAMES)
+        .collect();
+    let unbound = |page: &Page| -> Vec<u32> {
+        let surface = page.shared.lock().unwrap();
+        cross
+            .iter()
+            .filter(|entry| {
+                surface
+                    .frame_bindings
+                    .get(&entry.number)
+                    .is_none_or(|binding| binding.cef_id != entry.cef_id)
+            })
+            .map(|entry| entry.number)
+            .collect()
+    };
+    let missing = unbound(page);
+    if !missing.is_empty() && tried.as_ref() != Some(&missing) {
+        let bind: Result<SnapshotQuery, _> = serde_json::from_value(json!({
+            "crossOriginFrames": true,
+            "limit": 1,
+        }));
+        if let Ok(bind) = bind {
+            let _ = snapshot_cross_origin_frames(page, &bind);
+        }
+        *tried = Some(unbound(page));
+    }
+    let surface = page.shared.lock().unwrap();
+    cross
+        .iter()
+        .filter(|entry| {
+            surface
+                .frame_bindings
+                .get(&entry.number)
+                .is_some_and(|binding| binding.cef_id == entry.cef_id)
+        })
+        .map(|entry| entry.number)
+        .collect()
+}
+
+/// Run the observation probe in one frame and parse its answer.
+fn probe_frame(page: &Page, frame: &cef::Frame, options: &Value) -> Result<Value, CommandError> {
+    let script = format!("{CONTENT_HELPERS}{EXPECT_PROBE_BODY}").replace(
+        "__OPTIONS__",
+        &serde_json::to_string(options).expect("options serialize"),
+    );
+    let value = run_probe(&page.shared, frame, &script, EXPECT_PROBE_TIMEOUT)?;
+    if let Some(error) = probe_error(&value) {
+        return Err(error);
+    }
+    Ok(value)
+}
+
+fn parse_elements(value: &Value, key: &str) -> Result<Vec<ElementObservation>, CommandError> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(list) => serde_json::from_value(list.clone()).map_err(|error| {
+            CommandError::probe_failed(format!("invalid expect probe {key}: {error}"))
+        }),
+    }
+}
+
+/// Spec 029 R1: merge what the probe saw inside each bound cross-origin frame.
+fn observe_cross_origin(
+    page: &Page,
+    options: &Value,
+    frames: &[u32],
+    observation: &mut ExpectObservation,
+) -> Result<(), CommandError> {
+    for &number in frames {
+        // A frame that went away between enumeration and probing is simply not there.
+        let Ok(frame) = frame_by_number(page, number) else {
+            continue;
+        };
+        let value = probe_frame(page, &frame, options)?;
+        if let Some(text) = value.get("pageText").and_then(Value::as_str) {
+            let page_text = observation.page_text.get_or_insert_with(String::new);
+            page_text.push('\n');
+            page_text.push_str(text);
+            observation.page_text_truncated |=
+                value["pageTextTruncated"].as_bool().unwrap_or(false);
+            continue;
+        }
+        let qualify = |mut elements: Vec<ElementObservation>| {
+            for element in &mut elements {
+                element.reference = frame_reference(number, &element.reference);
+                element.frame_id = Some(frame_id(number));
+            }
+            elements
+        };
+        observation.total = observation
+            .total
+            .saturating_add(value["total"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32);
+        let room = EXPECT_PROBE_MATCH_LIMIT.saturating_sub(observation.matches.len());
+        observation.matches.extend(
+            qualify(parse_elements(&value, "matches")?)
+                .into_iter()
+                .take(room),
+        );
+        let room = EXPECT_MAX_CANDIDATES.saturating_sub(observation.near.len());
+        observation.near.extend(
+            qualify(parse_elements(&value, "near")?)
+                .into_iter()
+                .take(room),
+        );
+    }
+    Ok(())
+}
+
+/// One observation: URL/title from the host state, the rest from the probe (and, with
+/// `crossOriginFrames`, from the probe inside each cross-origin frame).
+fn observe(
+    page: &Page,
+    query: &ExpectQuery,
+    tried: &mut Option<Vec<u32>>,
+) -> Result<ExpectObservation, CommandError> {
     let mut observation = {
         let surface = page.shared.lock().unwrap();
         ExpectObservation {
@@ -182,30 +311,15 @@ fn observe(page: &Page, query: &ExpectQuery) -> Result<ExpectObservation, Comman
             page.browser.main_frame().ok_or("Missing frame")?
         }
     };
-    let script = format!("{CONTENT_HELPERS}{EXPECT_PROBE_BODY}").replace(
-        "__OPTIONS__",
-        &serde_json::to_string(&options).expect("options serialize"),
-    );
-    let value = run_probe(&page.shared, &frame, &script, EXPECT_PROBE_TIMEOUT)?;
-    if let Some(error) = probe_error(&value) {
-        return Err(error);
-    }
+    let value = probe_frame(page, &frame, &options)?;
     observation.page_text = value
         .get("pageText")
         .and_then(Value::as_str)
         .map(str::to_string);
     observation.page_text_truncated = value["pageTextTruncated"].as_bool().unwrap_or(false);
     observation.total = value["total"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
-    let elements = |key: &str| -> Result<Vec<ElementObservation>, CommandError> {
-        match value.get(key) {
-            None | Some(Value::Null) => Ok(Vec::new()),
-            Some(list) => serde_json::from_value(list.clone()).map_err(|error| {
-                CommandError::probe_failed(format!("invalid expect probe {key}: {error}"))
-            }),
-        }
-    };
-    observation.matches = elements("matches")?;
-    observation.near = elements("near")?;
+    observation.matches = parse_elements(&value, "matches")?;
+    observation.near = parse_elements(&value, "near")?;
     if let Some(number) = frame_number {
         for element in observation
             .matches
@@ -213,7 +327,12 @@ fn observe(page: &Page, query: &ExpectQuery) -> Result<ExpectObservation, Comman
             .chain(observation.near.iter_mut())
         {
             element.reference = frame_reference(number, &element.reference);
+            element.frame_id = Some(frame_id(number));
         }
+    }
+    if query.cross_origin_frames {
+        let frames = bound_cross_origin_frames(page, tried);
+        observe_cross_origin(page, &options, &frames, &mut observation)?;
     }
     Ok(observation)
 }
@@ -230,13 +349,14 @@ fn expect_dom(
     let mut attempts = 0u32;
     let mut last: Option<ExpectOutcome> = None;
     let mut last_probe: Option<String> = None;
+    let mut tried_bindings: Option<Vec<u32>> = None;
     loop {
         cancel.check("expect", false)?;
         if let Some(error) = page.shared.lock().unwrap().state.renderer_crashed() {
             return Err(error);
         }
         attempts += 1;
-        match observe(page, query) {
+        match observe(page, query, &mut tried_bindings) {
             Ok(observation) => {
                 let outcome = compare(query, &observation);
                 if outcome.passed {
@@ -345,12 +465,15 @@ fn mask_rects(
     Ok(rects)
 }
 
+/// Spec 029 (P7): the configurable baselines folder (default `<screenshots>/baselines`).
 fn baselines_dir() -> PathBuf {
-    nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Screenshots).join("baselines")
+    nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Baselines)
 }
 
+/// Failed comparisons; pruned by F47 retention (spec 029 R6), unlike the baselines.
 fn diffs_dir() -> PathBuf {
-    nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Screenshots).join("diffs")
+    nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Screenshots)
+        .join(nautaz_runtime::retention::DIFFS_SUBDIR)
 }
 
 fn private_file(path: &Path) {
@@ -435,7 +558,10 @@ fn expect_visual(
     };
     let started = Instant::now();
     let mode = screenshot_mode(*mode, reference.as_deref(), clip.as_ref());
-    let threshold = threshold.unwrap_or(nautaz_protocol::EXPECT_DEFAULT_THRESHOLD);
+    let options = DiffOptions {
+        threshold: threshold.unwrap_or(nautaz_protocol::EXPECT_DEFAULT_THRESHOLD),
+        ignore_antialiasing: query.ignore_antialiasing(),
+    };
     let dir = baselines_dir();
     let png_path = dir.join(format!("{baseline}.png"));
     let meta_path = dir.join(format!("{baseline}.json"));
@@ -536,7 +662,7 @@ fn expect_visual(
         match captured {
             Ok((image, masks)) => {
                 let compared = nautaz_runtime::cooperative::offload(|| {
-                    compare_images(&image, &expected, threshold, &masks)
+                    compare_images_with(&image, &expected, &options, &masks)
                 });
                 let outcome = visual_outcome(query, &VisualCheck::Compared(compared));
                 if outcome.passed {
@@ -578,7 +704,7 @@ fn expect_visual(
             outcome.actual["actualPath"] = json!(actual_path);
             if (image.width, image.height) == (expected.width, expected.height) {
                 let diff = nautaz_runtime::cooperative::offload(|| {
-                    render_diff_image(&image, &expected, threshold, &masks)
+                    render_diff_image_with(&image, &expected, &options, &masks)
                 })?;
                 let diff_path = diffs.join(format!("{id}-diff.png"));
                 write_private_png(&diff, &diff_path)?;
