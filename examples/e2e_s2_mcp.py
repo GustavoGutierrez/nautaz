@@ -487,6 +487,9 @@ def main():
         _, after = tool("workspace", {"action": "status", "space": space})
         check("032 R4 consent reject over MCP clicks reject", rejected.get("clicked") is True and after.get("title") == "rejected",
               (rejected, after.get("title")))
+        # Back to the page the later checks (029, modern era) expect.
+        tool("act", {"action": "navigate", "space": space, "url": base + "/submitted"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "Submitted", 10)
 
         error, error_body = tool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(
