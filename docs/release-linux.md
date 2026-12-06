@@ -182,7 +182,7 @@ nautaz update status --root ~/.local/opt/nautaz
 1. El desarrollo diario va a `develop` (directo o con ramas de trabajo que se fusionan en `develop`). Ningún workflow se dispara con push a `develop` ni con PR hacia `develop`.
 2. Antes de abrir el PR, subir la versión y probar el paquete en local (abajo).
 3. Abrir el PR `develop`→`main`. Se ejecutan todos los workflows (tabla de CI). `release-linux` falla si la rama de origen no es `develop` o si el tag `v<versión>` ya existe (versión sin subir). Los `.deb`/`.tar.gz`/`.AppImage` quedan como artefactos del workflow (14 días) para revisarlos; no se publica nada.
-4. Al fusionar el PR, el push a `main` vuelve a compilar y empaquetar, y el job `publish` crea el GitHub Release `v<versión>` con el `.deb`, el `.tar.gz`, el `.AppImage`, sus `.sha256`, el SBOM (`nautaz-<V>-sbom.cdx.json`) y el informe de licencias (`nautaz-<V>-THIRD_PARTY_LICENSES.md`). Las notas son una cabecera corta más las generadas por GitHub (`gh release create --generate-notes`). Si el tag ya existe, falla sin publicar.
+4. Al fusionar el PR, el push a `main` vuelve a compilar y empaquetar, y el job `publish` crea el GitHub Release `v<versión>` con el `.deb`, el `.tar.gz`, el `.AppImage`, sus `.sha256`, el SBOM (`nautaz-<V>-sbom.cdx.json`), el informe de licencias (`nautaz-<V>-THIRD_PARTY_LICENSES.md`) y, desde la spec 028, el instalador y el zip de Windows (obligatorios) y el `.dmg` de macOS (si su job terminó bien), sin firmar ([guía](release-windows-macos.md)). Las notas son una cabecera corta más las generadas por GitHub (`gh release create --generate-notes`). Si el tag ya existe, falla sin publicar.
 
 ### Subir la versión
 
@@ -207,7 +207,7 @@ Es un envoltorio de `scripts/package-linux.sh`; acepta `--features` y pasa el re
 | `platforms.yml` | PR a `main`, manual | `neutral (windows-latest)`, `neutral (macos-latest)`, `neutral (ubuntu-22.04)` |
 | `supply-chain.yml` | PR a `main`, manual | `audit` (`cargo deny` + SBOM) |
 | `libvpx-source-build.yml` | PR a `main` que toca `Cargo.lock`, `crates/nautaz-cef/**` o el propio workflow; manual | `source-build` (~11 min) |
-| `release-linux.yml` | PR a `main`, push a `main` (fusión), manual | `version`, `package`; `publish` solo en push a `main` |
+| `release-linux.yml` | PR a `main`, push a `main` (fusión), manual | `version`, `package`, `windows`, `macos` (spec 028, [guía](release-windows-macos.md)); `publish` solo en push a `main` |
 
 - Ya no hay ejecuciones programadas: el escaneo semanal de avisos RustSec (`supply-chain`) y el build semanal de libvpx desde fuente **no se ejecutan solos**. Para ver avisos nuevos sin cambiar código, lanzarlos a mano (`gh workflow run supply-chain.yml --ref main`, o desde la pestaña Actions).
 - `workflow_dispatch` de `release-linux` solo valida y empaqueta; nunca publica.
@@ -220,7 +220,7 @@ Es un envoltorio de `scripts/package-linux.sh`; acepta `--features` y pasa el re
 
 ### Protección de `main` (pendiente de aplicar; no la cambia ningún script)
 
-Exige PR, los checks de arriba en verde y ninguna fusión ni push directo, también para administradores. `libvpx-source-build` no se incluye porque tiene filtro de rutas (si no se dispara, el check quedaría pendiente para siempre); `neutral (macos-latest)` puede quitarse si los runners de macOS no se asignan.
+Exige PR, los checks de arriba en verde y ninguna fusión ni push directo, también para administradores. `libvpx-source-build` no se incluye porque tiene filtro de rutas (si no se dispara, el check quedaría pendiente para siempre); `neutral (macos-latest)` puede quitarse si los runners de macOS no se asignan; el job `macos` del release no es obligatorio por el mismo motivo (`publish` no lo exige).
 
 ```bash
 gh api -X PUT repos/GustavoGutierrez/nautaz/branches/main/protection \
@@ -238,7 +238,8 @@ gh api -X PUT repos/GustavoGutierrez/nautaz/branches/main/protection \
       {"context": "neutral (ubuntu-22.04)"},
       {"context": "audit"},
       {"context": "version"},
-      {"context": "package"}
+      {"context": "package"},
+      {"context": "windows"}
     ]
   },
   "enforce_admins": true,
@@ -259,4 +260,4 @@ Que el PR venga de `develop` lo comprueba el check requerido `version`; la prote
 - **F46**: canal de publicación (servidor/URL, firma con una clave real guardada fuera del repo, rotación), caducidad o “freeze” de manifiestos (hoy un manifiesto válido no caduca; la regla anti-downgrade cubre la repetición de versiones viejas), migración de perfil entre versiones y equivalentes en Windows/macOS (instalador firmado, sin symlinks).
 - **Reproducibilidad** del binario entre máquinas (`--remap-path-prefix`) y del `.deb` con otra versión de `dpkg-deb`.
 - **CI**: ninguna ejecución todavía; Windows/macOS, `source-build` de libvpx y el job de release solo tendrán evidencia tras el primer PR `develop`→`main` (y `publish`, tras su fusión).
-- Windows/macOS: firma de código, notarización y bundles (F40/F41) siguen bloqueados por máquinas y certificados.
+- Windows/macOS: los paquetes se compilan en el CI de release desde la [spec 028](../specs/028-windows-y-macos.md) ([guía](release-windows-macos.md)); ejecución real, firma y notarización (F40/F41) siguen bloqueadas por máquinas y certificados ([spec 034](../specs/backlog/034-windows-y-macos-ejecucion-y-firma.md)).
