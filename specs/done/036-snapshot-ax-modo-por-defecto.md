@@ -1,13 +1,8 @@
 # 036 — Snapshot AX: modo por defecto, coste fijo y OOPIF anidados
 
-> **Estado:** backlog — 2026-12-06 — R2–R5 hechos con evidencia (ver «Estado de la
-> implementación»; R2 con un resto documentado en el artículo); **R1 pendiente de la decisión
-> del usuario** con la tabla de
-> [`docs/benchmarks-snapshot-ax.md`](../../docs/benchmarks-snapshot-ax.md) («Tabla para decidir
-> el modo por defecto»). `dom` sigue por defecto. Creada al cerrar la spec 030
-> ([`done/030-snapshot-ax-seguimiento.md`](../done/030-snapshot-ax-seguimiento.md)) con la
-> decisión pendiente del usuario (R7 de la 030, P1 de la 024) y lo que quedó por debajo de la
-> meta.
+> **Estado:** done — 2026-12-06 — R2–R5 hechos con evidencia (R2 con un resto documentado en el
+> artículo); R1 cerrado por decisión del usuario (2026-12-06): `dom` sigue por defecto; la skill recomienda `ax` + `interactiveOnly` para ver qué se puede accionar. Creada al cerrar la spec 030
+> ([`done/030-snapshot-ax-seguimiento.md`](030-snapshot-ax-seguimiento.md)).
 
 ## Problema
 
@@ -71,13 +66,13 @@ del DOM compacto, trajo el árbol AX real de los iframes cross-origin y verific�
   relleno DOM, lineal; mismos bytes y tokens.
 - **Capacidades.** `capabilities.snapshot` añade `axNestedCrossOriginFrames:true` y
   `axFrameScopeRef:"frame-session"` (`ax::with_capabilities`); `defaultMode` sigue `"dom"`.
-- **R1.** Sin cambio: decide el usuario con la tabla del bench.
+- **R1.** Decidido por el usuario: `dom` sigue por defecto (sin cambio de contrato).
 
 ## Estado de la implementación
 
 | ID | Estado | Evidencia |
 | --- | --- | --- |
-| R1 | **Pendiente de la decisión del usuario** | Tabla `dom`/`ax`/`ax`+`interactiveOnly` (bytes, tokens, tokens MCP, latencia release) en `docs/benchmarks-snapshot-ax.md`; `dom` sigue por defecto |
+| R1 | Hecho: decisión del usuario (2026-12-06): `dom` sigue por defecto; la skill recomienda `ax` + `interactiveOnly` para ver qué se puede accionar | Tabla `dom`/`ax`/`ax`+`interactiveOnly` (bytes, tokens, tokens MCP, latencia release) en `docs/benchmarks-snapshot-ax.md`; `dom` sigue por defecto |
 | R2 | Hecho (meta parcial: artículo 2,3× de motor en release) | Motor `ax`/`dom` release antes → después: SPA 2,2 → **1,8×**, artículo 2,6 → 2,3×, catálogo 2,4 → 2,0×, formulario 1,6 → 1,4×; depuración SPA 2,9 → 2,1×, artículo 2,5 → 2,1×; en pared ≤ 2× en todas; perfil y resto explicado en el bench; TDD `s036_r2_direct_probe_answer_is_the_probe_payload`; `bench/results/2026-12-06-snapshot-ax-036/` |
 | R3 | Hecho | E2E «036 R3 …» (tres sitios `127.0.0.1` > `localhost` > `nested.localhost`: nodo del árbol AX propio, estado `checked`, sin relleno `dom-js`, refs y rects iguales a `dom`, clic y `fill` por la ref anidada); antes de la rama esos nodos salían `dom-js`; TDD `s036_r3_session_chain_*` |
 | R4 | Hecho | E2E «036 R4 …» (frame de primer nivel y anidado, `interactiveOnly`, estados y refs iguales, `STALE_REFERENCE` tras quitar el elemento) |

@@ -253,4 +253,4 @@ rol/nombre accesibles reales, `states`, shadow cerrado y el árbol AX de los ifr
 cross-origin. El ahorro llega con `ax` + `interactiveOnly` (20–45 % de los tokens del `dom`
 compacto, con latencia de pared igual a `dom`). Cambiar el modo por defecto cambiaría el
 `derivation` del resultado y el conjunto y el orden de nodos para quien no pase `mode`: es
-decisión del usuario (R1 de la spec 036); `dom` sigue por defecto.
+decisión del usuario (R1 de la spec 036, 2026-12-06): `dom` sigue por defecto; para ver qué se puede accionar, `ax` + `interactiveOnly`.

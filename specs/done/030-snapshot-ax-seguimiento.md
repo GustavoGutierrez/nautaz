@@ -2,7 +2,7 @@
 
 > **Estado:** done — 2026-12-06 — R1–R6 con evidencia (ver «Estado de la implementación»);
 > R7 decidido sin cambiar el modo por defecto, pendiente del usuario en la
-> [036](../backlog/036-snapshot-ax-modo-por-defecto.md). Creada al cerrar la spec 024
+> [036](036-snapshot-ax-modo-por-defecto.md). Creada al cerrar la spec 024
 > ([`024-snapshot-ax-find-y-delta.md`](024-snapshot-ax-find-y-delta.md)) con lo que
 > quedó por debajo de la meta, lo no cubierto por E2E y sus preguntas abiertas P1–P3, P5 y P6.
 > La unificación de `FindLocator` (024) y `Locator` (023) no está aquí: la hace la spec 025.
@@ -92,7 +92,7 @@ La 024 se cerró con R1–R14 verificados (`e2e_s3_snapshot_ax.py` 84/0/0, regre
   su snapshot por defecto es su propio conjunto.
 - **R7 (modo por defecto, P1).** `dom` sigue siendo el modo por defecto. R2 se cumple, pero R1
   no del todo y el cambio necesita la aprobación del usuario: queda como decisión pendiente en
-  la [036](../backlog/036-snapshot-ax-modo-por-defecto.md).
+  la [036](036-snapshot-ax-modo-por-defecto.md).
 
 ## Estado de la implementación
 
