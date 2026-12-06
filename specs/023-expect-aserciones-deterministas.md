@@ -1,6 +1,6 @@
 # 023 — `expect`: aserciones deterministas con reintento y diferencia visual
 
-> **Estado:** backlog — 2026-12-06 — propuesta pendiente de decisión. No iniciada. Base para
+> **Estado:** in-progress — 2026-12-06 — implementación iniciada en `develop`. Base para
 > los pasos de verificación de la spec 025 (Gherkin); independiente de la 024. Incluye la
 > capacidad 8 (diferencia visual) del mapa de capacidades de `specs/README.md`.
 
