@@ -3,7 +3,7 @@
 > **Estado:** done — 2026-12-06 — cerrada con evidencia automática en Linux (CEF 154): R1–R6
 > verificados. `crossOriginFrames` en `expect`, máscara sobre un reloj de 100 ms, `expect` en
 > `e2e_s2_mcp.py` (dos eras), antialias tipo *pixelmatch* por defecto (P6), carpeta `baselines`
-> configurable (P7) y poda de `diffs/` sin tocar referencias. `cargo test --locked` 655,
+> configurable (P7) y poda de `diffs/` sin tocar referencias. `cargo test --locked` 656,
 > `e2e_s3_expect.py` 117/0/0, `e2e_s2_mcp.py --headless` 65/65. Creada al cerrar la 023
 > ([`023-expect-aserciones-deterministas.md`](023-expect-aserciones-deterministas.md)).
 
@@ -110,7 +110,7 @@ R6), `e2e_s2_mcp.py --headless` ampliado (R3) y regresiones `e2e_s2_frames.py` y
 
 ## Evidencia (Linux, CEF 154, 2026-12-06)
 
-- `cargo test --locked`: 655 (106 raíz + 2 arquitectura + 3 contrato + 24 import + 73 interfaces + 290 protocolo + 112 runtime + 10 theme + 35 update); `cargo test --locked -p nautaz-desktop`: 148.
+- `cargo test --locked`: 656 (106 raíz + 2 arquitectura + 3 contrato + 24 import + 73 interfaces + 290 protocolo + 113 runtime + 10 theme + 35 update); `cargo test --locked -p nautaz-desktop`: 148.
   TDD nuevo: `nautaz-protocol` (`s029_r1_*` ×2, `s029_r4_*` ×5, `s029_r5_*`), `nautaz-runtime`
   (`s029_r5_*`, `s029_r6_*` ×2) y `nautaz-interfaces` (`s029_observe_expect_forwards_cross_origin_frames`).
 - `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_expect.py`: 117/0/0 (antes 77):
