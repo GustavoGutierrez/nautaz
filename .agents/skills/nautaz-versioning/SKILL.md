@@ -25,6 +25,7 @@ Use before bumping `version` in the root `Cargo.toml`, building a release or pac
 - Deprecate before removing: mark it deprecated in a MINOR release (docs + skill), remove it in a later MINOR (0.x) or MAJOR (≥1.0).
 - Raise `minCompatibleVersion` in the signed update manifest only when profile/state formats stop being readable by older versions; say so in the release notes.
 - Schema identifiers (`nautaz.evidence/v1`, `nautaz.update/v2`, `nautaz.state/v1`…) version their own format independently: new optional fields keep `vN`; incompatible changes create `vN+1`, and readers keep accepting `vN` when feasible. A new `vN+1` is itself a visible change → MINOR product bump.
+- A PR `develop`→`main` is ONLY for publishing a release (merging it publishes). To validate CI without releasing, run the workflows manually on develop: `gh workflow run release-linux.yml --ref develop` (and `ci.yml`, `platforms.yml`, `supply-chain.yml`); `publish` never runs outside a push to `main`.
 - Pre-releases only as `X.Y.Z-rc.N` (lower precedence than `X.Y.Z`); build metadata `+…` never decides precedence.
 
 ## Decision Gates
