@@ -16,6 +16,16 @@ trace with real CEF and local fixtures only.
 - R11 `trace` start/stop: a 200 ms long task appears in `summary.longTasks`; TRACE_BUSY.
 - R13 limits: what happens to a WebSocket and a service worker fetch (observed, not assumed).
 
+Spec 032:
+- R1 plan steps `route` (variables in url and header values) and `emulation`; a route step
+  without `policy routes:"allow"` fails with POLICY_DENY; the evidence re-execution plan
+  carries both steps.
+- R3 `fulfill.bodyFile` under <uploads>: served byte for byte; `..`, outside, symlink,
+  missing, too large and body+bodyFile are refused; evidence keeps the path only.
+- R5 `har`/`traces` artifact folders (`artifacts setDirs`, defaults, refused system folder),
+  `nautaz artifacts usage`/`prune --category`.
+- R6 a service worker fetch is routed (DevTools Fetch on the worker's session).
+
 Runs headless without any window (`serve --headless` when DISPLAY is unset); never pass
 --xephyr.
 
@@ -29,6 +39,7 @@ import json
 import os
 import pathlib
 import stat
+import subprocess
 import time
 
 from gate_common import Daemon, Fixture, run_gate, wait_until
@@ -167,6 +178,118 @@ def title_result(d, space, timeout=15):
     return json.loads(got[5:]) if got else {"timeout": d.status(space)["title"]}
 
 
+IMG_FETCH = TITLE_PAGE % """
+const buf = await (await fetch('/asset/logo.png', {cache: 'no-store'})).arrayBuffer();
+const r = await fetch('/asset/logo.png', {cache: 'no-store'});
+const hex = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buf))).map(b => b.toString(16).padStart(2, '0')).join('');
+document.title = 'done:' + JSON.stringify({bytes: buf.byteLength, sha: hex, ct: r.headers.get('content-type')});"""
+
+
+def spec032(d, r, fx, caps):
+    """Spec 032 R1, R3 and R5 on a fresh space (routes allow, no lease)."""
+    space = d.create_space(900, 600)
+    d.goto(space, fx.base + "/online")
+    # --- R1: plan steps ---------------------------------------------------------------------
+    plan = d.call("plan", {"space": space, "stopOnError": True, "steps": [
+        {"op": "route", "action": "add", "rule": {"url": "*/api/cart", "fulfill": {"status": 500, "body": "x"}}}]})
+    step = plan["steps"][0]
+    r.check("032 R1 plan route step without routes allow -> POLICY_DENY",
+            step["ok"] is False and step["error"]["code"] == "POLICY_DENY", plan)
+    d.call("policy", {"space": space, "routes": "allow"})
+    d.call("evidence", {"space": space, "action": "start"})
+    plan = d.call("plan", {"space": space, "stopOnError": True, "deadlineMs": 60000,
+                           "variables": {"base": fx.base, "run": "r7"}, "steps": [
+        {"op": "route", "action": "add", "rule": {"url": "${base}/api/cart", "times": 1, "fulfill": {
+            "status": 500, "contentType": "application/json", "headers": {"x-run": "${run}"}, "body": "{\"plan\":1}"}}},
+        {"op": "emulation", "cpuThrottling": 2},
+        {"op": "navigate", "url": "${base}/api"},
+        {"op": "expect", "assert": {"kind": "title", "title": "\"status\":500", "match": "contains"}, "timeoutMs": 15000},
+        {"op": "emulation", "reset": True},
+        {"op": "route", "action": "clear"},
+    ]}, timeout=90)
+    r.check("032 R1 plan: route add (variables) + emulation + navigate + expect sees the simulated 500",
+            plan.get("ok", True) is not False and all(s["ok"] for s in plan["steps"]), plan)
+    st = d.status(space)
+    r.check("032 R1 plan route event has the substituted URL; emulation reset",
+            any(e["url"] == fx.base + "/api/cart" and e["status"] == 500 for e in st["routeEvents"])
+            and not st.get("emulation", {}).get("cpuThrottling"), {"events": st["routeEvents"], "emulation": st.get("emulation")})
+    exported = d.call("evidence", {"space": space, "action": "export"})
+    timeline = json.loads(pathlib.Path(exported["timeline"]).read_text())
+    ops = [s["op"] for s in timeline["reexecution"]["plan"]["steps"]]
+    r.check("032 R1 evidence re-execution plan includes the route and emulation steps",
+            ops.count("route") == 2 and ops.count("emulation") == 2, ops)
+    d.call("evidence", {"space": space, "action": "stop"})
+
+    # --- R3: fulfill.bodyFile -----------------------------------------------------------------
+    uploads = pathlib.Path(caps["uploads"]["dir"])
+    uploads.mkdir(parents=True, exist_ok=True)
+    png = bytes(range(256)) * 40 + b"\x89PNG-end"
+    (uploads / "logo.png").write_bytes(png)
+    (uploads / "big.bin").write_bytes(b"x" * (1024 * 1024 + 1))
+    outside = uploads.parent / "outside-032.txt"
+    outside.write_text("secret")
+    link = uploads / "link-032.txt"
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(outside)
+    add = lambda rule, ok=True: d.call("route", {"space": space, "action": "add", "rule": rule}, ok=ok)
+    for name, rule, code in [
+        ("..", {"url": "*/x", "fulfill": {"bodyFile": "../outside-032.txt"}}, "PATH_NOT_ALLOWED"),
+        ("absolute outside", {"url": "*/x", "fulfill": {"bodyFile": str(outside)}}, "PATH_NOT_ALLOWED"),
+        ("symlink out", {"url": "*/x", "fulfill": {"bodyFile": "link-032.txt"}}, "PATH_NOT_ALLOWED"),
+        ("missing", {"url": "*/x", "fulfill": {"bodyFile": "nope.png"}}, "UPLOAD_NOT_FOUND"),
+        ("too large", {"url": "*/x", "fulfill": {"bodyFile": "big.bin"}}, "ROUTE_BODY_TOO_LARGE"),
+        ("with body", {"url": "*/x", "fulfill": {"bodyFile": "logo.png", "body": "x"}}, "INVALID_ARGUMENT"),
+    ]:
+        e = add(rule, ok=False)
+        r.check(f"032 R3 bodyFile {name} -> {code}", e.get("code") == code, e)
+    d.call("evidence", {"space": space, "action": "start"})
+    added = add({"url": "*/asset/logo.png", "fulfill": {"bodyFile": "logo.png"}})
+    r.check("032 R3 route list shows bodyFile and size, never the bytes",
+            added["rules"][-1]["fulfill"].get("bodyFile") == "logo.png"
+            and added["rules"][-1]["fulfill"]["bodyBytes"] == len(png), added["rules"][-1])
+    goto(d, space, fx.base + "/img-fetch")
+    res = title_result(d, space)
+    r.check("032 R3 bodyFile served byte for byte with a deduced content type",
+            res.get("bytes") == len(png) and res.get("sha") == hashlib.sha256(png).hexdigest()
+            and res.get("ct") == "image/png" and not fx.hits("/asset/logo.png"), res)
+    exported = d.call("evidence", {"space": space, "action": "export"})
+    text = pathlib.Path(exported["timeline"]).read_text()
+    r.check("032 R3 evidence keeps the bodyFile path, not the content",
+            '"bodyFile": "logo.png"' in text or '"bodyFile":"logo.png"' in text, "bodyFile" in text)
+    d.call("evidence", {"space": space, "action": "stop"})
+
+    # --- R5: har/traces folders ---------------------------------------------------------------
+    dirs = d.call("artifacts", {"action": "dirs"})["dirs"]
+    r.check("032 R5 artifacts dirs lists har and traces with flags and env",
+            dirs["har"]["flag"] == "--har-dir" and dirs["traces"]["env"] == "NAUTAZ_TRACES_DIR"
+            and dirs["har"]["path"].endswith("/har") and dirs["traces"]["path"].endswith("/traces"), dirs)
+    e = d.call("artifacts", {"action": "setDirs", "har": "/etc/nautaz-har"}, ok=False)
+    r.check("032 R5 system folder refused for har", e.get("code") == "ARTIFACT_DIR_REFUSED", e)
+    har_dir = pathlib.Path(d.session.root) / "home" / "Har032"
+    d.call("artifacts", {"action": "setDirs", "har": str(har_dir)})
+    har = d.call("har", {"space": space})
+    r.check("032 R5 har writes into the effective har folder", pathlib.Path(har["path"]).parent == har_dir, har["path"])
+    d.call("trace", {"space": space, "action": "start"})
+    time.sleep(0.5)
+    tr = d.call("trace", {"space": space, "action": "stop"}, timeout=120)
+    r.check("032 R5 trace stop writes into the traces folder (default under artifacts)",
+            pathlib.Path(tr["path"]).parent == pathlib.Path(dirs["traces"]["path"]), tr["path"])
+    env = d.session.env()
+    usage = subprocess.run([str(d.session.binary), "artifacts", "usage"], env=env, capture_output=True, text=True)
+    usage = json.loads(usage.stdout)
+    r.check("032 R5 artifacts usage counts har and traces in their own categories",
+            usage["usage"]["har"] > 0 and usage["usage"]["traces"] > 0
+            and usage["dirs"]["har"]["nautazNamesOnly"] is True, usage)
+    pruned = subprocess.run([str(d.session.binary), "artifacts", "prune", "--category", "har", "--max-bytes", "1", "--dry-run"],
+                            env=env, capture_output=True, text=True)
+    pruned = json.loads(pruned.stdout)
+    r.check("032 R5 prune --category har only looks at har (recent file kept by the in-use guard)",
+            list(pruned["dirs"]) == ["har"] and pruned["protectedInUse"] >= 1 and pruned["deleted"] == [], pruned)
+    d.call("artifacts", {"action": "reset", "kinds": ["har"]})
+    d.call("space.close", {"space": space})
+
+
 def body(session, r):
     fx = Fixture({
         "/api": html(API_PAGE), "/api/cart": real_cart, "/api/orders": real_cart, "/api/echo": echo,
@@ -174,7 +297,7 @@ def body(session, r):
         "/notify": html(NOTIFY), "/big": big, "/big-fetch": html(BIG_FETCH), "/sw": html(SW_PAGE),
         "/sw.js": lambda _h, _q: (200, {"Content-Type": "text/javascript"}, SW_JS),
         "/sw-upstream": lambda _h, _q: (200, {"Content-Type": "text/plain"}, "upstream"),
-        "/ws-page": html(WS_PAGE), "/ws": ws_handler,
+        "/ws-page": html(WS_PAGE), "/ws": ws_handler, "/img-fetch": html(IMG_FETCH),
     })
     headless = not os.environ.get("DISPLAY")
     d = Daemon(session, extra_args=("--headless",) if headless else ())
@@ -451,7 +574,12 @@ def body(session, r):
         print("R13 service worker:", res, "fixture hits:", len(upstream_hits), flush=True)
         r.check("R13 service worker fetch: outcome observed and recorded",
                 res.get("sw") in ("from-route", "upstream"), {"page": res, "fixtureHits": len(upstream_hits)})
-        r.gap(f"R13 service worker fetch observed as: {'intercepted' if res.get('sw') == 'from-route' else 'NOT intercepted'}", res)
+        sw_events = [e for e in d.status(space)["routeEvents"] if e["url"].endswith("/sw-upstream")]
+        r.check("032 R6 service worker fetch is routed (page sees the rule's body, fixture never hit, route event)",
+                res.get("sw") == "from-route" and not upstream_hits and sw_events
+                and caps["network"]["routes"].get("serviceWorkers") is True,
+                {"page": res, "fixtureHits": len(upstream_hits), "events": sw_events})
+        spec032(d, r, fx, caps)
     finally:
         d.shutdown()
         fx.close()

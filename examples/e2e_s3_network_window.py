@@ -2,11 +2,13 @@
 """Spec 026 R5 in the desktop window: the «Red simulada» badge of a panel header appears
 while the space has active `route` rules and disappears when they are cleared or
 `policy.routes` goes back to `deny`. Read through the `ui.view` stdin hook (`network`).
+Spec 032 R7: the badge reports its own glyph; `--theme light|dark` takes the screenshots
+of both themes.
 
 Opens the window briefly on the existing display (binary with `desktop`); never --xephyr.
 
 Usage:
-  DISPLAY=:1 python3 examples/e2e_s3_network_window.py $PWD/target/debug/nautaz [--shots DIR]
+  DISPLAY=:1 python3 examples/e2e_s3_network_window.py $PWD/target/debug/nautaz [--shots DIR] [--theme light|dark]
 """
 import argparse
 import os
@@ -26,6 +28,7 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("--monitor")
     parser.add_argument("--shots")
+    parser.add_argument("--theme", choices=["light", "dark"], help="spec 032 R7: NAUTAZ_THEME for the screenshots")
     options = parser.parse_args()
     if not os.environ.get("DISPLAY"):
         raise SystemExit("needs DISPLAY (the window opens briefly on the existing display)")
@@ -36,6 +39,8 @@ def main():
     work = pathlib.Path(tempfile.mkdtemp(prefix="nautaz-e2e-network-ui-"))
     env = dict(os.environ, LD_LIBRARY_PATH=str(pathlib.Path(binary).parent),
                NAUTAZ_ARTIFACTS=str(work / "artifacts"), NAUTAZ_CONFIG_DIR=str(work / "config"))
+    if options.theme:
+        env["NAUTAZ_THEME"] = options.theme
     fx = Fixture({"/": "<!doctype html><title>net</title><p>hola"})
     r = Results()
     app = App(binary, work, env, window=True, monitor=options.monitor)
@@ -58,9 +63,11 @@ def main():
         shown = wait_for(lambda: (lambda b: b if b else None)(badge()), 5)
         r.check("W2 «Red simulada» badge while a rule is active, tooltip counts rules",
                 shown and shown["label"] == "Red simulada" and "1 reglas" in shown["tooltip"], shown)
+        r.check("032 R7 the badge has its own glyph (not the Canopy chip)",
+                shown and shown.get("icon") == "simulated-network", shown)
         if shots and wid:
             time.sleep(1.2)
-            subprocess.run(["import", "-window", wid, str(shots / "s026-red-simulada.png")], check=False)
+            subprocess.run(["import", "-window", wid, str(shots / f"s032-red-simulada-{options.theme or 'system'}.png")], check=False)
         app.call("route", {"space": space, "action": "clear"})
         r.check("W3 cleared rules hide the badge", wait_for(lambda: badge() is None, 5), badge())
         app.call("route", {"space": space, "action": "add", "rule": {"url": "*/api/*", "abort": "failed"}})

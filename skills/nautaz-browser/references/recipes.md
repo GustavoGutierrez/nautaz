@@ -342,8 +342,22 @@ The first search gets the mock (rule `rt1`, `times:1`); the second falls through
 the page's `fetch` fails, which is how to test error states. `route list` then shows one hit
 on each rule. First match wins, so put specific (or `times`-limited) rules before broad ones;
 `resources` marks each intercepted request with `route`. Turning `routes` back to `deny`
-removes every rule. The user's window shows «Red simulada» meanwhile. WebSocket and
-service-worker fetches are not intercepted.
+removes every rule. The user's window shows «Red simulada» meanwhile. Fetches made by a
+service worker follow the same rules; WebSocket handshakes are not intercepted.
+
+Serve a whole file (an image, a JSON fixture) instead of an inline body: put it under the
+uploads folder (`capabilities.uploads.dir`) and point `bodyFile` at it; the content type comes
+from the extension:
+
+```bash
+nautaz cli route '{"space":"'"$SP"'","action":"add","rule":{"url":"*/api/search*","fulfill":{"bodyFile":"mocks/search.json"}}}'
+```
+
+The same mock inside one `plan` (or MCP `run`), so it is part of the replayable steps:
+
+```bash
+nautaz cli plan '{"space":"'"$SP"'","variables":{"base":"http://127.0.0.1:8765"},"steps":[{"op":"route","action":"add","rule":{"url":"${base}/api/search*","times":1,"fulfill":{"status":503,"contentType":"application/json","body":"{}"}}},{"op":"navigate","url":"${base}/search"},{"op":"route","action":"clear"}]}'
+```
 
 ## 16. Slow network, offline and slow CPU
 

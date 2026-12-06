@@ -742,6 +742,23 @@ fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
             "timeoutMs",
             "maxResultBytes",
         ],
+        // Spec 032: network rules and emulation replay (inline bodies and header values
+        // were redacted and must be supplied again; see PlanBuilder).
+        "route" => &["action", "rule", "id"],
+        "emulation" => &[
+            "dpr",
+            "userAgent",
+            "acceptLanguage",
+            "timezone",
+            "colorScheme",
+            "reducedMotion",
+            "touch",
+            "network",
+            "cpuThrottling",
+            "geolocation",
+            "permissions",
+            "reset",
+        ],
         // Spec 023: assertions replay as checks (never `updateBaseline`, see PlanBuilder).
         "expect" => &["assert", "not", "timeoutMs", "pollMs"],
         "canopy" => &[
@@ -814,6 +831,23 @@ impl PlanBuilder {
             }
         }
         let mut notes = Vec::new();
+        if op == "route" {
+            if args.get("action").and_then(Value::as_str) == Some("list") {
+                return;
+            }
+            let rule = &args.get("rule").cloned().unwrap_or(Value::Null);
+            let fulfill = &rule["fulfill"];
+            if fulfill.get("body").is_some() || fulfill.get("bodyBase64").is_some() {
+                notes.push("fulfill body was redacted in the evidence; add it back");
+            }
+            let redacted_header = [&fulfill["headers"], &rule["continue"]["headers"]]
+                .iter()
+                .filter_map(|headers| headers.as_object())
+                .any(|headers| !headers.is_empty());
+            if redacted_header {
+                notes.push("header values were redacted in the evidence; add them back");
+            }
+        }
         if op == "evaluate" {
             if args.get("codeTruncated") == Some(&json!(true)) {
                 self.skipped.push(json!({"sourceSeq": seq, "op": op,
@@ -898,6 +932,35 @@ impl PlanBuilder {
     }
 }
 
+/// Spec 032: whether the commands right before `plan` are its own steps (recorded by the
+/// engine while the plan ran): they started no earlier than the plan and their ops are the
+/// plan's first steps, in order.
+fn plan_steps_recorded(
+    entries: &[EvidenceEntry],
+    plan: &EvidenceEntry,
+    args: &Map<String, Value>,
+) -> bool {
+    let step_ops: Vec<&str> = args
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.get("op").and_then(Value::as_str))
+        .collect();
+    let before: Vec<&EvidenceEntry> = entries
+        .iter()
+        .filter(|inner| inner.kind == "command" && inner.seq < plan.seq)
+        .collect();
+    (1..=step_ops.len().min(before.len())).rev().any(|count| {
+        let run = &before[before.len() - count..];
+        run.iter().all(|inner| inner.at_ms >= plan.at_ms)
+            && run
+                .iter()
+                .zip(&step_ops)
+                .all(|(inner, op)| inner.op.as_deref() == Some(*op))
+    })
+}
+
 /// Derive the re-execution plan: successful recorded commands that map to F19 `plan`
 /// steps, in order. Typed text and redacted URLs become `${secret_N}` variables declared
 /// in `secrets` (`valueFromSecret`); their values are never part of the evidence.
@@ -922,6 +985,12 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
             builder.skipped.push(
                 json!({"sourceSeq": entry.seq, "op": op, "reason": "failed in source", "code": entry.code}),
             );
+            continue;
+        }
+        // Spec 032: the engine records each plan step as its own command, then the plan
+        // (at its end, with its start time). Those concrete steps already carry the
+        // substituted values; expanding the plan again would repeat them with `${name}`.
+        if op == "plan" && plan_steps_recorded(entries, entry, args) {
             continue;
         }
         builder.duration_ms += entry.duration_ms.unwrap_or(0);

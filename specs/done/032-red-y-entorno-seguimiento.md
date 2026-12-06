@@ -1,9 +1,9 @@
 # 032 — Seguimiento de red y entorno: plan, MCP, `fulfill` desde archivo, carpetas y *service workers*
 
-> **Estado:** backlog — 2026-12-06 — creada al cerrar la spec 026
-> ([`done/026-red-y-entorno.md`](../done/026-red-y-entorno.md)) con lo que quedó fuera de su
-> cierre: D5 (pasos de plan), preguntas abiertas P1, P6 y P7, carpetas y retención propias de
-> HAR y trazas, el GAP de R13 (*service workers*) y el icono de «Red simulada».
+> **Estado:** done — 2026-12-06 — R1–R7 con evidencia: pasos de plan `route`/`emulation`,
+> `claim`/`release` y `consent` `reject` por MCP, `fulfill.bodyFile`, carpetas `har`/`traces`,
+> `fetch` de *service workers* enrutado (medido) e icono de «Red simulada». Sin seguimiento
+> (la 038 no se usa). Seguimiento de la [026](026-red-y-entorno.md).
 
 ## Problema
 
@@ -91,3 +91,72 @@ Casos que deben fallar primero (`s032_*`):
   declarado, no una promesa.
 - Decidir si las carpetas de HAR y trazas aparecen en la sección «Grabaciones y capturas» de
   la ventana o solo por protocolo.
+
+## Decisiones
+
+- **D1 (R1) Pasos `route` y `emulation`.** Usan la `space` y la lease del plan (un paso con
+  `space`/`lease` propios es `INVALID_ARGUMENT`); `route list` no es paso (es lectura).
+  `${name}` solo en `rule.url`/`urlRegex` y en valores de cabecera: nunca en cuerpos, para que
+  una variable no meta contenido arbitrario en una respuesta simulada. `har`/`trace` siguen
+  fuera de `plan` porque escriben archivos y `trace` es único por proceso. Motivo: el plan debe
+  poder preparar la red y la reejecución de la evidencia repetirla.
+- **D2 (R1) Reejecución sin duplicados.** El motor registra cada paso de un plan como comando y
+  después el propio `plan`; la derivación expandía también el `plan`, así que cada paso salía
+  dos veces (el segundo con `${name}` sin valor). Ahora, si los comandos justo anteriores al `plan` empezaron a la vez o después que él y
+  sus operaciones son los primeros pasos del plan en orden, se usan esos (valores ya
+  sustituidos) y el `plan` no se expande; si no, se expande como antes
+  (`s032_r1_evidence_plan_steps_are_not_duplicated`). Defecto previo descubierto con el E2E.
+- **D3 (R2) Lease por MCP.** `workspace` `claim` (`owner` por defecto `"mcp"`, `ttlMs`) y
+  `release` (`lease` obligatoria). El token solo aparece en la respuesta de `claim`; `status`,
+  evidencia y logs nunca lo muestran (redacción existente de `lease`).
+- **D4 (R3) `bodyFile`.** Ruta relativa a `<uploads>` resuelta con `resolve_upload_files` (F35:
+  `..`, absolutos fuera, *symlinks* que salen → `PATH_NOT_ALLOWED`; ausente →
+  `UPLOAD_NOT_FOUND`), tope 1 MiB (`ROUTE_BODY_TOO_LARGE`), excluyente con `body`/`bodyBase64`,
+  `contentType` deducido por extensión. Se lee una vez al `add` (después de comprobar lease y
+  `policy.routes`, para no tocar el disco si se va a rechazar). La lista y la evidencia guardan
+  la ruta y el tamaño, nunca el contenido.
+- **D5 (R4) Consentimiento.** MCP `act` `consent` solo con `reject`; `accept` o
+  `acceptMarketing` → `CONSENT_REJECT_ONLY` (`-32602` en 2025-11-25, `isError` en 2026-07-28)
+  con la alternativa del comando `consent` de la CLI. Aceptar cookies es decisión del usuario.
+- **D6 (R5) Carpetas `har`/`traces`.** Nuevas categorías con la precedencia de la 019 y cuotas
+  propias (256 MiB y 1 GiB por defecto); `nautaz artifacts usage|prune --category`. **Sin UI en
+  Preferencias** (como las referencias visuales de la 029): son artefactos de depuración que
+  decide el agente o el usuario por protocolo/CLI; la sección de la ventana sigue con capturas
+  y grabaciones. Antes iban a `<evidence>/har` y `<evidence>/traces`.
+- **D7 (R6) *Service workers*: implementado, no solo documentado.** Medición previa con Chrome
+  158 (`Target.setAutoAttach {flatten}` desde la sesión de la página + `Fetch.enable` en la
+  sesión del *worker* → `Fetch.requestPaused` y `fulfillRequest` sin tocar el servidor). En el
+  motor: al añadir la primera regla de un espacio se registra un observador DevTools
+  (`ServiceWorkerRoutes`) que habilita `Fetch` en cada *worker* adjunto y decide con las mismas
+  reglas; ids de mensaje en un rango propio (1 200 000+) que los demás observadores ignoran.
+  Coste aceptado: cada petición del *worker* hace un viaje por DevTools mientras viva el
+  espacio. `capabilities.network.routes.serviceWorkers:true`. WebSocket sigue sin interceptar.
+- **D8 (R7) Distintivo.** Glifo propio (dos flechas opuestas: peticiones contestadas o
+  cambiadas por el camino), contorno 1 px y colores de `nautaz_theme::simulated_network_badge`
+  (superficie atenuada + rol `warning`); contraste AA probado en ambos temas (texto ≥ 4,5;
+  icono y contorno ≥ 3). En paneles estrechos queda el glifo y el texto pasa al *tooltip* y al
+  nombre accesible. `ui.view` informa `icon:"simulated-network"`.
+- **D9 Catálogo MCP.** 13 919 → 14 366 B (+447); tope 14 500 (anotado en
+  `done/021-mcp-2026.md`).
+
+## Evidencia (2026-12-06, rebasada sobre `develop` `b9bc63a`)
+
+| Req. | TDD | E2E (CEF real, binario `desktop,recording`) |
+| --- | --- | --- |
+| R1 | `s032_r1_plan_route_and_emulation_steps_validation`, `s032_r1_plan_route_variables_substitution`, `s032_r1_evidence_reexecution_includes_route_and_emulation`, `s032_r1_evidence_plan_steps_are_not_duplicated` | `e2e_s3_network.py`: paso `route` sin `allow` → `POLICY_DENY`; plan `route` (`${base}`, `${run}`) + `emulation` + `navigate` + `expect` del 500 simulado; evento de ruta con la URL sustituida; reejecución con 2 `route` y 2 `emulation` |
+| R2 | `s032_r2_mcp_workspace_claim_release_mapping` | `e2e_s2_mcp.py --headless`: `claim` devuelve la lease; otro cliente → `LEASE_BUSY`; `act` sin lease rechazado; `status` sin el token; `release` |
+| R3 | `s032_r3_fulfill_body_file_path_rules_and_exclusivity` | `e2e_s3_network.py`: `..`, absoluto externo y *symlink* → `PATH_NOT_ALLOWED`; ausente → `UPLOAD_NOT_FOUND`; 1 MiB + 1 → `ROUTE_BODY_TOO_LARGE`; con `body` → `INVALID_ARGUMENT`; imagen servida byte a byte (sha256) con `image/png` sin tocar el servidor; la evidencia guarda `bodyFile` |
+| R4 | `s032_r4_mcp_consent_only_reject` | `e2e_s2_mcp.py --headless`: `reject` cierra el banner; `accept` → `-32602` con la alternativa CLI (2025-11-25) e `isError` `CONSENT_REJECT_ONLY` (2026-07-28) |
+| R5 | `s032_r5_har_and_traces_dir_precedence_and_quota` | `e2e_s3_network.py`: `artifacts dirs` con `har`/`traces`; `/etc` rechazada; `har` en la carpeta configurada; `trace stop` en `traces`; `nautaz artifacts usage` por categoría; `prune --category har` solo mira `har` |
+| R6 | — (motor) | `e2e_s3_network.py`: la página recibe `from-route` desde el `fetch` del *worker*, `/sw-upstream` 0 visitas, evento de ruta, `serviceWorkers:true`; el GAP de la 026 pasa a PASS. Medición previa con Chrome 158 (D7) |
+| R7 | `s032_r7_simulated_network_badge_contrast` | `e2e_s3_network_window.py --theme light` y `--theme dark` 7/7 cada uno (`icon:"simulated-network"`); capturas revisadas: glifo, contorno y texto legibles en ambos temas |
+
+- `cargo test --locked`: 689 (106 raíz + 2 arquitectura + 3 contrato + 24 import + 92 interfaces
+  + 302 protocolo + 114 runtime + 11 theme + 35 update); `-p nautaz-desktop` 148.
+- `e2e_s3_network.py` 76/0/0 (antes 56/0/1), `e2e_s2_mcp.py --headless` 73/73,
+  `e2e_s3_network_window.py` 7/7 ×2; regresiones `e2e_s2.py --headless` 171/171,
+  `e2e_s2_emulation.py` 17/17, `e2e_s2_plan.py` 12/12, `e2e_s2_evidence.py` 21/21,
+  `e2e_s2_consent.py` 12/12, `e2e_s2_files.py` 28/28.
+- `cargo fmt --check`, `cargo check --features cef-check,desktop`, `clippy` 1.100.0 (todo el
+  workspace y `-p nautaz-cef -p nautaz-desktop`) con `-D warnings`, `scripts/audit.sh` limpio;
+  `check_examples.py` 442 ejemplos, 0 fallos.

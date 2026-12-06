@@ -6255,6 +6255,8 @@ pub struct Engine {
     trace: Option<network::TraceSession>,
     /// Spec 027: process switch of `evaluate` (`--allow-evaluate`); never set over a socket.
     allow_evaluate: bool,
+    /// Spec 032 R6: per-space DevTools observer that routes service worker fetches.
+    sw_routes: BTreeMap<String, cef::Registration>,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -6272,6 +6274,7 @@ impl Engine {
             cookie_flag: None,
             trace: None,
             allow_evaluate: false,
+            sw_routes: BTreeMap::new(),
         }
     }
     pub fn tick(&mut self) {
@@ -6384,6 +6387,7 @@ impl Engine {
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
         self.trace_space_closed(space);
+        self.sw_routes.remove(space);
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
         self.canopy.remove(space);

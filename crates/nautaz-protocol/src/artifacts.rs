@@ -26,14 +26,20 @@ pub enum ArtifactKind {
     /// Spec 029 (P7): references of `expect kind:"screenshot"`. Versioned with the user's
     /// project, never pruned; default `<screenshots>/baselines`.
     Baselines,
+    /// Spec 032: `har` exports.
+    Har,
+    /// Spec 032: `trace stop` files.
+    Traces,
 }
 impl ArtifactKind {
-    pub const ALL: [ArtifactKind; 5] = [
+    pub const ALL: [ArtifactKind; 7] = [
         ArtifactKind::Screenshots,
         ArtifactKind::Recordings,
         ArtifactKind::Pdf,
         ArtifactKind::Evidence,
         ArtifactKind::Baselines,
+        ArtifactKind::Har,
+        ArtifactKind::Traces,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -42,6 +48,8 @@ impl ArtifactKind {
             Self::Pdf => "pdf",
             Self::Evidence => "evidence",
             Self::Baselines => "baselines",
+            Self::Har => "har",
+            Self::Traces => "traces",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -55,6 +63,8 @@ impl ArtifactKind {
             Self::Pdf => "--pdf-dir",
             Self::Evidence => "--evidence-dir",
             Self::Baselines => "--baselines-dir",
+            Self::Har => "--har-dir",
+            Self::Traces => "--traces-dir",
         }
     }
     /// Environment variable (`NAUTAZ_RECORDINGS_DIR`).
@@ -65,6 +75,8 @@ impl ArtifactKind {
             Self::Pdf => "NAUTAZ_PDF_DIR",
             Self::Evidence => "NAUTAZ_EVIDENCE_DIR",
             Self::Baselines => "NAUTAZ_BASELINES_DIR",
+            Self::Har => "NAUTAZ_HAR_DIR",
+            Self::Traces => "NAUTAZ_TRACES_DIR",
         }
     }
     /// Sub-folder of the artifacts base in the preconfigured layout (`""` = the base), or
@@ -76,6 +88,8 @@ impl ArtifactKind {
             Self::Pdf => "pdf",
             Self::Evidence => "evidence",
             Self::Baselines => "baselines",
+            Self::Har => "har",
+            Self::Traces => "traces",
         }
     }
     /// The kind whose effective folder holds this kind's default (baselines follow the
@@ -161,6 +175,12 @@ pub struct ArtifactsQuery {
     /// Spec 029: folder of the visual assertion references.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baselines: Option<String>,
+    /// Spec 032: `setDirs` folder of `har` exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub har: Option<String>,
+    /// Spec 032: `setDirs` folder of `trace` files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traces: Option<String>,
     /// `reset`: kinds to forget (default all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<ArtifactKind>>,
@@ -190,6 +210,8 @@ impl ArtifactsQuery {
             pdf: None,
             evidence: None,
             baselines: None,
+            har: None,
+            traces: None,
             kinds: None,
             format: None,
             codec: None,
@@ -216,6 +238,8 @@ impl ArtifactsQuery {
             (ArtifactKind::Pdf, &self.pdf),
             (ArtifactKind::Evidence, &self.evidence),
             (ArtifactKind::Baselines, &self.baselines),
+            (ArtifactKind::Har, &self.har),
+            (ArtifactKind::Traces, &self.traces),
         ] {
             if let Some(value) = value {
                 dirs.push((kind, value.as_str()));
@@ -259,7 +283,7 @@ impl ArtifactsQuery {
             return refuse("maxFileBytes/maxTotalBytes");
         }
         if has_dirs && self.action != ArtifactsAction::SetDirs {
-            return refuse("folders (screenshots/recordings/pdf/evidence/baselines)");
+            return refuse("folders (screenshots/recordings/pdf/evidence/baselines/har/traces)");
         }
         if self.kinds.is_some() && self.action != ArtifactsAction::Reset {
             return refuse("kinds");
@@ -280,7 +304,7 @@ impl ArtifactsQuery {
             ArtifactsAction::SetDirs => {
                 if !has_dirs {
                     return Err(CommandError::invalid_argument(
-                        "artifacts setDirs needs at least one of screenshots, recordings, pdf, evidence, baselines",
+                        "artifacts setDirs needs at least one of screenshots, recordings, pdf, evidence, baselines, har, traces",
                     ));
                 }
                 for (kind, dir) in self.dirs() {
@@ -399,7 +423,7 @@ mod tests {
                 .unwrap()
                 .reset_kinds()
                 .len()
-                == 5
+                == 7
         );
         let some = query(json!({"action":"reset","kinds":["recordings","recordings"]})).unwrap();
         assert_eq!(some.reset_kinds(), vec![ArtifactKind::Recordings]);

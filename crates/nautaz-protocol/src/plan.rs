@@ -184,6 +184,11 @@ pub enum PlanStep {
     /// Spec 027: restricted `evaluate` with the plan's space and lease. Only with the plan's
     /// `allowEvaluate:true`; the code is never interpolated (`${}` is JavaScript syntax).
     Evaluate(Box<EvaluateQuery>),
+    /// Spec 032 (D5 of 026): `route` add/remove/clear with the plan's space and lease;
+    /// `${name}` in the rule's `url` and header values (never in bodies).
+    Route(Box<RouteQuery>),
+    /// Spec 032 (D5 of 026): `emulation` with the plan's space and lease.
+    Emulation(Box<EmulationStep>),
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -239,6 +244,8 @@ impl PlanStep {
             Self::Canopy(_) => "canopy",
             Self::Expect(_) => "expect",
             Self::Evaluate(_) => "evaluate",
+            Self::Route(_) => "route",
+            Self::Emulation(_) => "emulation",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -269,6 +276,8 @@ impl PlanStep {
             Self::Canopy(query) => query.as_var.as_deref(),
             Self::Expect(query) => query.as_var.as_deref(),
             Self::Evaluate(query) => query.as_var.as_deref(),
+            Self::Route(_) => None,
+            Self::Emulation(step) => step.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -284,6 +293,7 @@ impl PlanStep {
             Self::Canopy(query) => Some(&query.space),
             Self::Expect(query) => Some(&query.space),
             Self::Evaluate(query) => Some(&query.space),
+            Self::Route(query) => Some(&query.space),
             _ => None,
         };
         if step_space.is_some_and(|space| !space.is_empty()) {
@@ -295,9 +305,17 @@ impl PlanStep {
             || matches!(self, Self::Canopy(query) if query.lease.is_some())
             || matches!(self, Self::Expect(query) if query.lease.is_some())
             || matches!(self, Self::Evaluate(query) if query.lease.is_some())
+            || matches!(self, Self::Route(query) if query.lease.is_some())
         {
             return Err(CommandError::invalid_argument(
                 "plan steps use the plan's lease; remove `lease` from the step",
+            ));
+        }
+        if let Self::Route(query) = self
+            && !matches!(query.action.as_str(), "add" | "remove" | "clear")
+        {
+            return Err(CommandError::invalid_argument(
+                "route plan steps are add, remove or clear; read rules with the route command",
             ));
         }
         // URLs, key names and refs may be placeholders; validate them with neutral values
@@ -342,6 +360,21 @@ impl PlanStep {
             Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Expect(query) => Self::Expect(Box::new(neutralize_expect(query))),
             Self::Evaluate(query) => Self::Evaluate(query.clone()),
+            Self::Route(query) => Self::Route(Box::new(
+                map_route_strings(
+                    query,
+                    &mut |value| {
+                        Ok(if value.contains("${") {
+                            String::new()
+                        } else {
+                            value.to_string()
+                        })
+                    },
+                    true,
+                )
+                .expect("neutral values never fail"),
+            )),
+            Self::Emulation(step) => Self::Emulation(step.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: if url.contains("${") {
                     "http://placeholder".into()
@@ -578,6 +611,30 @@ impl PlanStep {
                 as_var: None,
                 ..(**query).clone()
             })),
+            Self::Route(query) => Command::Route(Box::new(RouteQuery {
+                space: space.to_string(),
+                lease: lease(),
+                ..(**query).clone()
+            })),
+            Self::Emulation(step) => {
+                let step = (**step).clone();
+                Command::Emulation {
+                    space: space.to_string(),
+                    dpr: step.dpr,
+                    user_agent: step.user_agent,
+                    accept_language: step.accept_language,
+                    timezone: step.timezone,
+                    color_scheme: step.color_scheme,
+                    reduced_motion: step.reduced_motion,
+                    touch: step.touch,
+                    network: step.network,
+                    cpu_throttling: step.cpu_throttling,
+                    geolocation: step.geolocation,
+                    permissions: step.permissions,
+                    reset: step.reset,
+                    lease: lease(),
+                }
+            }
             Self::Expect(query) => {
                 let timeout_ms = effective_wait_timeout(query.timeout_ms, remaining_ms)
                     .ok_or_else(|| CommandError::plan_timeout(0, remaining_ms))?;
@@ -841,6 +898,12 @@ impl PlanStep {
             Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Expect(query) => Self::Expect(Box::new(interpolate_expect(query, variables)?)),
             Self::Evaluate(query) => Self::Evaluate(query.clone()),
+            Self::Route(query) => Self::Route(Box::new(map_route_strings(
+                query,
+                &mut |value| interpolate(value, variables),
+                false,
+            )?)),
+            Self::Emulation(step) => Self::Emulation(step.clone()),
             Self::Navigate { url, as_var } => Self::Navigate {
                 url: text(url)?,
                 as_var: as_var.clone(),
@@ -1164,6 +1227,76 @@ fn interpolate_expect(
     )
 }
 
+/// Spec 032: the `emulation` fields of a plan step (the plan supplies space and lease).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EmulationStep {
+    #[serde(default)]
+    pub dpr: Option<f64>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub accept_language: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub color_scheme: Option<String>,
+    #[serde(default)]
+    pub reduced_motion: Option<String>,
+    #[serde(default)]
+    pub touch: Option<bool>,
+    #[serde(default)]
+    pub network: Option<NetworkSpec>,
+    #[serde(default)]
+    pub cpu_throttling: Option<f64>,
+    #[serde(default)]
+    pub geolocation: Option<Geolocation>,
+    #[serde(default)]
+    pub permissions: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub reset: bool,
+    #[serde(rename = "as", default)]
+    pub as_var: Option<String>,
+}
+
+/// Spec 032: apply `map` to the strings of a route step that accept `${name}`: the rule's
+/// `url` and every header value (`fulfill`/`continue`). Bodies and regexes are left as
+/// they are. `neutral` replaces placeholders for static validation (`url` becomes `*`).
+fn map_route_strings(
+    query: &RouteQuery,
+    map: &mut dyn FnMut(&str) -> Result<String, CommandError>,
+    neutral: bool,
+) -> Result<RouteQuery, CommandError> {
+    let mut query = query.clone();
+    if let Some(rule) = query.rule.as_mut() {
+        if let Some(url) = rule.url.as_mut() {
+            let mapped = map(url)?;
+            *url = if neutral && mapped.is_empty() {
+                "*".to_string()
+            } else {
+                mapped
+            };
+        }
+        let headers = rule
+            .fulfill
+            .as_mut()
+            .map(|fulfill| &mut fulfill.headers)
+            .into_iter()
+            .chain(rule.continue_with.as_mut().map(|next| &mut next.headers));
+        for headers in headers {
+            for value in headers.values_mut() {
+                let mapped = map(value)?;
+                *value = if neutral && mapped.is_empty() {
+                    "x".to_string()
+                } else {
+                    mapped
+                };
+            }
+        }
+    }
+    Ok(query)
+}
+
 /// Whether a plan step may change page or space state (cancellation reports it). Reads
 /// (`wait`, `snapshot`, `find`, `text`, `expect`…) never do.
 pub fn plan_step_has_effects(step: &PlanStep) -> bool {
@@ -1343,4 +1476,206 @@ pub fn plan_result_variables(
             (name.clone(), shown)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod s032_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn step(value: Value) -> Result<PlanStep, CommandError> {
+        let step: PlanStep = serde_json::from_value(value)
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+        step.validate()?;
+        Ok(step)
+    }
+
+    #[test]
+    fn s032_r1_plan_route_and_emulation_steps_validation() {
+        let add = step(json!({"op":"route","action":"add",
+            "rule":{"url":"*/api/cart","fulfill":{"status":500,"body":"{}"}}}))
+        .unwrap();
+        assert_eq!(add.op_name(), "route");
+        assert!(plan_step_has_effects(&add));
+        match add.to_command("s", Some("L"), 1_000).unwrap() {
+            Command::Route(query) => {
+                assert_eq!(query.space, "s");
+                assert_eq!(query.lease.as_deref(), Some("L"));
+                assert_eq!(query.action, "add");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(step(json!({"op":"route","action":"remove","id":"rt1"})).is_ok());
+        assert!(step(json!({"op":"route","action":"clear"})).is_ok());
+        for bad in [
+            // list is a read: use the route command, not a plan step.
+            json!({"op":"route","action":"list"}),
+            json!({"op":"route","action":"clear","space":"x"}),
+            json!({"op":"route","action":"clear","lease":"L"}),
+            json!({"op":"route","action":"add","rule":{"url":"*","fulfill":{"status":99}}}),
+            json!({"op":"route","action":"remove"}),
+            json!({"op":"emulation","cpuThrottling":99}),
+            json!({"op":"emulation","space":"x","touch":true}),
+            json!({"op":"emulation","lease":"L","touch":true}),
+            json!({"op":"emulation","reset":true,"touch":true}),
+            // har and trace stay out of plans.
+            json!({"op":"har"}),
+            json!({"op":"trace","action":"start"}),
+        ] {
+            assert!(step(bad.clone()).is_err(), "{bad}");
+        }
+        let emulation =
+            step(json!({"op":"emulation","network":"slow3g","cpuThrottling":4,"as":"env"}))
+                .unwrap();
+        assert_eq!(emulation.op_name(), "emulation");
+        assert_eq!(emulation.as_var(), Some("env"));
+        assert!(plan_step_has_effects(&emulation));
+        match emulation.to_command("s", Some("L"), 1_000).unwrap() {
+            Command::Emulation {
+                space,
+                lease,
+                cpu_throttling,
+                network,
+                ..
+            } => {
+                assert_eq!(space, "s");
+                assert_eq!(lease.as_deref(), Some("L"));
+                assert_eq!(cpu_throttling, Some(4.0));
+                assert!(network.is_some());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(step(json!({"op":"emulation","reset":true})).is_ok());
+    }
+
+    #[test]
+    fn s032_r1_plan_route_variables_substitution() {
+        let raw = step(json!({"op":"route","action":"add","rule":{
+            "url":"${base}/api/*",
+            "fulfill":{"status":500,"headers":{"x-run":"${run}"},"body":"`${literal}`"}}}))
+        .unwrap();
+        let variables = BTreeMap::from([
+            ("base".to_string(), "http://127.0.0.1:8080".to_string()),
+            ("run".to_string(), "7".to_string()),
+        ]);
+        let PlanStep::Route(query) = raw.interpolate(&variables).unwrap() else {
+            panic!("route step");
+        };
+        let rule = query.rule.as_ref().unwrap();
+        assert_eq!(rule.url.as_deref(), Some("http://127.0.0.1:8080/api/*"));
+        let fulfill = rule.fulfill.as_ref().unwrap();
+        assert_eq!(fulfill.headers["x-run"], "7");
+        // Bodies are never interpolated (`${}` is JavaScript template syntax).
+        assert_eq!(fulfill.body.as_deref(), Some("`${literal}`"));
+        let next = step(json!({"op":"route","action":"add","rule":{
+            "url":"*","continue":{"headers":{"authorization":"Bearer ${token}"}}}}))
+        .unwrap();
+        let PlanStep::Route(query) = next
+            .interpolate(&BTreeMap::from([("token".to_string(), "abc".to_string())]))
+            .unwrap()
+        else {
+            panic!("route step");
+        };
+        assert_eq!(
+            query.rule.unwrap().continue_with.unwrap().headers["authorization"],
+            "Bearer abc"
+        );
+        assert_eq!(
+            raw.interpolate(&BTreeMap::new()).unwrap_err().code,
+            "PLAN_VARIABLE_MISSING"
+        );
+    }
+
+    #[test]
+    fn s032_r1_evidence_reexecution_includes_route_and_emulation() {
+        let mut recorder = EvidenceRecorder::new(
+            "e1".into(),
+            "s".into(),
+            EvidenceConfig::new(false, None, None, None),
+            1_000,
+            10,
+        );
+        let add = json!({"space":"s","lease":"L","action":"add",
+            "rule":{"url":"*/api","fulfill":{"status":500,"body":"SECRET-BODY"}}});
+        let file = json!({"space":"s","action":"add",
+            "rule":{"url":"*/logo.png","fulfill":{"bodyFile":"logo.png"}}});
+        let list = json!({"space":"s","action":"list"});
+        let emulation = json!({"space":"s","lease":"L","network":"slow3g","cpuThrottling":4});
+        let planned = json!({"space":"s","steps":[
+            {"op":"route","action":"clear"},
+            {"op":"emulation","reset":true}
+        ]});
+        recorder.record_command("route", &add, Ok(()), 1, None, 11, 1_001);
+        recorder.record_command("route", &file, Ok(()), 1, None, 12, 1_002);
+        recorder.record_command("route", &list, Ok(()), 1, None, 13, 1_003);
+        recorder.record_command("emulation", &emulation, Ok(()), 1, None, 14, 1_004);
+        recorder.record_command("plan", &planned, Ok(()), 1, None, 15, 1_005);
+        let plan = derive_reexecution_plan(recorder.entries());
+        let steps = plan["plan"]["steps"].as_array().unwrap();
+        let ops: Vec<&str> = steps.iter().map(|s| s["op"].as_str().unwrap()).collect();
+        assert_eq!(
+            ops,
+            ["route", "route", "emulation", "route", "emulation"],
+            "{plan}"
+        );
+        for step in steps {
+            assert!(
+                serde_json::from_value::<PlanStep>(step.clone()).is_ok(),
+                "{step}"
+            );
+        }
+        assert_eq!(steps[1]["rule"]["fulfill"]["bodyFile"], "logo.png");
+        assert_eq!(steps[2]["network"], "slow3g");
+        let text = plan.to_string();
+        assert!(
+            !text.contains("SECRET-BODY") && !text.contains("\"L\""),
+            "{text}"
+        );
+        // A redacted inline body is flagged for the user to supply again.
+        let notes = plan["annotations"][0]["notes"].to_string();
+        assert!(notes.contains("body"), "{plan}");
+    }
+
+    /// The engine records every plan step as its own command and then the plan itself
+    /// (at its end, with the start time): the derived plan keeps the concrete steps once
+    /// and does not expand the plan again (its `${name}` would have no value).
+    #[test]
+    fn s032_r1_evidence_plan_steps_are_not_duplicated() {
+        let mut recorder = EvidenceRecorder::new(
+            "e1".into(),
+            "s".into(),
+            EvidenceConfig::new(false, None, None, None),
+            1_000,
+            10,
+        );
+        let add = json!({"space":"s","action":"add",
+            "rule":{"url":"http://127.0.0.1:9/api","fulfill":{"status":500}}});
+        let emulation = json!({"space":"s","cpuThrottling":2});
+        let planned = json!({"space":"s","variables":{"base":"http://127.0.0.1:9"},"steps":[
+            {"op":"route","action":"add","rule":{"url":"${base}/api","fulfill":{"status":500}}},
+            {"op":"emulation","cpuThrottling":2}
+        ]});
+        // A command before the plan in the same millisecond is not one of its steps.
+        let earlier = json!({"space":"s","url":"http://127.0.0.1:9/"});
+        recorder.record_command("navigate", &earlier, Ok(()), 1, None, 10, 1_000);
+        recorder.record_command("route", &add, Ok(()), 1, None, 11, 1_001);
+        recorder.record_command("emulation", &emulation, Ok(()), 1, None, 12, 1_002);
+        recorder.record_command("plan", &planned, Ok(()), 5, None, 13, 1_000);
+        // A plan whose steps were not recorded (other ops before it) is still expanded.
+        let other = json!({"space":"s","steps":[{"op":"scrollBy","dy":100}]});
+        recorder.record_command("plan", &other, Ok(()), 1, None, 14, 1_002);
+        let plan = derive_reexecution_plan(recorder.entries());
+        let ops: Vec<&str> = plan["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["op"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ops,
+            ["navigate", "route", "emulation", "scrollBy"],
+            "{plan}"
+        );
+        assert!(!plan.to_string().contains("${base}"), "{plan}");
+    }
 }

@@ -645,7 +645,7 @@ impl Viewer {
                         (surface.state.id == *space)
                             .then(|| surface.state.routes.status(surface.state.policies.routes))
                     }).and_then(|routes| network_ui::badge(locale, &routes));
-                    (space.clone(), badge.map_or(serde_json::Value::Null, |b| serde_json::json!({"label": b.label, "tooltip": b.tooltip})))
+                    (space.clone(), badge.map_or(serde_json::Value::Null, |b| serde_json::json!({"label": b.label, "tooltip": b.tooltip, "icon": network_ui::BADGE_ICON})))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
                 "prefs": {"open": self.view.prefs_open, "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect), "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel},
                 "inspector": {

@@ -127,6 +127,8 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `maximize` | `space`, `fitViewport?`, `lease?` | `layout` (`action:"maximize"`) |
 | `restore` | — | `layout` (`action:"restore"`) |
 | `layout` | — | `layout` (`action:"status"`) |
+| `claim` | `space`, `owner?` (default `"mcp"`), `ttlMs?` | `space.claim` (spec 032): the `lease` token is returned **once**, here; keep it and pass it as `lease` to every later call on that space. It never appears in `status`, evidence or logs |
+| `release` | `space`, `lease` | `space.release` |
 
 ### `observe`
 
@@ -169,6 +171,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, … or `reset:true` | `emulation` |
 | `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate` and `state` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI) | `policy` |
 | `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
+| `consent` | `consent` (object: `action:"reject"` + one target `selector`/`text`/`ref`) — **reject only** (spec 032). `accept` (or `acceptMarketing`) is refused with `CONSENT_REJECT_ONLY` (`-32602` in 2025-11-25): accepting cookies is the user's decision, with the CLI `consent` command | `consent` |
 | `storage` | `storage` (object: `action` `set` + `items`, `remove` + `keys`, or `clear`; `origin?`, `area?`) — `list`/`get`/`indexedDb` go to `inspect` | `storage` |
 | `evaluate` | `evaluate` (object: `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?`). Announced always; answers `EVALUATE_DISABLED` unless the user started Nautaz with `--allow-evaluate`, and `POLICY_DENY` unless the user allowed the space. Never ask to enable it | `evaluate` |
 
@@ -180,8 +183,9 @@ are rejected inside it. The arguments are validated like the daemon does before 
 ### `run`
 
 `space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
-only) → `plan`. Same step ops as `commands.md` § plan (including `expect`), except `evaluate`:
-a `run` with an `evaluate` step (or `allowEvaluate`) is rejected with `-32602`.
+only) → `plan`. Same step ops as `commands.md` § plan (including `expect`, and `route`/`emulation`
+since spec 032), except `evaluate`: a `run` with an `evaluate` step (or `allowEvaluate`) is
+rejected with `-32602`.
 
 A failed `expect` (`EXPECT_FAILED`, `EXPECT_BASELINE_*`) is `isError:true` and its text keeps
 the details: `{"error":{"code","message","details":{"reason","expected","actual","candidates"?…}}}`.
@@ -217,10 +221,10 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 
 `state` (state files hold credentials in the user's folders: `-32602` pointing to the
 CLI `state` command), `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
-cannot open evaluate for itself), `act` (F54 composite), `consent` (accepting or rejecting cookies and marketing is the user's
-decision), `crux` (needs a key from the environment and external network), `cancel` (the MCP
-server is sequential and does not read stdin during a call, so a cancel tool could never run in
-time), `space.claim`/`space.release`, `shutdown`, and resource record listings. Use
+cannot open evaluate for itself), `act` (F54 composite), `consent accept` (accepting cookies and
+marketing is the user's decision; `reject` is available), `crux` (needs a key from the environment
+and external network), `cancel` (the MCP server is sequential and does not read stdin during a
+call, so a cancel tool could never run in time), `shutdown`, and resource record listings. Use
 `nautaz cli` (or the socket) for those; they work on the same spaces because both talk to the
 same daemon.
 
@@ -256,6 +260,10 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"act","arguments":{"action":"policy","space":"SP","policy":{"routes":"allow"}}}}
 {"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"act","arguments":{"action":"route","space":"SP","route":{"action":"add","rule":{"url":"*/api/cart","fulfill":{"status":500,"contentType":"application/json","body":"{\"error\":\"boom\"}"}}}}}}
 {"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"route","space":"SP","route":{"action":"list"}}}}
+{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"claim","space":"SP","owner":"agent-a"}}}
+{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"consent","space":"SP","lease":"LEASE","consent":{"action":"reject","selector":"#reject-all"}}}}
+{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","lease":"LEASE","steps":[{"op":"route","action":"add","rule":{"url":"*/api/cart","fulfill":{"status":500,"body":"{}"}}},{"op":"emulation","network":"slow3g"},{"op":"navigate","url":"http://127.0.0.1:8765/cart"}]}}}
+{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"release","space":"SP","lease":"LEASE"}}}
 {"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"geolocation":{"latitude":35.6762,"longitude":139.6503},"permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo","acceptLanguage":"ja-JP"}}}}
 {"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"network":"slow3g","cpuThrottling":4}}}}
 {"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"har","space":"SP","har":{"urlContains":"/api/"}}}}

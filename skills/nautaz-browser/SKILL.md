@@ -53,7 +53,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Need | Use |
 | --- | --- |
 | Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`; MCP 2025-11-25 and 2026-07-28; snapshot/status compact by default, `detail:"full"` for the raw JSON; screenshot `inline:true` returns the image) |
-| `consent`, `crux`, `cancel`, leases, F54 `act` | not in MCP: `nautaz cli` on the same daemon (`policy`, `emulation` and `route` are MCP `act`; `record`, `har`, `trace` and `route list` are MCP `inspect`, params in an object named after the command) |
+| `consent accept`, `crux`, `cancel`, F54 `act` | not in MCP: `nautaz cli` on the same daemon (`policy`, `emulation`, `route` and `consent` **reject** are MCP `act`; leases are MCP `workspace` `claim`/`release`; `record`, `har`, `trace` and `route list` are MCP `inspect`, params in an object named after the command) |
 | Shell only | `nautaz cli METHOD 'PARAMS'` (`references/commands.md`) |
 | Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
 | Inspect a specific HTML block | `html` with `selector` + `strip` |
@@ -68,7 +68,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
 | A file is too big to `upload` (`UPLOAD_TOO_LARGE`) | `artifacts` `uploadLimits` (read; default 4 GiB per file, 8 GiB per upload); `setUploadLimits` only when the user asks |
 | Check that something is true (text, URL, title, count, state, value, attribute, pixels) | `expect` with one `assert` (retries until `timeoutMs`; `EXPECT_FAILED` with `expected`/`actual`/`candidates`); MCP `observe` `action:"expect"`; plan step `{"op":"expect"}`. Visual: `kind:"screenshot"` against a baseline (`updateBaseline:true` once) |
-| Mock an API, force an error, block a request | `policy {routes:"allow"}` then `route add` (`fulfill` status/body, `abort` reason, `continue` + headers; glob `url` or `urlRegex`, `times`); `route list`/`clear`; MCP `act` `action:"route"`. The window shows «Red simulada». WebSocket and service-worker fetches are not intercepted |
+| Mock an API, force an error, block a request | `policy {routes:"allow"}` then `route add` (`fulfill` status/body, `abort` reason, `continue` + headers; glob `url` or `urlRegex`, `times`); `route list`/`clear`; MCP `act` `action:"route"`; plan/`run` steps `route` and `emulation`. A mock file: `fulfill.bodyFile` relative to the uploads folder (≤ 1 MiB). The window shows «Red simulada». Service-worker fetches are routed too; WebSocket handshakes are not |
 | Slow network, offline, slow CPU | `emulation` `network:"slow3g"`/`"fast3g"`/`"offline"`/`{latencyMs,downloadKbps,uploadKbps}`, `cpuThrottling` 1–20; `"none"`/`1`/`reset:true` undo. `metrics`/`trace` then say `throttled:true`: never report those timings as real |
 | Pretend to be somewhere (location, timezone, language) | `emulation` `geolocation{latitude,longitude}` + `permissions:{geolocation:"grant"}` + matching `timezone` + `acceptLanguage` (recipe "Pretend to be in another city"). Only the coordinates you set ever reach the page; never the user's real location |
 | Grant or deny a site permission (notifications, camera, microphone, clipboard, geolocation) | `emulation` `permissions:{name:"grant"|"deny"}` (per space; default denied) |
