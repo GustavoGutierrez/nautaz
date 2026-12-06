@@ -878,6 +878,30 @@ fn map_environment(
     }
     params.insert("space".into(), json!(require_str(args, "space")?));
     copy(args, &mut params, &["lease"]);
+    // Spec 027 (D5): the agent cannot open evaluate or change the state policy itself.
+    if command == "policy" {
+        for key in ["evaluate", "state"] {
+            if params.contains_key(key) {
+                return Err(invalid(format!(
+                    "policy.{key} is not available over MCP; only the user sets it with `nautaz cli policy`"
+                )));
+            }
+        }
+    }
+    // Spec 027: storage list/get/indexedDb read; set/remove/clear change the space.
+    if command == "storage" {
+        let reads = matches!(
+            params.get("action").and_then(Value::as_str),
+            Some("list" | "get" | "indexedDb")
+        );
+        if reads == mutating {
+            return Err(invalid(if mutating {
+                "storage list/get/indexedDb only read; call them through inspect"
+            } else {
+                "storage set/remove/clear change the space; call them through act"
+            }));
+        }
+    }
     if command == "route" {
         let reads = params.get("action").and_then(Value::as_str) == Some("list");
         if reads == mutating {
@@ -904,6 +928,9 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         Some("emulation") => return map_environment(args, "emulation", true),
         Some("policy") => return map_environment(args, "policy", true),
         Some("route") => return map_environment(args, "route", true),
+        Some("storage") => return map_environment(args, "storage", true),
+        Some("evaluate") => return map_environment(args, "evaluate", true),
+        Some("state") => return Err(state_not_over_mcp()),
         _ => {}
     }
     if args.get("action").and_then(Value::as_str) == Some("canopy") {
@@ -1152,6 +1179,13 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     })
 }
 
+/// Spec 027 (D5): state files hold credentials in the user's folders; only the CLI.
+fn state_not_over_mcp() -> CommandError {
+    invalid(
+        "state is not available over MCP (state files hold credentials): the user runs `nautaz cli state`",
+    )
+}
+
 fn map_run(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     ensure_allowed(
         args,
@@ -1166,8 +1200,17 @@ fn map_run(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     )?;
     let mut params = Map::new();
     params.insert("space".into(), json!(require_str(args, "space")?));
-    if !args.get("steps").is_some_and(Value::is_array) {
+    let Some(steps) = args.get("steps").and_then(Value::as_array) else {
         return Err(invalid("steps is required and must be an array"));
+    };
+    // Spec 027 (D5): plans over MCP never run evaluate (allowEvaluate is CLI-only).
+    if steps
+        .iter()
+        .any(|step| step.get("op").and_then(Value::as_str) == Some("evaluate"))
+    {
+        return Err(invalid(
+            "evaluate steps are not available in MCP plans; call act evaluate step by step",
+        ));
     }
     if let Some(variables) = args.get("variables") {
         let Some(variables) = variables.as_object() else {
@@ -1196,6 +1239,8 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "record" => return map_environment(args, "record", false),
         "har" => return map_environment(args, "har", false),
         "trace" => return map_environment(args, "trace", false),
+        "storage" => return map_environment(args, "storage", false),
+        "state" => return Err(state_not_over_mcp()),
         _ => {}
     }
     if action == "canopy" {
@@ -2075,6 +2120,96 @@ mod tests {
     }
 
     #[test]
+    fn s027_d5_storage_and_evaluate_map_and_the_agent_cannot_open_evaluate() {
+        // storage reads through inspect, writes through act.
+        let list = map_tool_call(
+            "inspect",
+            &json!({"action":"storage","space":"s","storage":{"action":"list","area":"local"}}),
+        )
+        .unwrap();
+        assert_eq!(list.method, "storage");
+        assert_eq!(list.params.as_ref().unwrap()["space"], json!("s"));
+        let set = map_tool_call(
+            "act",
+            &json!({"action":"storage","space":"s","lease":"t",
+                "storage":{"action":"set","items":{"theme":"dark"}}}),
+        )
+        .unwrap();
+        assert_eq!(set.params.as_ref().unwrap()["lease"], json!("t"));
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"storage","space":"s",
+            "storage":{"action":"get","keys":["a"]}})
+            )
+            .is_err()
+        );
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"storage","space":"s",
+            "storage":{"action":"clear"}})
+            )
+            .is_err()
+        );
+        // evaluate: act only, parameters in `evaluate`.
+        let evaluate = map_tool_call(
+            "act",
+            &json!({"action":"evaluate","space":"s","lease":"t",
+                "evaluate":{"function":"(s) => document.querySelectorAll(s).length","arg":"h1"}}),
+        )
+        .unwrap();
+        assert_eq!(evaluate.method, "evaluate");
+        assert_eq!(evaluate.params.as_ref().unwrap()["arg"], json!("h1"));
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"evaluate","space":"s",
+            "evaluate":{"expression":"1"}})
+            )
+            .is_err()
+        );
+        // The agent cannot open the door itself: no policy.evaluate/state over MCP.
+        for key in ["evaluate", "state"] {
+            let error = map_tool_call(
+                "act",
+                &json!({"action":"policy","space":"s","policy":{key:"allow"}}),
+            )
+            .unwrap_err();
+            assert!(error.message.contains("MCP"), "{}", error.message);
+        }
+        // No state over MCP (files with credentials): only the CLI.
+        let error = map_tool_call(
+            "act",
+            &json!({"action":"state","space":"s","state":{"action":"save","path":"/tmp/x.json","allDomains":true}}),
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("nautaz cli state"),
+            "{}",
+            error.message
+        );
+        assert!(map_tool_call("inspect", &json!({"action":"state","space":"s"})).is_err());
+        // Plans through MCP never carry evaluate.
+        assert!(
+            map_tool_call(
+                "run",
+                &json!({"space":"s","allowEvaluate":true,
+            "steps":[{"op":"evaluate","expression":"1"}]})
+            )
+            .is_err()
+        );
+        assert!(
+            map_tool_call(
+                "run",
+                &json!({"space":"s",
+            "steps":[{"op":"evaluate","expression":"1"}]})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn s026_r12_environment_commands_map_per_d6() {
         let emulation = map_tool_call(
             "act",
@@ -2165,7 +2300,8 @@ mod tests {
         // Spec 023 (`expect`) brought it to 12 890 bytes and spec 024 (snapshot mode/delta,
         // `find`) adds 362: 13 252 bytes after merging both. Spec 026 (D6: emulation, policy,
         // route, record, har, trace) adds 337: 13 589 bytes after merging with spec 025, so the
-        // cap is the measured size rounded up to the next 500 bytes: 14 000.
+        // cap is the measured size rounded up to the next 500 bytes: 14 000. Spec 027 (storage
+        // and evaluate in act/inspect) adds 322: 13 911 bytes, still under the cap.
         assert!(legacy <= 14_000, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()

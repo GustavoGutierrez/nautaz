@@ -380,6 +380,8 @@ fn act() -> Value {
             "emulation",
             "policy",
             "route",
+            "storage",
+            "evaluate",
         ]),
     );
     for key in [
@@ -429,12 +431,12 @@ fn act() -> Value {
             &["import", "clear", "setDefault"],
         ),
     );
-    for key in ["emulation", "policy", "route"] {
+    for key in ["emulation", "policy", "route", "storage", "evaluate"] {
         properties.insert(key.into(), params_schema());
     }
     tool(
         "act",
-        "Change a space: click/type/fill/clear/press/select/hover/drag/touch/mouseMove/wheel/scroll* by ref (from snapshot) or x,y; navigate/back/forward/reload; answer a dialog; arm an upload; Canopy overlay changes; import/clear cookies; emulation/policy/route {params in an object of that name}. Lease-gated when a lease is active. May submit forms or change remote state.",
+        "Change a space: click/type/fill/clear/press/select/hover/drag/touch/mouseMove/wheel/scroll* by ref (from snapshot) or x,y; navigate/back/forward/reload; answer a dialog; arm an upload; Canopy overlay changes; import/clear cookies; emulation/policy/route, storage set/remove/clear and evaluate {params in an object of that name}. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space (never ask for it). Lease-gated when a lease is active. May submit forms or change remote state.",
         Value::Object(properties),
         &["action"],
         Hints {
@@ -613,6 +615,7 @@ fn inspect() -> Value {
             "record",
             "har",
             "trace",
+            "storage",
         ]),
     );
     for key in ["space", "lease", "type", "urlContains"] {
@@ -657,12 +660,12 @@ fn inspect() -> Value {
             &["sources", "default", "list"],
         ),
     );
-    for key in ["route", "record", "har", "trace"] {
+    for key in ["route", "record", "har", "trace", "storage"] {
         properties.insert(key.into(), params_schema());
     }
     tool(
         "inspect",
-        "Diagnostics: capabilities, status/navigation, resources (summary), console (clear:true empties it), assets, frames, lab metrics, memory, activity (commands and page events, never parameters), evidence timeline (start/stop/status/export), Canopy reads, cookie reads (never values), artifacts (output folders), route list, record, har and trace.",
+        "Diagnostics: capabilities, status/navigation, resources (summary), console (clear:true empties it), assets, frames, lab metrics, memory, activity (commands and page events, never parameters), evidence timeline (start/stop/status/export), Canopy reads, cookie reads (never values), artifacts (output folders), route list, record, har, trace and storage list/get/indexedDb (sensitive values redacted).",
         Value::Object(properties),
         &["action"],
         Hints {
