@@ -21,6 +21,18 @@ struct Lease {
     expires_at_ms: u64,
 }
 
+/// Spec 033 (R1): the navigation facts of a space (see `SpaceState::navigation_facts`).
+#[derive(Debug, Clone)]
+pub struct NavigationFacts {
+    phase: Phase,
+    url: String,
+    requested_url: String,
+    title: String,
+    error: Option<String>,
+    redirects: Vec<String>,
+    navigation_events: Vec<NavigationEvent>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SpaceState {
     pub id: String,
@@ -419,6 +431,36 @@ impl SpaceState {
     }
     /// Main-frame `on_load_start`. Allocates the navigation id unless this start belongs to
     /// the navigation already active (a redirect or a repeated callback).
+    /// Spec 033 (R1): what a space shows of its navigation, saved before `state load`
+    /// seeds `localStorage` through an internal page and put back afterwards, so the seed
+    /// URL never shows up in `status`, the window or the navigation events.
+    pub fn navigation_facts(&self) -> NavigationFacts {
+        NavigationFacts {
+            phase: self.phase.clone(),
+            url: self.url.clone(),
+            requested_url: self.requested_url.clone(),
+            title: self.title.clone(),
+            error: self.error.clone(),
+            redirects: self.redirects.clone(),
+            navigation_events: self.navigation_events.clone(),
+        }
+    }
+    /// Puts back [`Self::navigation_facts`]. `navigation_id` keeps its value: ids stay
+    /// monotonic, so a later navigation never reuses the seed's id.
+    pub fn restore_navigation_facts(&mut self, facts: NavigationFacts) {
+        self.phase = facts.phase;
+        self.url = facts.url;
+        self.requested_url = facts.requested_url;
+        self.title = facts.title;
+        self.error = facts.error;
+        self.redirects = facts.redirects;
+        self.navigation_events = facts.navigation_events;
+        self.navigation_active = false;
+        self.navigation_requested = false;
+        self.commit_recorded = false;
+        self.failed_navigation_id = None;
+        self.pending_redirects.clear();
+    }
     pub fn observe_navigation_start(&mut self, url: &str) {
         if url.is_empty() || url == "about:blank" {
             return;
@@ -654,5 +696,32 @@ impl SpaceState {
             title,
             error,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s033_r1_state_seed_leaves_no_navigation_behind() {
+        let mut space = SpaceState::new(Viewport::default());
+        let before = space.navigation_facts();
+        // `state load` seeds localStorage through an internal page, then about:blank.
+        space.observe_navigation_start("http://tienda.test/__nautaz_state__");
+        space.observe_address_change("http://tienda.test/__nautaz_state__");
+        space.title = "about:blank".into();
+        space.observe_load_end("http://tienda.test/__nautaz_state__");
+        let seeded_id = space.navigation_id;
+        assert!(seeded_id > 0);
+        space.restore_navigation_facts(before);
+        assert_eq!(space.url, "");
+        assert_eq!(space.title, "");
+        assert_eq!(space.phase, Phase::Created);
+        assert!(space.navigation_events.is_empty());
+        // Ids stay monotonic: the next navigation never reuses the seed's id.
+        space.observe_navigation_start("http://tienda.test/account");
+        assert_eq!(space.navigation_id, seeded_id + 1);
+        assert_eq!(space.url, "http://tienda.test/account");
     }
 }

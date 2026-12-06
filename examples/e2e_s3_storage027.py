@@ -564,6 +564,9 @@ def spec033(session, r, fixture, origin, call, outputs, auth):
         # A late favicon of another space's page may land meanwhile; seeding is about pages.
         seeded = [q for q in fixture.requests[before:] if q["path"] != "/favicon.ico"]
         r.check("033 R2 seeding sent nothing to the fixture", not seeded, seeded)
+        st = c.status(s_enc)
+        r.check("033 R1 the seeding page is not left as the space's URL",
+                "__nautaz_state__" not in json.dumps(st) and not st.get("url") and not st.get("navigationEvents"), [st.get("url"), st.get("title"), st.get("navigationEvents")])
         c.goto(s_enc, f"{origin}/account")
         acct = json_title(c, s_enc, "acct:")
         r.check("033 R2 the decrypted session is active", acct.get("logged") is True and acct.get("theme") == "dark", acct)

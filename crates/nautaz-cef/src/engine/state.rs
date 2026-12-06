@@ -331,6 +331,9 @@ fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), Comman
         }
         surface.state_seed = true;
     }
+    // Spec 033 (R1): the seed page must not stay as the space's URL, title or navigation
+    // events (status, window, evidence); they are put back once about:blank settled.
+    let facts = page.shared.lock().unwrap().state.navigation_facts();
     let result = (|| {
         let mut devtools = DevTools::open_shared(&page.browser).map_err(CommandError::from)?;
         for origin in &origins {
@@ -367,12 +370,15 @@ fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), Comman
             .main_frame()
             .map(|frame| cef_text(&frame.url()))
             .unwrap_or_default();
-        if url == "about:blank" {
+        if url == "about:blank" && page.browser.is_loading() == 0 {
             break;
         }
         crate::pump::pause(Duration::from_millis(5));
     }
-    page.shared.lock().unwrap().state_seed = false;
+    let mut surface = page.shared.lock().unwrap();
+    surface.state.restore_navigation_facts(facts);
+    surface.state_seed = false;
+    drop(surface);
     result
 }
 
