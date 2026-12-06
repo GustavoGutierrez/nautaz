@@ -7,6 +7,8 @@
 //! - `<artifacts>/evidence/<session>/`: one unit per exported bundle (never split);
 //! - `<screenshots>/diffs/<uuid>-{actual,diff}.png`: spec 029, one unit per failed visual
 //!   assertion (`expect kind:"screenshot"`), counted as screenshots.
+//! - `<artifacts>/har/*.har` and `<artifacts>/traces/*.json`: spec 032 `har` exports and
+//!   `trace` files (one unit per file, own quotas).
 //!
 //! Visual references (`<screenshots>/baselines/` or the configured baselines folder) are
 //! never measured or pruned: they are the user's, versioned with the project
@@ -28,6 +30,8 @@ pub const ENV_ARTIFACTS: &str = "NAUTAZ_ARTIFACTS";
 pub const ENV_QUOTA_ARTIFACTS: &str = "NAUTAZ_QUOTA_ARTIFACTS_BYTES";
 pub const ENV_QUOTA_RECORDINGS: &str = "NAUTAZ_QUOTA_RECORDINGS_BYTES";
 pub const ENV_QUOTA_EVIDENCE: &str = "NAUTAZ_QUOTA_EVIDENCE_BYTES";
+pub const ENV_QUOTA_HAR: &str = "NAUTAZ_QUOTA_HAR_BYTES";
+pub const ENV_QUOTA_TRACES: &str = "NAUTAZ_QUOTA_TRACES_BYTES";
 
 /// Spec 019: room for one maximum-length recording (4 GiB) plus other artifacts.
 pub const DEFAULT_QUOTA_ARTIFACTS: u64 = 6 * 1024 * 1024 * 1024;
@@ -37,6 +41,10 @@ pub const DEFAULT_QUOTA_EVIDENCE: u64 = 512 * 1024 * 1024;
 pub const DIFFS_SUBDIR: &str = "diffs";
 /// Spec 023/029: default visual references folder, under the screenshots folder.
 pub const DEFAULT_BASELINES_SUBDIR: &str = "baselines";
+/// Spec 032: HAR files carry no bodies; 256 MiB is thousands of exports.
+pub const DEFAULT_QUOTA_HAR: u64 = 256 * 1024 * 1024;
+/// Spec 032: room for five maximum-size (200 MiB) traces.
+pub const DEFAULT_QUOTA_TRACES: u64 = 1024 * 1024 * 1024;
 /// Units modified this recently are never pruned: they may still be written.
 pub const IN_USE_GUARD: Duration = Duration::from_secs(60);
 
@@ -47,6 +55,10 @@ pub enum Category {
     Evidence,
     /// Spec 008 `pdf` exports; like screenshots, only the global artifacts quota applies.
     Pdf,
+    /// Spec 032: `har` exports (own quota).
+    Har,
+    /// Spec 032: `trace stop` files (own quota).
+    Traces,
 }
 
 impl Category {
@@ -56,7 +68,24 @@ impl Category {
             Self::Recordings => "recordings",
             Self::Evidence => "evidence",
             Self::Pdf => "pdf",
+            Self::Har => "har",
+            Self::Traces => "traces",
         }
+    }
+
+    pub const ALL: [Category; 6] = [
+        Category::Screenshots,
+        Category::Recordings,
+        Category::Evidence,
+        Category::Pdf,
+        Category::Har,
+        Category::Traces,
+    ];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|category| category.as_str() == value)
     }
 }
 
@@ -77,11 +106,13 @@ pub struct Usage {
     pub recordings: u64,
     pub evidence: u64,
     pub pdf: u64,
+    pub har: u64,
+    pub traces: u64,
 }
 
 impl Usage {
     pub fn total(&self) -> u64 {
-        self.screenshots + self.recordings + self.evidence + self.pdf
+        self.screenshots + self.recordings + self.evidence + self.pdf + self.har + self.traces
     }
 
     pub fn of(units: &[Unit]) -> Self {
@@ -92,6 +123,8 @@ impl Usage {
                 Category::Recordings => usage.recordings += unit.bytes,
                 Category::Evidence => usage.evidence += unit.bytes,
                 Category::Pdf => usage.pdf += unit.bytes,
+                Category::Har => usage.har += unit.bytes,
+                Category::Traces => usage.traces += unit.bytes,
             }
         }
         usage
@@ -103,6 +136,8 @@ impl Usage {
             "recordings": self.recordings,
             "evidence": self.evidence,
             "pdf": self.pdf,
+            "har": self.har,
+            "traces": self.traces,
             "total": self.total(),
         })
     }
@@ -114,6 +149,8 @@ pub struct QuotaPolicy {
     pub artifacts: u64,
     pub recordings: u64,
     pub evidence: u64,
+    pub har: u64,
+    pub traces: u64,
 }
 
 impl Default for QuotaPolicy {
@@ -122,16 +159,20 @@ impl Default for QuotaPolicy {
             artifacts: DEFAULT_QUOTA_ARTIFACTS,
             recordings: DEFAULT_QUOTA_RECORDINGS,
             evidence: DEFAULT_QUOTA_EVIDENCE,
+            har: DEFAULT_QUOTA_HAR,
+            traces: DEFAULT_QUOTA_TRACES,
         }
     }
 }
 
 impl QuotaPolicy {
-    /// Reads the three env overrides; an invalid value is an explicit error.
+    /// Reads the env overrides; an invalid value is an explicit error.
     pub fn from_env_values(
         artifacts: Option<&str>,
         recordings: Option<&str>,
         evidence: Option<&str>,
+        har: Option<&str>,
+        traces: Option<&str>,
     ) -> Result<Self, String> {
         fn parse(name: &str, value: Option<&str>, default: u64) -> Result<u64, String> {
             match value.map(str::trim) {
@@ -145,6 +186,8 @@ impl QuotaPolicy {
             artifacts: parse(ENV_QUOTA_ARTIFACTS, artifacts, DEFAULT_QUOTA_ARTIFACTS)?,
             recordings: parse(ENV_QUOTA_RECORDINGS, recordings, DEFAULT_QUOTA_RECORDINGS)?,
             evidence: parse(ENV_QUOTA_EVIDENCE, evidence, DEFAULT_QUOTA_EVIDENCE)?,
+            har: parse(ENV_QUOTA_HAR, har, DEFAULT_QUOTA_HAR)?,
+            traces: parse(ENV_QUOTA_TRACES, traces, DEFAULT_QUOTA_TRACES)?,
         })
     }
 
@@ -154,6 +197,8 @@ impl QuotaPolicy {
             read(ENV_QUOTA_ARTIFACTS).as_deref(),
             read(ENV_QUOTA_RECORDINGS).as_deref(),
             read(ENV_QUOTA_EVIDENCE).as_deref(),
+            read(ENV_QUOTA_HAR).as_deref(),
+            read(ENV_QUOTA_TRACES).as_deref(),
         )
     }
 
@@ -162,6 +207,8 @@ impl QuotaPolicy {
             "artifactsBytes": self.artifacts,
             "recordingsBytes": self.recordings,
             "evidenceBytes": self.evidence,
+            "harBytes": self.har,
+            "tracesBytes": self.traces,
             "unlimitedValue": 0,
         })
     }
@@ -180,6 +227,8 @@ pub fn check_quota(
         Category::Screenshots | Category::Pdf => None,
         Category::Recordings => Some((usage.recordings, policy.recordings)),
         Category::Evidence => Some((usage.evidence, policy.evidence)),
+        Category::Har => Some((usage.har, policy.har)),
+        Category::Traces => Some((usage.traces, policy.traces)),
     };
     // Without a reservation the write is refused once usage reached the limit;
     // with one, it is refused when the reservation would overflow it.
@@ -460,6 +509,8 @@ impl Layout {
                 (Category::Pdf, root.join("pdf"), false),
                 (Category::Recordings, root.join("recordings"), false),
                 (Category::Evidence, root.join("evidence"), false),
+                (Category::Har, root.join("har"), false),
+                (Category::Traces, root.join("traces"), false),
             ],
             protected: vec![root.join(DEFAULT_BASELINES_SUBDIR)],
         }
@@ -510,6 +561,8 @@ pub fn scan_layout(layout: &Layout) -> Vec<Unit> {
             Category::Pdf => scan_files(dir, *strict, &["pdf"], *category, &mut units),
             Category::Recordings => scan_recordings(dir, *strict, &mut units),
             Category::Evidence => scan_evidence(dir, *strict, &mut units),
+            Category::Har => scan_files(dir, *strict, &["har"], *category, &mut units),
+            Category::Traces => scan_files(dir, *strict, &["json"], *category, &mut units),
         }
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -773,19 +826,20 @@ mod tests {
 
     #[test]
     fn f47_quota_policy_defaults_env_and_errors() {
-        let policy = QuotaPolicy::from_env_values(None, None, None).unwrap();
+        let policy = QuotaPolicy::from_env_values(None, None, None, None, None).unwrap();
         assert_eq!(policy, QuotaPolicy::default());
         // Spec 019: one maximum-length recording (4 GiB) fits the default quotas.
         assert_eq!(policy.artifacts, 6 * GIB);
         assert_eq!(policy.recordings, 4 * GIB);
         assert!(policy.recordings >= nautaz_protocol::MAX_RECORD_BYTES);
-        let policy = QuotaPolicy::from_env_values(Some("100"), Some("0"), Some(" 7 ")).unwrap();
+        let policy =
+            QuotaPolicy::from_env_values(Some("100"), Some("0"), Some(" 7 "), None, None).unwrap();
         assert_eq!(
             (policy.artifacts, policy.recordings, policy.evidence),
             (100, 0, 7)
         );
         assert!(
-            QuotaPolicy::from_env_values(Some("-1"), None, None)
+            QuotaPolicy::from_env_values(Some("-1"), None, None, None, None)
                 .unwrap_err()
                 .starts_with("INVALID_ARGUMENT")
         );
@@ -798,6 +852,8 @@ mod tests {
             artifacts: 6 * GIB,
             recordings: 4 * GIB,
             evidence: 0,
+            har: 0,
+            traces: 0,
         };
         let usage = |recordings: u64, screenshots: u64| Usage {
             recordings,
@@ -831,6 +887,8 @@ mod tests {
             artifacts: 0,
             recordings: 0,
             evidence: 0,
+            har: 0,
+            traces: 0,
         };
         assert_eq!(
             record_budget(&unlimited, &usage(100 * GIB, 0), None).unwrap(),
@@ -844,12 +902,16 @@ mod tests {
             artifacts: 1000,
             recordings: 500,
             evidence: 300,
+            har: 0,
+            traces: 0,
         };
         let usage = Usage {
             screenshots: 100,
             recordings: 100,
             evidence: 100,
             pdf: 0,
+            har: 0,
+            traces: 0,
         };
         assert!(check_quota(&policy, &usage, Category::Screenshots, 0).is_ok());
         let full = Usage {
@@ -882,12 +944,16 @@ mod tests {
             artifacts: 1000,
             recordings: 500,
             evidence: 300,
+            har: 0,
+            traces: 0,
         };
         let usage = Usage {
             screenshots: 0,
             recordings: 300,
             evidence: 0,
             pdf: 0,
+            har: 0,
+            traces: 0,
         };
         assert!(check_quota(&policy, &usage, Category::Recordings, 200).is_ok());
         let error = check_quota(&policy, &usage, Category::Recordings, 201).unwrap_err();
@@ -897,12 +963,16 @@ mod tests {
             artifacts: 0,
             recordings: 0,
             evidence: 0,
+            har: 0,
+            traces: 0,
         };
         let huge = Usage {
             screenshots: u64::MAX / 4,
             recordings: u64::MAX / 4,
             evidence: u64::MAX / 8,
             pdf: u64::MAX / 8,
+            har: 0,
+            traces: 0,
         };
         assert!(check_quota(&unlimited, &huge, Category::Recordings, GIB).is_ok());
     }
@@ -1011,7 +1081,8 @@ mod tests {
                 screenshots: 10,
                 recordings: 35,
                 evidence: 15,
-                pdf: 11
+                pdf: 11,
+                ..Usage::default()
             }
         );
         assert_eq!(usage.total(), 71);

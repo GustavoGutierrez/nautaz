@@ -498,7 +498,7 @@ impl Engine {
         let pages = document["log"]["pages"].as_array().map_or(0, Vec::len);
         let truncated = document["log"].get("comment").is_some();
         let path = write_artifact(
-            "har",
+            nautaz_protocol::ArtifactKind::Har,
             "har",
             &serde_json::to_vec_pretty(&document).unwrap_or_default(),
         )?;
@@ -518,9 +518,13 @@ impl Engine {
     }
 }
 
-/// `<evidence dir>/<sub>/<uuid>.<ext>`, 0600, in a 0700 directory.
-fn write_artifact(sub: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, CommandError> {
-    let dir = nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Evidence).join(sub);
+/// Spec 032: `<effective har/traces folder>/<uuid>.<ext>`, 0600, in a 0700 directory.
+fn write_artifact(
+    kind: nautaz_protocol::ArtifactKind,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, CommandError> {
+    let dir = nautaz_runtime::artifact_dirs::dir(kind);
     nautaz_runtime::retention::create_private_dir(&dir).map_err(|error| {
         CommandError::new(
             "ARTIFACT_WRITE_FAILED",
@@ -708,7 +712,7 @@ impl Engine {
             CommandError::new("TRACE_FAILED", "tracingComplete carried no stream")
         })?;
         let dir_bytes: Vec<u8> = Vec::new();
-        let path = write_artifact("traces", "json", &dir_bytes)?;
+        let path = write_artifact(nautaz_protocol::ArtifactKind::Traces, "json", &dir_bytes)?;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)

@@ -1,4 +1,5 @@
-//! Spec 019: configurable output folders (screenshots, recordings, pdf, evidence) and the
+//! Spec 019: configurable output folders (screenshots, recordings, pdf, evidence; spec 032
+//! adds har and traces, protocol and CLI only) and the
 //! default recording format, changed at runtime without a restart.
 //!
 //! Precedence per kind (pure, [`resolve_kind_dir`]): `--<kind>-dir` flag >
@@ -41,6 +42,8 @@ pub fn category(kind: ArtifactKind) -> Option<Category> {
         ArtifactKind::Pdf => Some(Category::Pdf),
         ArtifactKind::Evidence => Some(Category::Evidence),
         ArtifactKind::Baselines => None,
+        ArtifactKind::Har => Some(Category::Har),
+        ArtifactKind::Traces => Some(Category::Traces),
     }
 }
 
@@ -1210,6 +1213,104 @@ mod tests {
                 .protected
                 .contains(&shots.join("baselines"))
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s032_r5_har_and_traces_dir_precedence_and_quota() {
+        use crate::retention::{QuotaPolicy, Usage, check_quota, scan_layout};
+        // Wire names, flags and variables of the two new kinds.
+        assert_eq!(ArtifactKind::parse("har"), Some(ArtifactKind::Har));
+        assert_eq!(ArtifactKind::parse("traces"), Some(ArtifactKind::Traces));
+        assert_eq!(ArtifactKind::Har.flag(), "--har-dir");
+        assert_eq!(ArtifactKind::Traces.env(), "NAUTAZ_TRACES_DIR");
+        assert_eq!(category(ArtifactKind::Har), Some(Category::Har));
+        assert_eq!(category(ArtifactKind::Traces), Some(Category::Traces));
+
+        // Same precedence as spec 019: flag > env > saved > NAUTAZ_ARTIFACTS > default.
+        let root = temp("s032");
+        let config = root.join("cfg/artifacts.json");
+        let base = root.join("artifacts");
+        let flag = root.join("flag-traces");
+        let make = |flags: BTreeMap<ArtifactKind, PathBuf>, env: EnvReader| {
+            ArtifactRegistry::new(flags, None, Some(config.clone()), base.clone(), env)
+        };
+        let mut registry = make(BTreeMap::new(), env_of(&[]));
+        assert_eq!(
+            registry.resolve(ArtifactKind::Har),
+            (base.join("har"), DirVia::Default)
+        );
+        assert_eq!(
+            registry.resolve(ArtifactKind::Traces),
+            (base.join("traces"), DirVia::Default)
+        );
+        let har = root.join("Har");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.har = Some(har.display().to_string());
+        let view = registry.execute(&set).unwrap();
+        assert_eq!(view["dirs"]["har"]["via"], "config");
+        assert_eq!(view["dirs"]["traces"]["flag"], "--traces-dir");
+        assert_eq!(registry.dir(ArtifactKind::Har), har);
+        let env = root.join("env-har");
+        let overridden = make(
+            BTreeMap::from([(ArtifactKind::Traces, flag.clone())]),
+            env_of(&[("NAUTAZ_HAR_DIR", env.to_str().unwrap())]),
+        );
+        assert_eq!(overridden.resolve(ArtifactKind::Har), (env, DirVia::Env));
+        assert_eq!(
+            overridden.resolve(ArtifactKind::Traces),
+            (flag, DirVia::Flag)
+        );
+        // System folders are refused for the new kinds too.
+        let mut bad = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        bad.traces = Some("/etc/nautaz".into());
+        assert_eq!(
+            registry.execute(&bad).unwrap_err().code,
+            "ARTIFACT_DIR_REFUSED"
+        );
+        // reset forgets only the kinds given.
+        let mut reset = ArtifactsQuery::new(ArtifactsAction::Reset);
+        reset.kinds = Some(vec![ArtifactKind::Har]);
+        registry.execute(&reset).unwrap();
+        assert_eq!(registry.resolve(ArtifactKind::Har).1, DirVia::Default);
+
+        // Retention: own categories in the layout, own quotas, Nautaz names only in a
+        // folder the user chose.
+        let traces = root.join("Traces");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.traces = Some(traces.display().to_string());
+        registry.execute(&set).unwrap();
+        let layout = registry.layout();
+        assert!(
+            layout
+                .dirs
+                .contains(&(Category::Har, base.join("har"), false))
+        );
+        assert!(
+            layout
+                .dirs
+                .contains(&(Category::Traces, traces.clone(), true))
+        );
+        std::fs::create_dir_all(base.join("har")).unwrap();
+        let id = uuid::Uuid::new_v4();
+        std::fs::write(base.join("har").join(format!("{id}.har")), [0u8; 10]).unwrap();
+        std::fs::write(traces.join(format!("{id}.json")), [0u8; 30]).unwrap();
+        std::fs::write(traces.join("user-notes.json"), [0u8; 99]).unwrap();
+        let usage = Usage::of(&scan_layout(&layout));
+        assert_eq!((usage.har, usage.traces), (10, 30));
+        assert_eq!(Usage::of(&scan_layout(&layout)).to_json()["traces"], 30);
+
+        let policy = QuotaPolicy::from_env_values(None, None, None, Some("20"), Some("0")).unwrap();
+        assert_eq!((policy.har, policy.traces), (20, 0));
+        assert!(check_quota(&policy, &usage, Category::Har, 0).is_ok());
+        assert!(check_quota(&policy, &usage, Category::Traces, 0).is_ok());
+        let full = Usage { har: 20, ..usage };
+        let error = check_quota(&policy, &full, Category::Har, 0).unwrap_err();
+        assert_eq!(error.code, "QUOTA_EXCEEDED");
+        assert_eq!(error.details.unwrap()["scope"], "har");
+        assert!(QuotaPolicy::from_env_values(None, None, None, Some("x"), None).is_err());
+        let defaults = QuotaPolicy::default().to_json();
+        assert!(defaults["harBytes"].is_u64() && defaults["tracesBytes"].is_u64());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
