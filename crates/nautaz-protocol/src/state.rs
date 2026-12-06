@@ -734,25 +734,31 @@ mod tests {
                 "STATE_PATH_INVALID"
             );
         }
-        let alias = root.join("alias");
-        std::os::unix::fs::symlink(&artifacts, &alias).unwrap();
-        assert_eq!(
-            code(save(alias.join("state.json").to_str().unwrap(), false)),
-            "STATE_PATH_INVALID"
-        );
+        #[cfg(unix)]
+        {
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(&artifacts, &alias).unwrap();
+            assert_eq!(
+                code(save(alias.join("state.json").to_str().unwrap(), false)),
+                "STATE_PATH_INVALID"
+            );
+        }
         // Existing file: STATE_EXISTS unless overwrite.
         std::fs::write(&file, b"{}").unwrap();
         assert_eq!(code(save(file_text, false)), "STATE_EXISTS");
         assert_eq!(save(file_text, true).unwrap(), file);
         assert_eq!(load(file_text).unwrap(), file);
         // A symlink as last component, for save and load.
-        let link = root.join("link.json");
-        std::os::unix::fs::symlink(&file, &link).unwrap();
-        assert_eq!(
-            code(save(link.to_str().unwrap(), true)),
-            "STATE_PATH_INVALID"
-        );
-        assert_eq!(code(load(link.to_str().unwrap())), "STATE_PATH_INVALID");
+        #[cfg(unix)]
+        {
+            let link = root.join("link.json");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(
+                code(save(link.to_str().unwrap(), true)),
+                "STATE_PATH_INVALID"
+            );
+            assert_eq!(code(load(link.to_str().unwrap())), "STATE_PATH_INVALID");
+        }
         // Load: missing file or a folder.
         assert_eq!(
             code(load(root.join("nope.json").to_str().unwrap())),
