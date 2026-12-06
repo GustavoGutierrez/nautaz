@@ -35,6 +35,13 @@ pub fn evidence_command_has_effects(op: &str, params: &Value) -> bool {
         return serde_json::from_value::<CookiesQuery>(params.clone())
             .is_ok_and(|query| query.requires_lease());
     }
+    // Spec 026: route add/remove/clear and trace start/stop change the space; reads do not.
+    if op == "route" {
+        return params["action"] != "list";
+    }
+    if op == "trace" {
+        return params["action"] != "status";
+    }
     evidence_op_has_effects(op)
 }
 
@@ -215,7 +222,16 @@ fn redact_value(value: &mut Value, op: Option<&str>) {
             let typed = matches!(op, Some("type" | "fill"));
             for (key, child) in map.iter_mut() {
                 match key.as_str() {
-                    "lease" | "promptText" => *child = json!(REDACTED),
+                    // Spec 026: route bodies never reach the timeline; header values
+                    // (tokens, cookies) neither.
+                    "lease" | "promptText" | "body" | "bodyBase64" => *child = json!(REDACTED),
+                    "headers" => {
+                        if let Value::Object(headers) = child {
+                            for value in headers.values_mut() {
+                                *value = json!(REDACTED);
+                            }
+                        }
+                    }
                     "variables" => {
                         if let Value::Object(vars) = child {
                             for var in vars.values_mut() {
@@ -270,7 +286,8 @@ pub struct EvidenceRecorder {
 }
 
 /// Page event streams harvested from the status view: (array key, dropped key, kind).
-const EVENT_STREAMS: [(&str, &str, &str); 4] = [
+const EVENT_STREAMS: [(&str, &str, &str); 5] = [
+    ("routeEvents", "routeEventsDropped", "route"),
     ("dialogEvents", "dialogEventsDropped", "dialog"),
     ("popupEvents", "popupEventsDropped", "popup"),
     ("consentEvents", "consentEventsDropped", "consent"),

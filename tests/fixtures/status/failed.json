@@ -14,7 +14,11 @@
   "emulation": {
     "acceptLanguage": null,
     "colorScheme": null,
+    "cpuThrottling": null,
     "dpr": null,
+    "geolocation": null,
+    "network": null,
+    "permissions": null,
     "reducedMotion": null,
     "timezone": null,
     "touch": null,
@@ -55,13 +59,21 @@
     "downloadMaxBytes": 52428800,
     "downloadQuotaBytes": 209715200,
     "downloads": "deny",
-    "popups": "child"
+    "popups": "child",
+    "routes": "deny"
   },
   "popupEvents": [],
   "popupEventsDropped": 0,
   "recording": null,
   "redirects": [],
   "requestedUrl": "https://example.test/broken",
+  "routeEvents": [],
+  "routeEventsDropped": 0,
+  "routes": {
+    "active": 0,
+    "hits": 0,
+    "policy": "deny"
+  },
   "title": "",
   "uploadArmed": [],
   "url": "https://example.test/broken",

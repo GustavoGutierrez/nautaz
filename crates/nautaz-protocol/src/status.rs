@@ -82,6 +82,11 @@ pub struct StatusView {
     pub recording: Option<RecordingStatus>,
     pub redirects: Vec<String>,
     pub requested_url: String,
+    /// Spec 026: intercepted requests (rule, action, redacted URL; never a body).
+    pub route_events: Vec<RouteEvent>,
+    pub route_events_dropped: u64,
+    /// Spec 026: `{policy, active, hits}` of the space's `route` rules.
+    pub routes: RouteStatus,
     pub title: String,
     pub upload_armed: Vec<String>,
     pub url: String,

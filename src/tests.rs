@@ -2242,6 +2242,7 @@ fn resource_record(
         x_robots_tag: None,
         is_navigation: false,
         completed: true,
+        route: None,
     }
 }
 
@@ -2455,6 +2456,7 @@ fn f29_emulation_patch_validation_and_merge() {
         color_scheme: Some("dark".into()),
         reduced_motion: Some("reduce".into()),
         touch: Some(true),
+        ..Default::default()
     };
     validate_emulation_patch(&patch, false).unwrap();
     let mut state = EmulationState::default();
@@ -2967,7 +2969,8 @@ fn f36_page_events_are_bounded_and_visible_in_status() {
         json!({
             "dialogs":"manual","dialogTimeoutMs":30000,"popups":"child",
             "downloads":"deny","downloadMaxBytes":DEFAULT_DOWNLOAD_MAX_BYTES,
-            "downloadQuotaBytes":DEFAULT_DOWNLOAD_QUOTA_BYTES
+            "downloadQuotaBytes":DEFAULT_DOWNLOAD_QUOTA_BYTES,
+            "routes":"deny"
         })
     );
 }
