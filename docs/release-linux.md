@@ -186,7 +186,8 @@ nautaz update status --root ~/.local/opt/nautaz
 
 ### Subir la versión
 
-- La versión del release es la de `[package] version` del crate `nautaz` en el `Cargo.toml` raíz (hoy `0.1.5`); el workflow la lee con `cargo metadata`, no está escrita en ningún workflow. Los crates de `crates/*` tienen su propia versión interna (`0.1.0`) y no cuentan.
+- **Qué número subir (convención mientras Nautaz sea 0.x, decidida el 2026-12-06):** funciones nuevas o cambios de comportamiento visibles → número del medio (`0.1.6` → `0.2.0`); solo correcciones → último número (`0.2.0` → `0.2.1`). El paso a `1.0.0` se decide aparte. El commit es `chore(release): bump version to X.Y.Z`.
+- La versión del release es la de `[package] version` del crate `nautaz` en el `Cargo.toml` raíz; el workflow la lee con `cargo metadata`, no está escrita en ningún workflow. Los crates de `crates/*` tienen su propia versión interna (`0.1.0`) y no cuentan.
 - Tras editar `Cargo.toml`, actualizar `Cargo.lock` (`cargo check` o `cargo update -p nautaz --offline`) y commitear los dos: todo el CI usa `--locked`.
 
 ### Build local para probar antes del PR
