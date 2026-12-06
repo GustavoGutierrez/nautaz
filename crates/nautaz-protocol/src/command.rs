@@ -366,6 +366,9 @@ pub enum Command {
         download_max_bytes: Option<u64>,
         #[serde(rename = "downloadQuotaBytes", default)]
         download_quota_bytes: Option<u64>,
+        /// Spec 026: `deny` (default) | `allow` network interception (`route`).
+        #[serde(default)]
+        routes: Option<String>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -426,6 +429,15 @@ pub enum Command {
         reduced_motion: Option<String>,
         #[serde(default)]
         touch: Option<bool>,
+        /// Spec 026: `"offline"|"slow3g"|"fast3g"|"none"` or explicit conditions.
+        #[serde(default)]
+        network: Option<NetworkSpec>,
+        #[serde(rename = "cpuThrottling", default)]
+        cpu_throttling: Option<f64>,
+        #[serde(default)]
+        geolocation: Option<Geolocation>,
+        #[serde(default)]
+        permissions: Option<BTreeMap<String, String>>,
         #[serde(default)]
         reset: bool,
         #[serde(default)]
@@ -526,6 +538,15 @@ pub enum Command {
     /// recording format, read and changed at runtime (host-level, no space, no lease).
     #[serde(rename = "artifacts")]
     Artifacts(Box<ArtifactsQuery>),
+    /// Spec 026: per-space network interception rules (opt-in by `policy.routes`).
+    #[serde(rename = "route")]
+    Route(Box<RouteQuery>),
+    /// Spec 026: HAR 1.2 export of the space's `resources` buffer (no bodies).
+    #[serde(rename = "har")]
+    Har(Box<HarQuery>),
+    /// Spec 026: Chromium performance trace of one space with a summary.
+    #[serde(rename = "trace")]
+    Trace(Box<TraceQuery>),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -769,6 +790,9 @@ impl Command {
             }
             Self::Cookies(query) => query.validate()?,
             Self::Artifacts(query) => query.validate()?,
+            Self::Route(query) => query.validate()?,
+            Self::Har(query) => query.validate()?,
+            Self::Trace(query) => query.validate()?,
             Self::Wait {
                 condition,
                 timeout_ms,
@@ -897,15 +921,30 @@ impl Command {
                 downloads,
                 download_max_bytes,
                 download_quota_bytes,
+                routes,
                 ..
-            } => validate_policy_patch(
-                dialogs.as_deref(),
-                *dialog_timeout_ms,
-                popups.as_deref(),
-                downloads.as_deref(),
-                *download_max_bytes,
-                *download_quota_bytes,
-            )?,
+            } => {
+                if let Some(routes) = routes {
+                    RoutePolicy::parse(routes)?;
+                }
+                let only_routes = routes.is_some()
+                    && dialogs.is_none()
+                    && dialog_timeout_ms.is_none()
+                    && popups.is_none()
+                    && downloads.is_none()
+                    && download_max_bytes.is_none()
+                    && download_quota_bytes.is_none();
+                if !only_routes {
+                    validate_policy_patch(
+                        dialogs.as_deref(),
+                        *dialog_timeout_ms,
+                        popups.as_deref(),
+                        downloads.as_deref(),
+                        *download_max_bytes,
+                        *download_quota_bytes,
+                    )?;
+                }
+            }
             Self::Upload { files, .. } => validate_upload_request(files)?,
             Self::Evidence {
                 action,
@@ -933,20 +972,33 @@ impl Command {
                 color_scheme,
                 reduced_motion,
                 touch,
+                network,
+                cpu_throttling,
+                geolocation,
+                permissions,
                 reset,
                 ..
-            } => validate_emulation_patch(
-                &EmulationState {
-                    dpr: *dpr,
-                    user_agent: user_agent.clone(),
-                    accept_language: accept_language.clone(),
-                    timezone: timezone.clone(),
-                    color_scheme: color_scheme.clone(),
-                    reduced_motion: reduced_motion.clone(),
-                    touch: *touch,
-                },
-                *reset,
-            )?,
+            } => {
+                validate_emulation_request(
+                    &EmulationState {
+                        dpr: *dpr,
+                        user_agent: user_agent.clone(),
+                        accept_language: accept_language.clone(),
+                        timezone: timezone.clone(),
+                        color_scheme: color_scheme.clone(),
+                        reduced_motion: reduced_motion.clone(),
+                        touch: *touch,
+                        ..Default::default()
+                    },
+                    &EnvironmentPatch {
+                        network: network.clone(),
+                        cpu_throttling: *cpu_throttling,
+                        geolocation: *geolocation,
+                        permissions: permissions.clone(),
+                    },
+                    *reset,
+                )?;
+            }
             Self::Resources {
                 limit,
                 resource_type,
@@ -1185,6 +1237,9 @@ impl Command {
             && !matches!(self, Self::Canopy(query) if !query.requires_lease())
             && !matches!(self, Self::Expect(query) if !query.requires_lease())
             && !matches!(self, Self::Cookies(query) if !query.requires_lease())
+            && !matches!(self, Self::Route(query) if !query.requires_lease())
+            && !matches!(self, Self::Trace(query) if !query.requires_lease())
+            && !matches!(self, Self::Har(_))
     }
     /// Spec 019: the wire options of a `record` command (`None` for other commands).
     pub fn record_params(&self) -> RecordParams<'_> {
@@ -1252,6 +1307,8 @@ impl Command {
             Self::Expect(query) => query.lease.as_deref(),
             Self::Canopy(query) => query.lease.as_deref(),
             Self::Cookies(query) => query.lease.as_deref(),
+            Self::Route(query) => query.lease.as_deref(),
+            Self::Trace(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1307,6 +1364,9 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Expect(query) => Some(&query.space),
         Command::Canopy(query) => Some(&query.space),
         Command::Cookies(query) => query.space.as_deref(),
+        Command::Route(query) => Some(&query.space),
+        Command::Har(query) => Some(&query.space),
+        Command::Trace(query) => Some(&query.space),
         _ => None,
     }
 }

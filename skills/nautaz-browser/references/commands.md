@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 57 methods)
+# Command reference (protocol 1, 60 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -639,11 +639,11 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB) | yes | `{policies}` |
+| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule) | yes | `{policies}` |
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
-| `emulation` | any of `dpr` (0.5–4), `userAgent` (1–1024 bytes), `acceptLanguage` (≤ 200), `timezone` (≤ 100), `colorScheme` (`light`/`dark`), `reducedMotion` (`reduce`/`no-preference`), `touch` (bool); or `reset:true` alone | yes | `{accepted, emulation}` |
+| `emulation` | any of `dpr` (0.5–4), `userAgent` (1–1024 bytes), `acceptLanguage` (≤ 200), `timezone` (≤ 100), `colorScheme` (`light`/`dark`), `reducedMotion` (`reduce`/`no-preference`), `touch` (bool), `network`, `cpuThrottling`, `geolocation`, `permissions` (spec 026, below); or `reset:true` alone | yes | `{accepted, emulation}` |
 
 ```json
 {"method":"policy","params":{"space":"SP","dialogs":"manual","dialogTimeoutMs":30000,"popups":"child"}}
@@ -677,6 +677,135 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 - Emulation is per space, survives navigation, shows in `status.emulation`; DPR goes through
   DevTools device metrics. Settle briefly before navigating.
 
+## Network and environment (spec 026)
+
+Mock or break the network of one space, slow it down, set a fake location and permissions,
+export a HAR and profile with a trace. Everything is per space except `trace` (one per
+process). Nothing here reads the user's real location: a page only gets coordinates you set.
+
+### `route` (`add`/`remove`/`clear`: lease; `list`: no lease) — intercept requests
+
+Off by default: first `policy {routes:"allow"}` (lease). `policy {routes:"deny"}` drops every
+rule. Rules are checked in order; the **first** match wins.
+
+| Param | Meaning |
+| --- | --- |
+| `action` | `add` (needs `rule`), `remove` (needs `id`), `clear`, `list` |
+| `rule.url` | glob over the whole URL without `#fragment`: `*` = any characters, `/` included (`**` is the same); the rest is literal. `*/api/*`, `https://cdn.example.com/*.js` |
+| `rule.urlRegex` | regex searched in the URL instead of `url` (exactly one of both) |
+| `rule.method` | `GET`, `POST`… (any method if absent) |
+| `rule.resourceType` | `main_frame`, `sub_frame`, `stylesheet`, `script`, `image`, `font`, `xhr`, `fetch`… (`capabilities.network`) |
+| `rule.times` | ≥ 1: the rule applies that many times, then stays listed as `exhausted` |
+| `rule.abort` | one of `failed`, `aborted`, `timedout`, `accessdenied`, `connectionrefused`, `connectionreset`, `internetdisconnected`, `namenotresolved`, `blockedbyclient` |
+| `rule.fulfill` | `{status (100–599, 200), headers, body | bodyBase64 (≤ 1 MiB), contentType}`; a `main_frame`/`sub_frame` fulfill needs `contentType` |
+| `rule.continue` | `{headers}`: add or override request headers, then the real request goes out |
+
+Exactly one of `abort`/`fulfill`/`continue`. ≤ 32 rules, ≤ 64 headers; header names are HTTP
+tokens and values have no CR/LF. Result: `add` → `{added:"rt1", rules, routes}`; `remove` →
+`{removed, rules, routes}`; `clear` → `{cleared:n, rules, routes}`; `list` →
+`{rules:[{id, action, hits, remaining, exhausted, url|urlRegex, method?, resourceType?, times?,
+abort | fulfill{status, headers:[names], bodyBytes} | continue{headers:[names]}}], active, hits,
+max, routes}`. Bodies and header values are never echoed.
+
+```json
+{"method":"policy","params":{"space":"SP","routes":"allow"}}
+{"method":"route","params":{"space":"SP","action":"add","rule":{"url":"*/api/cart","method":"GET","fulfill":{"status":200,"contentType":"application/json","body":"{\"items\":[]}"}}}}
+{"method":"route","params":{"space":"SP","action":"add","rule":{"url":"*/api/orders*","times":1,"fulfill":{"status":500,"contentType":"application/json","body":"{\"error\":\"boom\"}"}}}}
+{"method":"route","params":{"space":"SP","action":"add","rule":{"urlRegex":"\\.(png|jpg)$","abort":"blockedbyclient"}}}
+{"method":"route","params":{"space":"SP","action":"add","rule":{"url":"https://api.example.com/*","continue":{"headers":{"X-Feature-Flag":"beta"}}}}}
+{"method":"route","params":{"space":"SP","action":"add","rule":{"url":"https://example.com/landing","resourceType":"main_frame","fulfill":{"contentType":"text/html; charset=utf-8","body":"<title>Mock</title><p>hola"}}}}
+{"method":"route","params":{"space":"SP","action":"list"}}
+{"method":"route","params":{"space":"SP","action":"remove","id":"rt2"}}
+{"method":"route","params":{"space":"SP","action":"clear"}}
+{"method":"policy","params":{"space":"SP","routes":"deny"}}
+```
+
+- What the page sees: `fulfill` answers without touching the network (the status, headers and
+  body you gave); `abort` makes the request fail with that network error (fetch rejects, a
+  navigation fails); `continue` sends the real request with your headers.
+- Traces: `resources[].route {id, action}` on each intercepted request, `status.routes
+  {policy, active, hits}`, `status.routeEvents[] {timestampMs, rule, action, url (redacted),
+  method, status?, reason?}` (+ `routeEventsDropped`) and an evidence event `route`. Never
+  bodies or header values. The window shows **«Red simulada»** on the panel header while
+  rules are active.
+- Not intercepted (observed with CEF 154): **WebSocket** handshakes and **service worker**
+  fetches (`fetch()` inside a service worker reaches the server). The page's own `fetch`/XHR,
+  subresources and navigations are intercepted. Clear the service worker (new profile) when
+  the mock must cover it.
+- Errors: `POLICY_DENY` (routes off), `ROUTE_LIMIT` (32), `ROUTE_NOT_FOUND`, `INVALID_ARGUMENT`
+  (bad rule).
+
+### `emulation` network, CPU, geolocation and permissions (lease)
+
+The F29 `emulation` command also takes (combinable with the other fields; `reset:true` clears
+everything):
+
+| Field | Values |
+| --- | --- |
+| `network` | `"offline"`, `"slow3g"` (400 ms, 400/400 kbps), `"fast3g"` (150 ms, 1600/750 kbps), `"none"` (real network), or `{offline?, latencyMs (0–60000), downloadKbps, uploadKbps}` (≤ 10 000 000; absent = unlimited) |
+| `cpuThrottling` | 1–20 (slowdown factor; `1` = off) |
+| `geolocation` | `{latitude (-90–90), longitude (-180–180), accuracy? (> 0 m, 50)}`: the **only** position the page can get |
+| `permissions` | `{geolocation, notifications, camera, microphone, clipboard}` → `"grant"`/`"deny"`; absent = default (denied) |
+
+```json
+{"method":"emulation","params":{"space":"SP","network":"slow3g"}}
+{"method":"emulation","params":{"space":"SP","network":{"latencyMs":300,"downloadKbps":1000,"uploadKbps":500}}}
+{"method":"emulation","params":{"space":"SP","network":"offline"}}
+{"method":"emulation","params":{"space":"SP","network":"none","cpuThrottling":4}}
+{"method":"emulation","params":{"space":"SP","geolocation":{"latitude":35.6762,"longitude":139.6503,"accuracy":30},"permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo","acceptLanguage":"ja-JP,ja;q=0.9"}}
+{"method":"emulation","params":{"space":"SP","permissions":{"notifications":"grant","camera":"deny"}}}
+{"method":"emulation","params":{"space":"SP","reset":true}}
+```
+
+- Location rule: coordinates need `permissions.geolocation:"grant"` (in the same call or
+  already set) and a grant needs coordinates → otherwise `INVALID_EMULATION`. So a page can
+  never get the user's real position; without a grant `getCurrentPosition` fails
+  (`PERMISSION_DENIED`). Changing coordinates later needs no new grant.
+- A coherent fake location also sets `timezone` and `acceptLanguage` (and maybe `userAgent`):
+  a Tokyo position with a Madrid timezone or `es-ES` language gives the override away. With
+  `acceptLanguage` alone `navigator.language` follows it too.
+- Permissions are per space and per origin (applied to each origin the space visits). Other
+  spaces keep the default (denied). `reset` returns everything to default.
+- `network` and `cpuThrottling` change timings: `metrics` and `trace` then carry
+  `emulation:{throttled:true, network, cpuThrottling}`. Never report those numbers as real.
+- `status.emulation` shows `network`, `cpuThrottling`, `geolocation`, `permissions`.
+  `UNSUPPORTED_EMULATION` = DevTools refused the override.
+
+### `har` (no lease) — HAR 1.2 from the `resources` buffer
+
+Params: `since?` (ms), `urlContains?`, `resourceType?`. Writes
+`<evidence dir>/har/<uuid>.har` (0600) and returns `{path, entries, pages, truncated, bodies:false,
+bytes, sha256, format:"har/1.2"}`. Built from what `resources` already recorded (no extra
+capture): redacted URLs, no bodies, no cookies, only cache headers; unknown values are `-1`/
+empty as HAR allows; `_nautaz {resourceType, completed, route, error, initiator}` per entry.
+`truncated:true` when the buffer had dropped records (2000 max).
+
+```json
+{"method":"har","params":{"space":"SP"}}
+{"method":"har","params":{"space":"SP","urlContains":"/api/","resourceType":"xhr"}}
+```
+
+### `trace` (`start`/`stop`: lease; `status`: no lease) — Chrome performance trace
+
+`action` `start` (`categories`: `"default"` or a list of ≤ 64 Chrome categories), `stop`,
+`status`. Chromium traces the whole browser: **one trace per process** (`TRACE_BUSY` from any
+space while one runs). Auto-ends at 60 s (`stopReason:"maxDuration"`, still read with `stop`);
+closing the space discards it. `stop` writes `<evidence dir>/traces/<uuid>.json` (0600, ≤ 200 MiB)
+and returns `{path, bytes, sha256, durationMs, stopReason, truncated, dataLoss, categories,
+summary:{longTasks:[{startMs, durationMs, url?}], longTaskCount, totalBlockingTimeMs,
+mainThreadMs:{scripting, rendering, painting, other}, layoutShifts, rendererProcesses, events},
+emulation, viewer}`. The summary covers only this space's renderer. Open the file in Chrome
+DevTools → Performance → Load profile, or <https://ui.perfetto.dev>.
+
+```json
+{"method":"trace","params":{"space":"SP","action":"start"}}
+{"method":"trace","params":{"space":"SP","action":"start","categories":["devtools.timeline","v8.execute"]}}
+{"method":"trace","params":{"space":"SP","action":"status"}}
+{"method":"trace","params":{"space":"SP","action":"stop"}}
+```
+
+Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
+
 ## Observability (read-only, no lease)
 
 | Method | Params (defaults) | Result |
@@ -684,7 +813,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 | `resources` | `since?` (ms), `cursor` (0), `limit` 1–500 (100), `type?`, `status?`, `urlContains?` (≤ 500), `summaryOnly` (false) | `{records?, summary, count, total, uniqueUrls, dropped, nextCursor, truncated}` |
 | `console` | `level?` (`debug`/`log`/`info`/`warning`/`error`/`verbose`/`fatal`), `since?`, `limit` 1–500 (100), `clear` (false) | `{records:[{level,source,line,message,timestampMs,truncated}], count, total, dropped, truncated, cleared?}` |
 | `assets` | `space` | `{inlineScripts{count,bytes,types}, inlineStyles, stylesheetLinks, inlineCssImports, totalInlineBytes, derivation}` |
-| `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?}` |
+| `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?, emulation:{throttled, network, cpuThrottling}}` |
 | `memory` | `space?` (1–128; unknown space → error) | `{app, spaces:[{space, memory}], intervalMs, staleAfterMs}` |
 | `activity` | `space`, `limit` 1–500 (100), `since?` (cursor = `seq`), `kinds?` (`command`, `navigation`, `dialog`, `popup`, `download`, `fileChooser`, `consent`) | `{space, entries:[{seq, atMs, kind, …}], nextCursor, more, total, commandsDropped, eventsDropped, eventsMissed, capacity, kinds, redaction}` |
 | `crux` | exactly one of `url`/`origin`; `formFactor` `PHONE`/`DESKTOP`/`TABLET` (PHONE); `metrics` (≤ 20 snake_case names); `allowInternal` (false) | `{fieldData:true, source:"crux", cached, collectionPeriod, record:{metrics}}` |

@@ -8,8 +8,9 @@ use nautaz_protocol::{
     CommandError, ConsentTimeline, ConsoleBuffer, CookieSessions, DialogEvent, DownloadLedger,
     EmulationState, EventTimeline, FileChooserEvent, MAX_LEASE_TTL_MS, MAX_NAVIGATION_EVENTS,
     MAX_REDIRECTS, NavigationEvent, NavigationEventType, NetworkActivity, PagePolicies,
-    PendingDialog, Phase, PopupEvent, RecordingStatus, ResourceBuffer, SecretValues, SpaceMemory,
-    StatusView, Viewport, redact_display_url, unix_time_ms, validate_reference,
+    PendingDialog, Phase, PopupEvent, RecordingStatus, ResourceBuffer, RouteEvent, RouteTable,
+    SecretValues, SpaceMemory, StatusView, Viewport, redact_display_url, unix_time_ms,
+    validate_reference,
 };
 use serde_json::Value;
 
@@ -62,6 +63,10 @@ pub struct SpaceState {
     pub cookie_sessions: CookieSessions,
     /// Spec 024: the latest snapshot baselines for `delta` (memory only, never values).
     pub snapshot_baselines: nautaz_protocol::SnapshotBaselines,
+    /// Spec 026: network interception rules (`policy.routes` must be `allow`).
+    pub routes: RouteTable,
+    /// Spec 026: intercepted requests (redacted URL, never a body).
+    pub route_events: EventTimeline<RouteEvent>,
     /// Monotonic id: allocated exactly once per top-level navigation by a CEF callback.
     pub navigation_id: u64,
     /// Last URL requested by the `navigate` command. Click/form/back/forward/reload do not
@@ -120,6 +125,8 @@ impl SpaceState {
             memory: SpaceMemory::default(),
             cookie_sessions: CookieSessions::default(),
             snapshot_baselines: nautaz_protocol::SnapshotBaselines::default(),
+            routes: RouteTable::default(),
+            route_events: EventTimeline::default(),
             navigation_id: 0,
             requested_url: String::new(),
             title: String::new(),
@@ -177,6 +184,10 @@ impl SpaceState {
         for event in &mut popup_events {
             event.url = url(&event.url);
         }
+        let mut route_events = self.route_events.events().to_vec();
+        for event in &mut route_events {
+            event.url = url(&event.url);
+        }
         let mut navigation_events = self.navigation_events.clone();
         for event in &mut navigation_events {
             event.url = url(&event.url);
@@ -215,6 +226,9 @@ impl SpaceState {
             popup_events_dropped: self.popup_events.dropped(),
             redirects: self.redirects.iter().map(|raw| url(raw)).collect(),
             requested_url: url(&self.requested_url),
+            route_events,
+            route_events_dropped: self.route_events.dropped(),
+            routes: self.routes.status(self.policies.routes),
             title: text(&self.title),
             upload_armed: self
                 .upload_armed

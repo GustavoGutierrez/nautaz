@@ -457,6 +457,9 @@ pub enum Key {
     SessionCookiesMany,
     SessionChipMany,
     SessionChipTooltip,
+    /// Spec 026: panel badge while the space has active `route` rules.
+    SimulatedNetwork,
+    SimulatedNetworkTooltip,
     SessionCustomDir,
     SessionImported,
     SessionErrorKeyring,
@@ -549,7 +552,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 477] = [
+    pub const ALL: [Key; 479] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -938,6 +941,8 @@ impl Key {
         Key::SessionCookiesMany,
         Key::SessionChipMany,
         Key::SessionChipTooltip,
+        Key::SimulatedNetwork,
+        Key::SimulatedNetworkTooltip,
         Key::SessionCustomDir,
         Key::SessionImported,
         Key::SessionErrorKeyring,
@@ -1555,6 +1560,10 @@ fn es(key: Key) -> &'static str {
         Key::SessionCookiesOne => "{n} cookie",
         Key::SessionCookiesMany => "{n} cookies",
         Key::SessionChipMany => "{n} sesiones",
+        Key::SimulatedNetwork => "Red simulada",
+        Key::SimulatedNetworkTooltip => {
+            "Un agente intercepta la red de este espacio: {rules} reglas activas, {hits} peticiones respondidas o modificadas. Lo que ves puede no venir del servidor."
+        }
         Key::SessionChipTooltip => "Sesiones importadas en este espacio:",
         Key::SessionCustomDir => "Carpeta",
         Key::SessionImported => "Conectado: {n}.",
@@ -2141,6 +2150,10 @@ fn en(key: Key) -> &'static str {
         Key::SessionCookiesOne => "{n} cookie",
         Key::SessionCookiesMany => "{n} cookies",
         Key::SessionChipMany => "{n} sessions",
+        Key::SimulatedNetwork => "Simulated network",
+        Key::SimulatedNetworkTooltip => {
+            "An agent intercepts this space's network: {rules} active rules, {hits} requests answered or changed. What you see may not come from the server."
+        }
         Key::SessionChipTooltip => "Sessions imported into this space:",
         Key::SessionCustomDir => "Folder",
         Key::SessionImported => "Connected: {n}.",

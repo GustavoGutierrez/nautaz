@@ -107,6 +107,9 @@ pub struct ResourceRecord {
     pub x_robots_tag: Option<String>,
     pub is_navigation: bool,
     pub completed: bool,
+    /// Spec 026: the `route` rule that intercepted this request, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteMark>,
 }
 
 #[derive(Debug, Clone, Default)]

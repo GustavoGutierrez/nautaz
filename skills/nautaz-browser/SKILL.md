@@ -45,18 +45,24 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Need | Use |
 | --- | --- |
 | Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`; MCP 2025-11-25 and 2026-07-28; snapshot/status compact by default, `detail:"full"` for the raw JSON; screenshot `inline:true` returns the image) |
-| `policy`, `consent`, `emulation`, `crux`, `record`, `cancel`, leases, F54 `act` | not in MCP: `nautaz cli` on the same daemon |
+| `consent`, `crux`, `cancel`, leases, F54 `act` | not in MCP: `nautaz cli` on the same daemon (`policy`, `emulation` and `route` are MCP `act`; `record`, `har`, `trace` and `route list` are MCP `inspect`, params in an object named after the command) |
 | Shell only | `nautaz cli METHOD 'PARAMS'` (`references/commands.md`) |
 | Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
 | Inspect a specific HTML block | `html` with `selector` + `strip` |
 | SEO / head / metadata | `meta` (issues + sections), recipe in `references/recipes.md` |
 | Save the page as a document (print CSS, every page) | `pdf` (`paper`, `landscape`, `margins`, `pageRanges`, `media:"screen"`; lease-gated); MCP `observe` `action:"pdf"`; plan step `{"op":"pdf"}` |
 | The site needs the user's login (already signed in in their browser) | `cookies` `import` with explicit `domains` (omit `from` = the user's default browser/profile; `from:{browser,profile}` to pick another); `cookies sources` lists profiles. Values are never returned; `clear` `session:ID` undoes one import. Ask before `allDomains:true` |
-| Video of what the agent did | `record` (CLI only, not MCP). Defaults: up to 30 min (`maxDurationMs` ≤ 2 h, wall clock), 1 GiB; cursor and action marks on; idle pauses while you think are cut (`idle:"skip"`, `idleThresholdMs` 1500; `idle:"keep"` to keep them); `stop` records `tailMs` 2000 more so the last action is visible. `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg; typed secrets show as `•••` |
+| Video of what the agent did | `record` (MCP `inspect` `action:"record"`, `record:{action,…}`). Defaults: up to 30 min (`maxDurationMs` ≤ 2 h, wall clock), 1 GiB; cursor and action marks on; idle pauses while you think are cut (`idle:"skip"`, `idleThresholdMs` 1500; `idle:"keep"` to keep them); `stop` records `tailMs` 2000 more so the last action is visible. `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg; typed secrets show as `•••` |
 | Check that something is true (UI test, after an action) | `expect` (`text`/`url`/`title`/`count`/`state`/`value`/`attribute`, `not`, retries until `timeoutMs`); in `plan`/`run` as `{"op":"expect","assert":…}`; visual regression with `kind:"screenshot"` + `baseline` (first run `updateBaseline:true`, needs the lease) |
 | Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
 | A file is too big to `upload` (`UPLOAD_TOO_LARGE`) | `artifacts` `uploadLimits` (read; default 4 GiB per file, 8 GiB per upload); `setUploadLimits` only when the user asks |
 | Check that something is true (text, URL, title, count, state, value, attribute, pixels) | `expect` with one `assert` (retries until `timeoutMs`; `EXPECT_FAILED` with `expected`/`actual`/`candidates`); MCP `observe` `action:"expect"`; plan step `{"op":"expect"}`. Visual: `kind:"screenshot"` against a baseline (`updateBaseline:true` once) |
+| Mock an API, force an error, block a request | `policy {routes:"allow"}` then `route add` (`fulfill` status/body, `abort` reason, `continue` + headers; glob `url` or `urlRegex`, `times`); `route list`/`clear`; MCP `act` `action:"route"`. The window shows «Red simulada». WebSocket and service-worker fetches are not intercepted |
+| Slow network, offline, slow CPU | `emulation` `network:"slow3g"`/`"fast3g"`/`"offline"`/`{latencyMs,downloadKbps,uploadKbps}`, `cpuThrottling` 1–20; `"none"`/`1`/`reset:true` undo. `metrics`/`trace` then say `throttled:true`: never report those timings as real |
+| Pretend to be somewhere (location, timezone, language) | `emulation` `geolocation{latitude,longitude}` + `permissions:{geolocation:"grant"}` + matching `timezone` + `acceptLanguage` (recipe "Pretend to be in another city"). Only the coordinates you set ever reach the page; never the user's real location |
+| Grant or deny a site permission (notifications, camera, microphone, clipboard, geolocation) | `emulation` `permissions:{name:"grant"|"deny"}` (per space; default denied) |
+| Export the network as HAR | `har` (`urlContains?`, `resourceType?`) → file path, no bodies, redacted URLs; MCP `inspect` `action:"har"` |
+| Profile performance (long tasks, main-thread time) | `trace` `start` → do the thing → `stop` (summary: `longTasks`, `totalBlockingTimeMs`, `mainThreadMs`; file for DevTools/Perfetto); one trace per process; MCP `inspect` `action:"trace"` |
 | Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`): closed ES/EN vocabulary of typed steps (Cucumber Expressions). Write steps from `nautaz gherkin --list-steps`, check with `--dry-run` (no daemon), fix an `UNKNOWN_STEP` with its `suggestions` or `nautaz gherkin suggest "TEXT"`; never invent a phrase. `--messages FILE` = Cucumber Messages NDJSON |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
 | What happened in a space (commands answered, navigations, dialogs, popups, downloads) | `activity` (`space`, `limit`, `since`, `kinds`); MCP `inspect` `action:"activity"`. Same log the window's Actividad tab shows; never parameters |
@@ -189,7 +195,7 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 
 ## References
 
-- `references/commands.md` — all 54 methods: params, defaults, limits, examples, results
+- `references/commands.md` — all 60 methods: params, defaults, limits, examples, results
 - `references/mcp.md` — MCP tools, mapping, client config (Claude Code and generic)
 - `references/cli-and-daemon.md` — serve/cli, sockets, headless, env vars, profiles, artifacts, update
 - `references/gherkin.md` — typed ES/EN step vocabulary (Cucumber Expressions), DataTables/DocStrings, `--dry-run`/`--list-steps`/`suggest`, tags, secrets, JSON/JUnit/NDJSON reports, worked features

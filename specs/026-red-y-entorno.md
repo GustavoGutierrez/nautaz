@@ -1,8 +1,6 @@
 # 026 — Red y entorno: interceptación, emulación ampliada, MCP, HAR y traza
 
-> **Estado:** backlog — 2026-12-06 — propuesta pendiente de decisión. No iniciada. Agrupa las
-> capacidades 3 (interceptación de red), 5 (emulación de red/CPU/geolocalización/permisos y su
-> exposición por MCP) y 7 (HAR y traza de rendimiento) del mapa de `specs/README.md`.
+> **Estado:** in-progress — 2026-12-06 — implementada en Linux (CEF 154): `route`, emulación de red/CPU/geolocalización/permisos, `har`, `trace`, MCP (D6) y distintivo «Red simulada». E2E `e2e_s3_network.py` 56/0/1, `e2e_s3_network_window.py` 6/6. Pendiente: pasos de plan `route`/`emulation` (D5), `claim`/`release` en MCP (P7) y P1/P6.
 
 ## Problema
 
@@ -66,6 +64,48 @@ Fuera:
 | Políticas | `Command::Policy` | `dialogs`, `dialogTimeoutMs`, `popups`, `downloads` (deny por defecto, `POLICY_DENY`), límites de descarga; con lease |
 | MCP | `nautaz-interfaces/src/mcp.rs` (`map_workspace`/`observe`/`act`/`run`/`inspect`), `mcp/catalog.rs` | ni `emulation`, ni `policy`, ni `record`, ni `consent`, ni `cancel`, ni `claim`/`release`; presupuesto del catálogo ≤ 13 000 B (test), hoy ~12 631 B |
 | Cancelación por MCP | comentario en `mcp.rs` | el servidor es secuencial y no lee stdin durante una llamada: no puede reenviar `notifications/cancelled` |
+
+## Spikes con CEF 154 (2026-12-06)
+
+Hechos medidos antes de implementar; cambian el diseño donde se indica.
+
+- **P4, permisos.** `Browser.grantPermissions` por la sesión DevTools de la página no llega al
+  `RequestContext` en memoria de cada espacio (sin efecto en la página). Lo que sí funciona por
+  espacio es `RequestContext::set_content_setting(origen solicitante, origen principal, tipo,
+  valor)`: `grant` = `ALLOW`, `deny` explícito = `BLOCK`, ausente = `DEFAULT` (y el *prompt* sigue
+  denegando). Se aplica al origen actual al llamar a `emulation` y a cada origen en
+  `on_before_browse` (antes de que corra ningún script; iframes con su origen y el del documento
+  principal); se recuerdan los pares para devolverlos a `DEFAULT` en `reset`. Cámara y micrófono
+  pasan además por `on_request_media_access_permission`, que ahora concede solo lo permitido.
+- **Geolocalización.** `Emulation.setGeolocationOverride` por la sesión con respuesta. Regla de
+  seguridad: coordenadas sin `permissions.geolocation:"grant"` o *grant* sin coordenadas →
+  `INVALID_EMULATION` (validado con el estado fusionado). Así la página nunca recibe la posición
+  real: Nautaz no la lee ni la expone.
+- **P5, traza.** Por la sesión DevTools de la página (`Tracing.start` `ReturnAsStream`,
+  observador de eventos registrado al empezar para `Tracing.tracingComplete {stream}`, `IO.read`
+  en base64 e `IO.close`). `Tracing` es global en Chromium: recoge todos los procesos, así que
+  hay **una traza por proceso** (`TRACE_BUSY` desde cualquier espacio, no por espacio) y el
+  resumen filtra por los pid del renderer de la página (`TracingStartedInBrowser`/
+  `FrameCommittedInBrowser`). Límite de 60 s desde `tick` (`Tracing.end` sin espera; `stop` lee
+  después); cerrar el espacio la descarta. Chromium anida tareas (`ThreadControllerImpl::RunTask`
+  dentro de otra): solo cuentan las externas.
+- **Route.** La decisión se toma en `NavigationPolicy::resource_request_handler`, con la URL sin
+  redactar y antes de registrar el recurso: marca `resources[].route`, añade el evento y pasa la
+  acción al `ResourcePolicy`. `continue` cambia cabeceras en `on_before_resource_load`;
+  `fulfill`/`abort` devuelven un `ResourceHandler` propio (`abort` con `Response::set_error` y el
+  `Errorcode` correspondiente). Medido en E2E: **WebSocket** y los `fetch` de un **service
+  worker** no pasan por ahí (no se interceptan); `fetch`/XHR de la página, subrecursos y
+  navegaciones sí.
+- **`acceptLanguage` sin `userAgent`.** La F29 solo fijaba la cabecera y el locale de `Intl`;
+  `navigator.language` seguía siendo el real y delataba la ubicación simulada. Ahora, sin
+  `userAgent`, se aplica `Emulation.setUserAgentOverride` con el agente propio del navegador
+  (`Browser.getVersion`) y el idioma.
+- **Descarga lenta.** Navegar a un `application/octet-stream` es una descarga (denegada por
+  defecto) y no mide la red: el E2E mide un `fetch` de 200 KB (real ≈ 0,2 s, `slow3g` ≈ 4,4 s).
+
+Respuestas: P2 perfiles propios (`offline`, `slow3g`, `fast3g`, `none`) y valores numéricos.
+P3 sin cabeceras ni cuerpos en v1 (solo cabeceras de caché ya registradas). P4 y P5 arriba.
+P1, P6 y P7 siguen abiertas (seguimiento).
 
 ## Diseño
 

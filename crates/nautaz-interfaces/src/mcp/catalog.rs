@@ -199,6 +199,12 @@ fn cookies_schema(description: &str, actions: &[&str]) -> Value {
     })
 }
 
+/// Spec 026: the parameters of one daemon command in an object named after it (fields as
+/// in commands.md; the daemon validates them).
+fn params_schema() -> Value {
+    json!({"type": "object"})
+}
+
 fn workspace() -> Value {
     tool(
         "workspace",
@@ -371,6 +377,9 @@ fn act() -> Value {
             "upload",
             "canopy",
             "cookies",
+            "emulation",
+            "policy",
+            "route",
         ]),
     );
     for key in [
@@ -420,9 +429,12 @@ fn act() -> Value {
             &["import", "clear", "setDefault"],
         ),
     );
+    for key in ["emulation", "policy", "route"] {
+        properties.insert(key.into(), params_schema());
+    }
     tool(
         "act",
-        "Change a space: click/type/fill/clear/press/select/hover/drag/touch/mouseMove/wheel/scroll* by ref (from snapshot) or x,y; navigate/back/forward/reload; answer a dialog; arm an upload; Canopy overlay changes; import/clear cookies. Lease-gated when a lease is active. May submit forms or change remote state.",
+        "Change a space: click/type/fill/clear/press/select/hover/drag/touch/mouseMove/wheel/scroll* by ref (from snapshot) or x,y; navigate/back/forward/reload; answer a dialog; arm an upload; Canopy overlay changes; import/clear cookies; emulation/policy/route {params in an object of that name}. Lease-gated when a lease is active. May submit forms or change remote state.",
         Value::Object(properties),
         &["action"],
         Hints {
@@ -597,6 +609,10 @@ fn inspect() -> Value {
             "canopy",
             "cookies",
             "artifacts",
+            "route",
+            "record",
+            "har",
+            "trace",
         ]),
     );
     for key in ["space", "lease", "type", "urlContains"] {
@@ -641,9 +657,12 @@ fn inspect() -> Value {
             &["sources", "default", "list"],
         ),
     );
+    for key in ["route", "record", "har", "trace"] {
+        properties.insert(key.into(), params_schema());
+    }
     tool(
         "inspect",
-        "Diagnostics: capabilities, status/navigation, resources (summary), console (clear:true empties it), assets, frames, lab metrics, memory, activity (commands and page events, never parameters), evidence timeline (start/stop/status/export), Canopy reads, cookie reads (never values) and artifacts (output folders).",
+        "Diagnostics: capabilities, status/navigation, resources (summary), console (clear:true empties it), assets, frames, lab metrics, memory, activity (commands and page events, never parameters), evidence timeline (start/stop/status/export), Canopy reads, cookie reads (never values), artifacts (output folders), route list, record, har and trace.",
         Value::Object(properties),
         &["action"],
         Hints {

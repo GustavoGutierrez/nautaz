@@ -42,6 +42,7 @@ pub mod monitor;
 mod monitor_ui;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod monitor_x11;
+pub mod network_ui;
 pub mod observe;
 mod panel;
 pub mod perf;
@@ -638,6 +639,14 @@ impl Viewer {
                 "menu": self.view.menu_open.as_ref().map(|(space, r)| serde_json::json!({"space": space, "rect": rect(*r)})),
                 "canopy": canopy,
                 "sessions": sessions,
+                "network": self.view.placed.iter().map(|(space, _)| {
+                    let badge = self.engine_view.surfaces.iter().find_map(|shared| {
+                        let surface = shared.lock().unwrap();
+                        (surface.state.id == *space)
+                            .then(|| surface.state.routes.status(surface.state.policies.routes))
+                    }).and_then(|routes| network_ui::badge(locale, &routes));
+                    (space.clone(), badge.map_or(serde_json::Value::Null, |b| serde_json::json!({"label": b.label, "tooltip": b.tooltip})))
+                }).collect::<serde_json::Map<String, serde_json::Value>>(),
                 "prefs": {"open": self.view.prefs_open, "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect), "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel},
                 "inspector": {
                     "open": v.open,
@@ -1245,6 +1254,7 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
         security: nautaz_protocol::url_security(&state.url, surface.security.as_ref()),
         canopy: Vec::new(),
         cookie_sessions: state.cookie_sessions.sessions().to_vec(),
+        routes: state.routes.status(state.policies.routes),
     }
 }
 

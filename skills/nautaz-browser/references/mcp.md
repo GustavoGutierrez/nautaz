@@ -162,6 +162,14 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `upload` | `files` (array, ≤ 8) | `upload` |
 | `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, and `inspect`/`find`/`measure`/`breakpoints` with `highlight`/`draw`) | `canopy` |
 | `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
+| `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, … or `reset:true` | `emulation` |
+| `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …) | `policy` |
+| `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
+
+The parameters of `emulation`, `policy`, `route`, `record`, `har` and `trace` travel in one
+object named after the command (as with `canopy`/`cookies`); `space`/`lease` stay top-level and
+are rejected inside it. The arguments are validated like the daemon does before it is called
+(`-32602` for an invalid value, `route list` sent to `act` or `route add` sent to `inspect`).
 
 ### `run`
 
@@ -186,6 +194,10 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
 | `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `ruler list`, `draw list`) | `canopy` (no lease) |
 | `cookies` | `space?`, `cookies` (object: cookies `action` + parameters) — only reads (`sources`, `default`, `list`) | `cookies` (no lease) |
+| `route` | `space`, `route` (object: `{"action":"list"}`) | `route` (no lease) |
+| `record` | `space`, `lease`, `record` (object: `action` `start`/`stop`/`status` + options) | `record` (like `evidence`: an artifact, the page is untouched) |
+| `har` | `space`, `har?` (object: `since`, `urlContains`, `resourceType`) | `har` (file path; no bodies) |
+| `trace` | `space`, `lease`, `trace` (object: `action` `start`/`stop`/`status`, `categories`) | `trace` (one per process) |
 | `artifacts` | — | `artifacts` `action:"dirs"` (spec 019: effective output folders and the default recording format; read-only — changing them is the user's call, through the CLI/socket `artifacts` command) |
 
 A Canopy read sent to `act`, or an overlay change sent to `inspect`, is rejected with `-32602`
@@ -195,9 +207,12 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 
 ### Not exposed over MCP
 
-`act` (F54 composite), `policy`, `consent`, `emulation`, `crux`, `record`, `cancel`,
-`space.claim`/`space.release`, `shutdown`, and resource record listings. Use `nautaz cli` (or the
-socket) for those; they work on the same spaces because both talk to the same daemon.
+`act` (F54 composite), `consent` (accepting or rejecting cookies and marketing is the user's
+decision), `crux` (needs a key from the environment and external network), `cancel` (the MCP
+server is sequential and does not read stdin during a call, so a cancel tool could never run in
+time), `space.claim`/`space.release`, `shutdown`, and resource record listings. Use
+`nautaz cli` (or the socket) for those; they work on the same spaces because both talk to the
+same daemon.
 
 ## Examples
 
@@ -228,6 +243,15 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","steps":[{"op":"canopy","action":"grid","size":8},{"op":"canopy","action":"inspect","selector":"h1","as":"title"}]}}}
 {"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"cookies","cookies":{"action":"sources"}}}}
 {"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"act","arguments":{"action":"cookies","space":"SP","cookies":{"action":"import","domains":["gumroad.com"]}}}}
+{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"act","arguments":{"action":"policy","space":"SP","policy":{"routes":"allow"}}}}
+{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"act","arguments":{"action":"route","space":"SP","route":{"action":"add","rule":{"url":"*/api/cart","fulfill":{"status":500,"contentType":"application/json","body":"{\"error\":\"boom\"}"}}}}}}
+{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"route","space":"SP","route":{"action":"list"}}}}
+{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"geolocation":{"latitude":35.6762,"longitude":139.6503},"permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo","acceptLanguage":"ja-JP"}}}}
+{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"network":"slow3g","cpuThrottling":4}}}}
+{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"har","space":"SP","har":{"urlContains":"/api/"}}}}
+{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"trace","space":"SP","trace":{"action":"start"}}}}
+{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"trace","space":"SP","trace":{"action":"stop"}}}}
+{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"record","space":"SP","record":{"action":"start","format":"mp4"}}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200},"inline":true}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}

@@ -297,3 +297,80 @@ what changes on its own (clocks, ads):
 
 Baselines live in `<screenshots>/baselines/`; a failure writes the actual and diff PNGs under
 `<screenshots>/diffs/`. MCP: `observe` `action:"expect"`; in `run` as an `expect` step.
+
+## 15. Mock an API response or force an error (`route`)
+
+```bash
+nautaz cli policy '{"space":"'"$SP"'","routes":"allow"}'
+nautaz cli route '{"space":"'"$SP"'","action":"add","rule":{"url":"*/api/search*","times":1,"fulfill":{"status":200,"contentType":"application/json","body":"[{\"title\":\"Mocked result\",\"url\":\"/\"}]"}}}'
+nautaz cli route '{"space":"'"$SP"'","action":"add","rule":{"url":"*/api/search*","abort":"connectionrefused"}}'
+nautaz cli navigate '{"space":"'"$SP"'","url":"http://127.0.0.1:8765/search"}'
+nautaz cli wait '{"space":"'"$SP"'","condition":{"kind":"load"}}'
+nautaz cli snapshot '{"space":"'"$SP"'","role":"searchbox"}'
+nautaz cli fill '{"space":"'"$SP"'","ref":"r2","text":"refs"}'
+nautaz cli press '{"space":"'"$SP"'","key":"Enter"}'
+nautaz cli expect '{"space":"'"$SP"'","assert":{"kind":"text","text":"Mocked result"}}'
+nautaz cli press '{"space":"'"$SP"'","key":"Enter"}'
+nautaz cli route '{"space":"'"$SP"'","action":"list"}'
+nautaz cli policy '{"space":"'"$SP"'","routes":"deny"}'
+```
+
+The first search gets the mock (rule `rt1`, `times:1`); the second falls through to `rt2` and
+the page's `fetch` fails, which is how to test error states. `route list` then shows one hit
+on each rule. First match wins, so put specific (or `times`-limited) rules before broad ones;
+`resources` marks each intercepted request with `route`. Turning `routes` back to `deny`
+removes every rule. The user's window shows «Red simulada» meanwhile. WebSocket and
+service-worker fetches are not intercepted.
+
+## 16. Slow network, offline and slow CPU
+
+```bash
+nautaz cli emulation '{"space":"'"$SP"'","network":"slow3g","cpuThrottling":4}'
+nautaz cli navigate '{"space":"'"$SP"'","url":"http://127.0.0.1:8765/search"}'
+nautaz cli wait '{"space":"'"$SP"'","condition":{"kind":"load"},"timeoutMs":30000}'
+nautaz cli metrics '{"space":"'"$SP"'","scope":"page"}'
+nautaz cli emulation '{"space":"'"$SP"'","network":"offline"}'
+nautaz cli emulation '{"space":"'"$SP"'","network":"none","cpuThrottling":1}'
+```
+
+`metrics` answers `emulation.throttled:true` while throttled: say so in any report. Offline
+makes navigations and `fetch` fail and `navigator.onLine` false. Raise `wait` timeouts on a
+slow profile.
+
+## 17. Pretend to be in another city (coherent location)
+
+```bash
+nautaz cli emulation '{"space":"'"$SP"'","geolocation":{"latitude":35.6762,"longitude":139.6503,"accuracy":30},"permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo","acceptLanguage":"ja-JP,ja;q=0.9"}'
+nautaz cli navigate '{"space":"'"$SP"'","url":"http://127.0.0.1:8765/search"}'
+nautaz cli emulation '{"space":"'"$SP"'","reset":true}'
+```
+
+Tokyo = latitude 35.6762, longitude 139.6503, timezone `Asia/Tokyo`, language `ja-JP`. Set all
+three together: a Tokyo position with your own timezone or language can reveal the override to
+the site. The page only ever gets the coordinates you set (Nautaz never reads the real
+location); without the grant `getCurrentPosition` fails. Other spaces are not affected.
+
+## 18. Export the network as HAR
+
+```bash
+nautaz cli har '{"space":"'"$SP"'"}'
+nautaz cli har '{"space":"'"$SP"'","urlContains":"/api/","resourceType":"xhr"}'
+```
+
+Returns the file path (0600). It holds what `resources` recorded: redacted URLs, status,
+timing, cache headers; no bodies, cookies or request headers. Open it in Chrome DevTools
+(Network → Import HAR) or any HAR viewer.
+
+## 19. Profile performance with a trace
+
+```bash
+nautaz cli trace '{"space":"'"$SP"'","action":"start"}'
+nautaz cli navigate '{"space":"'"$SP"'","url":"http://127.0.0.1:8765/search"}'
+nautaz cli wait '{"space":"'"$SP"'","condition":{"kind":"networkQuiet","idleMs":500}}'
+nautaz cli trace '{"space":"'"$SP"'","action":"stop"}'
+```
+
+Read `summary` first (`longTasks` ≥ 50 ms with their script URL, `totalBlockingTimeMs`,
+`mainThreadMs` by category, `layoutShifts`); the file is for Chrome DevTools → Performance →
+Load profile or <https://ui.perfetto.dev>. One trace at a time per process (`TRACE_BUSY`);
+it stops itself after 60 s.
