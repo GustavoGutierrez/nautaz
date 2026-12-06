@@ -296,7 +296,7 @@ def main():
             legacy_hints,
         )
         list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
-        check("021 tools/list under 13 500 bytes", list_bytes <= 13500, list_bytes)
+        check("021/026 tools/list under 13 600 bytes", list_bytes <= 13600, list_bytes)
 
         _, created = tool("workspace", {"action": "create", "viewport": {"width": 800, "height": 600}})
         space = created["space"]
@@ -401,6 +401,31 @@ def main():
             and "inlineScripts" in assets,
             (resources, console, assets),
         )
+
+        # Spec 026 (D6): emulation/policy/route through act; route list/har/trace/record through inspect.
+        _, emulated = tool("act", {"action": "emulation", "space": space, "emulation": {
+            "geolocation": {"latitude": 35.6762, "longitude": 139.6503}, "permissions": {"geolocation": "grant"},
+            "timezone": "Asia/Tokyo", "network": "fast3g"}})
+        check("026 act emulation (Tokyo, fast3g)",
+              emulated["emulation"]["geolocation"]["latitude"] == 35.6762
+              and emulated["emulation"]["network"]["profile"] == "fast3g", emulated)
+        _, policy = tool("act", {"action": "policy", "space": space, "policy": {"routes": "allow"}})
+        check("026 act policy routes allow", policy["policies"]["routes"] == "allow", policy)
+        _, added = tool("act", {"action": "route", "space": space, "route": {
+            "action": "add", "rule": {"url": "*/never-requested", "abort": "failed"}}})
+        _, routes = tool("inspect", {"action": "route", "space": space, "route": {"action": "list"}})
+        check("026 act route add + inspect route list", added["added"] == "rt1" and len(routes["rules"]) == 1, routes)
+        wrong = rpc("tools/call", {"name": "act", "arguments": {"action": "route", "space": space, "route": {"action": "list"}}})
+        check("026 route list through act -> invalid params (-32602)", wrong.get("error", {}).get("code") == -32602, wrong)
+        _, har = tool("inspect", {"action": "har", "space": space})
+        check("026 inspect har writes a HAR without bodies", har["format"] == "har/1.2" and har["bodies"] is False
+              and har["entries"] >= 1, har)
+        _, rec = tool("inspect", {"action": "record", "space": space, "record": {"action": "status"}})
+        check("026 inspect record status", "recording" in rec or "active" in rec or "available" in rec, rec)
+        _, trace_status = tool("inspect", {"action": "trace", "space": space, "trace": {"action": "status"}})
+        check("026 inspect trace status", trace_status.get("active") is False, trace_status)
+        tool("act", {"action": "route", "space": space, "route": {"action": "clear"}})
+        tool("act", {"action": "emulation", "space": space, "emulation": {"reset": True}})
 
         error, error_body = tool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(

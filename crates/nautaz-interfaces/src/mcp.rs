@@ -852,7 +852,60 @@ fn map_cookies(args: &Map<String, Value>, mutating: bool) -> Result<DaemonCall, 
     })
 }
 
+/// Spec 026 (D6): `emulation`, `policy`, `route` (act) and `route list`, `record`, `har`,
+/// `trace` (inspect). The command's parameters travel in an object named after it;
+/// `space`/`lease` stay top-level. `route` is split by its own `action`: `list` reads,
+/// `add`/`remove`/`clear` change the space.
+fn map_environment(
+    args: &Map<String, Value>,
+    command: &'static str,
+    mutating: bool,
+) -> Result<DaemonCall, CommandError> {
+    ensure_allowed(args, &["action", "space", "lease", command])?;
+    let mut params = match args.get(command) {
+        Some(Value::Object(object)) => object.clone(),
+        None if command == "har" => Map::new(),
+        _ => {
+            return Err(invalid(format!(
+                "{command} (object with the {command} parameters) is required"
+            )));
+        }
+    };
+    if params.contains_key("space") || params.contains_key("lease") {
+        return Err(invalid(format!(
+            "put space and lease at the top level, not inside {command}"
+        )));
+    }
+    params.insert("space".into(), json!(require_str(args, "space")?));
+    copy(args, &mut params, &["lease"]);
+    if command == "route" {
+        let reads = params.get("action").and_then(Value::as_str) == Some("list");
+        if reads == mutating {
+            return Err(invalid(if mutating {
+                "route list only reads; call it through inspect"
+            } else {
+                "route add/remove/clear change the space; call them through act"
+            }));
+        }
+    }
+    let request = json!({"method": command, "params": params});
+    serde_json::from_value::<nautaz_protocol::Command>(request)
+        .map_err(|error| invalid(format!("{command}: {error}")))?
+        .validate()?;
+    Ok(DaemonCall {
+        method: command,
+        params: Some(Value::Object(params)),
+        shape: Shape::Raw,
+    })
+}
+
 fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
+    match args.get("action").and_then(Value::as_str) {
+        Some("emulation") => return map_environment(args, "emulation", true),
+        Some("policy") => return map_environment(args, "policy", true),
+        Some("route") => return map_environment(args, "route", true),
+        _ => {}
+    }
     if args.get("action").and_then(Value::as_str) == Some("canopy") {
         return map_canopy(args, true);
     }
@@ -1138,6 +1191,13 @@ fn map_run(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
 
 fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     let action = action(args)?;
+    match action {
+        "route" => return map_environment(args, "route", false),
+        "record" => return map_environment(args, "record", false),
+        "har" => return map_environment(args, "har", false),
+        "trace" => return map_environment(args, "trace", false),
+        _ => {}
+    }
     if action == "canopy" {
         return map_canopy(args, false);
     }
@@ -2012,14 +2072,97 @@ mod tests {
     }
 
     #[test]
+    fn s026_r12_environment_commands_map_per_d6() {
+        let emulation = map_tool_call(
+            "act",
+            &json!({"action":"emulation","space":"s","lease":"t",
+                "emulation":{"geolocation":{"latitude":35.6762,"longitude":139.6503},
+                "permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo"}}),
+        )
+        .unwrap();
+        assert_eq!(emulation.method, "emulation");
+        let params = emulation.params.unwrap();
+        assert_eq!(params["space"], json!("s"));
+        assert_eq!(params["lease"], json!("t"));
+        assert_eq!(params["timezone"], json!("Asia/Tokyo"));
+        // Validated before reaching the daemon.
+        assert!(map_tool_call("act", &json!({"action":"emulation","space":"s",
+            "emulation":{"geolocation":{"latitude":91,"longitude":0},"permissions":{"geolocation":"grant"}}})).is_err());
+        let policy = map_tool_call(
+            "act",
+            &json!({"action":"policy","space":"s","policy":{"routes":"allow"}}),
+        )
+        .unwrap();
+        assert_eq!(policy.method, "policy");
+        let add = map_tool_call(
+            "act",
+            &json!({"action":"route","space":"s",
+            "route":{"action":"add","rule":{"url":"*/api/*","abort":"failed"}}}),
+        )
+        .unwrap();
+        assert_eq!(add.method, "route");
+        // route list reads (inspect); add/remove/clear change the space (act).
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"route","space":"s","route":{"action":"add",
+            "rule":{"url":"*","abort":"failed"}}})
+            )
+            .is_err()
+        );
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"route","space":"s","route":{"action":"list"}})
+            )
+            .is_err()
+        );
+        assert_eq!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"route","space":"s","route":{"action":"list"}})
+            )
+            .unwrap()
+            .method,
+            "route"
+        );
+        let har = map_tool_call("inspect", &json!({"action":"har","space":"s"})).unwrap();
+        assert_eq!(har.method, "har");
+        let trace = map_tool_call(
+            "inspect",
+            &json!({"action":"trace","space":"s","trace":{"action":"start"}}),
+        )
+        .unwrap();
+        assert_eq!(trace.method, "trace");
+        let record = map_tool_call(
+            "inspect",
+            &json!({"action":"record","space":"s","record":{"action":"status"}}),
+        )
+        .unwrap();
+        assert_eq!(record.method, "record");
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"trace","space":"s","trace":{"action":"start","space":"x"}})
+            )
+            .is_err()
+        );
+        assert!(map_tool_call("inspect", &json!({"action":"trace","space":"s"})).is_err());
+        // Out of MCP on purpose (D6): consent (user decision) and cancel (sequential server).
+        assert!(map_tool_call("act", &json!({"action":"consent","space":"s"})).is_err());
+        assert!(map_tool_call("inspect", &json!({"action":"cancel"})).is_err());
+    }
+
+    #[test]
     fn s021_r11_tools_list_fits_the_size_budget() {
         let legacy = serde_json::to_string(&json!({"tools": tool_definitions()}))
             .unwrap()
             .len();
         // Baseline before spec 021: 21 730 bytes; spec 021 cut it to at most 60 % of that.
         // Spec 023 (`expect`) brought it to 12 890 bytes and spec 024 (snapshot mode/delta,
-        // `find`) adds 362: 13 252 bytes after merging both, so the cap moved to 13 500.
-        assert!(legacy <= 13_500, "tools/list is {legacy} bytes");
+        // `find`) adds 362: 13 252 bytes after merging both. Spec 026 (D6: emulation, policy,
+        // route, record, har, trace) adds 337: 13 589 bytes, so the cap moved to 13 600.
+        assert!(legacy <= 13_600, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
