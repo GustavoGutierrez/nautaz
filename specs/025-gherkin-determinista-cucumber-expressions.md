@@ -239,6 +239,10 @@ compartida por `find` y `expect`):
 | Límite | `find` 2000 **bytes**; `expect` 2000 caracteres | 2000 **caracteres** en ambos (todo lo aceptado antes se sigue aceptando) |
 | Normalización | `normalize_name` (024) y `normalize_text` (023) duplicadas | solo `normalize_text` |
 
+Ampliación (U2, D6): `{name, exact?}` sin `role` = cualquier elemento con rol no vacío y ese
+nombre accesible, en `find` (DOM y AX) y en `expect`; antes era `INVALID_ARGUMENT`. Lo usan los
+pasos de Gherkin «cualquier rol».
+
 Diferencia intencionada documentada: un localizador `{text}` de `expect` ahora también coincide
 con otra capitalización. Los contratos JSON de ambos comandos se mantienen (todo lo válido
 antes sigue siéndolo). Evidencia: `cargo test --locked` (protocolo 260), `e2e_s3_expect.py`

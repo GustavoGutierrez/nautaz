@@ -193,7 +193,7 @@ or a gone frame gives `STALE_REFERENCE` and nothing is sent. Passing `revision` 
 | Param | Default | Notes |
 | --- | --- | --- |
 | `space` | required | |
-| `locator` | required | exactly one of `{role, name?, exact?}`, `{text, exact?}`, `{selector}` |
+| `locator` | required | exactly one of `{role, name?, exact?}`, `{name, exact?}` (any role), `{text, exact?}`, `{selector}` |
 | `mode` | `dom` | `dom` (own probe) or `ax`; `selector` always uses `dom` |
 | `limit` | 10 | 1–50 matches returned (`total` counts all) |
 | `includeHidden` | false | also invisible matches (`visible:false`) |
@@ -367,7 +367,8 @@ attempt), `pollMs` (10–1000, default 100; ≥ 250 for screenshots), `lease?` (
 | `screenshot` | `baseline` (`[a-z0-9._-]`, ≤ 64), `mode?` (`viewport`/`element`/`clip`), `ref?`/`revision?`, `clip?`, `threshold?` (0–1, default 0.1), `maxDiffPixels?` (default 0) or `maxDiffRatio?`, `mask?` (≤ 16 of `{ref}` or `{x,y,width,height}` in viewport CSS px), `updateBaseline?` | the capture matches `<screenshots>/baselines/<baseline>.png` (YIQ distance per pixel) |
 
 `locator` (shared with `find` and Gherkin, spec 025): exactly one of `{ref, revision?}`,
-`{role, name?, exact?}` (`exact` default true), `{text, exact?}` (innermost element whose
+`{role, name?, exact?}` (`exact` default true), `{name, exact?}` (any element with a
+non-empty role and that accessible name; `exact` default true), `{text, exact?}` (innermost element whose
 visible text matches; `exact` default false) or `{selector}` (CSS, crosses open shadow roots
 and same-origin iframes). One matching rule for names and texts: whitespace (NBSP included)
 collapsed, `exact:true` = whole string, case-sensitive; `exact:false` = case-insensitive

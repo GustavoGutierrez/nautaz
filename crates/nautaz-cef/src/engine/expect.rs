@@ -92,6 +92,9 @@ if (loc.strategy === 'selector') {
 } else if (loc.strategy === 'role') {
   const role = loc.role.toLowerCase();
   each((el) => { if (roleOf(el, el.tagName.toLowerCase()).toLowerCase() === role) candidates.push(el); });
+} else if (loc.strategy === 'name') {
+  // Spec 025: any element with a non-empty role (the name filter follows).
+  each((el) => { if (roleOf(el, el.tagName.toLowerCase())) candidates.push(el); });
 } else if (loc.strategy === 'text') {
   // The innermost elements whose visible text matches (spec 025: the shared
   // `nameMatches` rule; `exact:false` = case-insensitive substring, `true` = whole text).
@@ -109,7 +112,7 @@ if (loc.strategy === 'selector') {
   });
 }
 let near = [];
-if (loc.strategy === 'role' && loc.name !== null && loc.name !== undefined) {
+if ((loc.strategy === 'role' || loc.strategy === 'name') && loc.name !== null && loc.name !== undefined) {
   const named = candidates.filter((el) => nameMatches(nameOf(el), loc.name, loc.exact));
   if (options.near && !named.some(isVisible)) near = candidates.filter(isVisible).slice(0, 5).map(brief);
   candidates = named;

@@ -71,11 +71,11 @@ if (options.kind === 'selector') {
     }
   }
 } else {
-  const role = options.role.toLowerCase();
+  const role = options.role === null ? null : options.role.toLowerCase();
   const query = '[role],button,a[href],input,select,textarea,summary,details,[aria-label],[contenteditable="true"],h1,h2,h3,h4,h5,h6,img,nav,main,header,footer,form,table,ul,ol,li,dialog,section,article,p,tr,td,th,pre,code';
   for (const root of roots) for (const el of root.querySelectorAll(query)) {
     const node = roleOf(el, el.localName);
-    if (node.toLowerCase() !== role) continue;
+    if (role === null ? !node : node.toLowerCase() !== role) continue;
     if (options.name !== null && !nameMatches(nameOf(el), options.name, options.exact)) continue;
     push(el);
   }
@@ -106,6 +106,10 @@ fn find_dom(page: &Page, query: &FindElementsQuery) -> Result<Found, CommandErro
     let options = match query.locator.strategy()? {
         LocatorStrategy::Role { role, name, exact } => {
             json!({"kind": "role", "role": role.trim(), "name": name, "exact": exact})
+        }
+        // Spec 025: any element with a non-empty role and this name.
+        LocatorStrategy::Name { name, exact } => {
+            json!({"kind": "role", "role": null, "name": name, "exact": exact})
         }
         LocatorStrategy::Text { text, exact } => {
             json!({"kind": "text", "text": text, "exact": exact})
@@ -158,7 +162,8 @@ fn find_ax(
                 name: Some(name),
                 exact,
                 ..
-            } => name_matches(&candidate.name, name, exact),
+            }
+            | LocatorStrategy::Name { name, exact } => name_matches(&candidate.name, name, exact),
             LocatorStrategy::Text { text, exact } => name_matches(&candidate.name, text, exact),
             _ => true,
         })

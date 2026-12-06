@@ -167,7 +167,7 @@ mod tests {
         for (locator, why) in [
             (json!({}), "empty"),
             (json!({"role": "button", "text": "x"}), "two kinds"),
-            (json!({"name": "Entrar"}), "name without role"),
+            (json!({"name": "Entrar", "text": "x"}), "name and text"),
             (json!({"selector": "a", "exact": true}), "exact on selector"),
             (
                 json!({"role": "button", "exact": true}),
@@ -179,6 +179,11 @@ mod tests {
             let q = query(json!({"locator": locator})).unwrap();
             assert_eq!(q.validate().unwrap_err().code, "INVALID_ARGUMENT", "{why}");
         }
+        // Spec 025: `name` alone = any element with a non-empty role.
+        query(json!({"locator": {"name": "Entrar"}}))
+            .unwrap()
+            .validate()
+            .unwrap();
         let with_ref = query(json!({"locator": {"ref": "r1"}})).unwrap();
         let error = with_ref.validate().unwrap_err();
         assert_eq!(error.code, "INVALID_ARGUMENT", "find has no ref locator");

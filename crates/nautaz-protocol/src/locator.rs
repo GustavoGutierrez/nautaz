@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 pub const MAX_LOCATOR_TEXT_CHARS: usize = 2_000;
 
 /// One way to find elements. Exactly one strategy: `ref` (optionally strict with
-/// `revision`), `role` (optionally with `name`, exact by default), `text` or `selector`.
+/// `revision`), `role` (optionally with `name`, exact by default), `name` alone (any
+/// element with a non-empty role, spec 025), `text` or `selector`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Locator {
@@ -48,6 +49,11 @@ pub enum LocatorStrategy<'a> {
         name: Option<&'a str>,
         exact: bool,
     },
+    /// Spec 025: an accessible name with any (non-empty) role.
+    Name {
+        name: &'a str,
+        exact: bool,
+    },
     Text {
         text: &'a str,
         exact: bool,
@@ -73,7 +79,7 @@ impl Locator {
     pub fn strategy(&self) -> Result<LocatorStrategy<'_>, CommandError> {
         let chosen = [
             self.reference.is_some(),
-            self.role.is_some(),
+            self.role.is_some() || self.name.is_some(),
             self.text.is_some(),
             self.selector.is_some(),
         ]
@@ -82,11 +88,8 @@ impl Locator {
         .count();
         if chosen != 1 {
             return Err(CommandError::invalid_argument(
-                "locator needs exactly one of ref, role, text or selector",
+                "locator needs exactly one of ref, role (with optional name), name, text or selector",
             ));
-        }
-        if self.name.is_some() && self.role.is_none() {
-            return Err(CommandError::invalid_argument("locator name requires role"));
         }
         if self.exact.is_some() && self.name.is_none() && self.text.is_none() {
             return Err(CommandError::invalid_argument(
@@ -111,6 +114,12 @@ impl Locator {
                 exact: self.exact.unwrap_or(true),
             });
         }
+        if let Some(name) = &self.name {
+            return Ok(LocatorStrategy::Name {
+                name,
+                exact: self.exact.unwrap_or(true),
+            });
+        }
         if let Some(text) = &self.text {
             return Ok(LocatorStrategy::Text {
                 text,
@@ -129,6 +138,7 @@ impl Locator {
                 check_len("role", role)?;
                 name.map_or(Ok(()), |name| check_len("name", name))
             }
+            LocatorStrategy::Name { name, .. } => check_len("name", name),
             LocatorStrategy::Text { text, .. } => check_len("text", text),
             LocatorStrategy::Selector(selector) => check_len("selector", selector),
         }
@@ -151,6 +161,8 @@ impl Locator {
                 Some(name) => format!("{{role:{role},name~{}}}", cut(name)),
                 None => format!("{{role:{role}}}"),
             },
+            Ok(LocatorStrategy::Name { name, exact: true }) => format!("{{name:{}}}", cut(name)),
+            Ok(LocatorStrategy::Name { name, exact: false }) => format!("{{name~{}}}", cut(name)),
             Ok(LocatorStrategy::Text { text, exact: false }) => format!("{{text:{}}}", cut(text)),
             Ok(LocatorStrategy::Text { text, exact: true }) => format!("{{text={}}}", cut(text)),
             Ok(LocatorStrategy::Selector(selector)) => format!("{{selector:{}}}", cut(selector)),
@@ -165,6 +177,9 @@ impl Locator {
             Ok(LocatorStrategy::Ref { .. }) => json!({"strategy": "ref"}),
             Ok(LocatorStrategy::Role { role, name, exact }) => {
                 json!({"strategy": "role", "role": role.trim(), "name": name.map(normalize_text), "exact": exact})
+            }
+            Ok(LocatorStrategy::Name { name, exact }) => {
+                json!({"strategy": "name", "name": normalize_text(name), "exact": exact})
             }
             Ok(LocatorStrategy::Text { text, exact }) => {
                 json!({"strategy": "text", "text": normalize_text(text), "exact": exact})
@@ -264,7 +279,6 @@ mod tests {
             json!({}),
             json!({"ref":"r1","selector":"#a"}),
             json!({"role":"button","text":"x"}),
-            json!({"name":"Enviar"}),
             json!({"role":"button","exact":false}),
             json!({"selector":"#a","revision":2}),
             json!({"ref":"12"}),
@@ -353,5 +367,32 @@ mod tests {
         assert!(name_matches("Entrar ahora", "entrar", false));
         assert!(name_matches("Pedir\u{a0}AYUDA", "pedir ayuda", false));
         assert!(!name_matches("Salir", "entrar", false));
+    }
+
+    #[test]
+    fn s025_d6_name_without_role_matches_any_role() {
+        let any = locator(json!({"name":" Enviar  ya "})).unwrap();
+        assert_eq!(
+            any.strategy().unwrap(),
+            LocatorStrategy::Name {
+                name: " Enviar  ya ",
+                exact: true
+            }
+        );
+        assert_eq!(any.describe(), "{name:Enviar ya}");
+        assert_eq!(
+            any.probe_options(),
+            json!({"strategy":"name","name":"Enviar ya","exact":true})
+        );
+        let loose = locator(json!({"name":"env","exact":false})).unwrap();
+        assert_eq!(loose.describe(), "{name~env}");
+        for bad in [
+            json!({"name":"a","text":"b"}),
+            json!({"name":"a","selector":"#b"}),
+            json!({"name":"a","ref":"r1"}),
+            json!({"name":"  "}),
+        ] {
+            assert!(locator(bad.clone()).is_err(), "{bad}");
+        }
     }
 }
