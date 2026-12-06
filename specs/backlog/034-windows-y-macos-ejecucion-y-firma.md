@@ -1,6 +1,6 @@
 # 034 — Windows y macOS: ejecución real, firma, notarización y actualización
 
-> **Estado:** backlog — 2026-12-06 — creada al redefinir la [spec 028](../028-windows-y-macos.md) (decisión del usuario, 2026-12-06): la 028 solo compila y empaqueta Windows/macOS en el CI; aquí queda todo lo que necesita máquinas reales, certificados o cuenta de notarización. Conserva los IDs F40, F41 y F46 de la 004. Bloqueada antes de empezar por máquinas Windows 11 x86_64 y macOS Apple Silicon (o runners con escritorio), certificado de firma de Windows y Apple Developer ID.
+> **Estado:** backlog — 2026-12-06 — creada al redefinir la [spec 028](../done/028-windows-y-macos.md) (decisión del usuario, 2026-12-06): la 028 solo compila y empaqueta Windows/macOS en el CI; aquí queda todo lo que necesita máquinas reales, certificados o cuenta de notarización. Conserva los IDs F40, F41 y F46 de la 004. Bloqueada antes de empezar por máquinas Windows 11 x86_64 y macOS Apple Silicon (o runners con escritorio), certificado de firma de Windows y Apple Developer ID.
 
 ## Problema
 

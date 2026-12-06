@@ -1,13 +1,13 @@
 # 028 — Windows y macOS: builds y paquetes en el CI de release
 
-> **Estado:** in-progress — 2026-12-06 — alcance redefinido por el usuario (2026-12-06): la spec se cierra cuando Windows x86_64 y macOS Apple Silicon **compilan y se empaquetan en el workflow de release**. La ejecución real, la firma y la notarización pasan a la [spec 034](backlog/034-windows-y-macos-ejecucion-y-firma.md). Hecho y verificado en local: build cruzado de Windows con `cargo xwin`, instalador NSIS y zip (W1–W4, G1, L1; ver [Evidencia](#evidencia)). **Pendiente del CI** (primer PR `develop`→`main`): job `windows` nativo MSVC (W3/CI1) y job `macos` (M1); sin esa corrida la spec no se cierra.
+> **Estado:** done — 2026-12-06 — cerrada con el release **v0.2.0** (run `47693705353` de `release-linux.yml` en `main`): los jobs `windows` (MSVC nativo, `check_package.py`) y `macos` (`.app` + `.dmg`, `check_package.sh`) pasaron y `publish` adjuntó `Nautaz-0.2.0-Setup-x64.exe`, `nautaz-0.2.0-windows-x64.zip` y `Nautaz-0.2.0-macos-arm64.dmg` al release. Alcance redefinido por el usuario (2026-12-06): compilar y empaquetar, sin firma ni ejecución real, que siguen en la [spec 034](../backlog/034-windows-y-macos-ejecucion-y-firma.md). Ver [Evidencia](#evidencia).
 
 ## Origen
 
-Separada de la [spec 004](004-plataformas-rendimiento-release.md) el 2026-12-06 (regla 6 de [`nautaz-specs`](../.agents/skills/nautaz-specs/SKILL.md)). La versión anterior de esta spec pedía ejecución real, firma, notarización y actualización en máquinas Windows/macOS. El 2026-12-06 el usuario decidió partirla:
+Separada de la [spec 004](../004-plataformas-rendimiento-release.md) el 2026-12-06 (regla 6 de [`nautaz-specs`](../../.agents/skills/nautaz-specs/SKILL.md)). La versión anterior de esta spec pedía ejecución real, firma, notarización y actualización en máquinas Windows/macOS. El 2026-12-06 el usuario decidió partirla:
 
 - **028 (esta):** builds y paquetes de Windows y macOS en el CI de release, sin firma ni prueba en máquina real.
-- **[034](backlog/034-windows-y-macos-ejecucion-y-firma.md):** ejecución real (F40/F41: quitar los gates de `bootstrap.rs` con evidencia), firma, notarización, actualización F46 sin symlinks, workflow `platforms` y render por plataforma.
+- **[034](../backlog/034-windows-y-macos-ejecucion-y-firma.md):** ejecución real (F40/F41: quitar los gates de `bootstrap.rs` con evidencia), firma, notarización, actualización F46 sin symlinks, workflow `platforms` y render por plataforma.
 
 ## Problema
 
@@ -26,9 +26,9 @@ El PR `develop`→`main` compila Nautaz con CEF para `x86_64-pc-windows-msvc` y 
 - macOS Apple Silicon: `.app` con el framework de CEF y los cinco helpers (layout de `cef::build_util::mac`), firma *ad hoc*, `.dmg`.
 - Windows con `--features desktop` (sin `recording`: el prebuilt de `shiguredo_libvpx` para Windows usa `/MD` y no enlaza con el `/MT` de CEF, queda `__declspec(dllimport) longjmp` sin resolver); macOS con `desktop,recording`.
 - Jobs `windows` y `macos` en `release-linux.yml` con cachés de CEF, comprobación de exports PE, ficheros obligatorios y aviso de artefactos sin firmar; `publish` los adjunta.
-- Documentación: [`docs/release-windows-macos.md`](../docs/release-windows-macos.md).
+- Documentación: [`docs/release-windows-macos.md`](../../docs/release-windows-macos.md).
 
-**No alcance (a la [034](backlog/034-windows-y-macos-ejecucion-y-firma.md)):**
+**No alcance (a la [034](../backlog/034-windows-y-macos-ejecucion-y-firma.md)):**
 
 - Quitar los gates de `bootstrap.rs` o ejecutar CEF en Windows/macOS (nunca con `--no-sandbox`).
 - Firma de código, notarización, *stapling*.
@@ -111,13 +111,23 @@ Build cruzado completo desde cero de la DLL (`XWIN_ACCEPT_LICENSE=1 packaging/wi
 - **Linux sin cambios (L1):** `cargo fmt --all --check` limpio; `cargo test --locked` 643/0 (106 raíz + 2 arquitectura + 3 contrato + 24 import + 72 interfaces + 282 protocolo + 109 runtime + 10 theme + 35 update, igual que antes); `cargo test --locked -p nautaz-desktop` 148/0; `cargo clippy --all-targets --locked -- -D warnings` limpio; `cargo check --locked --features cef-check,desktop` OK; `cargo build --locked --features cef-engine,recording` y `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s2.py target/debug/nautaz --headless` **171/171** (dos corridas, antes y después del último cambio); `scripts/audit.sh`: `advisories ok, bans ok, licenses ok, sources ok`, 194 crates con licencia; `cargo check --target x86_64-apple-darwin -p nautaz-runtime -p nautaz-interfaces` y `--target x86_64-pc-windows-gnu` OK. `cargo xwin clippy --target x86_64-pc-windows-msvc --features desktop -p nautaz -p nautaz-cef --lib` sin avisos en el código nuevo (queda el `large_enum_variant` previo de `nautaz-desktop`, que también sale en Linux con `cef-check,desktop`).
 - **Workflows:** `python3 -c 'import yaml'` sobre los 5 workflows y `actionlint` 1.7.12 (contenedor `rhysd/actionlint`, con `shellcheck`) sin errores; `shellcheck` de los scripts nuevos solo con avisos informativos (SC2012 por `ls -t`).
 
-### CI (pendiente)
+### CI (2026-12-06)
 
-| Job | Estado |
+Release [v0.2.0](https://github.com/GustavoGutierrez/nautaz/releases/tag/v0.2.0), run `47693705353` de `release-linux.yml` tras fusionar el PR #4 en `main`: `version`, `package`, `windows`, `macos` y `publish` en verde.
+
+| Artefacto publicado | Tamaño |
 | --- | --- |
-| `windows` (windows-2022, MSVC nativo, `check_package.py` + `--pe`) | sin ejecutar; se verá en el primer PR `develop`→`main` |
-| `macos` (macos-15, `.app` + `.dmg`, `check_package.sh`) | sin ejecutar; nunca compilado (no hay Mac local); el prebuilt `macos_arm64` de libvpx existe |
-| `publish` con los artefactos de Windows/macOS | sin ejecutar; solo tras fusionar |
+| `Nautaz-0.2.0-Setup-x64.exe` (+ `.sha256`) | 146 808 398 B |
+| `nautaz-0.2.0-windows-x64.zip` (+ `.sha256`) | 210 760 325 B |
+| `Nautaz-0.2.0-macos-arm64.dmg` (+ `.sha256`) | 230 382 463 B |
+| Linux: `tar.gz`, `.deb`, AppImage, SBOM y licencias | sin cambios respecto a la 004 |
+
+Defectos que destapó el CI y su corrección (todos en `develop` antes del release):
+
+- **`windows`:** en Git Bash, `link` de coreutils tapaba al `link.exe` de MSVC; `packaging/windows/build.sh` fija `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` desde `$VCToolsInstallDir` (`2c53c6d`).
+- **`neutral (macos-latest)`:** macOS resuelve `/etc`, `/var` y `/tmp` a `/private/...`; `refused_reason` aceptaba `/private/etc/...` como carpeta de artefactos. Corregido con TDD (`94ca63f`).
+- **`quality`:** clippy 1.100 (stable del CI) con lints nuevos frente a la 1.93 local (`463c12d`).
+- **`core`/`neutral (windows-latest)`:** pruebas con funciones o rutas solo de Unix (`std::os::unix`, `/x`, `/tmp/a.sock`) ahora con `#[cfg(unix)]` (`049eb09`, `aa787b1`). `aa787b1` llegó a `develop` después de fusionar el PR #4; no cambia el producto y entra en el siguiente release. Comprobado antes en local con `cargo xwin test` bajo Wine: todo verde salvo las 2 pruebas de arquitectura, que Wine no puede ejecutar (`cargo metadata`).
 
 ## Riesgos
 

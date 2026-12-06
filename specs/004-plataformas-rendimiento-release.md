@@ -1,10 +1,10 @@
 # 004 — S3 Linux: headless, servicio, rendimiento y release
 
-> **Estado:** in-progress — 2026-12-06 — Windows/macOS movidos a la [028](028-windows-y-macos.md) y F45 a la [020](backlog/020-perfiles-de-sesion-persistentes.md); pendiente en Linux: resto de F39 (máquina Ubuntu limpia real, X11/Wayland y AppArmor real), canal de publicación de F46 y resto de F48 (tokens, éxito y fidelidad). Parte A verificada con CEF real (F43 headless nativo, F42 servicio, F44 recuperación y F47 limpieza: `e2e_s3_linux.py` 46 PASS / 0 FAIL / 1 GAP, `e2e_s2.py --headless` 171/171); Parte B en Linux: bundle/.deb, SBOM, licencias, `cargo deny` y actualización firmada con rollback verificados en local y en contenedores (ver [release Linux](../docs/release-linux.md)).
+> **Estado:** in-progress — 2026-12-06 — Windows/macOS movidos a la [028](done/028-windows-y-macos.md) y F45 a la [020](backlog/020-perfiles-de-sesion-persistentes.md); pendiente en Linux: resto de F39 (máquina Ubuntu limpia real, X11/Wayland y AppArmor real), canal de publicación de F46 y resto de F48 (tokens, éxito y fidelidad). Parte A verificada con CEF real (F43 headless nativo, F42 servicio, F44 recuperación y F47 limpieza: `e2e_s3_linux.py` 46 PASS / 0 FAIL / 1 GAP, `e2e_s2.py --headless` 171/171); Parte B en Linux: bundle/.deb, SBOM, licencias, `cargo deny` y actualización firmada con rollback verificados en local y en contenedores (ver [release Linux](../docs/release-linux.md)).
 
 ## Resultado esperado
 
-Distribución autocontenida para Ubuntu y servicio Linux sin escritorio del usuario. El agente controla el mismo contrato en todos los modos. Windows y macOS siguen en la [spec 028](028-windows-y-macos.md) (separada el 2026-12-06). CEF está incluido en el producto; no se descarga un Chrome externo en cada ejecución.
+Distribución autocontenida para Ubuntu y servicio Linux sin escritorio del usuario. El agente controla el mismo contrato en todos los modos. Windows y macOS siguen en la [spec 028](done/028-windows-y-macos.md) (separada el 2026-12-06). CEF está incluido en el producto; no se descarga un Chrome externo en cada ejecución.
 
 ## Partes de la spec
 
@@ -13,7 +13,7 @@ La spec se divide en dos partes con criterios de cierre distintos:
 - **Parte A — slice Linux (en ejecución).** Todo lo que se puede ejecutar y verificar en este Linux x86_64: F42, F43, F44, F47 y la parte de F48 de latencia/CPU/RSS. Se verifica con CEF real en esta máquina.
 - **Parte B — release Linux (en curso).** Resto de F39 (bundle Ubuntu en máquina limpia real, X11/Wayland, AppArmor real), canal de publicación de F46, el resto de F48 (tokens, éxito y fidelidad) y la parte Linux de "Distribución y comercialización".
 
-**División del 2026-12-06:** F40 (Windows desktop), F41 (macOS desktop), la parte Windows/macOS de F46, firma de código y notarización, las filas Windows/macOS/ARM64 de la matriz de plataformas, las texturas compartidas D3D/IOSurface/Metal, el workflow `platforms` y la paridad de transporte de Slice X pasan a la [spec 028](028-windows-y-macos.md). F45 (perfiles persistentes opt-in) pasa a la [spec 020](backlog/020-perfiles-de-sesion-persistentes.md). Los gates de error de Windows/macOS en `bootstrap.rs` siguen intactos.
+**División del 2026-12-06:** F40 (Windows desktop), F41 (macOS desktop), la parte Windows/macOS de F46, firma de código y notarización, las filas Windows/macOS/ARM64 de la matriz de plataformas, las texturas compartidas D3D/IOSurface/Metal, el workflow `platforms` y la paridad de transporte de Slice X pasan a la [spec 028](done/028-windows-y-macos.md). F45 (perfiles persistentes opt-in) pasa a la [spec 020](backlog/020-perfiles-de-sesion-persistentes.md). Los gates de error de Windows/macOS en `bootstrap.rs` siguen intactos.
 
 La spec pasa a `done/` cuando las Partes A y B (Linux) estén cerradas.
 
@@ -30,7 +30,7 @@ La spec pasa a `done/` cuando las Partes A y B (Linux) estén cerradas.
 
 **No alcance:**
 
-- Windows/macOS: ejecución real, firma, notarización e instaladores (spec [028](028-windows-y-macos.md)).
+- Windows/macOS: ejecución real, firma, notarización e instaladores (spec [028](done/028-windows-y-macos.md)).
 - F45 perfiles persistentes opt-in (spec [020](backlog/020-perfiles-de-sesion-persistentes.md)).
 - Ozone Wayland: no se verifica; una sesión solo Wayland resuelve a headless.
 - Ventana desktop (egui) sin display: requiere `DISPLAY` y falla con `DISPLAY_REQUIRED`.
@@ -50,13 +50,13 @@ La spec pasa a `done/` cuando las Partes A y B (Linux) estén cerradas.
 | ID | Requerimiento | Gate verificable | Parte | Estado |
 | --- | --- | --- | --- | --- |
 | F39 | Ubuntu desktop | Bundle y smoke en máquina limpia, X11 y Wayland según soporte declarado | B | parcial: `tar.gz`/`.deb` reproducibles y smoke headless en local y en contenedores Ubuntu 22.04/24.04; falta máquina limpia real, X11/Wayland y AppArmor real |
-| F40 | Windows desktop | Bootstrap sandbox CEF, input sin foco global, empaquetado y actualización | — | movido a la [028](028-windows-y-macos.md) (2026-12-06) |
-| F41 | macOS desktop | App/helper bundles, NSApplication, sandbox configurado, firma/notarización | — | movido a la [028](028-windows-y-macos.md) (2026-12-06) |
+| F40 | Windows desktop | Bootstrap sandbox CEF, input sin foco global, empaquetado y actualización | — | movido a la [028](done/028-windows-y-macos.md) (2026-12-06) |
+| F41 | macOS desktop | App/helper bundles, NSApplication, sandbox configurado, firma/notarización | — | movido a la [028](done/028-windows-y-macos.md) (2026-12-06) |
 | F42 | Linux servicio | Sin observador; misma API y evidencia que desktop | A | verificado (serve y `--service`) |
 | F43 | Linux headless nativo | Ejecutar sin DISPLAY ni WAYLAND_DISPLAY ni Xvfb; renderer/sandbox/PNG/E2E correctos | A | verificado |
 | F44 | Recuperación | Renderer crash afecta espacio correspondiente; reporta error y permite recrear | A | verificado |
 | F45 | Perfiles persistentes opt-in | Cifrado de secretos del SO, locking, exportación autorizada y versión de perfil | — | movido a la [020](backlog/020-perfiles-de-sesion-persistentes.md) (2026-12-06; locking ya existe por F53) |
-| F46 | Actualización | Paquetes/manifiestos firmados, verificación, rollback compatible | B | parcial: núcleo Linux verificado (ed25519, reglas, apply/rollback); falta canal de publicación (Windows/macOS en la [028](028-windows-y-macos.md)) |
+| F46 | Actualización | Paquetes/manifiestos firmados, verificación, rollback compatible | B | parcial: núcleo Linux verificado (ed25519, reglas, apply/rollback); falta canal de publicación (Windows/macOS en la [028](done/028-windows-y-macos.md)) |
 | F47 | Limpieza y retención | Cuotas de memoria/disco/frames, cierre sin procesos huérfanos | A | verificado en disco y procesos; ver límites |
 | F48 | Benchmark reproducible | Reporte de latencia, CPU/RSS, tokens, éxito y fidelidad, con dataset y scripts | A/B | parcial: latencia, CPU y RSS; faltan tokens, éxito y fidelidad |
 
@@ -101,7 +101,7 @@ El resto (bootstrap CEF, señales, aislamiento) se valida con E2E real.
 | 2026-11-14 | Distribución: SBOM, licencias y CVE | verificado en local | `scripts/third_party.py`: CycloneDX 1.5 determinista (159 componentes, 149 crates + CEF, Chromium, libvpx, libwebm) e informe con 114 textos de licencia; `scripts/audit.sh` (`cargo deny` 0.20.2): advisories, bans, licenses y sources ok tras actualizar `clipboard-win` 5.4.1 (yanked) y documentar `RUSTSEC-2026-0192` (solo `desktop`) |
 | 2026-11-14 | CI: `release-linux`, `platforms` (Windows/macOS/Ubuntu), `supply-chain`, `libvpx-source-build` | sin ejecutar | `actionlint` y `shellcheck` sin errores en local; ningún workflow se ha ejecutado en GitHub (`platforms` sigue en la 028 desde 2026-12-06) |
 | — | F40/F41/F45, resto de F39/F46 y de F48, firma/notarización | pendiente | Requiere máquinas Windows/macOS, ejecución de CI, certificados, notarización y una máquina Ubuntu limpia real |
-| 2026-12-06 | División: Windows/macOS (F40, F41, F46 Windows/macOS, firma/notarización, `platforms`, Slice X) a la [028](028-windows-y-macos.md); F45 a la [020](backlog/020-perfiles-de-sesion-persistentes.md) | hecho | Regla 6 de `nautaz-specs`; en la 004 quedan resto de F39, canal de F46 y resto de F48 |
+| 2026-12-06 | División: Windows/macOS (F40, F41, F46 Windows/macOS, firma/notarización, `platforms`, Slice X) a la [028](done/028-windows-y-macos.md); F45 a la [020](backlog/020-perfiles-de-sesion-persistentes.md) | hecho | Regla 6 de `nautaz-specs`; en la 004 quedan resto de F39, canal de F46 y resto de F48 |
 
 ## Evidencia (Parte A)
 
@@ -147,7 +147,7 @@ Rama `spec004-release`; binario `cargo build --release --locked --features cef-e
 - **GL por software en headless.** SwiftShader cuesta ~50 % más CPU. Decidir si se prueba `--use-angle=vulkan` con GPU real o EGL sin X (surfaceless) en una máquina con GPU disponible.
 - **User namespaces.** Distribuciones que los restringen (AppArmor de Ubuntu 24.04 para binarios no confinados) pueden romper el sandbox; el paquete Linux de la Parte B debe declararlo o instalar `chrome-sandbox` setuid.
 - **Cuota por defecto.** 2 GiB total / 1 GiB grabaciones / 512 MiB evidencia (spec 019, 2026-12-06: 6 GiB / 4 GiB para que quepa una grabación de 2 h); ajustable por `NAUTAZ_QUOTA_*_BYTES` (`0` = sin límite).
-- **Resto de la Parte B (Linux)** bloqueado por una máquina Ubuntu limpia real, escritorio X11/Wayland, ejecución de CI y la custodia de la clave de firma; Windows/macOS en la [028](028-windows-y-macos.md).
+- **Resto de la Parte B (Linux)** bloqueado por una máquina Ubuntu limpia real, escritorio X11/Wayland, ejecución de CI y la custodia de la clave de firma; Windows/macOS en la [028](done/028-windows-y-macos.md).
 
 ## Matriz de plataformas
 
@@ -155,7 +155,7 @@ Rama `spec004-release`; binario `cargo build --release --locked --features cef-e
 | --- | --- | --- | --- |
 | Ubuntu 24.04 x86_64 | Primero | Runtime no probado | SDK CEF + dependencias, loader, sandbox, display, smoke |
 
-Las filas Windows 11 x86_64, macOS Apple Silicon/Intel y ARM64 están en la [spec 028](028-windows-y-macos.md).
+Las filas Windows 11 x86_64, macOS Apple Silicon/Intel y ARM64 están en la [spec 028](done/028-windows-y-macos.md).
 
 No basta con que Rust compile para otro target. Los archivos CEF, sandbox, helpers y event loops cambian por plataforma. No eliminar los errores explícitos de S1 antes de completar pruebas nativas.
 
@@ -184,7 +184,7 @@ Para N espacios: cuotas de concurrencia; espacios en medición no se suspenden a
 
 Primero asegurar corrección del pipeline CPU BGRA. Instrumentar copias por frame y bytes/s. A 1280×800, un frame de cuatro bytes/píxel ocupa 4.096.000 bytes antes de compresión; ocho espacios a 30 fps exceden 983 MB/s si se copian todos completos una vez. No confundir menor tamaño PNG con menor coste del framebuffer.
 
-Optimizar dirty rectangles, reutilizar buffers y evitar BGRA→RGBA en cada presentación si el compositor admite BGRA. Luego importar texturas compartidas con los mecanismos disponibles en Linux según CEF/wgpu (D3D e IOSurface/Metal: [028](028-windows-y-macos.md)). Validar synchronization fences, ownership y cierre; nunca reutilizar handles expirados. No afirmar zero-copy hasta instrumentar las copias reales.
+Optimizar dirty rectangles, reutilizar buffers y evitar BGRA→RGBA en cada presentación si el compositor admite BGRA. Luego importar texturas compartidas con los mecanismos disponibles en Linux según CEF/wgpu (D3D e IOSurface/Metal: [028](done/028-windows-y-macos.md)). Validar synchronization fences, ownership y cierre; nunca reutilizar handles expirados. No afirmar zero-copy hasta instrumentar las copias reales.
 
 El frame más nuevo reemplaza pendientes. Grabación necesita otra cola bounded y política explícita de dropping; no puede bloquear el hilo CEF. PNG/video y escritura van a workers con snapshots de datos inmutables. No retener el mutex del estado durante encoding o I/O.
 
@@ -229,7 +229,7 @@ La fidelidad E2E compara solo contenido de página con su configuración declara
 - Fijar versiones y guardar lockfile, checksums del SDK y manifest del bundle; no descargar dependencias arbitrarias en startup del cliente.
 - Generar SBOM SPDX/CycloneDX de crates, SDK, recursos y codecs. Revisar licencias directas/transitivas; conservar notices.
 - Documentar licencia del código propio y de assets/font. Que un SDK permita venta no elimina condiciones de terceros.
-- Windows/macOS (firma, instalador, notarización): [spec 028](028-windows-y-macos.md).
+- Windows/macOS (firma, instalador, notarización): [spec 028](done/028-windows-y-macos.md).
 - Linux: paquete/bundle con dependencias del SO declaradas; sandbox funcional como usuario no-root.
 - Política CVE: seguimiento Chromium/CEF, severidad, plazo de actualización definido por el equipo, test de regresión y rollback.
 - Artefactos con retención configurable; no telemetría de páginas/credenciales por defecto. Logs de diagnóstico opt-in y redactados.
@@ -241,7 +241,7 @@ La fidelidad E2E compara solo contenido de página con su configuración declara
 ## Secuencia incremental
 
 1. Cerrar gate S1 en Linux, sandbox y smoke real.
-2. Integrar scheduler/observación semántica S2; el bootstrap Windows/macOS sigue en la [028](028-windows-y-macos.md).
+2. Integrar scheduler/observación semántica S2; el bootstrap Windows/macOS sigue en la [028](done/028-windows-y-macos.md).
 3. Resolver headless nativo antes de prometer soporte servidor sin display.
 4. Completar Gherkin, grabación, métricas y MCP por lotes de funcionalidades.
 5. Medir corpus; optimizar bottlenecks, no reescribir componentes sin evidencia.
