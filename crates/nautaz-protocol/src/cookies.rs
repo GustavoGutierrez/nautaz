@@ -627,6 +627,8 @@ mod tests {
         );
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s017_r02_from_is_optional_shared_and_rejects_unknown_fields() {
         assert!(

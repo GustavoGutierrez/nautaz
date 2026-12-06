@@ -546,6 +546,8 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s027_r9_allow_evaluate_is_a_user_only_process_switch() {
         // serve: boolean switch, off by default.
@@ -849,6 +851,8 @@ mod tests {
         ));
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s025_cli_gherkin_list_steps_dry_run_messages_and_suggest() {
         let mode = |list: &[&str]| match parse_invocation(&args(list), None, None) {

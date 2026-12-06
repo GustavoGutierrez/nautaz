@@ -496,6 +496,8 @@ mod tests {
         assert_eq!(infer_browser_from_dir(Path::new("/tmp/synthetic")), None);
     }
 
+    // Unix paths ("/x" is not absolute on Windows); the crate reads Linux profiles.
+    #[cfg(unix)]
     #[test]
     fn s017_config_home_prefers_absolute_xdg() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {

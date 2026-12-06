@@ -356,6 +356,8 @@ mod tests {
         Ok(query)
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_artifacts_actions_take_only_their_fields() {
         assert!(query(json!({"action":"dirs"})).is_ok());
@@ -388,6 +390,8 @@ mod tests {
         assert!(query(json!({"action":"setDirs","downloads":"/d"})).is_err());
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_set_dirs_requires_clean_absolute_paths() {
         for bad in [

@@ -511,6 +511,8 @@ mod command_tests {
         Ok(command)
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s027_r13_plan_rejects_evaluate_without_allow_evaluate() {
         let step = json!({"op":"evaluate","function":"(s) => document.querySelectorAll(s).length","arg":"h1","as":"count"});

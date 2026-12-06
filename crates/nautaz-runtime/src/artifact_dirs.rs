@@ -732,6 +732,8 @@ mod tests {
         );
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_config_path_follows_nautaz_then_xdg_then_home() {
         let get = |pairs: &'static [(&'static str, &'static str)]| {
@@ -877,6 +879,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_registry_set_reset_and_defaults_persist_and_apply_at_once() {
         let root = temp("registry");
@@ -968,6 +972,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_saved_file_drops_invalid_entries_and_survives_corruption() {
         let saved = SavedArtifacts::parse(

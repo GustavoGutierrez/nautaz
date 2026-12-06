@@ -862,6 +862,8 @@ mod tests {
         assert_eq!(parse_state_file(&too_big).unwrap_err().code, "STATE_FORMAT");
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s027_r7_state_load_is_a_clearable_cookie_session() {
         let load = query(
@@ -899,6 +901,8 @@ mod tests {
         assert!(sessions.remove("id-1").is_some());
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s027_r6_state_applies_cookie_policy_and_domains_required() {
         // Domains are required in save and load (domains or allDomains:true, not both).

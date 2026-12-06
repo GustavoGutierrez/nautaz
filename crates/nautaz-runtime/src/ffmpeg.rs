@@ -331,6 +331,8 @@ mod tests {
         assert!(parse_h264_encoders("garbage\n\n").is_empty());
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_find_in_path_skips_relative_entries() {
         let exists = |path: &Path| path == Path::new("/usr/bin/ffmpeg");
