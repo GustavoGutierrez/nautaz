@@ -958,6 +958,19 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
             );
             continue;
         }
+        // Spec 032: the engine records each plan step as its own command, then the plan
+        // (at its end, with its start time). Those concrete steps already carry the
+        // substituted values; expanding the plan again would repeat them with `${name}`.
+        if op == "plan"
+            && entries.iter().any(|inner| {
+                inner.kind == "command"
+                    && inner.seq < entry.seq
+                    && inner.at_ms >= entry.at_ms
+                    && inner.op.as_deref() != Some("plan")
+            })
+        {
+            continue;
+        }
         builder.duration_ms += entry.duration_ms.unwrap_or(0);
         match op {
             "plan" => {

@@ -1635,4 +1635,37 @@ mod s032_tests {
         let notes = plan["annotations"][0]["notes"].to_string();
         assert!(notes.contains("body"), "{plan}");
     }
+
+    /// The engine records every plan step as its own command and then the plan itself
+    /// (at its end, with the start time): the derived plan keeps the concrete steps once
+    /// and does not expand the plan again (its `${name}` would have no value).
+    #[test]
+    fn s032_r1_evidence_plan_steps_are_not_duplicated() {
+        let mut recorder = EvidenceRecorder::new(
+            "e1".into(),
+            "s".into(),
+            EvidenceConfig::new(false, None, None, None),
+            1_000,
+            10,
+        );
+        let add = json!({"space":"s","action":"add",
+            "rule":{"url":"http://127.0.0.1:9/api","fulfill":{"status":500}}});
+        let emulation = json!({"space":"s","cpuThrottling":2});
+        let planned = json!({"space":"s","variables":{"base":"http://127.0.0.1:9"},"steps":[
+            {"op":"route","action":"add","rule":{"url":"${base}/api","fulfill":{"status":500}}},
+            {"op":"emulation","cpuThrottling":2}
+        ]});
+        recorder.record_command("route", &add, Ok(()), 1, None, 11, 1_001);
+        recorder.record_command("emulation", &emulation, Ok(()), 1, None, 12, 1_002);
+        recorder.record_command("plan", &planned, Ok(()), 5, None, 13, 1_000);
+        let plan = derive_reexecution_plan(recorder.entries());
+        let ops: Vec<&str> = plan["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["op"].as_str().unwrap())
+            .collect();
+        assert_eq!(ops, ["route", "emulation"], "{plan}");
+        assert!(!plan.to_string().contains("${base}"), "{plan}");
+    }
 }
