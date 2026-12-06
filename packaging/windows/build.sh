@@ -70,6 +70,13 @@ windows_host=0
 if [ "$windows_host" = 1 ]; then
   target_dir=${CARGO_TARGET_DIR:-target}
   cargo_cmd=(cargo rustc)
+  # In a Visual Studio environment (msvc-dev-cmd) rustc calls `link.exe` from PATH, and Git
+  # Bash puts its coreutils `link` first. Point cargo at MSVC's linker explicitly.
+  if [ -n "${VCToolsInstallDir:-}" ] && [ -z "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:-}" ]; then
+    msvc_link="$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64/link.exe"
+    [ -f "$msvc_link" ] || { echo "build.sh: MSVC linker not found at $msvc_link" >&2; exit 1; }
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$msvc_link"
+  fi
 else
   target_dir=${CARGO_TARGET_DIR:-target/xwin}
   cargo_cmd=(cargo xwin rustc)
