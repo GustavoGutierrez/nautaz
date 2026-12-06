@@ -73,7 +73,7 @@ if (options.kind === 'selector') {
   }
 } else {
   const role = options.role === null ? null : options.role.toLowerCase();
-  const query = '[role],button,a[href],input,select,textarea,summary,details,[aria-label],[contenteditable="true"],h1,h2,h3,h4,h5,h6,img,nav,main,header,footer,form,table,ul,ol,li,dialog,section,article,p,tr,td,th,pre,code';
+  const query = '[role],button,a[href],input,select,textarea,summary,details,[aria-label],[contenteditable]:not([contenteditable="false"]),h1,h2,h3,h4,h5,h6,img,nav,main,header,footer,form,table,ul,ol,li,dialog,section,article,p,tr,td,th,pre,code';
   for (const root of roots) for (const el of root.querySelectorAll(query)) {
     const node = roleOf(el, el.localName);
     if (role === null ? !node : node.toLowerCase() !== role) continue;

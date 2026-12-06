@@ -150,9 +150,14 @@ const PROBE_TEMPLATE: &str = r#"
     }
     return false;
   };
+  // Spec 031 R6: the root of a contenteditable region (not its editable descendants).
+  const isEditingHost = (el) => !!el && el.nodeType === 1 && el.isContentEditable
+    && !(el.parentElement && el.parentElement.isContentEditable);
   const roleOf = (el, tag) => {
     const explicit = el.getAttribute('role');
     if (explicit) return explicit;
+    // Spec 031 R6: an editing host without a role is a textbox (as in Chromium's AX tree).
+    if (tag !== 'input' && tag !== 'textarea' && isEditingHost(el)) return 'textbox';
     if (tag === 'a' && el.hasAttribute('href')) return 'link';
     if (tag === 'button') return 'button';
     if (tag === 'textarea') return 'textbox';
@@ -209,6 +214,11 @@ const PROBE_TEMPLATE: &str = r#"
         .map(node => (node.textContent || '').trim())
         .join(' ').trim();
       if (text) return text;
+    }
+    // Spec 031 R6: a contenteditable textbox is named by aria-label/labelledby/title or
+    // aria-placeholder, never by what was typed into it.
+    if (!el.getAttribute('role') && isEditingHost(el)) {
+      return (el.getAttribute('title') || el.getAttribute('aria-placeholder') || '').trim();
     }
     if (el.labels && el.labels.length) {
       const text = Array.from(el.labels).map(label => (label.textContent || '').trim()).join(' ').trim();
@@ -900,7 +910,7 @@ send({ matched });
 const WAIT_ROLE_BODY: &str = r#"
 const role = __ROLE__.toLowerCase();
 const name = __NAME__;
-const query = '[role],button,a[href],input,select,textarea,[aria-label],[contenteditable="true"],h1,h2,h3,h4,h5,h6,img';
+const query = '[role],button,a[href],input,select,textarea,[aria-label],[contenteditable]:not([contenteditable="false"]),h1,h2,h3,h4,h5,h6,img';
 const scan = (root) => {
   for (const el of root.querySelectorAll(query)) {
     if (!isVisible(el)) continue;

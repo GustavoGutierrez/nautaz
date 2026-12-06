@@ -1,0 +1,42 @@
+{
+  "schema": "nautaz.steps/v1",
+  "steps": [
+    {
+      "id": "login.as",
+      "lang": "en",
+      "expression": "I log in as {string} with secret {secret}",
+      "description": "Open the login page, sign in and wait for the welcome text",
+      "steps": [
+        "the fixture app at \"/login\"",
+        "I fill \"Usuario\" with {1}",
+        "I fill \"Clave\" with secret {2}",
+        "I click the button \"Entrar\"",
+        "I see \"Bienvenido\""
+      ]
+    },
+    {
+      "id": "login.as",
+      "lang": "es",
+      "expression": "inicio sesión como {string} con el secreto {secret}",
+      "steps": [
+        "la aplicación de fixture en \"/login\"",
+        "completo el campo \"Usuario\" con {1}",
+        {
+          "text": "completo el formulario:",
+          "dataTable": [["Campo", "Secreto"], ["Clave", "{2}"]]
+        },
+        "pulso el botón \"Entrar\"",
+        "aparece \"Bienvenido\""
+      ]
+    },
+    {
+      "id": "note.write",
+      "lang": "en",
+      "expression": "I write the note {string} in {string}",
+      "steps": [
+        "I fill {2} with {1}",
+        "the field {2} has value {1}"
+      ]
+    }
+  ]
+}
