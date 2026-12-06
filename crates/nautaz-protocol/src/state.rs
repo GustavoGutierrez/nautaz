@@ -49,20 +49,33 @@ pub const STATE_SEED_PATH: &str = "/__nautaz_state__";
 pub enum StateAction {
     Save,
     Load,
+    /// Spec 039 (R2): is there a state key in the user's keyring (ids only, never the key)?
+    KeyStatus,
+    /// Spec 039 (R2): delete one state key (`keyId` and `confirm:true`). Every file
+    /// encrypted with it becomes unreadable for good.
+    KeyDelete,
 }
 impl StateAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Save => "save",
             Self::Load => "load",
+            Self::KeyStatus => "keyStatus",
+            Self::KeyDelete => "keyDelete",
         }
+    }
+    /// Spec 039 (R2): key management, not about a space or a file.
+    pub fn is_key(self) -> bool {
+        matches!(self, Self::KeyStatus | Self::KeyDelete)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StateQuery {
-    pub space: String,
+    /// Required by `save`/`load`; absent in the key actions (spec 039).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     pub action: StateAction,
     /// Absolute path of the state file (explicit). Exactly one of `path` or `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,11 +98,34 @@ pub struct StateQuery {
     pub overwrite: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<String>,
+    /// Spec 039 (R2): `keyDelete` only — the id of the key to delete (`keyStatus` lists them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// Spec 039 (R2): `keyDelete` only — must be `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
 }
 impl StateQuery {
+    /// The space of `save`/`load` (`None` in the key actions).
+    pub fn space(&self) -> Option<&str> {
+        self.space.as_deref()
+    }
+    /// The space of a validated `save`/`load` (empty in the key actions).
+    pub fn space_id(&self) -> &str {
+        self.space.as_deref().unwrap_or_default()
+    }
     pub fn validate(&self) -> Result<(), CommandError> {
         let action = self.action.as_str();
-        if self.space.is_empty() || self.space.len() > 128 {
+        if self.action.is_key() {
+            return self.validate_key();
+        }
+        if self.key_id.is_some() || self.confirm.is_some() {
+            return Err(CommandError::invalid_argument(format!(
+                "state {action} does not take keyId or confirm (keyDelete options)"
+            )));
+        }
+        let space = self.space.as_deref().unwrap_or_default();
+        if space.is_empty() || space.len() > 128 {
             return Err(CommandError::invalid_argument(format!(
                 "state {action} requires a space (1-128 characters)"
             )));
@@ -134,9 +170,45 @@ impl StateQuery {
         self.sensitive_allowance()?;
         Ok(())
     }
-    /// Both actions read or change credentials of the space.
+    /// Spec 039 (R2): the key actions take only `keyId`/`confirm` (delete).
+    fn validate_key(&self) -> Result<(), CommandError> {
+        let action = self.action.as_str();
+        let space_or_file = self.space.is_some()
+            || self.path.is_some()
+            || self.name.is_some()
+            || self.encrypt.is_some()
+            || self.domains.is_some()
+            || self.all_domains.is_some()
+            || self.allow_sensitive.is_some()
+            || self.overwrite.is_some()
+            || self.lease.is_some();
+        if space_or_file {
+            return Err(CommandError::invalid_argument(format!(
+                "state {action} manages the user's state key: it takes no space, lease, file or domains"
+            )));
+        }
+        if self.action == StateAction::KeyStatus {
+            if self.key_id.is_some() || self.confirm.is_some() {
+                return Err(CommandError::invalid_argument(
+                    "state keyStatus takes no options (keyId and confirm are keyDelete options)",
+                ));
+            }
+            return Ok(());
+        }
+        let Some(id) = self.key_id.as_deref().filter(|id| valid_state_key_id(id)) else {
+            return Err(CommandError::invalid_argument(
+                "state keyDelete needs keyId (1..=64 letters, digits or dashes; see state keyStatus)",
+            ));
+        };
+        if self.confirm != Some(true) {
+            return Err(state_key_confirm_required(id));
+        }
+        Ok(())
+    }
+    /// `save`/`load` read or change credentials of the space; the key actions have no
+    /// space to lease.
     pub fn requires_lease(&self) -> bool {
-        true
+        !self.action.is_key()
     }
     pub fn all_domains(&self) -> bool {
         self.all_domains == Some(true)
@@ -505,6 +577,83 @@ pub fn state_key_unavailable(key_id: &str, reason: &str) -> CommandError {
         ),
     )
     .with_details(json!({"keyId": key_id, "keySource": STATE_KEY_SOURCE}))
+}
+
+/// Spec 039 (R2): label of the key item in the user's keyring (Seahorse shows it).
+pub const STATE_KEY_LABEL: &str = "Nautaz state file key";
+
+const STATE_KEY_DELETE_CONSEQUENCE: &str = "every state file encrypted with this key cannot be opened any more, on any machine; there is no recovery";
+
+/// Spec 039 (R2): `keyDelete` without `confirm:true`.
+pub fn state_key_confirm_required(key_id: &str) -> CommandError {
+    CommandError::new(
+        "STATE_KEY_CONFIRM_REQUIRED",
+        format!(
+            "deleting the state key {key_id} needs confirm:true: {STATE_KEY_DELETE_CONSEQUENCE}. Load and save those files again without encrypt first if you still need them"
+        ),
+    )
+    .with_details(json!({"keyId": key_id}))
+}
+
+/// Spec 039 (R2): `keyDelete` of an id the keyring does not hold.
+pub fn state_key_not_found(key_id: &str) -> CommandError {
+    CommandError::new(
+        "STATE_KEY_NOT_FOUND",
+        format!("there is no state key {key_id} in this user's keyring (see state keyStatus)"),
+    )
+    .with_details(json!({"keyId": key_id}))
+}
+
+/// Spec 039 (R2): one state key as `keyStatus` shows it (never the key itself).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateKeyInfo {
+    pub key_id: String,
+    /// The key new encrypted files are sealed with.
+    pub current: bool,
+}
+
+/// Spec 039 (R2): the `keyStatus` answer. A keyring that does not answer is a report
+/// (`available:false` with the reason), not an error.
+pub fn state_key_status_report(
+    key_source: &str,
+    keys: Result<Vec<StateKeyInfo>, CommandError>,
+) -> Value {
+    let mut report = json!({
+        "action": StateAction::KeyStatus.as_str(),
+        "keySource": key_source,
+        "label": STATE_KEY_LABEL,
+        "warning": format!("state keyDelete removes a key for good: {STATE_KEY_DELETE_CONSEQUENCE}"),
+    });
+    match keys {
+        Ok(keys) => {
+            report["available"] = json!(true);
+            report["present"] = json!(!keys.is_empty());
+            report["current"] = json!(keys.iter().find(|key| key.current).map(|key| &key.key_id));
+            report["keys"] = keys
+                .iter()
+                .map(|key| json!({"keyId": key.key_id, "current": key.current}))
+                .collect();
+        }
+        Err(error) => {
+            report["available"] = json!(false);
+            report["present"] = Value::Null;
+            report["current"] = Value::Null;
+            report["keys"] = json!([]);
+            report["reason"] = json!(error.message);
+        }
+    }
+    report
+}
+
+/// Spec 039 (R2): the `keyDelete` answer.
+pub fn state_key_delete_report(key_source: &str, key_id: &str) -> Value {
+    json!({
+        "action": StateAction::KeyDelete.as_str(),
+        "deleted": true,
+        "keyId": key_id,
+        "keySource": key_source,
+        "warning": format!("deleted: {STATE_KEY_DELETE_CONSEQUENCE}. The next encrypted save creates a new key"),
+    })
 }
 
 fn bad_text(text: &str, max: usize) -> bool {
@@ -1457,5 +1606,131 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn s039_r2_key_actions_take_no_space_and_delete_needs_an_id_and_confirm() {
+        // keyStatus: no space, no file, no domains; never gated by a lease.
+        let status = query(json!({"action":"keyStatus"})).unwrap();
+        assert_eq!(status.action, StateAction::KeyStatus);
+        assert!(status.action.is_key());
+        assert!(!status.requires_lease());
+        assert_eq!(status.space(), None);
+        for extra in [
+            json!({"space":"s"}),
+            json!({"name":"t.json"}),
+            json!({"path":"/tmp/t.json"}),
+            json!({"allDomains":true}),
+            json!({"domains":["tienda.example.test"]}),
+            json!({"encrypt":true}),
+            json!({"overwrite":true}),
+            json!({"lease":"t"}),
+            json!({"keyId":"0123abcd"}),
+            json!({"confirm":true}),
+        ] {
+            let mut bad = json!({"action":"keyStatus"});
+            for (key, value) in extra.as_object().unwrap() {
+                bad[key] = value.clone();
+            }
+            assert_eq!(
+                query(bad.clone()).unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
+        // keyDelete: an explicit key id and confirm:true; without confirm the error warns
+        // that the files encrypted with that key become unreadable.
+        let delete =
+            query(json!({"action":"keyDelete","keyId":"0123abcd","confirm":true})).unwrap();
+        assert_eq!(delete.key_id.as_deref(), Some("0123abcd"));
+        assert!(!delete.requires_lease());
+        let error = query(json!({"action":"keyDelete","keyId":"0123abcd"})).unwrap_err();
+        assert_eq!(error.code, "STATE_KEY_CONFIRM_REQUIRED");
+        assert!(
+            error.message.contains("cannot be opened"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.details.as_ref().unwrap()["keyId"], "0123abcd");
+        assert_eq!(
+            query(json!({"action":"keyDelete","keyId":"0123abcd","confirm":false}))
+                .unwrap_err()
+                .code,
+            "STATE_KEY_CONFIRM_REQUIRED"
+        );
+        for bad in [
+            json!({"action":"keyDelete","confirm":true}),
+            json!({"action":"keyDelete","keyId":"","confirm":true}),
+            json!({"action":"keyDelete","keyId":"../x","confirm":true}),
+            json!({"action":"keyDelete","keyId":"a".repeat(65),"confirm":true}),
+            json!({"action":"keyDelete","keyId":"0123abcd","confirm":true,"space":"s"}),
+            json!({"action":"keyDelete","keyId":"0123abcd","confirm":true,"name":"t.json"}),
+        ] {
+            assert_eq!(
+                query(bad.clone()).unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
+        // save/load still need a space; keyId and confirm are key options only.
+        assert!(query(json!({"action":"save","name":"t.json","allDomains":true})).is_err());
+        assert!(
+            query(json!({"space":"s","action":"save","name":"t.json","allDomains":true,"confirm":true}))
+                .is_err()
+        );
+        assert!(
+            query(json!({"space":"s","action":"load","name":"t.json","allDomains":true,"keyId":"0123abcd"}))
+                .is_err()
+        );
+        let save =
+            query(json!({"space":"s","action":"save","name":"t.json","allDomains":true})).unwrap();
+        assert_eq!(save.space(), Some("s"));
+        assert!(!save.action.is_key());
+    }
+
+    #[test]
+    fn s039_r2_key_reports_name_ids_never_key_material() {
+        let report = state_key_status_report(
+            "test-keyring",
+            Ok(vec![StateKeyInfo {
+                key_id: "0123abcd".into(),
+                current: true,
+            }]),
+        );
+        assert_eq!(report["action"], "keyStatus");
+        assert_eq!(report["keySource"], "test-keyring");
+        assert_eq!(report["available"], true);
+        assert_eq!(report["present"], true);
+        assert_eq!(report["current"], "0123abcd");
+        assert_eq!(report["keys"][0]["keyId"], "0123abcd");
+        assert_eq!(report["label"], STATE_KEY_LABEL);
+        assert!(report["warning"].as_str().unwrap().contains("keyDelete"));
+        // No key yet: present false, current null.
+        let empty = state_key_status_report("secret-service", Ok(vec![]));
+        assert_eq!(empty["present"], false);
+        assert!(empty["current"].is_null());
+        assert_eq!(empty["keys"], json!([]));
+        // The store did not answer: a report (not an error) with the reason.
+        let down = state_key_status_report(
+            "secret-service",
+            Err(CommandError::new("STATE_KEY_UNAVAILABLE", "no session bus")),
+        );
+        assert_eq!(down["available"], false);
+        assert!(down["present"].is_null());
+        assert!(down["reason"].as_str().unwrap().contains("no session bus"));
+        // Delete: names the id and the consequence.
+        let deleted = state_key_delete_report("test-keyring", "0123abcd");
+        assert_eq!(deleted["action"], "keyDelete");
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(deleted["keyId"], "0123abcd");
+        assert!(
+            deleted["warning"]
+                .as_str()
+                .unwrap()
+                .contains("cannot be opened")
+        );
+        let missing = state_key_not_found("0123abcd");
+        assert_eq!(missing.code, "STATE_KEY_NOT_FOUND");
+        assert_eq!(missing.details.as_ref().unwrap()["keyId"], "0123abcd");
     }
 }

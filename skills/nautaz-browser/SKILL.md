@@ -50,7 +50,9 @@ socket; never use OS mouse/keyboard or screen tools for it.
 - State files (`state save`) hold the session's cookies and `localStorage` (plain by default,
   `encrypt:true` = AES-256-GCM with a key in the user's Secret Service, not portable): only by
   `name` in the user's state folder or at a path the user chose, with explicit `domains`;
-  never commit or share them. Over MCP only by `name`.
+  never commit or share them. Over MCP only by `name`. The encryption key belongs to the user:
+  `state keyStatus`/`keyDelete` are for the user's CLI only (not over MCP); never delete it or
+  add `confirm:true` on your own (spec 039).
 
 ## Decision Gates
 

@@ -3,7 +3,7 @@
 > **Estado:** done — 2026-12-06 — R1–R5 verificados en Linux (headless y ventana). Creada al
 > cerrar la spec 027 ([`027-storage-estado-y-evaluate.md`](027-storage-estado-y-evaluate.md))
 > con la revisión visual que quedó sin hacer y sus preguntas abiertas P2, P4, P6 y P7. Lo que
-> queda va a la [039](../backlog/039-estado-seguimiento.md).
+> queda va a la [039](039-estado-seguimiento.md).
 
 ## Problema
 

@@ -15,8 +15,25 @@ use nautaz_protocol::{
 };
 use serde_json::Value;
 
+/// Captures and recordings: the first rows, followed by the default recording format.
+pub const MEDIA_KINDS: [ArtifactKind; 2] = [ArtifactKind::Screenshots, ArtifactKind::Recordings];
+/// Spec 039 (R3): state files, HAR files and traces, under «Otros datos».
+pub const DATA_KINDS: [ArtifactKind; 3] =
+    [ArtifactKind::State, ArtifactKind::Har, ArtifactKind::Traces];
 /// Folder kinds shown in the section, in order.
-pub const UI_KINDS: [ArtifactKind; 2] = [ArtifactKind::Screenshots, ArtifactKind::Recordings];
+pub const UI_KINDS: [ArtifactKind; 5] = [
+    MEDIA_KINDS[0],
+    MEDIA_KINDS[1],
+    DATA_KINDS[0],
+    DATA_KINDS[1],
+    DATA_KINDS[2],
+];
+
+/// Spec 039 (R3): a line under a row's name that matters for its folder (the state folder
+/// holds sessions and retention never prunes it).
+pub fn kind_note(locale: Locale, kind: ArtifactKind) -> Option<&'static str> {
+    (kind == ArtifactKind::State).then(|| tr(locale, Key::ArtifactsStateNote))
+}
 
 /// Longest path shown in a row before it is shortened in the middle (Manrope 12 px in
 /// the 336 px wide panel).
@@ -72,7 +89,14 @@ pub fn parse_view(value: &Value) -> Option<DirsView> {
     let dirs = value.get("dirs")?;
     let mut rows = Vec::new();
     for kind in UI_KINDS {
-        let dir = dirs.get(kind.as_str())?;
+        // The media rows are required; a view without the data kinds (an older daemon)
+        // still shows the rest.
+        let Some(dir) = dirs.get(kind.as_str()) else {
+            if MEDIA_KINDS.contains(&kind) {
+                return None;
+            }
+            continue;
+        };
         rows.push(DirRow {
             kind,
             path: dir.get("path")?.as_str()?.to_owned(),
@@ -339,6 +363,12 @@ mod tests {
                     "default": "/w/artifacts/recordings"},
                 "pdf": {"path": "/w/artifacts/pdf", "via": "artifacts", "saved": null, "overriddenBy": null},
                 "evidence": {"path": "/w/artifacts/evidence", "via": "artifacts", "saved": null, "overriddenBy": null},
+                "state": {"path": "/home/u/.auth", "via": "config", "saved": "/home/u/.auth",
+                    "overriddenBy": null, "default": "/w/artifacts/state"},
+                "har": {"path": "/w/artifacts/har", "via": "artifacts", "saved": null,
+                    "overriddenBy": null, "default": "/w/artifacts/har"},
+                "traces": {"path": "/f/traces", "via": "flag", "saved": "/home/u/traces",
+                    "overriddenBy": "flag", "default": "/w/artifacts/traces"},
             },
             "base": "/w/artifacts",
             "config": "/c/artifacts.json",
@@ -373,6 +403,73 @@ mod tests {
             }
         );
         assert_eq!(view.defaults_via, DirVia::Config);
+    }
+
+    #[test]
+    fn s039_r3_state_har_and_traces_rows_after_the_media_rows() {
+        assert_eq!(
+            UI_KINDS.to_vec(),
+            [MEDIA_KINDS.to_vec(), DATA_KINDS.to_vec()].concat()
+        );
+        assert_eq!(
+            DATA_KINDS,
+            [ArtifactKind::State, ArtifactKind::Har, ArtifactKind::Traces]
+        );
+        let parsed = parse_view(&view()).unwrap();
+        assert_eq!(
+            parsed.rows.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            UI_KINDS.to_vec()
+        );
+        let state = parsed.row(ArtifactKind::State).unwrap();
+        assert_eq!(state.path, "/home/u/.auth");
+        assert_eq!(state.via, DirVia::Config);
+        assert_eq!(state.default, "/w/artifacts/state");
+        let traces = parsed.row(ArtifactKind::Traces).unwrap();
+        assert_eq!(
+            override_text(Locale::Es, traces).unwrap(),
+            "--traces-dir sustituye a la carpeta guardada mientras esté definida."
+        );
+        assert_eq!(
+            kind_label(Locale::Es, ArtifactKind::State),
+            "Archivos de estado"
+        );
+        assert_eq!(kind_label(Locale::En, ArtifactKind::Har), "HAR files");
+        assert_eq!(kind_label(Locale::En, ArtifactKind::Traces), "Traces");
+        // The state folder holds sessions and is never pruned: the row says so.
+        assert!(
+            kind_note(Locale::Es, ArtifactKind::State)
+                .unwrap()
+                .contains("nunca")
+        );
+        assert!(
+            kind_note(Locale::En, ArtifactKind::State)
+                .unwrap()
+                .contains("never")
+        );
+        assert_eq!(kind_note(Locale::Es, ArtifactKind::Recordings), None);
+        // «Aplicar» and «Restablecer» build valid protocol commands for the new rows.
+        for kind in DATA_KINDS {
+            let ApplyInput::Ready(query) = apply_input(Locale::Es, kind, " /home/u/datos ") else {
+                panic!("{kind:?}")
+            };
+            assert_eq!(query.dirs(), vec![(kind, "/home/u/datos")]);
+            assert!(query.validate().is_ok());
+            assert!(reset_query(kind).validate().is_ok());
+        }
+        // A daemon view without these kinds still shows the media rows.
+        let mut older = view();
+        for kind in ["state", "har", "traces"] {
+            older["dirs"].as_object_mut().unwrap().remove(kind);
+        }
+        assert_eq!(
+            parse_view(&older)
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.kind)
+                .collect::<Vec<_>>(),
+            MEDIA_KINDS.to_vec()
+        );
     }
 
     #[test]

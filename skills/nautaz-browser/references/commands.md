@@ -1076,11 +1076,23 @@ plain and portable by default, encrypted with `encrypt:true` (spec 033).
   `path`, `bytes` and `sha256` (plus `encrypted`/`keyId`) only. Not in `plan`, not in evidence
   re-execution. Over MCP only through `act` with `name` (never `path`; spec 033).
 - `policy {state:"deny"}` turns it off for a space (`POLICY_DENY`).
+- After `load` the seed pages are gone from the history (spec 039): `canGoBack:false`, and
+  `back`/`forward` neither return to `<origin>/__nautaz_state__` nor send a request.
+- **Key management (spec 039, user only — never over MCP):** `keyStatus` and `keyDelete` take no
+  `space`, `lease`, file or domains. `keyStatus` lists the ids of the state keys in the user's
+  keyring (`present`, `current`, `keys[]`; never key material); a keyring that does not answer is
+  `available:false` with a `reason`, not an error. `keyDelete` needs the `keyId` and
+  `confirm:true` (else `STATE_KEY_CONFIRM_REQUIRED`); deleting a key makes every file encrypted
+  with it unreadable for good (`STATE_KEY_UNAVAILABLE`), so load and re-save those files without
+  `encrypt` first. Unknown id → `STATE_KEY_NOT_FOUND`. The next encrypted save creates a new key.
+  There is no rotation: Nautaz cannot find every file sealed with the old key to re-encrypt it.
 
 | `action` | Params | Result |
 | --- | --- | --- |
 | `save` | `path` \| `name`, `domains` \| `allDomains:true`, `allowSensitive?`, `overwrite?`, `encrypt?`, `lease?` | `{action, path, name, format, encrypted, keyId?, keySource?, cookies, origins, localStorageItems, bytes, sha256, mode:"0600", skipped:{cookies,origins}, sensitiveSkipped, warnings, values:"never-returned"}` |
 | `load` | `path` \| `name`, `domains` \| `allDomains:true`, `allowSensitive?`, `lease?` | same counts + `name`, `encrypted`, `keyId?`, `cookieSession`, `failed:{cookies}` |
+| `keyStatus` | none (no `space`) | `{action, keySource, label, available, present, current, keys:[{keyId, current}], reason?, warning}` |
+| `keyDelete` | `keyId`, `confirm:true` (no `space`) | `{action, deleted:true, keyId, keySource, warning}` |
 
 ```json
 {"method":"state","params":{"space":"SP","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"],"lease":"TOKEN"}}
@@ -1088,6 +1100,8 @@ plain and portable by default, encrypted with `encrypt:true` (spec 033).
 {"method":"state","params":{"space":"NEW","action":"load","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"]}}
 {"method":"state","params":{"space":"SP","action":"save","name":"shop.json","domains":["shop.example.test"],"encrypt":true}}
 {"method":"state","params":{"space":"NEW","action":"load","name":"shop.json","domains":["shop.example.test"]}}
+{"method":"state","params":{"action":"keyStatus"}}
+{"method":"state","params":{"action":"keyDelete","keyId":"0123456789abcdef0123456789abcdef","confirm":true}}
 ```
 
 ### `evaluate` (lease) — restricted JavaScript, off by default

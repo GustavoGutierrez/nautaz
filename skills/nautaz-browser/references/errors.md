@@ -104,6 +104,8 @@ timed-out mutation as possibly applied (inspect the page).
 | `STATE_FORMAT` | Not a `nautaz.state/v1`/`v2` file (version, shape, size > 32 MiB); never echoes values | Save the state again with this Nautaz |
 | `STATE_FILE_INVALID` | An encrypted state file (`v2`) failed authentication: a changed byte, header or `keyId` that does not match its key (spec 033) | The file was altered or damaged: save it again |
 | `STATE_KEY_UNAVAILABLE` | Encrypted `save`/`load` without the key: no Secret Service (no session bus, locked or refused keyring) or the file's `keyId` is not in this user's keyring (another machine); `keyId` and `keySource` in the error | Unlock the keyring, use the machine that saved it, or ask the user for a plain (portable) file |
+| `STATE_KEY_CONFIRM_REQUIRED` | `state keyDelete` without `confirm:true` (spec 039); the message says every file encrypted with that key becomes unreadable; `keyId` in the error | Never add `confirm` on your own: only the user decides to delete their key |
+| `STATE_KEY_NOT_FOUND` | `state keyDelete` of a `keyId` the keyring does not hold (spec 039) | Check `state keyStatus` |
 | `STATE_PATH_INVALID` (on `name`) | `name` empty, > 128 bytes, with `/`, `\`, `..` or a leading `.`, or a symlink in the state folder | Use a plain file name such as `shop.json` |
 | `STATE_SPACE_NOT_FRESH` | `state load` into a space that already navigated | `space.create`, load, then `navigate` |
 | `STATE_FAILED` | The file could not be written/read, or seeding `localStorage` failed (`effectsMayHaveApplied`, `cookieSession`) | Check the folder and disk; clear the session and retry in a new space |
