@@ -508,6 +508,7 @@ pub enum Key {
     ArtifactsBaselines,
     ArtifactsHar,
     ArtifactsTraces,
+    ArtifactsState,
     ArtifactsViaFlag,
     ArtifactsViaEnv,
     ArtifactsViaConfig,
@@ -556,7 +557,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 483] = [
+    pub const ALL: [Key; 484] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -995,6 +996,7 @@ impl Key {
         Key::ArtifactsBaselines,
         Key::ArtifactsHar,
         Key::ArtifactsTraces,
+        Key::ArtifactsState,
         Key::ArtifactsViaFlag,
         Key::ArtifactsViaEnv,
         Key::ArtifactsViaConfig,
@@ -1647,6 +1649,7 @@ fn es(key: Key) -> &'static str {
         Key::ArtifactsBaselines => "Referencias visuales",
         Key::ArtifactsHar => "HAR",
         Key::ArtifactsTraces => "Trazas",
+        Key::ArtifactsState => "Archivos de estado",
         Key::ArtifactsViaFlag => "Opción {n}",
         Key::ArtifactsViaEnv => "Variable {n}",
         Key::ArtifactsViaConfig => "Guardada en preferencias",
@@ -2239,6 +2242,7 @@ fn en(key: Key) -> &'static str {
         Key::ArtifactsBaselines => "Visual baselines",
         Key::ArtifactsHar => "HAR",
         Key::ArtifactsTraces => "Traces",
+        Key::ArtifactsState => "State files",
         Key::ArtifactsViaFlag => "Option {n}",
         Key::ArtifactsViaEnv => "Variable {n}",
         Key::ArtifactsViaConfig => "Saved in preferences",

@@ -30,9 +30,12 @@ pub enum ArtifactKind {
     Har,
     /// Spec 032: `trace stop` files.
     Traces,
+    /// Spec 033 (R3): state files saved or loaded by `name` (the only form over MCP).
+    /// Credentials: never pruned; default `<artifacts>/state`.
+    State,
 }
 impl ArtifactKind {
-    pub const ALL: [ArtifactKind; 7] = [
+    pub const ALL: [ArtifactKind; 8] = [
         ArtifactKind::Screenshots,
         ArtifactKind::Recordings,
         ArtifactKind::Pdf,
@@ -40,6 +43,7 @@ impl ArtifactKind {
         ArtifactKind::Baselines,
         ArtifactKind::Har,
         ArtifactKind::Traces,
+        ArtifactKind::State,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -50,6 +54,7 @@ impl ArtifactKind {
             Self::Baselines => "baselines",
             Self::Har => "har",
             Self::Traces => "traces",
+            Self::State => "state",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -65,6 +70,7 @@ impl ArtifactKind {
             Self::Baselines => "--baselines-dir",
             Self::Har => "--har-dir",
             Self::Traces => "--traces-dir",
+            Self::State => "--state-dir",
         }
     }
     /// Environment variable (`NAUTAZ_RECORDINGS_DIR`).
@@ -77,6 +83,7 @@ impl ArtifactKind {
             Self::Baselines => "NAUTAZ_BASELINES_DIR",
             Self::Har => "NAUTAZ_HAR_DIR",
             Self::Traces => "NAUTAZ_TRACES_DIR",
+            Self::State => "NAUTAZ_STATE_DIR",
         }
     }
     /// Sub-folder of the artifacts base in the preconfigured layout (`""` = the base), or
@@ -90,6 +97,7 @@ impl ArtifactKind {
             Self::Baselines => "baselines",
             Self::Har => "har",
             Self::Traces => "traces",
+            Self::State => "state",
         }
     }
     /// The kind whose effective folder holds this kind's default (baselines follow the
@@ -181,6 +189,9 @@ pub struct ArtifactsQuery {
     /// Spec 032: `setDirs` folder of `trace` files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traces: Option<String>,
+    /// Spec 033: folder of the state files (`state` by `name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     /// `reset`: kinds to forget (default all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<ArtifactKind>>,
@@ -212,6 +223,7 @@ impl ArtifactsQuery {
             baselines: None,
             har: None,
             traces: None,
+            state: None,
             kinds: None,
             format: None,
             codec: None,
@@ -240,6 +252,7 @@ impl ArtifactsQuery {
             (ArtifactKind::Baselines, &self.baselines),
             (ArtifactKind::Har, &self.har),
             (ArtifactKind::Traces, &self.traces),
+            (ArtifactKind::State, &self.state),
         ] {
             if let Some(value) = value {
                 dirs.push((kind, value.as_str()));
@@ -283,7 +296,9 @@ impl ArtifactsQuery {
             return refuse("maxFileBytes/maxTotalBytes");
         }
         if has_dirs && self.action != ArtifactsAction::SetDirs {
-            return refuse("folders (screenshots/recordings/pdf/evidence/baselines/har/traces)");
+            return refuse(
+                "folders (screenshots/recordings/pdf/evidence/baselines/har/traces/state)",
+            );
         }
         if self.kinds.is_some() && self.action != ArtifactsAction::Reset {
             return refuse("kinds");
@@ -304,7 +319,7 @@ impl ArtifactsQuery {
             ArtifactsAction::SetDirs => {
                 if !has_dirs {
                     return Err(CommandError::invalid_argument(
-                        "artifacts setDirs needs at least one of screenshots, recordings, pdf, evidence, baselines, har, traces",
+                        "artifacts setDirs needs at least one of screenshots, recordings, pdf, evidence, baselines, har, traces, state",
                     ));
                 }
                 for (kind, dir) in self.dirs() {
@@ -423,7 +438,7 @@ mod tests {
                 .unwrap()
                 .reset_kinds()
                 .len()
-                == 7
+                == 8
         );
         let some = query(json!({"action":"reset","kinds":["recordings","recordings"]})).unwrap();
         assert_eq!(some.reset_kinds(), vec![ArtifactKind::Recordings]);
@@ -532,6 +547,27 @@ mod tests {
             serde_json::to_value(DirVia::Artifacts).unwrap(),
             "artifacts"
         );
+    }
+
+    #[test]
+    fn s033_r3_state_is_a_configurable_kind() {
+        let kind = ArtifactKind::State;
+        assert_eq!(kind.as_str(), "state");
+        assert_eq!(ArtifactKind::parse("state"), Some(kind));
+        assert_eq!(kind.flag(), "--state-dir");
+        assert_eq!(kind.env(), "NAUTAZ_STATE_DIR");
+        assert_eq!(kind.default_subdir(), "state");
+        assert_eq!(kind.default_parent(), None);
+        assert!(ArtifactKind::ALL.contains(&kind));
+        let set = query(json!({"action":"setDirs","state":"/home/me/project/.auth"})).unwrap();
+        assert_eq!(
+            set.dirs(),
+            vec![(ArtifactKind::State, "/home/me/project/.auth")]
+        );
+        assert!(query(json!({"action":"setDirs","state":"relative/dir"})).is_err());
+        assert!(query(json!({"action":"dirs","state":"/x"})).is_err());
+        let reset = query(json!({"action":"reset","kinds":["state"]})).unwrap();
+        assert_eq!(reset.reset_kinds(), vec![ArtifactKind::State]);
     }
 
     #[test]
