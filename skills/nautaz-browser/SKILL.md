@@ -73,8 +73,8 @@ Every question an agent asks while navigating has a structured, cheaper answer t
 | Question | Ask Nautaz (CLI method / MCP tool) |
 | --- | --- |
 | Where am I? Did it load or fail? | `status` (URL, title, `phase`, `navigationEvents`, `dialog`) / MCP `observe status` |
-| What can I click or fill here? | `snapshot` filtered by `role`/`text`/`scope`, small `limit` → refs / MCP `observe snapshot` |
-| Is element X there, how many, is it visible? | `canopy` `find` (`selector`/`text`/`role`+`name`) → `total`, refs, `inViewport` / MCP `inspect` `action:"canopy"` |
+| What can I click or fill here? | `snapshot` `mode:"ax"`, `interactiveOnly:true` (+ `scopeRef` for one region) → refs, roles, `states` / MCP `observe snapshot`; after a change, `delta:true` returns only what changed |
+| Is element X there, how many, is it visible? | `find` `{locator:{role,name}}` (or `text`/`selector`) → `total`, refs, `visible`, `inViewport`; read-only, no lease / MCP `observe find` |
 | What does the page say? | `text` (`scope`, `format:"markdown"`, `cursor` to page) / MCP `observe text` |
 | Exact markup of one block | `html` with `selector`/`ref` + `strip` |
 | Did my action work? | `wait` on `text`/`selector`/`role`/`url`/`networkQuiet`, then a filtered `snapshot` or `status` |

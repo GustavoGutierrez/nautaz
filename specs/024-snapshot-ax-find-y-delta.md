@@ -1,6 +1,6 @@
 # 024 — Snapshot de accesibilidad (AX), `find` y snapshots incrementales
 
-> **Estado:** in-progress — 2026-12-06 — *spikes* hechos (ver «Resultados de los *spikes*»); implementación en curso.
+> **Estado:** in-progress — 2026-12-06 — implementada en Linux (R1–R14 con evidencia, ver «Estado de la implementación»); falta la revisión y la fusión con la 023.
 > Independiente; la spec 025 (Gherkin) la aprovecha para localizar por rol y nombre.
 
 ## Problema
@@ -302,6 +302,52 @@ cross-origin servido en otro puerto, shadow abierto y cerrado, Canopy activo). R
 - `cargo test --locked` con los `s024_*`.
 - `e2e_s3_ax.py` N/0 y regresiones en verde.
 - `docs/benchmarks-snapshot-ax.md` con cifras reales (R14).
+
+## Estado de la implementación (2026-12-06, Linux, CEF 154 headless)
+
+Código: `nautaz-protocol` `ax.rs` (filtro AX puro, roles interactivos, `states`,
+`AX_UNAVAILABLE`), `snapshot_delta.rs` (`snapshotId`, huella, líneas base, `diff_snapshots`),
+`find.rs` (`FindLocator`, validación, comparación de nombres, resultado), `snapshot.rs`/
+`command.rs`/`plan.rs`/`evidence.rs`; `nautaz-runtime` `SpaceState.snapshot_baselines`;
+`nautaz-cef` `engine/devtools.rs` (sesión DevTools compartida, extraída de `canopy.rs`, con
+llamadas en tubería), `engine/ax.rs` y `engine/find.rs`; `nautaz-interfaces` `observe`
+`find`/campos nuevos de `snapshot` y vista compacta (`compact_find`, `delta`).
+
+| ID | Estado | Evidencia |
+| --- | --- | --- |
+| R1 | Hecho | `s024_r1_*`; `e2e_s2.py --headless` 171/171, `e2e_s2_refs007.py` 78/78 sin cambios |
+| R2 | Hecho | `e2e_s3_snapshot_ax.py`: `switch` con `checked`, `<option>`/`combobox`, `role=presentation`, `<legend>` como nombre del grupo, `aria-hidden`/`display:none` fuera |
+| R3 | Hecho | misma ref en `dom` y `ax` (botón y campo), `click`/`fill` por ref `ax`, `STALE_REFERENCE` tras quitar el elemento |
+| R4 | Hecho | `s024_r4_*` + E2E con la cuadrícula de Canopy activa |
+| R5 | Hecho | `s024_r5_*` + E2E en ambos modos |
+| R6 | Hecho | `s024_r6_*` + E2E en ambos modos, `STALE_REFERENCE` tras navegar, `scopeRef` `f<n>:r<m>` |
+| R7 | Hecho | `s024_r7_*` (incluido `moved`) + E2E: añadido, quitado, estado cambiado, sin cambios, `parameters`, `navigated`, id desconocido |
+| R8 | Hecho | `s024_r8_*`; E2E `password` `[redacted]` en `ax` |
+| R9 | Hecho | `s024_r9_*`; E2E exacto/parcial/ambiguo/texto/selector/iframe/shadow/`limit`/ocultos |
+| R10 | Hecho | E2E: `revision` igual tras `find`, Canopy apagado, `find` sin lease con lease activo |
+| R11 | Hecho | E2E: nodo del iframe cross-origin con `derivation:"dom-js"` y `crossOrigin:true` |
+| R12 | Hecho | `s024_r12_*` (mapeo del error); no se fuerza un fallo de DevTools en E2E |
+| R13 | Hecho | E2E: pasos `find` y `snapshot` `ax` en `plan`, evidencia con `find`, MCP `observe` `snapshot`/`find`/`delta`; catálogo MCP 12 596 → 12 958 B (+362, ≤ 13 000) |
+| R14 | Hecho | `docs/benchmarks-snapshot-ax.md` |
+
+Pruebas: `cargo test --locked` (protocolo 228, interfaces 40, raíz 106);
+`examples/e2e_s3_snapshot_ax.py` 84/0/0 headless (dos corridas); regresiones
+`e2e_s2.py --headless` 171/171, `e2e_s2_refs007.py` 78/78, `e2e_s2_frames.py` 25/25 (`--service`
+en el display), `e2e_s2_mcp.py --headless` 51/51, `e2e_s3_canopy.py` 60/0.
+
+Desviaciones:
+
+- `delta`: un nodo cuyo único cambio es la posición va en `moved` (solo refs), no en `changed`
+  con su `rect`. Un aviso que desplaza la página generaba 124 `changed` (30 % del snapshot);
+  con `moved` el `delta` queda en el 2–6 %.
+- `find`: en un paso de `plan`, `as` guarda el JSON del resultado, como el resto de pasos (no
+  la primera ref).
+- El E2E se llama `examples/e2e_s3_snapshot_ax.py` (no `e2e_s3_ax.py`) y cubre R13 en lugar de
+  ampliar `e2e_s2_plan.py`/`e2e_s2_mcp.py` (que siguen en verde).
+- El hit-test por ref acepta como impacto el *host* de un shadow root cerrado que contiene el
+  elemento (las refs `ax` de shadow cerrado no daban `TARGET_OBSCURED` falso).
+- Latencia: `ax` 2,3× la de `dom` con 100 nodos (binario de depuración), algo por encima de la
+  hipótesis de 2×.
 
 ## Riesgos
 
