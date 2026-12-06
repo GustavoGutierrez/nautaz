@@ -75,7 +75,7 @@ More captures: [`docs/screenshots/`](docs/screenshots/).
 
 ### Agent control
 
-- **One protocol, several transports.** JSON commands (50+) over a local Unix socket (`nautaz serve` daemon or the open window), `nautaz cli`, stdin JSONL (`--service`) and **MCP** stdio (`nautaz mcp`, five tools: `workspace`, `observe`, `act`, `run`, `inspect`).
+- **One protocol, several transports.** JSON commands (50+) over a local Unix socket (`nautaz serve` daemon or the open window), `nautaz cli`, stdin JSONL (`--service`) and **MCP** stdio (`nautaz mcp`, five tools: `workspace`, `observe`, `act`, `run`, `inspect`; MCP revisions 2025-11-25 and 2026-07-28, compact snapshots, tool annotations).
 - **Isolated spaces.** Up to 8 spaces per process, each with its own browser context; temporary or persistent profile with a lock; opt-in leases so several agents can share a daemon.
 - **Precise input.** `click`, `type`, `fill`, `press`, `select`, `hover`, `drag`, scroll, full mouse (buttons, double click, modifiers, wheel) and real touch (`tap`, `longPress`, `swipe`, `pinch`).
 - **Stable refs.** `snapshot` returns a bounded, redacted DOM with refs bound to the element itself; they survive unrelated mutations and cross same-origin iframes, open shadow DOM and cross-origin frames (OOPIF).

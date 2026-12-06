@@ -19,6 +19,8 @@
 | 018 | [Gestión de sesiones importadas en la ventana](018-gestion-de-sesiones-en-la-ventana.md) | in-progress: sección «Sesión» del menú «…» (selector desde `cookies sources`, dominios, categorías sensibles desmarcadas, confirmación para «Todos los dominios» o una categoría marcada, Conectar/Desconectar con resumen de lo omitido), chip por panel, perfil por defecto en Preferencias, hook `ui.session`; 132 tests `nautaz-desktop`, `e2e_s3_session_ui.py` 30/0 con la ventana real; falta la revisión manual con ratón y teclado |
 | 019 | [Grabación con cursor y acciones, MP4 y carpetas configurables](019-grabacion-con-cursor-mp4-y-carpetas.md) | in-progress: cursor del agente y marcas de acciones en los vídeos por defecto (deslizamiento suavizado, ondas de clic, arrastre, rueda, táctil, rótulo de teclas/escritura con `•••` para lo sensible), `format:"mp4"` (VP9 nativo con muxer propio; H.264 con el `ffmpeg` del sistema), comando `artifacts` (carpetas por tipo flag/env/guardada/`NAUTAZ_ARTIFACTS`, en caliente; formato por defecto), Preferencias «Grabaciones y capturas»; `e2e_s3_recording019.py` 41/41 headless, `e2e_s2_recording.py` 30/30; falta la revisión manual |
 
+| 021 | [MCP 2026-07-28 y respuestas más eficientes](021-mcp-2026.md) | in-progress: `nautaz mcp` de doble era (2025-11-25 con `initialize` intacto; 2026-07-28 sin handshake: `server/discover`, `_meta` por petición, `resultType`, caché, `-32022`), anotaciones, `structuredContent` en 2026-07-28, catálogo −42 %, snapshot compacto −57 % (`detail:"full"` para el JSON completo), captura como imagen MCP con `inline:true`; `e2e_s2_mcp.py --headless` 51/51, 506 tests; falta la prueba con un host real |
+
 ## Done
 
 Solo specs y ADRs cerrados. La documentación operativa y los registros de evidencia van a `docs/`, no aquí.
@@ -48,5 +50,6 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | ID | Spec | Motivo |
 | --- | --- | --- |
 | 020 | [Perfiles de sesión persistentes](backlog/020-perfiles-de-sesion-persistentes.md) | Pendiente de decisión; login propio en Nautaz con contexto en disco por perfil de sesión, alternativa a importar cookies de Google |
+| 022 | [Navegador agéntico con API JavaScript programable](backlog/022-api-javascript.md) | Propuesta (2026-10-21) pendiente de revisión contra el código actual; solapa con `plan`/`run`, refs y MCP |
 
-Siguiente ID libre: **021**.
+Siguiente ID libre: **023**.

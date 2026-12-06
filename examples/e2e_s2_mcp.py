@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""F17 MCP stdio E2E.
+"""F17 + spec 021 MCP stdio E2E.
 
-Starts a real `nautaz serve` under Xephyr, then runs `nautaz mcp` with DISPLAY
-removed. Exercises initialize, tools/list, workspace, act, observe, run, inspect,
-JSON-RPC errors, cancellation and shutdown. The only stdout from MCP must be
+Starts a real `nautaz serve` (under Xephyr, on a display, or headless), then runs
+`nautaz mcp` with DISPLAY removed. Exercises the 2025-11-25 flow (initialize,
+tools/list, workspace, act, observe, run, inspect, JSON-RPC errors, cancellation)
+and, in a second MCP process, the 2026-07-28 flow without initialize
+(server/discover, per-request _meta, unsupported version, structuredContent,
+compact snapshot, inline screenshot). The only stdout from MCP must be
 newline-delimited JSON-RPC responses.
 
 Usage:
   export LD_LIBRARY_PATH=$PWD/target/debug
   python3 examples/e2e_s2_mcp.py $PWD/target/debug/nautaz --xephyr :9
+  env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s2_mcp.py $PWD/target/debug/nautaz --headless
 """
+import base64
 import argparse
 import http.server
 import json
@@ -117,6 +122,7 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("--xephyr", metavar="DISPLAY")
     parser.add_argument("--display")
+    parser.add_argument("--headless", action="store_true", help="serve --headless, no display")
     args = parser.parse_args()
 
     binary = pathlib.Path(args.binary).resolve()
@@ -157,16 +163,19 @@ def main():
         return value
 
     try:
-        display = args.display or os.environ.get("DISPLAY")
+        display = None if args.headless else (args.display or os.environ.get("DISPLAY"))
         if args.xephyr:
             xephyr = start_xephyr(args.xephyr, session)
             display = args.xephyr
-        if not display:
-            raise SystemExit("no display: use --xephyr or --display")
+        if not display and not args.headless:
+            raise SystemExit("no display: use --xephyr, --display or --headless")
 
         serve_log = open(session / "serve.log", "wb")
+        serve_args = [str(binary), "serve", "--socket", str(socket)]
+        if args.headless:
+            serve_args.insert(2, "--headless")
         daemon = subprocess.Popen(
-            [str(binary), "serve", "--socket", str(socket)],
+            serve_args,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=serve_log,
@@ -276,6 +285,18 @@ def main():
             all(tool["inputSchema"]["additionalProperties"] is False for tool in listed["result"]["tools"]),
             listed,
         )
+        legacy_hints = {tool["name"]: tool.get("annotations", {}) for tool in listed["result"]["tools"]}
+        check(
+            "021 legacy tools/list: annotations, no outputSchema, no resultType",
+            legacy_hints["observe"].get("readOnlyHint") is True
+            and legacy_hints["act"].get("readOnlyHint") is False
+            and legacy_hints["act"].get("destructiveHint") is True
+            and all("outputSchema" not in tool for tool in listed["result"]["tools"])
+            and "resultType" not in listed["result"],
+            legacy_hints,
+        )
+        list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
+        check("021 tools/list under 13 000 bytes", list_bytes <= 13000, list_bytes)
 
         _, created = tool("workspace", {"action": "create", "viewport": {"width": 800, "height": 600}})
         space = created["space"]
@@ -313,6 +334,22 @@ def main():
         check("observe wait URL", submitted.get("matched") is True, submitted)
         _, snapshot = tool("observe", {"action": "snapshot", "space": space, "limit": 20})
         check("observe snapshot", snapshot.get("count", 0) >= 1, snapshot)
+        node = (snapshot.get("nodes") or [{}])[0]
+        check(
+            "021 snapshot is compact by default (ref, rect array, no path)",
+            snapshot.get("detail") == "compact"
+            and "ref" in node
+            and isinstance(node.get("rect"), list)
+            and "path" not in node,
+            snapshot,
+        )
+        _, full_snapshot = tool("observe", {"action": "snapshot", "space": space, "limit": 20, "detail": "full"})
+        full_node = (full_snapshot.get("nodes") or [{}])[0]
+        check(
+            "021 detail:full returns the daemon snapshot unchanged",
+            "path" in full_node and isinstance(full_node.get("rect"), dict) and "detail" not in full_snapshot,
+            full_snapshot,
+        )
 
         plan = {
             "space": space,
@@ -385,6 +422,143 @@ def main():
         notification("notifications/cancelled", {"requestId": "never"})
         after_cancel = rpc("ping")
         check("cancellation notification does not hang or respond", after_cancel["result"] == {}, after_cancel)
+
+        # Spec 021: a 2026-07-28 client in a fresh process, no initialize at all.
+        modern_log = open(session / "mcp-modern.log", "wb")
+        modern = subprocess.Popen(
+            [str(binary), "mcp", "--socket", str(socket)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=modern_log,
+            text=True,
+            bufsize=1,
+            env=mcp_env,
+        )
+        modern_log.close()
+        modern_ids = iter(range(1000, 2000))
+        meta = {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name": "nautaz-e2e", "version": "1"},
+        }
+
+        def mrpc(method, params=None, version_meta=None):
+            request_id = next(modern_ids)
+            params = dict(params or {})
+            params["_meta"] = meta if version_meta is None else version_meta
+            modern.stdin.write(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}) + "\n")
+            modern.stdin.flush()
+            line = modern.stdout.readline()
+            if not line:
+                raise AssertionError("modern MCP closed stdout")
+            response = json.loads(line)
+            assert response.get("id") == request_id, (request_id, response)
+            return response
+
+        def mtool(name, arguments):
+            response = mrpc("tools/call", {"name": name, "arguments": arguments})
+            assert "result" in response, response
+            return response["result"]
+
+        discover = mrpc("server/discover")
+        dresult = discover.get("result", {})
+        check(
+            "021 server/discover without initialize",
+            dresult.get("resultType") == "complete"
+            and "2026-07-28" in dresult.get("supportedVersions", [])
+            and "2025-11-25" in dresult.get("supportedVersions", [])
+            and dresult.get("capabilities") == {"tools": {}}
+            and dresult.get("_meta", {}).get("io.modelcontextprotocol/serverInfo", {}).get("name") == "nautaz"
+            and dresult.get("ttlMs", 0) > 0
+            and dresult.get("cacheScope") == "public",
+            discover,
+        )
+        mlisted = mrpc("tools/list").get("result", {})
+        mtools = mlisted.get("tools", [])
+        check(
+            "021 modern tools/list: resultType, ttlMs, cacheScope, outputSchema, annotations",
+            mlisted.get("resultType") == "complete"
+            and mlisted.get("ttlMs", 0) > 0
+            and mlisted.get("cacheScope") == "public"
+            and [tool["name"] for tool in mtools] == ["workspace", "observe", "act", "run", "inspect"]
+            and all("outputSchema" in tool and "annotations" in tool for tool in mtools),
+            mlisted,
+        )
+        unsupported = mrpc("tools/list", version_meta=dict(meta, **{"io.modelcontextprotocol/protocolVersion": "1900-01-01"}))
+        check(
+            "021 unsupported version -> -32022 with supported list",
+            unsupported.get("error", {}).get("code") == -32022
+            and unsupported["error"].get("data") == {"supported": ["2026-07-28", "2025-11-25"], "requested": "1900-01-01"},
+            unsupported,
+        )
+        no_caps = mrpc("tools/list", version_meta={"io.modelcontextprotocol/protocolVersion": "2026-07-28"})
+        check("021 modern request without clientCapabilities -> -32602", no_caps.get("error", {}).get("code") == -32602, no_caps)
+        removed_ping = mrpc("ping")
+        check("021 ping is not a 2026-07-28 method -> -32601", removed_ping.get("error", {}).get("code") == -32601, removed_ping)
+
+        mstatus = mtool("workspace", {"action": "status", "space": space})
+        check(
+            "021 call without initialize: structuredContent + text JSON, compact status",
+            mstatus.get("resultType") == "complete"
+            and mstatus.get("isError") is False
+            and mstatus.get("structuredContent", {}).get("id") == space
+            and json.loads(mstatus["content"][0]["text"]) == mstatus["structuredContent"]
+            and "cursor" not in mstatus["structuredContent"],
+            mstatus,
+        )
+        mlist = mtool("workspace", {"action": "list"})
+        check(
+            "021 structuredContent may be an array (workspace list)",
+            isinstance(mlist.get("structuredContent"), list)
+            and any(item.get("id") == space for item in mlist["structuredContent"]),
+            mlist,
+        )
+        msnap = mtool("observe", {"action": "snapshot", "space": space, "limit": 5})
+        check(
+            "021 modern snapshot compact in structuredContent",
+            msnap.get("structuredContent", {}).get("detail") == "compact"
+            and all("path" not in node for node in msnap["structuredContent"].get("nodes", [])),
+            msnap,
+        )
+        minline = mtool("observe", {"action": "screenshot", "space": space, "inline": True})
+        images = [item for item in minline.get("content", []) if item.get("type") == "image"]
+        png = base64.b64decode(images[0]["data"]) if images else b""
+        check(
+            "021 screenshot inline:true returns MCP image content (PNG)",
+            len(images) == 1
+            and images[0].get("mimeType") == "image/png"
+            and png.startswith(b"\x89PNG\r\n\x1a\n")
+            and png == pathlib.Path(minline["structuredContent"]["path"]).read_bytes(),
+            {k: v for k, v in minline.items() if k != "content"},
+        )
+        mplain = mtool("observe", {"action": "screenshot", "space": space})
+        check(
+            "021 screenshot without inline stays a path (no image bytes)",
+            [item["type"] for item in mplain.get("content", [])] == ["text"],
+            mplain,
+        )
+        minvalid = mtool("act", {"action": "eval", "space": space})
+        minvalid_text = json.loads(minvalid["content"][0]["text"]) if minvalid.get("content") else {}
+        check(
+            "021 modern argument error -> isError tool result (not -32602)",
+            minvalid.get("isError") is True and minvalid_text.get("error", {}).get("code") == "INVALID_ARGUMENT",
+            minvalid,
+        )
+        mdaemon_error = mtool("act", {"action": "click", "space": space, "x": 600, "y": 500})
+        check(
+            "021 modern daemon error -> isError without structuredContent",
+            mdaemon_error.get("isError") is True and "structuredContent" not in mdaemon_error,
+            mdaemon_error,
+        )
+        legacy_init = mrpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "x", "version": "1"}})
+        check(
+            "021 initialize still answers the legacy revision in the same process",
+            legacy_init.get("result", {}).get("protocolVersion") == "2025-11-25",
+            legacy_init,
+        )
+        modern.stdin.close()
+        modern.wait(timeout=20)
+        check("021 modern MCP exits cleanly after EOF", modern.returncode == 0, modern.returncode)
 
         _, closed = tool("workspace", {"action": "close", "space": space})
         check("workspace close", closed.get("closing") is True, closed)

@@ -39,7 +39,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 
 | Need | Use |
 | --- | --- |
-| Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`) |
+| Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`; MCP 2025-11-25 and 2026-07-28; snapshot/status compact by default, `detail:"full"` for the raw JSON; screenshot `inline:true` returns the image) |
 | `policy`, `consent`, `emulation`, `crux`, `record`, `cancel`, leases, F54 `act` | not in MCP: `nautaz cli` on the same daemon |
 | Shell only | `nautaz cli METHOD 'PARAMS'` (`references/commands.md`) |
 | Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
