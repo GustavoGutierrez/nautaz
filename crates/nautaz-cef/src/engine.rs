@@ -4317,11 +4317,17 @@ fn ssl_facts(browser: &Browser) -> Option<nautaz_protocol::SslFacts> {
             content_status: 0,
         });
     };
+    // CEF bitflag enums are `i32` on windows-msvc and `u32` elsewhere.
+    #[allow(clippy::unnecessary_cast)]
+    let (cert_status, content_status) = (
+        ssl.cert_status().get_raw() as u32,
+        ssl.content_status().get_raw() as u32,
+    );
     Some(nautaz_protocol::SslFacts {
         url,
         secure: ssl.is_secure_connection() != 0,
-        cert_status: ssl.cert_status().get_raw(),
-        content_status: ssl.content_status().get_raw(),
+        cert_status,
+        content_status,
     })
 }
 

@@ -1,4 +1,10 @@
 //! CEF bootstrap, profile selection and transport/desktop mode wiring.
+// Windows/macOS keep the explicit runtime gate in `run_with` (spec 028/034): the Linux path
+// below is compiled out there, so its imports and parameters are unused.
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(unused_imports, unused_variables, dead_code)
+)]
 
 use crate::engine::{Engine, FileRoots};
 use cef::{
@@ -20,9 +26,35 @@ use nautaz_runtime::{
 };
 use serde::Serialize;
 use std::{
+    ffi::c_void,
     io::{self, Write},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicPtr, Ordering},
+        mpsc,
+    },
 };
+
+/// Spec 028: Windows `sandbox_info` handed over by CEF's `bootstrap.exe`/`bootstrapc.exe`
+/// through `RunWinMain`/`RunConsoleMain`; `execute_process`/`initialize` receive it. Never set
+/// on Linux/macOS, where it stays null as before.
+static SANDBOX_INFO: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Spec 028: stores the bootstrap's sandbox info (Windows) before `run*` is called.
+pub fn set_sandbox_info(info: *mut c_void) {
+    SANDBOX_INFO.store(info, Ordering::Release);
+}
+
+fn sandbox_info() -> *mut c_void {
+    SANDBOX_INFO.load(Ordering::Acquire)
+}
+
+/// CEF version this build was compiled against: (major, minor, patch).
+pub const CEF_VERSION: (i32, i32, i32) = (
+    sys::CEF_VERSION_MAJOR,
+    sys::CEF_VERSION_MINOR,
+    sys::CEF_VERSION_PATCH,
+);
 
 #[derive(Debug, Clone)]
 enum RunMode {
@@ -163,10 +195,21 @@ fn run_with(
     desktop: Option<(DesktopRunner, Option<std::path::PathBuf>)>,
     headless_flag: bool,
 ) -> Result<(), String> {
-    #[cfg(target_os="windows")]
- return Err("Windows sandbox bootstrap integration is pending. Do not disable sandbox to bypass this gate.".into());
+    // Spec 028 builds and packages Windows/macOS; running CEF there is spec 034. These gates
+    // stay until that spec has real-machine evidence. Never disable the sandbox to pass them.
+    #[cfg(target_os = "windows")]
+    return Err(
+        "UNSUPPORTED_PLATFORM: the Nautaz browser engine is not enabled on Windows yet \
+(Windows sandbox bootstrap integration is pending, spec 034). Do not disable the sandbox to \
+bypass this gate."
+            .into(),
+    );
     #[cfg(target_os = "macos")]
-    return Err("macOS app/helper bundle and NSApplication integration are pending.".into());
+    return Err(
+        "UNSUPPORTED_PLATFORM: the Nautaz browser engine is not enabled on macOS yet \
+(app/helper bundle loading and NSApplication integration are pending, spec 034)."
+            .into(),
+    );
     #[cfg(target_os = "linux")]
     {
         // No insecure example flags: no remote-debugging port, no --no-sandbox,
@@ -180,7 +223,7 @@ fn run_with(
         let exit = execute_process(
             Some(args.as_main_args()),
             Some(&mut subprocess),
-            std::ptr::null_mut(),
+            sandbox_info().cast(),
         );
         if exit >= 0 {
             std::process::exit(exit)
@@ -252,7 +295,7 @@ fn run_with(
             Some(args.as_main_args()),
             Some(&settings),
             Some(&mut app),
-            std::ptr::null_mut(),
+            sandbox_info().cast(),
         ) != 1
         {
             return Err(format!(

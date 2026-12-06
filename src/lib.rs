@@ -5,5 +5,11 @@ pub use nautaz_theme as theme;
 
 pub use nautaz_interfaces::{artifacts, cli, gherkin_runner, mcp};
 
+pub mod entry;
+
+// Spec 028: `RunWinMain`/`RunConsoleMain` exports of the Windows `nautaz.dll`.
+#[cfg(all(windows, feature = "cef-engine"))]
+mod win_entry;
+
 #[cfg(test)]
 mod tests;

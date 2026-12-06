@@ -9,7 +9,9 @@ mod memory;
 mod pump;
 mod recording;
 
-pub use bootstrap::{DesktopInputs, DesktopRunner, run, run_serve, run_with_desktop};
+pub use bootstrap::{
+    CEF_VERSION, DesktopInputs, DesktopRunner, run, run_serve, run_with_desktop, set_sandbox_info,
+};
 pub use engine::{DEFAULT_FRAME_RATE, Engine, FileRoots, InputLane, Shared, Surface};
 /// Spec 014: the desktop asks CrUX (field data) on a worker thread, on request only.
 pub use nautaz_runtime::crux::{CRUX_API_KEY_ENV, query_cached as crux_query};

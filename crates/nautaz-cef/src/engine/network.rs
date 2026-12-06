@@ -305,8 +305,11 @@ fn apply_permissions_now(page: &Page) {
 /// Camera/microphone `getUserMedia`: only what the space granted.
 pub(super) fn media_access_mask(shared: &Shared, requested: u32) -> u32 {
     let state = &shared.lock().unwrap().state.emulation;
-    let audio = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw();
-    let video = MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw();
+    // CEF bitflag enums are `i32` on windows-msvc and `u32` elsewhere.
+    #[allow(clippy::unnecessary_cast)]
+    let audio = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw() as u32;
+    #[allow(clippy::unnecessary_cast)]
+    let video = MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw() as u32;
     let mut allowed = 0;
     if permission_setting(state, "microphone") == PermissionSetting::Grant {
         allowed |= audio;
