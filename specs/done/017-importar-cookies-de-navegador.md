@@ -1,6 +1,6 @@
 # 017 — Importar cookies de un navegador instalado
 
-> **Estado:** in-progress — 2026-11-28 — implementado en Linux; `cargo test --locked` 426 (36 nuevos), `e2e_s3_cookies.py` 58/0/0 headless con fuentes sintéticas (incl. el aviso `SOURCE_SIGNOUT_RISK`), regresiones en verde. Política de sitios sensibles y cookies ligadas al dispositivo (R17–R21, `cookie_policy.rs`): `e2e_s3_cookies.py` 65/0/0. Falta la evidencia con un perfil real (Chrome `v11` + keyring, sesión de Gumroad) para cerrar R16.
+> **Estado:** done — 2026-12-06 — R16 (importación desde el perfil real de Chrome) verificado manualmente por el usuario (2026-12-06). Historial (2026-11-28): implementado en Linux; `cargo test --locked` 426 (36 nuevos), `e2e_s3_cookies.py` 58/0/0 headless con fuentes sintéticas (incl. el aviso `SOURCE_SIGNOUT_RISK`), regresiones en verde. Política de sitios sensibles y cookies ligadas al dispositivo (R17–R21, `cookie_policy.rs`): `e2e_s3_cookies.py` 65/0/0. Falta la evidencia con un perfil real (Chrome `v11` + keyring, sesión de Gumroad) para cerrar R16.
 
 ## Problema
 
@@ -283,7 +283,7 @@ Casos escritos antes de la implementación (rojo verificado con `todo!()` en
   dispositivo, con `SENSITIVE_IMPORTED` para `social`; `capabilities.cookies.sensitive`).
 - Keyring real: una sonda temporal (borrada) confirmó que `zbus` 6 encuentra las entradas de
   Chrome y Chromium de este equipo (solo «encontrada/no», sin leer ni mostrar el secreto).
-- Pendiente para `done`: R16 — importación real desde Chrome `Profile 1` para `gumroad.com`
+- Cerrado (antes pendiente para `done`, verificado manualmente por el usuario el 2026-12-06): R16 — importación real desde Chrome `Profile 1` para `gumroad.com`
   y comprobación de sesión, con
   `python3 examples/e2e_s3_cookies.py target/debug/nautaz --real-source chrome --profile "Profile 1" --domain gumroad.com --check-url https://gumroad.com/library`
   (solo recuentos y nombres).

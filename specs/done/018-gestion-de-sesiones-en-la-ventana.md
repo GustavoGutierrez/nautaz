@@ -1,6 +1,6 @@
 # 018 — Gestión de sesiones importadas en la ventana
 
-> **Estado:** in-progress — 2026-11-28 — implementado en la ventana (sección «Sesión», chip, perfil por defecto, hook `ui.session`); 13 pruebas TDD en `nautaz-desktop`, `e2e_s3_session_ui.py` 28/0 con la ventana real y fuentes sintéticas, regresiones de ventana en verde. Categorías sensibles en la sección (R09–R10, 2026-11-28): 3 pruebas TDD nuevas (132 en `nautaz-desktop`), `e2e_s3_session_ui.py` 30/0. Falta la revisión manual con ratón y teclado reales y el cierre de la 017 (R16).
+> **Estado:** done — 2026-12-06 — revisión con ratón y teclado reales verificada manualmente por el usuario (2026-12-06). Historial (2026-11-28): implementado en la ventana (sección «Sesión», chip, perfil por defecto, hook `ui.session`); 13 pruebas TDD en `nautaz-desktop`, `e2e_s3_session_ui.py` 28/0 con la ventana real y fuentes sintéticas, regresiones de ventana en verde. Categorías sensibles en la sección (R09–R10, 2026-11-28): 3 pruebas TDD nuevas (132 en `nautaz-desktop`), `e2e_s3_session_ui.py` 30/0. Falta la revisión manual con ratón y teclado reales y el cierre de la 017 (R16).
 
 ## Objetivo
 
@@ -133,7 +133,7 @@ claro/oscuro; regresiones de ventana (`e2e_s3_desktop_socket.py`, `e2e_s3_layout
 - Regresiones: `e2e_s3_cookies.py` headless 58/0/0; `e2e_s3_layout.py` 34/34;
   `e2e_s3_canopy.py --window` 14/0; `e2e_s3_desktop_socket.py` 47/0 (una primera corrida dio
   45/2 en W7, cierre por botón; la repetición pasó completa).
-- Pendiente para `done`: revisión manual con ratón y teclado reales (combo, campo de
+- Cerrado (antes pendiente para `done`, verificado manualmente por el usuario el 2026-12-06): revisión manual con ratón y teclado reales (combo, campo de
   dominios, casillas, chip) y R07 medido con `NAUTAZ_PERF` durante una importación real.
 
 ## Categorías sensibles (2026-11-28)

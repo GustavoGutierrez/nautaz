@@ -1,6 +1,6 @@
 # 019 — Grabación con cursor y acciones, MP4 y carpetas configurables
 
-> **Estado:** in-progress — 2026-11-28 — implementado en Linux: cursor y marcas de acciones en
+> **Estado:** done — 2026-12-06 — revisión de los vídeos y de «Grabaciones y capturas» verificada manualmente por el usuario (2026-12-06); sesiones largas, recorte de pausas y cola (R18–R21) con evidencia E2E. Historial (2026-11-28): implementado en Linux: cursor y marcas de acciones en
 > los vídeos (activados por defecto), MP4 VP9 nativo y H.264 con el `ffmpeg` del sistema,
 > carpetas de capturas/grabaciones/PDF/evidencia configurables sin reiniciar (comando
 > `artifacts`, preferencias de la ventana). Evidencia en «Evidencia». Falta la revisión manual
