@@ -68,7 +68,7 @@ pub(crate) fn paint_badge(
     painter.rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0, fill(colors.border)),
+        Stroke::new(1.0_f32, fill(colors.border)),
         egui::StrokeKind::Inside,
     );
     paint_network_glyph(painter, pos2(rect.left() + 12.0, mid), fill(colors.icon));
