@@ -1,10 +1,11 @@
 # 023 — `expect`: aserciones deterministas con reintento y diferencia visual
 
-> **Estado:** in-progress — 2026-12-06 — implementado en `develop` (protocolo, motor, MCP,
-> plan, evidencia, visual) con la evidencia de abajo; pendiente de la verificación del usuario
-> para cerrarla. Base para
-> los pasos de verificación de la spec 025 (Gherkin); independiente de la 024. Incluye la
-> capacidad 8 (diferencia visual) del mapa de capacidades de `specs/README.md`.
+> **Estado:** done — 2026-12-06 — R1–R17 verificados con pruebas unitarias y E2E reales
+> (`e2e_s3_expect.py` 77/0/0, regresiones en verde; ver «Evidencia»); cerrada por decisión del
+> usuario con la evidencia automática. Lo no cubierto (iframes cross-origin, máscara animada,
+> `e2e_s2_mcp.py`) y las preguntas P6/P7 pasan a la spec 029
+> ([`backlog/029-expect-seguimiento.md`](../backlog/029-expect-seguimiento.md)). Base para la
+> 025 (Gherkin); incluye la capacidad 8 (diferencia visual).
 
 ## Problema
 
@@ -389,7 +390,7 @@ Linux x86_64, 2026-12-06, binario debug `--features cef-engine,recording`, headl
 - `check_examples.py` con binario sin CEF: 324 ejemplos, 0 fallos.
 - Catálogo MCP `tools/list`: 12 890 B (límite 13 000).
 
-Sin cubrir aún: iframe cross-origin en los estados (R6 pide same-origin; el probe de `expect`
+Sin cubrir (pasa a la spec 029): iframe cross-origin en los estados (R6 pide same-origin; el probe de `expect`
 no entra en OOPIF salvo con `ref` `f<n>:r<m>`), la máscara sobre un reloj animado (se cubrió
 con un bloque estático) y la ampliación de `e2e_s2_mcp.py` (R12 se comprobó en
 `e2e_s3_expect.py`).
