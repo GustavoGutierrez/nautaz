@@ -5,7 +5,7 @@
 > regresiones en verde, 619 tests. R14 cerrado tras actualizar `curve25519-dalek`, `url` y
 > `pin-project-lite` (`840aebe`): `scripts/audit.sh` limpio. Lo pendiente (P2–P5, `suggest`
 > con `{role}` literal, `contenteditable` sin rol) pasa a la spec 031
-> ([`backlog/031-gherkin-seguimiento.md`](../backlog/031-gherkin-seguimiento.md)).
+> ([`031-gherkin-seguimiento.md`](031-gherkin-seguimiento.md), cerrada).
 
 ## Problema
 

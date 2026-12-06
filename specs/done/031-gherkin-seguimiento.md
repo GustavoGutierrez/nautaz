@@ -1,8 +1,9 @@
 # 031 — Seguimiento de Gherkin: alias, espacio por `Rule`, tiempos y `suggest`
 
-> **Estado:** in-progress — 2026-12-06 — creada al cerrar la spec 025
-> ([`done/025-gherkin-determinista-cucumber-expressions.md`](done/025-gherkin-determinista-cucumber-expressions.md))
-> con sus preguntas abiertas P2–P5 y dos límites encontrados al implementarla. En ejecución.
+> **Estado:** done — 2026-12-06 — creada al cerrar la spec 025
+> ([`025-gherkin-determinista-cucumber-expressions.md`](025-gherkin-determinista-cucumber-expressions.md))
+> con sus preguntas abiertas P2–P5 y dos límites encontrados al implementarla. R1–R6 hechos con
+> TDD y E2E real con CEF 154 headless (ver «Evidencia»). Sin spec de seguimiento.
 
 ## Problema
 
@@ -93,3 +94,39 @@ Casos que deben fallar primero (`crates/nautaz-interfaces`):
 
 `cargo test --locked` en verde, `e2e_s3_gherkin025.py` ampliado, `e2e_s2_gherkin.py` sin
 regresiones, skill (`references/gherkin.md`) actualizada y `check_examples.py` sin fallos.
+
+## Evidencia (2026-12-06, rama sobre `develop` 4436902)
+
+| Requisito | TDD (`crates/nautaz-interfaces`) | E2E (`examples/e2e_s3_gherkin031.py`, headless) |
+| --- | --- | --- |
+| R1 alias | `s031_r1_*` (análisis, errores con `archivo:línea`, solapes, alias que llama a alias, `{N}`, expansión) | `--list-steps`/`--dry-run`/`suggest` con alias sin daemon; sin `--steps` la frase es `UNKNOWN_STEP`; solape con un paso y alias que llama a alias → `INVALID_STEPS_FILE` con `archivo:línea`; NDJSON válido con la definición apuntando al archivo; `assets/demo_aliases.feature` 5/5 sobre `demo_fixture.py` |
+| R2 `@shared-space` | `s031_r2_*` (agrupación, `Background` una vez tras filtrar etiquetas, etiqueta fuera de `Rule`, `SHARED_BACKGROUND_FAILED`) | cookie compartida dentro de la `Rule` y espacios limpios en una `Rule` normal; `Background` una sola vez (`/bg` cargada 3 veces: 1 compartida + 2 separadas); `@shared-space` fuera de una `Rule` → `INVALID_FEATURE` |
+| R3 `--step-timeout` | `s031_r3_*` (rango 1000–60000, tramos ≤ 30 s), CLI | fuera de rango → exit 2; botón a los 7 s: `ELEMENT_NOT_FOUND` con 5 s, pulsado con 9 s; texto a los 32 s con 40 s (dos tramos de `expect`) |
+| R4 secretos en `plan.run` | `s031_r4_*` (nombres, inyección, `variables.secret_*` rechazado, redacción) | valores de `--secret` y `NAUTAZ_SECRET_PIN` ausentes de stdout, stderr, JSON, JUnit, NDJSON y logs del daemon; `--dry-run` solo nombres; plan fallido → `PLAN_FAILED`; secreto sin configurar → `SECRET_NOT_FOUND` |
+| R5 `suggest` | `s031_r5_*` (`{role}`, `{int}`, `{state}`, `{duration}`, `{key}`, `{secret}`; determinismo) | `suggest` rellena `{role}` con el rol escrito en el paso, de forma determinista |
+| R6 `contenteditable` | — (probe JS; validado por E2E) | relleno por `aria-label` y por `title`, `the field … has value`, eco del `input` |
+
+Comandos y resultados:
+
+- `cargo fmt --check` OK; `cargo test --locked` 680 (106 raíz + 2 arquitectura + 3 contrato +
+  24 import + 90 interfaces + 297 protocolo + 113 runtime + 10 theme + 35 update; el conocido
+  `ffmpeg::tests::s019_slow_probe_is_transient_and_not_cached` falló una vez con la máquina
+  cargada y pasó al repetir); `cargo test --locked -p nautaz-desktop` 148.
+- `cargo check --locked --features cef-check,desktop` OK; `cargo +1.100.0 clippy --all-targets
+  --locked -- -D warnings` y `-p nautaz-cef -p nautaz-desktop` sin avisos; `scripts/audit.sh`
+  limpio (`cargo deny` ok, 194 crates con licencia).
+- `check_examples.py --bin target/proto-only/debug/nautaz`: 434 ejemplos, 0 fallos.
+- Con `cargo build --locked --features cef-engine,recording`: `e2e_s3_gherkin031.py` 25/25,
+  `e2e_s3_gherkin025.py` 23/23, `e2e_s2_gherkin.py` 14/14, `e2e_s3_snapshot_ax.py` 106/0/0,
+  `e2e_s2_refs007.py` 78/78 (afectados por el cambio del probe), `e2e_s2.py --headless` 171/171.
+  Demos de la skill sobre `demo_fixture.py`: `demo.feature` 4/4, `demo_typed.feature` 2/2,
+  `demo_es.feature` 2/2, `demo_aliases.feature` 5/5.
+- `e2e_s3_expect.py` se detiene en la comprobación del reloj de la 029 («sin máscara, cada
+  captura difiere»: la segunda captura llega 12 ms después y es idéntica), 98/1/0. Se reproduce
+  igual con `engine.rs` y `find.rs` de `develop` (binario sin el cambio R6), así que no es de esta
+  spec; queda para quien lleve la 029.
+- Catálogo MCP: sin cambios (no se toca `mcp/`).
+
+Archivos compartidos con otras specs: `crates/nautaz-cef/src/engine.rs` (`PROBE_TEMPLATE`:
+`isEditingHost`, `roleOf`, `nameOf` y la consulta de `WAIT_ROLE_BODY`) y
+`crates/nautaz-cef/src/engine/find.rs` (selector de candidatos).
