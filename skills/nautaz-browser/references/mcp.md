@@ -99,6 +99,10 @@ client sends no handshake: every request carries its version and capabilities in
   `path`/`childCount`; container names cut to 80 chars (`nameTruncated`). The result says
   `detail:"compact"` and, when truncated, a `hint` with the next `cursor`. About 57 % smaller.
   AX `states` stay; a `delta` keeps `removed`, compacts `added` nodes and `changed` rects.
+  With `interactiveOnly:true` the nodes are action rows (spec 030): `ref`, `role`, `name`,
+  `states`, `value` and flags that are not default, without `depth`, `rect` or an
+  `editable:true` implied by a text-entry role; on a long form that is about half the tokens
+  of the DOM compact snapshot. Need geometry? `detail:"full"` or `observe find`.
 - `observe find` is compact by default: `rect` as an array, `visible`/`inViewport` only when false.
 - `status` (`observe`, `workspace`, `inspect status`/`navigation`) drops `null`, empty lists
   and `…Dropped: 0` counters.

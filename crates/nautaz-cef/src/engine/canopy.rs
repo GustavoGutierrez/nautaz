@@ -6,6 +6,7 @@
 //! re-created document gets the same scene back.
 
 use super::devtools::{DEVTOOLS_ID_BASE, DevTools};
+use super::find::scan_dom;
 use super::{
     CommandError, Engine, FIRST_FRAME_TIMEOUT, Page, Phase, check_ref, probe_error,
     require_top_level_ref, run_probe, unix_time_ms, wait_capture_frame, wait_first_frame,
@@ -13,9 +14,9 @@ use super::{
 use cef::{ImplBrowser, ImplBrowserHost};
 use nautaz_protocol::{
     CanopyEffect, CanopyPalette, CanopyQuery, CanopyRect, CanopyRequest, CanopyRgba, CanopyState,
-    CanopyTarget, CanopyTool, Command, FindQuery, PaletteSample, TechFingerprint,
-    canopy_capability, contrast_report, detect_technologies, frame_pixel, measure_rects,
-    palette_summary, summarize_breakpoints,
+    CanopyTarget, CanopyTool, Command, FindElementsQuery, PaletteSample, SnapshotMode,
+    TechFingerprint, canopy_capability, contrast_report, detect_technologies, frame_pixel,
+    measure_rects, palette_summary, summarize_breakpoints,
 };
 use nautaz_theme as theme;
 use serde_json::{Value, json};
@@ -565,16 +566,26 @@ impl Engine {
                 highlight,
                 frames,
             } => {
-                let mut options =
-                    json!({"op":"find","limit":limit,"highlight":highlight,"frames":frames});
-                match query {
-                    FindQuery::Selector(selector) => options["selector"] = json!(selector),
-                    FindQuery::Text(text) => options["text"] = json!(text),
-                    FindQuery::Role { role, name } => {
-                        options["role"] = json!(role);
-                        options["name"] = json!(name);
-                    }
-                }
+                // Spec 030 R5: the core `find` decides what matches (same roles, same name
+                // rule as `find`/`expect`); Canopy numbers, describes and highlights.
+                let refs = {
+                    let page = self.pages.get(space).ok_or("Unknown space")?;
+                    let core = FindElementsQuery {
+                        space: space.to_string(),
+                        locator: query.core_locator(),
+                        mode: SnapshotMode::Dom,
+                        limit: 1,
+                        include_hidden: true,
+                        as_var: None,
+                    };
+                    let (matches, scan_truncated, _) = scan_dom(page, &core, *frames)?;
+                    json!({
+                        "refs": matches.into_iter().map(|found| found.reference).collect::<Vec<_>>(),
+                        "scanTruncated": scan_truncated,
+                    })
+                };
+                let options = json!({"op":"find","limit":limit,"highlight":highlight,"frames":frames,
+                                     "refs":refs["refs"],"scanTruncated":refs["scanTruncated"]});
                 let value = if *highlight {
                     self.canopy_draw_probe(space, options)?
                 } else {

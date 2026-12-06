@@ -434,6 +434,35 @@ pub enum FindQuery {
     Role { role: String, name: Option<String> },
 }
 
+impl FindQuery {
+    /// Spec 030 R5: Canopy `find` matches through the core `find` probe (same roles, same
+    /// name normalization). Canopy keeps its case-insensitive substring rule
+    /// (`exact:false`), its numbering and its highlight; an empty name means any name.
+    pub fn core_locator(&self) -> Locator {
+        match self {
+            FindQuery::Selector(selector) => Locator {
+                selector: Some(selector.clone()),
+                ..Default::default()
+            },
+            FindQuery::Text(text) => Locator {
+                text: Some(text.clone()),
+                exact: Some(false),
+                ..Default::default()
+            },
+            FindQuery::Role { role, name } => {
+                let name = name.clone().filter(|name| !name.trim().is_empty());
+                Locator {
+                    role: Some(role.clone()),
+                    // `exact` only applies with a name.
+                    exact: name.is_some().then_some(false),
+                    name,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+}
+
 /// A validated `canopy` request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanopyRequest {
@@ -2204,5 +2233,64 @@ mod tests {
             json!({"op":"canopy","action":"highlight","selector":"h1","label":"Paso 1"})
         );
         assert!(serde_json::from_value::<PlanStep>(steps[0].clone()).is_ok());
+    }
+
+    #[test]
+    fn s030_r5_canopy_find_matches_through_the_core_locator() {
+        // Canopy keeps its case-insensitive substring rule, expressed as a core `find`
+        // locator with `exact:false`; an empty name means "any name" (and then `exact`
+        // does not apply).
+        assert_eq!(
+            FindQuery::Role {
+                role: "button".into(),
+                name: Some("Dos".into())
+            }
+            .core_locator(),
+            Locator {
+                role: Some("button".into()),
+                name: Some("Dos".into()),
+                exact: Some(false),
+                ..Default::default()
+            }
+        );
+        for empty in [None, Some(String::new()), Some("  ".into())] {
+            assert_eq!(
+                FindQuery::Role {
+                    role: "link".into(),
+                    name: empty
+                }
+                .core_locator(),
+                Locator {
+                    role: Some("link".into()),
+                    ..Default::default()
+                }
+            );
+        }
+        assert_eq!(
+            FindQuery::Text("dentro".into()).core_locator(),
+            Locator {
+                text: Some("dentro".into()),
+                exact: Some(false),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            FindQuery::Selector("#b".into()).core_locator(),
+            Locator {
+                selector: Some("#b".into()),
+                ..Default::default()
+            }
+        );
+        // Every mapped locator is a valid core `find` locator.
+        for query in [
+            FindQuery::Role {
+                role: "button".into(),
+                name: None,
+            },
+            FindQuery::Text("x".into()),
+            FindQuery::Selector("a".into()),
+        ] {
+            assert!(query.core_locator().strategy().is_ok());
+        }
     }
 }
