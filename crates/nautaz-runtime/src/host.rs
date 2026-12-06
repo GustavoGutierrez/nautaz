@@ -9,8 +9,8 @@ use crate::retention::{
     Category, Layout, QuotaPolicy, Usage, check_quota, record_budget, scan_layout,
 };
 use nautaz_protocol::{
-    ActivityLog, ActivityQuery, ActivitySource, Command, CommandError, DEFAULT_RECORD_MAX_BYTES,
-    MAX_ACTIVITY_LIMIT, PlanStep,
+    ActivityLog, ActivityQuery, ActivitySource, Assertion, Command, CommandError,
+    DEFAULT_RECORD_MAX_BYTES, MAX_ACTIVITY_LIMIT, PlanStep,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -34,12 +34,17 @@ pub fn artifact_write(command: &Command) -> Option<(Category, u64)> {
             Some((Category::Evidence, 0))
         }
         Command::Pdf(_) => Some((Category::Pdf, 0)),
+        // Spec 023: a visual assertion writes its baseline or the actual/diff PNGs.
+        Command::Expect(query) if matches!(query.assertion, Assertion::Screenshot { .. }) => {
+            Some((Category::Screenshots, 0))
+        }
         Command::Plan { steps, .. } => {
             // Every artifact category counts towards the global quota; report the first.
-            if steps
-                .iter()
-                .any(|step| matches!(step, PlanStep::Screenshot { .. }))
-            {
+            if steps.iter().any(|step| {
+                matches!(step, PlanStep::Screenshot { .. })
+                    || matches!(step, PlanStep::Expect(query)
+                        if matches!(query.assertion, Assertion::Screenshot { .. }))
+            }) {
                 Some((Category::Screenshots, 0))
             } else if steps.iter().any(|step| matches!(step, PlanStep::Pdf(_))) {
                 Some((Category::Pdf, 0))

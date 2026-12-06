@@ -91,7 +91,25 @@ fn cacheable(mut result: Value) -> Value {
 
 /// Builds the `CallToolResult` for a daemon result: compact view (both eras), optional
 /// inline screenshot, and for 2026-07-28 `structuredContent` + `resultType`.
-fn finish_call(era: Era, shape: Shape, result: Result<Value, (String, String)>) -> Value {
+/// A failed tool call: daemon error code and message, plus the `details` of an `expect`
+/// failure (expected/actual/candidates) so the model sees why it failed.
+#[derive(Debug, Clone, PartialEq)]
+struct ToolError {
+    code: String,
+    message: String,
+    details: Option<Value>,
+}
+impl From<(String, String)> for ToolError {
+    fn from((code, message): (String, String)) -> Self {
+        Self {
+            code,
+            message,
+            details: None,
+        }
+    }
+}
+
+fn finish_call(era: Era, shape: Shape, result: Result<Value, ToolError>) -> Value {
     let mut image = None;
     let result = result.map(|mut value| match shape {
         Shape::Raw => value,
@@ -253,7 +271,7 @@ impl Server {
             (Err(error), Era::Modern) => finish_call(
                 era,
                 Shape::Raw,
-                Err((error.code.to_string(), error.message)),
+                Err((error.code.to_string(), error.message).into()),
             ),
         };
         Ok(json!({
@@ -263,7 +281,7 @@ impl Server {
         }))
     }
 
-    fn forward(&mut self, call: DaemonCall) -> Result<Value, (String, String)> {
+    fn forward(&mut self, call: DaemonCall) -> Result<Value, ToolError> {
         self.next_id += 1;
         let id = format!("mcp-{}-{}", std::process::id(), self.next_id);
         daemon_call(&self.socket, call.method, call.params.as_ref(), &id)
@@ -283,13 +301,16 @@ pub fn parse_line(line: &str) -> Result<Value, Value> {
         .map_err(|error| rpc_error(Value::Null, -32700, format!("Parse error: {error}")))
 }
 
-fn tool_result(result: Result<Value, (String, String)>) -> Value {
+fn tool_result(result: Result<Value, ToolError>) -> Value {
     let (text, is_error) = match result {
         Ok(value) => (value.to_string(), false),
-        Err((code, message)) => (
-            json!({"error": {"code": code, "message": message}}).to_string(),
-            true,
-        ),
+        Err(error) => {
+            let mut body = json!({"code": error.code, "message": error.message});
+            if let Some(details) = error.details {
+                body["details"] = details;
+            }
+            (json!({"error": body}).to_string(), true)
+        }
     };
     json!({
         "content": [{"type": "text", "text": text}],
@@ -302,29 +323,29 @@ fn daemon_call(
     method: &str,
     params: Option<&Value>,
     id: &str,
-) -> Result<Value, (String, String)> {
-    let params = match params {
-        Some(params) => Some(
-            serde_json::to_string(params)
-                .map_err(|error| ("MCP_INVALID_PARAMS".into(), error.to_string()))?,
-        ),
-        None => None,
-    };
+) -> Result<Value, ToolError> {
+    let params =
+        match params {
+            Some(params) => Some(serde_json::to_string(params).map_err(|error| {
+                ToolError::from(("MCP_INVALID_PARAMS".into(), error.to_string()))
+            })?),
+            None => None,
+        };
     let request = crate::client::build_request(method, params.as_deref(), id)
-        .map_err(|error| ("MCP_INVALID_REQUEST".into(), error.to_string()))?;
+        .map_err(|error| ToolError::from(("MCP_INVALID_REQUEST".into(), error.to_string())))?;
     let line = crate::client::exchange_line(socket, &request, std::time::Duration::from_secs(20))
-        .map_err(|error| (error.code, error.message))?;
+        .map_err(|error| ToolError::from((error.code, error.message)))?;
     if line.trim().is_empty() {
-        return Err((
+        return Err(ToolError::from((
             "MCP_INVALID_DAEMON_RESPONSE".into(),
             "daemon returned an empty response".into(),
-        ));
+        )));
     }
     let response: Value = serde_json::from_str(&line).map_err(|error| {
-        (
+        ToolError::from((
             "MCP_INVALID_DAEMON_RESPONSE".into(),
             format!("daemon response is not JSON: {error}"),
-        )
+        ))
     })?;
     if response.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
@@ -340,7 +361,26 @@ fn daemon_call(
             .and_then(Value::as_str)
             .unwrap_or("daemon request failed")
             .to_string();
-        Err((code, message))
+        // Spec 023: assertion failures keep their details (already redacted). The daemon
+        // flattens object details next to `code`/`message`.
+        let details = code
+            .starts_with("EXPECT_")
+            .then(|| error.as_object())
+            .flatten()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .filter(|(key, _)| !matches!(key.as_str(), "code" | "message"))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect::<Map<String, Value>>()
+            })
+            .filter(|fields| !fields.is_empty())
+            .map(Value::Object);
+        Err(ToolError {
+            code,
+            message,
+            details,
+        })
     }
 }
 
@@ -638,6 +678,18 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                 "html" => "html",
                 _ => "meta",
             }
+        }
+        "expect" => {
+            const KEYS: &[&str] = &["assert", "not", "timeoutMs", "pollMs", "lease"];
+            let mut allowed = vec!["action", "space"];
+            allowed.extend_from_slice(KEYS);
+            ensure_allowed(args, &allowed)?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            if !args.get("assert").is_some_and(Value::is_object) {
+                return Err(invalid("assert is required and must be an object"));
+            }
+            copy(args, &mut params, KEYS);
+            "expect"
         }
         "pdf" => {
             const KEYS: &[&str] = &[
@@ -1601,7 +1653,7 @@ mod tests {
             serde_json::from_str::<Value>(ok["content"][0]["text"].as_str().unwrap()).unwrap(),
             json!({"space":"s"})
         );
-        let error = super::tool_result(Err(("NO_TARGET".into(), "nope".into())));
+        let error = super::tool_result(Err(("NO_TARGET".into(), "nope".into()).into()));
         assert_eq!(error["isError"], true);
         let text: Value =
             serde_json::from_str(error["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -1863,11 +1915,69 @@ mod tests {
     }
 
     #[test]
+    fn s023_observe_expect_maps_to_the_daemon_and_run_accepts_expect_steps() {
+        let call = map_tool_call(
+            "observe",
+            &json!({"action":"expect","space":"s","assert":{"kind":"url","url":"/ok"},
+                    "not":true,"timeoutMs":0,"pollMs":50}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "expect");
+        let params = call.params.unwrap();
+        assert_eq!(params["assert"]["kind"], json!("url"));
+        assert_eq!(params["not"], json!(true));
+        assert_eq!(params["timeoutMs"], json!(0));
+        assert!(map_tool_call("observe", &json!({"action":"expect","space":"s"})).is_err());
+        assert!(
+            map_tool_call(
+                "observe",
+                &json!({"action":"expect","space":"s","assert":{"kind":"url"},"selector":"x"})
+            )
+            .is_err()
+        );
+        let tools = tool_definitions();
+        let run = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "run")
+            .unwrap();
+        let step = &run["inputSchema"]["properties"]["steps"]["items"];
+        assert!(
+            step["properties"]["op"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("expect"))
+        );
+        assert!(step["properties"].get("assert").is_some());
+    }
+
+    #[test]
+    fn s023_expect_failures_keep_their_details_in_the_tool_result() {
+        let failed = tool_result(Err(ToolError {
+            code: "EXPECT_FAILED".into(),
+            message: "expected url to contain \"/ok\"".into(),
+            details: Some(json!({"reason":"mismatch","actual":"https://a/b"})),
+        }));
+        assert_eq!(failed["isError"], true);
+        let text: Value =
+            serde_json::from_str(failed["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text["error"]["code"], json!("EXPECT_FAILED"));
+        assert_eq!(text["error"]["details"]["reason"], json!("mismatch"));
+        let plain = tool_result(Err(("NO_TARGET".into(), "nope".into()).into()));
+        let text: Value =
+            serde_json::from_str(plain["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(text["error"].get("details").is_none());
+    }
+
+    #[test]
     fn s021_r11_tools_list_fits_the_size_budget() {
         let legacy = serde_json::to_string(&json!({"tools": tool_definitions()}))
             .unwrap()
             .len();
-        // Baseline before spec 021: 21 730 bytes. Budget: at most 60 % of it.
+        // Baseline before spec 021: 21 730 bytes. Budget: at most 60 % of it. Spec 023
+        // (`observe` action `expect`, `run` op `expect`) brought it to 12 890 bytes: still
+        // inside the same budget.
         assert!(legacy <= 13_000, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
@@ -1892,7 +2002,7 @@ mod tests {
         let error = finish_call(
             Era::Modern,
             Shape::Raw,
-            Err(("NO_TARGET".into(), "x".into())),
+            Err(("NO_TARGET".into(), "x".into()).into()),
         );
         assert_eq!(error["isError"], true);
         assert!(error.get("structuredContent").is_none());

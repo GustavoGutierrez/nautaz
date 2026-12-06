@@ -425,6 +425,26 @@ impl Engine {
         })
     }
 
+    /// Spec 023: run `work` with the Canopy overlays of `space` hidden (when shown) so a
+    /// visual assertion compares the page, not the overlay. Returns whether they were.
+    pub(super) fn with_overlays_hidden<T>(
+        &mut self,
+        space: &str,
+        work: impl FnOnce(&mut Self) -> Result<T, CommandError>,
+    ) -> Result<(T, bool), CommandError> {
+        let shown = self.canopy.get(space).is_some_and(|entry| entry.rendered);
+        if !shown {
+            return work(self).map(|value| (value, false));
+        }
+        let baseline = self.hide_overlays(space)?;
+        if let Some(page) = self.pages.get(space) {
+            let _ = wait_capture_frame(page, baseline, Duration::from_millis(3000));
+        }
+        let result = work(self);
+        let _ = self.canopy_draw_probe(space, json!({"op":"show"}));
+        result.map(|value| (value, true))
+    }
+
     fn hide_overlays(&mut self, space: &str) -> Result<u64, CommandError> {
         let baseline = self
             .pages

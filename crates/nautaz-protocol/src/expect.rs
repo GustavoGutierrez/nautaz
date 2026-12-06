@@ -1326,6 +1326,31 @@ pub fn expect_evidence_assertion(result: Result<&Value, &CommandError>) -> Optio
     Some(assertion)
 }
 
+/// `capabilities.expect`.
+pub fn expect_capability() -> Value {
+    json!({
+        "kinds": EXPECT_KINDS,
+        "states": EXPECT_STATES,
+        "locators": LOCATOR_STRATEGIES,
+        "match": ["contains", "exact", "equals", "regex"],
+        "not": true,
+        "defaultTimeoutMs": DEFAULT_TIMEOUT_MS,
+        "maxTimeoutMs": MAX_TIMEOUT_MS,
+        "pollMs": {"min": EXPECT_MIN_POLL_MS, "max": EXPECT_MAX_POLL_MS, "default": DEFAULT_POLL_MS},
+        "lease": "updateBaseline only",
+        "visual": {
+            "modes": ["viewport", "element", "clip"],
+            "baselines": "<screenshots>/baselines/<name>.png",
+            "diffs": "<screenshots>/diffs",
+            "distance": "yiq",
+            "defaultThreshold": EXPECT_DEFAULT_THRESHOLD,
+            "minPollMs": EXPECT_VISUAL_MIN_POLL_MS,
+            "maxMasks": EXPECT_MAX_MASKS,
+            "antialiasDetection": false,
+        },
+    })
+}
+
 /// What one visual attempt found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VisualCheck {
