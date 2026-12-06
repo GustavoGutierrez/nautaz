@@ -13,7 +13,7 @@ use crate::gherkin::params::canonical_secret_name;
 use crate::gherkin::steps::{Resolved, registry};
 use crate::gherkin::suggest;
 use gherkin::{Feature, GherkinEnv, Scenario, Step};
-use nautaz_protocol::{CommandError, ElementState, is_interactive_role};
+use nautaz_protocol::{CommandError, ElementState, MAX_TIMEOUT_MS, is_interactive_role};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,7 +23,8 @@ use url::Url;
 
 pub use crate::gherkin::steps::{StepAction, parse_step};
 
-pub const STEP_TIMEOUT_MS: u64 = 5_000;
+/// Default per-step timeout; `--step-timeout` overrides it (spec 031 R3).
+pub const STEP_TIMEOUT_MS: u64 = crate::gherkin::params::DEFAULT_STEP_TIMEOUT_MS;
 pub const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
 pub const DEFAULT_VIEWPORT_HEIGHT: u32 = 800;
 pub const MAX_WAIT_MS: u64 = crate::gherkin::params::MAX_WAIT_MS;
@@ -755,6 +756,8 @@ struct Runner {
     base_url: Option<Url>,
     secrets: SecretStore,
     allow_console_errors: Vec<String>,
+    /// Spec 031 R3: element lookup, `expect` and load waits.
+    step_timeout_ms: u64,
 }
 
 impl Runner {
@@ -900,7 +903,7 @@ impl Runner {
             Roles::Exact(role) => json!({"role": role, "name": name}),
             _ => json!({"name": name}),
         };
-        let deadline = Instant::now() + Duration::from_millis(STEP_TIMEOUT_MS);
+        let deadline = Instant::now() + Duration::from_millis(self.step_timeout_ms);
         loop {
             let found: Vec<Value> = self
                 .find(space, locator.clone(), 50)?
@@ -946,8 +949,9 @@ impl Runner {
                 return Err(CommandError::new(
                     "ELEMENT_NOT_FOUND",
                     format!(
-                        "{} {name:?} was not found within {STEP_TIMEOUT_MS} ms",
-                        roles.label()
+                        "{} {name:?} was not found within {} ms",
+                        roles.label(),
+                        self.step_timeout_ms
                     ),
                 )
                 .with_details(json!({"candidates": candidates(&near)})));
@@ -958,10 +962,25 @@ impl Runner {
 
     /// `expect` with the step timeout; `EXPECT_FAILED` keeps `expected`/`actual` details.
     fn expect(&self, space: &str, assertion: Value, not: bool) -> Result<Value, CommandError> {
-        self.call(
-            "expect",
-            json!({"space": space, "assert": assertion, "not": not, "timeoutMs": STEP_TIMEOUT_MS}),
+        self.expect_within(
+            json!({"space": space, "assert": assertion, "not": not}),
+            self.step_timeout_ms,
         )
+    }
+
+    /// Spec 031 R3: `expect` accepts at most `MAX_TIMEOUT_MS` per call; a longer step
+    /// timeout is split into slices and only the last `EXPECT_FAILED` is reported.
+    fn expect_within(&self, mut params: Value, timeout_ms: u64) -> Result<Value, CommandError> {
+        let slices = timeout_slices(timeout_ms);
+        let last = slices.len() - 1;
+        for (index, slice) in slices.into_iter().enumerate() {
+            params["timeoutMs"] = json!(slice);
+            match self.call("expect", params.clone()) {
+                Err(error) if error.code == "EXPECT_FAILED" && index < last => continue,
+                other => return other,
+            }
+        }
+        unreachable!("timeout_slices is never empty")
     }
 
     fn checked(
@@ -971,10 +990,10 @@ impl Runner {
         state: ElementState,
         timeout: u64,
     ) -> Result<bool, CommandError> {
-        let result = self.call(
-            "expect",
+        let result = self.expect_within(
             json!({"space": space, "assert": {"kind": "state", "state": state.as_str(),
-                   "locator": {"ref": reference}}, "timeoutMs": timeout}),
+                   "locator": {"ref": reference}}}),
+            timeout,
         );
         match result {
             Ok(_) => Ok(true),
@@ -1008,12 +1027,12 @@ impl Runner {
                     CommandError::invalid_argument(format!("invalid fixture path: {error}"))
                 })?;
                 self.call("navigate", json!({"space": space, "url": url.to_string()}))?;
-                self.wait_condition(space, json!({"kind": "load"}), STEP_TIMEOUT_MS)?;
+                self.wait_condition(space, json!({"kind": "load"}), self.step_timeout_ms)?;
             }
             StepAction::Navigate { url } => {
                 let url = resolve_url(self.base_url.as_ref(), url)?;
                 self.call("navigate", json!({"space": space, "url": url}))?;
-                self.wait_condition(space, json!({"kind": "load"}), STEP_TIMEOUT_MS)?;
+                self.wait_condition(space, json!({"kind": "load"}), self.step_timeout_ms)?;
             }
             StepAction::Fill { field, value } => self.fill_value(space, field, value)?,
             StepAction::FillSecret { field, secret } => {
@@ -1133,7 +1152,7 @@ impl Runner {
                 // Idempotent: click only when the state differs (there is no `check` command).
                 if !self.checked(space, &reference, wanted, 0)? {
                     self.call("click", json!({"space": space, "ref": reference}))?;
-                    self.checked(space, &reference, wanted, STEP_TIMEOUT_MS)?;
+                    self.checked(space, &reference, wanted, self.step_timeout_ms)?;
                 }
             }
             StepAction::Hover { name } => {
@@ -1230,14 +1249,38 @@ impl Runner {
         condition: Value,
         timeout_ms: u64,
     ) -> Result<(), CommandError> {
-        let result = self.call(
-            "wait",
-            json!({"space": space, "condition": condition, "timeoutMs": timeout_ms}),
-        )?;
-        if result.get("matched").and_then(Value::as_bool) == Some(true) {
-            Ok(())
-        } else {
-            Err(CommandError::new("WAIT_TIMEOUT", "condition did not match"))
+        let slices = timeout_slices(timeout_ms);
+        let last = slices.len() - 1;
+        for (index, slice) in slices.into_iter().enumerate() {
+            let result = self.call(
+                "wait",
+                json!({"space": space, "condition": condition, "timeoutMs": slice}),
+            );
+            match result {
+                Ok(result) if result.get("matched").and_then(Value::as_bool) == Some(true) => {
+                    return Ok(());
+                }
+                Ok(_) if index < last => {}
+                Err(error) if error.code == "WAIT_TIMEOUT" && index < last => {}
+                Ok(_) => return Err(CommandError::new("WAIT_TIMEOUT", "condition did not match")),
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("timeout_slices is never empty")
+    }
+}
+
+/// Spec 031 R3: per-call timeouts for a step timeout, each at most the protocol's
+/// `MAX_TIMEOUT_MS` (`expect`/`wait` reject more). Never empty.
+pub fn timeout_slices(total_ms: u64) -> Vec<u64> {
+    let mut slices = Vec::new();
+    let mut remaining = total_ms;
+    loop {
+        let slice = remaining.min(MAX_TIMEOUT_MS);
+        slices.push(slice);
+        remaining -= slice;
+        if remaining == 0 {
+            return slices;
         }
     }
 }
@@ -1321,6 +1364,7 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
         base_url: base_url(options)?,
         secrets,
         allow_console_errors: options.allow_console_errors.clone(),
+        step_timeout_ms: options.step_timeout_ms,
     };
     let started_at = std::time::SystemTime::now();
     let started = Instant::now();
@@ -2042,6 +2086,8 @@ Feature: Messages <demo>
             junit_report: None,
             messages: None,
             connect_timeout: None,
+            steps: None,
+            step_timeout_ms: crate::gherkin::params::DEFAULT_STEP_TIMEOUT_MS,
         };
         let (value, ok) = dry_run(&options).unwrap();
         std::fs::remove_file(&path).ok();
@@ -2068,6 +2114,7 @@ Feature: Messages <demo>
             base_url: None,
             secrets: SecretStore::from_cli(&[]).unwrap(),
             allow_console_errors: Vec::new(),
+            step_timeout_ms: STEP_TIMEOUT_MS,
         };
         let scenarios = expand_feature(&parse_feature_text(S025_FEATURE).unwrap()).unwrap();
         let result = runner.run_scenario(&scenarios[1]).unwrap();
@@ -2084,5 +2131,14 @@ Feature: Messages <demo>
             report["summary"]["steps"], 1,
             "skipped steps stay out of the JSON report"
         );
+    }
+
+    #[test]
+    fn s031_r3_long_step_timeouts_are_split_into_protocol_slices() {
+        assert_eq!(timeout_slices(5_000), [5_000]);
+        assert_eq!(timeout_slices(0), [0]);
+        assert_eq!(timeout_slices(30_000), [30_000]);
+        assert_eq!(timeout_slices(45_000), [30_000, 15_000]);
+        assert_eq!(timeout_slices(60_000), [30_000, 30_000]);
     }
 }
