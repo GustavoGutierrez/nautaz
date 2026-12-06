@@ -196,6 +196,13 @@ fn normalize(path: &Path) -> PathBuf {
 
 /// Pure: why `path` (absolute, normalized) may not hold artifacts, if it may not.
 pub fn refused_reason(path: &Path, profile: Option<&Path>) -> Option<&'static str> {
+    // macOS canonicalizes /etc, /var and /tmp to /private/...: judge the alias it stands for.
+    if let Ok(rest) = path.strip_prefix("/private")
+        && !rest.as_os_str().is_empty()
+        && let Some(reason) = refused_reason(&Path::new("/").join(rest), None)
+    {
+        return Some(reason);
+    }
     let text = path.to_string_lossy();
     let trimmed = if text.len() > 1 {
         text.trim_end_matches('/')
@@ -785,6 +792,37 @@ mod tests {
                 None,
                 "{fine}"
             );
+        }
+    }
+
+    #[test]
+    fn s019_macos_private_aliases_are_refused_like_their_targets() {
+        // macOS resolves /etc, /var and /tmp to /private/...: a canonicalized path must be
+        // judged like the path it aliases.
+        for (refused, reason) in [
+            ("/private/etc/nautaz", "is a system folder"),
+            ("/private/var/log/x", "is a system folder"),
+            (
+                "/private/tmp",
+                "is a shared system folder; use a sub-folder",
+            ),
+            (
+                "/private/var",
+                "is a shared system folder; use a sub-folder",
+            ),
+        ] {
+            assert_eq!(
+                refused_reason(Path::new(refused), None),
+                Some(reason),
+                "{refused}"
+            );
+        }
+        for fine in [
+            "/private/tmp/claude/x",
+            "/private/var/tmp/n",
+            "/private/var/folders/ab/T/x",
+        ] {
+            assert_eq!(refused_reason(Path::new(fine), None), None, "{fine}");
         }
     }
 
