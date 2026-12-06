@@ -35,10 +35,14 @@ claude mcp list
 }
 ```
 
-Generic clients: launch `nautaz mcp --socket <path>` as a stdio server, send `initialize`, then
-`notifications/initialized`, then `tools/list` / `tools/call`.
+Generic clients: launch `nautaz mcp --socket <path>` as a stdio server. A 2025-11-25 client sends
+`initialize`, then `notifications/initialized`, then `tools/list` / `tools/call`. A 2026-07-28
+client sends no handshake: every request carries its version and capabilities in `_meta`
+(below). Both work in the same process (dual-era server, spec 021).
 
 ## Protocol
+
+2025-11-25 (legacy, `initialize` handshake):
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"my-agent","version":"1"}}}
@@ -47,19 +51,59 @@ Generic clients: launch `nautaz mcp --socket <path>` as a stdio server, send `in
 {"jsonrpc":"2.0","id":3,"method":"tools/list"}
 ```
 
+2026-07-28 (modern, stateless, no `initialize`; `server/discover` is the optional probe):
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"my-agent","version":"1"}}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"list"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
 - `initialize` → `{protocolVersion:"2025-11-25", capabilities:{tools:{listChanged:false}},
-  serverInfo:{name:"nautaz", version}}`. `ping` → `{}`.
+  serverInfo:{name:"nautaz", version}}` (also when the client asks for 2026-07-28: that revision
+  has no `initialize`). `ping` → `{}` (2025-11-25 only; removed in 2026-07-28 → `-32601`).
+- `server/discover` (2026-07-28) → `{resultType:"complete", supportedVersions:["2026-07-28",
+  "2025-11-25"], capabilities:{tools:{}}, instructions, ttlMs, cacheScope:"public",
+  _meta:{"io.modelcontextprotocol/serverInfo":{name,version}}}`.
+- Era per request: `_meta` version `2026-07-28` (with `clientCapabilities` object) → modern;
+  `2025-11-25` or no `_meta` version → legacy; any other version → `-32022` with
+  `data:{supported:["2026-07-28","2025-11-25"], requested}`; modern request without
+  `clientCapabilities`, or `server/discover` without a version → `-32602`.
 - Notifications (`notifications/initialized`, `notifications/cancelled`, any message without
   `id`) get no response.
 - `tools/call` → `{content:[{type:"text", text:"<result JSON>"}], isError}`. Daemon errors set
   `isError:true` and the text is `{"error":{"code","message"}}` (codes as in `errors.md`).
+  2026-07-28 adds `resultType:"complete"`, `_meta.serverInfo` and `structuredContent` (the same
+  JSON as the text: an object, or an array for `workspace list`); errors carry no
+  `structuredContent`. 2026-07-28 `tools/list` adds `ttlMs`/`cacheScope` and a minimal
+  `outputSchema` per tool.
 - JSON-RPC errors: `-32700` parse error, `-32600` invalid request, `-32601` unknown method,
-  `-32602` unknown tool, unknown argument or invalid params (mapped before the daemon is called).
+  `-32602` unknown tool or malformed `tools/call`. Unknown action/argument (checked before the
+  daemon is called): `-32602` in 2025-11-25; in 2026-07-28 an `isError:true` result with code
+  `INVALID_ARGUMENT`, so the model can fix the call.
+- Annotations (hints, not authorization): `observe` `readOnlyHint:true`, local; `act` and `run`
+  write, destructive, not idempotent, open world (they can submit forms); `workspace` (closes
+  spaces) and `inspect` (`console clear`, `evidence`) write and are destructive, local.
 - Sequential: one call at a time, client timeout 20 s per call, no streaming. It cannot read
   `notifications/cancelled` while a call is running; cancel with `nautaz cli cancel '{"space":"SP"}'` from another
   process. Unix-first.
-- The catalog (`tools/list`) is ~12 KB of JSON (~2.3k tokens), much smaller than loading every
-  reference here.
+- The catalog (`tools/list`) is ~12.6 KB of JSON (~3k tokens; 21.7 KB before spec 021), much
+  smaller than loading every reference here. Plan steps list their field names only: they
+  take the fields of the `act`/`observe` action of the same name.
+
+### Compact results
+
+- `observe snapshot` is compact by default: per node `ref`, `role`, `name`, `depth`,
+  `rect:[x,y,width,height]`, `tag` only without a specific role, flags only when not default
+  (`editable:true`, `visible:false`, `sensitive`…), `value`/frame fields when present; no
+  `path`/`childCount`; container names cut to 80 chars (`nameTruncated`). The result says
+  `detail:"compact"` and, when truncated, a `hint` with the next `cursor`. About 57 % smaller.
+- `status` (`observe`, `workspace`, `inspect status`/`navigation`) drops `null`, empty lists
+  and `…Dropped: 0` counters.
+- `detail:"full"` (MCP-only argument, never sent to the daemon) returns the daemon JSON
+  unchanged; use it when a script needs `path` or `rect.x`.
+- `observe screenshot` returns the PNG path; `inline:true` also returns the image as MCP
+  `image` content (`image/png`, ≤ 2 MiB; above that `inlineSkipped` says why: use `clip`/`element`).
 
 ## Tools and their mapping
 
@@ -73,7 +117,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `create` | `viewport?` | `space.create` |
 | `list` | — | `space.list` |
 | `close` | `space`, `lease?` | `space.close` |
-| `status` | `space` | `status` |
+| `status` | `space`, `detail?` | `status` |
 | `maximize` | `space`, `fitViewport?`, `lease?` | `layout` (`action:"maximize"`) |
 | `restore` | — | `layout` (`action:"restore"`) |
 | `layout` | — | `layout` (`action:"status"`) |
@@ -82,10 +126,10 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 
 | `action` | Arguments | Daemon command |
 | --- | --- | --- |
-| `snapshot` | `space`, `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `valueMaxChars`, `cursor`, `crossOriginFrames` | `snapshot` |
+| `snapshot` | `space`, `scope`, `role`, `text`, `limit`, `maxDepth`, `includeValues`, `valueMaxChars`, `cursor`, `crossOriginFrames`, `detail` | `snapshot` |
 | `wait` | `space`, `condition` (required), `timeoutMs`, `pollMs` | `wait` |
-| `status` | `space` | `status` |
-| `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration`, `hideOverlays` | `screenshot` |
+| `status` | `space`, `detail` | `status` |
+| `screenshot` | `space`, `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration`, `hideOverlays`, `inline` | `screenshot` |
 | `text` | `space`, `scope`, `ref`, `revision`, `cursor`, `maxChars`, `format` (`plain`/`markdown`), `links`, `exclude`, `includeHidden`, `frames` | `text` |
 | `html` | `space`, `selector`, `ref`, `revision`, `all`, `index`, `mode` (`outer`/`inner`), `cursor`, `maxChars`, `pretty`, `strip`, `maxDepth`, `frames` | `html` |
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
@@ -125,7 +169,7 @@ only) → `plan`. Same step ops as `commands.md` § plan.
 | `action` | Arguments | Daemon command |
 | --- | --- | --- |
 | `capabilities`, `profile` | — | `capabilities` |
-| `status`, `navigation` | `space` | `status` |
+| `status`, `navigation` | `space`, `detail` | `status` |
 | `resources` | `space`, `since`, `limit`, `type`, `status`, `urlContains` | `resources` with `summaryOnly:true` forced (no records, no `cursor`) |
 | `console` | `space`, `since`, `limit`, `level`, `clear` | `console` |
 | `assets`, `frames` | `space` | `assets`, `frames` |
@@ -176,7 +220,7 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"cookies","cookies":{"action":"sources"}}}}
 {"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"act","arguments":{"action":"cookies","space":"SP","cookies":{"action":"import","domains":["gumroad.com"]}}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
-{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200}}}}
+{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200},"inline":true}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}
 {"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"observe","arguments":{"action":"html","space":"SP","selector":"form","strip":["scripts","styles"]}}}
 {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"observe","arguments":{"action":"meta","space":"SP","sections":["basic","robots"]}}}
@@ -186,10 +230,20 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"restore"}}}
 ```
 
-Result of a successful call (the `text` is the daemon `result`, compact JSON):
+Result of a successful call (the `text` is the daemon `result` as compact JSON, in the compact
+view for `snapshot`/`status`):
 
 ```jsonc
-{"jsonrpc":"2.0","id":13,"result":{"content":[{"type":"text","text":"{\"count\":1,\"nodes\":[{\"ref\":\"r2\",\"role\":\"searchbox\",\"name\":\"Query\",...}],...}"}],"isError":false}}
+{"jsonrpc":"2.0","id":13,"result":{"content":[{"type":"text","text":"{\"count\":1,\"detail\":\"compact\",\"nodes\":[{\"ref\":\"r2\",\"role\":\"searchbox\",\"name\":\"Query\",\"depth\":3,\"rect\":[20,20,300,40],\"editable\":true}],...}"}],"isError":false}}
+{"jsonrpc":"2.0","id":24,"result":{"content":[{"type":"text","text":"{\"path\":\"/…/screenshots/….png\",\"width\":320,\"height\":200,...}"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo…"}],"isError":false}}
 {"jsonrpc":"2.0","id":30,"result":{"content":[{"type":"text","text":"{\"error\":{\"code\":\"STALE_REFERENCE\",\"message\":\"STALE_REFERENCE:r9999\"}}"}],"isError":true}}
 {"jsonrpc":"2.0","id":31,"error":{"code":-32602,"message":"Invalid params: unknown act action \"eval\""}}
+```
+
+The same call in 2026-07-28 (`_meta` version on the request):
+
+```jsonc
+{"jsonrpc":"2.0","id":3,"result":{"resultType":"complete","content":[{"type":"text","text":"[{\"id\":\"SP\",...}]"}],"structuredContent":[{"id":"SP",...}],"isError":false,"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"nautaz","version":"0.1.x"}}}}
+{"jsonrpc":"2.0","id":4,"result":{"resultType":"complete","content":[{"type":"text","text":"{\"error\":{\"code\":\"INVALID_ARGUMENT\",\"message\":\"unknown act action \\\"eval\\\"\"}}"}],"isError":true,"_meta":{...}}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25"],"requested":"1900-01-01"}}}
 ```
