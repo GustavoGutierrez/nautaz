@@ -258,6 +258,9 @@ def visual_followup(session, d, fx, r, shots):
     clock_mask = [{"x": 15, "y": 15, "width": 280, "height": 55}]
     d.call("expect", {"space": space, "assert": {"kind": "screenshot", "baseline": "clock",
                                                   "updateBaseline": True}})
+    # Let the clock tick past the baseline frame (100 ms period); a capture 12 ms later may
+    # still show the same text and pass, which is a test race, not a product bug.
+    time.sleep(0.3)
     unmasked = d.call("expect", {"space": space, "timeoutMs": 1500,
                                  "assert": {"kind": "screenshot", "baseline": "clock"}}, ok=False)
     r.check("R2 clock without mask: every capture differs -> EXPECT_FAILED with diffPixels > 0",
