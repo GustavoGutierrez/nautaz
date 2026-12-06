@@ -2,6 +2,7 @@
 //! Expressions, typed parameters, step arguments (DataTables/DocStrings), suggestions and
 //! Cucumber Messages. Pure logic (TDD); the daemon calls live in `gherkin_runner`.
 
+pub mod aliases;
 pub mod args;
 pub mod expr;
 pub mod messages;

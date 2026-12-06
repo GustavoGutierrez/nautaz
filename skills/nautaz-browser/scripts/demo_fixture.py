@@ -15,7 +15,8 @@ STYLE = "<style>body{font:16px sans-serif;margin:20px}label{display:block;margin
 PAGES = {
     "/": "<title>Nautaz demo</title><h1>Nautaz demo</h1>"
     + "".join(f'<p><a href="{p}">{p}</a></p>' for p in
-              ["/login", "/search", "/wizard", "/frames", "/dialogs", "/files", "/touch", "/long", "/console"]),
+              ["/login", "/search", "/wizard", "/frames", "/dialogs", "/files", "/touch", "/long", "/console",
+               "/session", "/notes", "/secret-form"]),
     "/login": """<title>Login</title><h1>Sign in</h1>
 <label>Email <input aria-label="Email" type="email" autocomplete="off"></label>
 <label>Password <input aria-label="Password" type="password"></label>
@@ -25,8 +26,38 @@ document.getElementById('go').onclick = () => {
   const email = document.querySelector('[aria-label=Email]').value;
   const pass = document.querySelector('[aria-label=Password]').value;
   if (!email || !pass) { document.getElementById('msg').textContent = 'Missing credentials'; return; }
+  document.cookie = 'session=' + encodeURIComponent(email) + '; path=/';
   history.pushState({}, '', '/welcome');
   document.body.innerHTML = '<h1>Welcome</h1><p>Signed in as ' + email.replace(/[<>&]/g, '') + '</p>';
+};
+</script>""",
+    "/session": """<title>Session</title><h1>Session</h1><p id="s"></p>
+<script>
+const m = document.cookie.match(/(?:^|; )session=([^;]*)/);
+document.getElementById('s').textContent = 'session=' + (m ? decodeURIComponent(m[1]) : 'none');
+</script>""",
+    "/notes": """<title>Notes</title><h1>Notes</h1>
+<style>[contenteditable]{border:1px solid #888;min-height:2em;padding:4px}</style>
+<div contenteditable aria-label="Comment" id="c"></div>
+<div contenteditable="true" title="Bio" id="b"><p>Old bio</p></div>
+<p id="echo">Echo: </p><p id="bio"></p>
+<script>
+document.getElementById('c').oninput = (e) => {
+  document.getElementById('echo').textContent = 'Echo: ' + e.target.innerText.trim();
+};
+document.getElementById('b').oninput = (e) => {
+  document.getElementById('bio').textContent = 'Bio: ' + e.target.innerText.trim();
+};
+</script>""",
+    "/secret-form": """<title>Secret form</title><h1>Secret form</h1>
+<label>Password <input aria-label="Password" type="password"></label>
+<label>PIN <input aria-label="PIN" type="password"></label>
+<button id="send" type="button">Send</button><p id="out"></p>
+<script>
+document.getElementById('send').onclick = () => {
+  const n = (name) => document.querySelector(`[aria-label="${name}"]`).value.length;
+  document.getElementById('out').textContent =
+    `Received password (${n('Password')} chars) and PIN (${n('PIN')} chars)`;
 };
 </script>""",
     "/search": """<title>Search</title><h1>Search</h1>

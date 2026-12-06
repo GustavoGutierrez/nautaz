@@ -50,6 +50,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 028 | [Windows y macOS: builds y paquetes en el CI de release](done/028-windows-y-macos.md) | Spec | Windows x86_64 MSVC (DLL + bootstrap de CEF, instalador NSIS por usuario, zip) y macOS Apple Silicon (`.app` + `.dmg`) sin firmar, compilados y publicados en el release v0.2.0; ejecución real y firma en la 034 |
 | 029 | [Seguimiento de `expect`: iframes cross-origin, máscaras animadas y referencias](done/029-expect-seguimiento.md) | Spec | `crossOriginFrames` en `expect` (OOPIF con `frameId`), máscara sobre un reloj de 100 ms, `expect` en `e2e_s2_mcp.py` (dos eras), antialias tipo *pixelmatch* por defecto (P6), carpeta `baselines` configurable (P7) y poda de `diffs/` sin tocar referencias; `e2e_s3_expect.py` 117/0/0, `e2e_s2_mcp.py --headless` 65/65, 656 tests |
 | 030 | [Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto](done/030-snapshot-ax-seguimiento.md) | Spec | `ax` −25–35 % de latencia, filas de acción MCP con `interactiveOnly` (20–45 % del DOM compacto), `AX_UNAVAILABLE` con un fallo real, árbol AX de los iframes cross-origin por sesión DevTools, un solo `find`, líneas base por parámetros; `e2e_s3_snapshot_ax.py` 106/0/0, 652 tests; `dom` sigue por defecto (decisión en la 036) |
+| 031 | [Seguimiento de Gherkin: alias, espacio por `Rule`, tiempos y `suggest`](done/031-gherkin-seguimiento.md) | Spec | Alias declarativos `--steps` (`nautaz.steps/v1`), `@shared-space` por `Rule`, `--step-timeout` 1000–60000, `${secret_NAME}` en `plan.run` sin fugas, `suggest` con parámetros rellenos, `contenteditable` como `textbox`; `e2e_s3_gherkin031.py` 25/25, 680 tests, `audit.sh` limpio |
 
 > La documentación operativa vive en [Operación y evidencia](../docs/operacion-y-evidencia.md) y no consume ID de spec.
 
@@ -59,13 +60,12 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | --- | --- | --- |
 | 020 | [Perfiles de sesión persistentes](backlog/020-perfiles-de-sesion-persistentes.md) | Pendiente de decisión; login propio en Nautaz con contexto en disco por perfil de sesión, alternativa a importar cookies de Google |
 | 022 | [Navegador agéntico con API JavaScript programable](backlog/022-api-javascript.md) | Propuesta (2026-10-21) pendiente de revisión contra el código actual; solapa con `plan`/`run`, refs y MCP |
-| 031 | [Seguimiento de Gherkin: alias, espacio por `Rule`, tiempos y `suggest`](backlog/031-gherkin-seguimiento.md) | Creada al cerrar la 025: alias declarativos, espacio compartido por `Rule`, `--step-timeout`, secretos en `plan.run`, `suggest` con roles, `contenteditable` |
 | 032 | [Seguimiento de red y entorno: plan, MCP, `fulfill` desde archivo, carpetas y *service workers*](backlog/032-red-y-entorno-seguimiento.md) | Creada al cerrar la 026: pasos de plan `route`/`emulation` (D5), `claim`/`release` por MCP (P7), `fulfill` desde archivo (P1), `consent` solo `reject` por MCP (P6), carpetas y retención de HAR y trazas, `fetch` de *service workers*, icono de «Red simulada» |
 | 033 | [Seguimiento de almacenamiento, estado y `evaluate`](backlog/033-storage-estado-seguimiento.md) | Creada al cerrar la 027: revisión del chip en la ventana, cifrado opcional del archivo de estado, `state` por MCP en carpeta configurada, `world:"main"`, red a terceros con `evaluate` |
 | 034 | [Windows y macOS: ejecución real, firma, notarización y actualización](backlog/034-windows-y-macos-ejecucion-y-firma.md) | Creada al redefinir la 028 (2026-12-06): F40/F41 con los gates de `bootstrap.rs` quitados solo con evidencia, firma y notarización, F46 sin symlinks, `platforms`, render; bloqueada por máquinas y certificados |
 | 036 | [Snapshot AX: modo por defecto, coste fijo y OOPIF anidados](backlog/036-snapshot-ax-modo-por-defecto.md) | Creada al cerrar la 030: decisión del usuario sobre `ax` por defecto (P1), `ax` ≤ 2× `dom` en páginas pequeñas, OOPIF anidados y `scopeRef` cross-origin con árbol AX, bench con varios iframes |
 
-Siguiente ID libre: **035** (037 y 038 quedan reservadas para posibles seguimientos de la 031 y la 032, en curso).
+Siguiente ID libre: **035** (038 queda reservada para un posible seguimiento de la 032; la 031 se cerró sin seguimiento y no usó la 037).
 
 ### Mapa de capacidades pendientes (2026-12-06)
 
