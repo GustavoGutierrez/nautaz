@@ -1,9 +1,9 @@
 # 032 — Seguimiento de red y entorno: plan, MCP, `fulfill` desde archivo, carpetas y *service workers*
 
-> **Estado:** in-progress — 2026-12-06 — iniciada desde el backlog: pasos de plan `route`/
-> `emulation`, `claim`/`release` y `consent` `reject` por MCP, `fulfill.bodyFile`, carpetas
-> `har`/`traces`, investigación de *service workers* e icono de «Red simulada». Seguimiento de la
-> [026](done/026-red-y-entorno.md).
+> **Estado:** done — 2026-12-06 — R1–R7 con evidencia: pasos de plan `route`/`emulation`,
+> `claim`/`release` y `consent` `reject` por MCP, `fulfill.bodyFile`, carpetas `har`/`traces`,
+> `fetch` de *service workers* enrutado (medido) e icono de «Red simulada». Sin seguimiento
+> (la 038 no se usa). Seguimiento de la [026](026-red-y-entorno.md).
 
 ## Problema
 
@@ -102,8 +102,9 @@ Casos que deben fallar primero (`s032_*`):
   poder preparar la red y la reejecución de la evidencia repetirla.
 - **D2 (R1) Reejecución sin duplicados.** El motor registra cada paso de un plan como comando y
   después el propio `plan`; la derivación expandía también el `plan`, así que cada paso salía
-  dos veces (el segundo con `${name}` sin valor). Ahora, si hay pasos registrados dentro de la
-  ventana del plan, se usan esos (valores ya sustituidos) y el `plan` no se expande
+  dos veces (el segundo con `${name}` sin valor). Ahora, si los comandos justo anteriores al `plan` empezaron a la vez o después que él y
+  sus operaciones son los primeros pasos del plan en orden, se usan esos (valores ya
+  sustituidos) y el `plan` no se expande; si no, se expande como antes
   (`s032_r1_evidence_plan_steps_are_not_duplicated`). Defecto previo descubierto con el E2E.
 - **D3 (R2) Lease por MCP.** `workspace` `claim` (`owner` por defecto `"mcp"`, `ttlMs`) y
   `release` (`lease` obligatoria). El token solo aparece en la respuesta de `claim`; `status`,
@@ -137,3 +138,25 @@ Casos que deben fallar primero (`s032_*`):
   nombre accesible. `ui.view` informa `icon:"simulated-network"`.
 - **D9 Catálogo MCP.** 13 919 → 14 366 B (+447); tope 14 500 (anotado en
   `done/021-mcp-2026.md`).
+
+## Evidencia (2026-12-06, rebasada sobre `develop` `b9bc63a`)
+
+| Req. | TDD | E2E (CEF real, binario `desktop,recording`) |
+| --- | --- | --- |
+| R1 | `s032_r1_plan_route_and_emulation_steps_validation`, `s032_r1_plan_route_variables_substitution`, `s032_r1_evidence_reexecution_includes_route_and_emulation`, `s032_r1_evidence_plan_steps_are_not_duplicated` | `e2e_s3_network.py`: paso `route` sin `allow` → `POLICY_DENY`; plan `route` (`${base}`, `${run}`) + `emulation` + `navigate` + `expect` del 500 simulado; evento de ruta con la URL sustituida; reejecución con 2 `route` y 2 `emulation` |
+| R2 | `s032_r2_mcp_workspace_claim_release_mapping` | `e2e_s2_mcp.py --headless`: `claim` devuelve la lease; otro cliente → `LEASE_BUSY`; `act` sin lease rechazado; `status` sin el token; `release` |
+| R3 | `s032_r3_fulfill_body_file_path_rules_and_exclusivity` | `e2e_s3_network.py`: `..`, absoluto externo y *symlink* → `PATH_NOT_ALLOWED`; ausente → `UPLOAD_NOT_FOUND`; 1 MiB + 1 → `ROUTE_BODY_TOO_LARGE`; con `body` → `INVALID_ARGUMENT`; imagen servida byte a byte (sha256) con `image/png` sin tocar el servidor; la evidencia guarda `bodyFile` |
+| R4 | `s032_r4_mcp_consent_only_reject` | `e2e_s2_mcp.py --headless`: `reject` cierra el banner; `accept` → `-32602` con la alternativa CLI (2025-11-25) e `isError` `CONSENT_REJECT_ONLY` (2026-07-28) |
+| R5 | `s032_r5_har_and_traces_dir_precedence_and_quota` | `e2e_s3_network.py`: `artifacts dirs` con `har`/`traces`; `/etc` rechazada; `har` en la carpeta configurada; `trace stop` en `traces`; `nautaz artifacts usage` por categoría; `prune --category har` solo mira `har` |
+| R6 | — (motor) | `e2e_s3_network.py`: la página recibe `from-route` desde el `fetch` del *worker*, `/sw-upstream` 0 visitas, evento de ruta, `serviceWorkers:true`; el GAP de la 026 pasa a PASS. Medición previa con Chrome 158 (D7) |
+| R7 | `s032_r7_simulated_network_badge_contrast` | `e2e_s3_network_window.py --theme light` y `--theme dark` 7/7 cada uno (`icon:"simulated-network"`); capturas revisadas: glifo, contorno y texto legibles en ambos temas |
+
+- `cargo test --locked`: 689 (106 raíz + 2 arquitectura + 3 contrato + 24 import + 92 interfaces
+  + 302 protocolo + 114 runtime + 11 theme + 35 update); `-p nautaz-desktop` 148.
+- `e2e_s3_network.py` 76/0/0 (antes 56/0/1), `e2e_s2_mcp.py --headless` 73/73,
+  `e2e_s3_network_window.py` 7/7 ×2; regresiones `e2e_s2.py --headless` 171/171,
+  `e2e_s2_emulation.py` 17/17, `e2e_s2_plan.py` 12/12, `e2e_s2_evidence.py` 21/21,
+  `e2e_s2_consent.py` 12/12, `e2e_s2_files.py` 28/28.
+- `cargo fmt --check`, `cargo check --features cef-check,desktop`, `clippy` 1.100.0 (todo el
+  workspace y `-p nautaz-cef -p nautaz-desktop`) con `-D warnings`, `scripts/audit.sh` limpio;
+  `check_examples.py` 442 ejemplos, 0 fallos.
