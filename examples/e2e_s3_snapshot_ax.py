@@ -38,6 +38,10 @@ MAIN = """<!doctype html><meta charset=utf-8><title>Login</title>
   <button type=button disabled>Entrar más tarde</button>
 </form>
 <section id=list aria-label="Lista"><p>Texto de relleno de la sección.</p><button id=b1>Uno</button><button id=b2>Dos</button></section>
+<div role=switch aria-checked=true tabindex=0>Wifi</div>
+<select aria-label=Idioma><option>Español</option><option>English</option></select>
+<table role=presentation><tr><td>Celda de maqueta</td></tr></table>
+<fieldset><legend>Envío</legend><label><input type=radio name=ship> Rápido</label></fieldset>
 <p id=forgot>Olvidé mi contraseña</p>
 <p id=status>clicks:0 closed:0</p>
 <button id=mutate type=button>Mutar</button>
@@ -114,6 +118,18 @@ def body(session, results):
     check("password value redacted in AX", ax_pw and ax_pw.get("value") == "[redacted]", ax_pw)
     ax_city = by_name(ax, "Ciudad", "textbox")
 
+    # R2: roles and names from Chromium's tree, not the DOM heuristics.
+    switch = by_name(ax, "Wifi", "switch")
+    check("R2 role=switch with checked state", switch and switch.get("states", {}).get("checked") in (True, "true"), switch)
+    check("R2 option role from <select>", by_name(ax, "Español", "option") is not None or by_name(ax, "Idioma", "combobox") is not None,
+          [n for n in ax["nodes"] if n.get("role") in ("option", "combobox", "listbox")])
+    check("R2 role=presentation table has no table node", not any(n.get("role") == "table" for n in ax["nodes"]),
+          [n.get("role") for n in ax["nodes"]])
+    check("R2 <fieldset><legend> names the group", by_name(ax, "Envío", "group") is not None,
+          [n for n in ax["nodes"] if n.get("role") == "group"])
+    check("R2 DOM mode differs on role=switch name/state", by_name(dom, "Wifi") is None or "states" not in by_name(dom, "Wifi"),
+          by_name(dom, "Wifi"))
+
     # Same-origin iframe and shadow DOM.
     inner = by_name(ax, "Botón interno", "button")
     check("same-origin iframe in AX", inner is not None and inner.get("frame"), inner)
@@ -175,6 +191,8 @@ def body(session, results):
     check("delta removed", b2 and b2["ref"] in d.get("removed", []), d)
     remember_change = next((c for c in d.get("changed", []) if ax_remember and c.get("ref") == ax_remember["ref"]), None)
     check("delta changed state", remember_change and remember_change.get("states", {}).get("checked") in (True, "true"), d.get("changed"))
+    stale_two = daemon.call("click", {"space": space, "ref": b2["ref"]}, ok=False) if b2 else {}
+    check("R3 removed AX ref is STALE_REFERENCE", stale_two.get("code") == "STALE_REFERENCE", stale_two)
     check("delta unchanged count", isinstance(delta.get("unchanged"), int) and delta["unchanged"] > 3, delta.get("unchanged"))
     check("delta since echoes the baseline", delta.get("since") == base["snapshotId"], delta.get("since"))
     latest = daemon.call("snapshot", {"space": space, "mode": "ax", "interactiveOnly": True, "delta": True})
@@ -240,6 +258,16 @@ def body(session, results):
     denied = daemon.call("click", {"space": space, "ref": exact["matches"][0]["ref"]}, ok=False)
     check("click still lease-gated", denied.get("code") == "LEASE_REQUIRED", denied)
     daemon.call("space.release", {"space": space, "lease": token})
+
+    # --- R4: Canopy active, its host never shows ---------------------------------------
+    grid = daemon.try_call("canopy", {"space": space, "action": "grid", "on": True})
+    check("Canopy overlay enabled", grid[0], grid)
+    with_canopy = daemon.call("snapshot", {"space": space, "mode": "ax", "limit": 500})
+    names = json.dumps(with_canopy["nodes"], ensure_ascii=False).lower()
+    check("R4 AX snapshot without Canopy nodes", "canopy" not in names, with_canopy["total"])
+    canopy_find = daemon.call("find", {"space": space, "locator": {"selector": "nautaz-canopy"}})
+    check("R4 find never matches the Canopy host", canopy_find["total"] == 0, canopy_find)
+    daemon.try_call("canopy", {"space": space, "action": "reset"})
 
     # --- cross-origin fallback -------------------------------------------------------
     merged = daemon.call("snapshot", {"space": space, "mode": "ax", "crossOriginFrames": True, "limit": 500})

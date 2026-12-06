@@ -201,16 +201,19 @@ pub struct SnapshotDelta {
     pub added: Vec<SnapshotNode>,
     pub removed: Vec<String>,
     pub changed: Vec<Value>,
+    /// Refs whose only change is their rect (layout shift); the new rect is not repeated.
+    pub moved: Vec<String>,
     pub unchanged: usize,
 }
 impl SnapshotDelta {
     pub fn to_json(&self) -> Value {
-        json!({"added": self.added, "removed": self.removed, "changed": self.changed})
+        json!({"added": self.added, "removed": self.removed, "changed": self.changed, "moved": self.moved})
     }
 }
 
 /// Diff `nodes` (already filtered and redacted) against `baseline` by `ref`. A changed node
-/// reports only the fields that changed, with their current value (`rect` in full).
+/// reports only the fields that changed, with their current value (`rect` in full); a node
+/// whose only change is its rect is listed in `moved`.
 pub fn diff_snapshots(
     baseline: &SnapshotBaseline,
     nodes: &[SnapshotNode],
@@ -224,6 +227,7 @@ pub fn diff_snapshots(
     let mut seen = std::collections::HashSet::new();
     let mut added = Vec::new();
     let mut changed = Vec::new();
+    let mut moved = Vec::new();
     let mut unchanged = 0;
     for node in nodes {
         seen.insert(node.reference.as_str());
@@ -245,15 +249,18 @@ pub fn diff_snapshots(
                 Value::Object(now.states.clone().unwrap_or_default()),
             );
         }
-        if now.rect != before.rect {
-            fields.insert("rect".into(), json!(node.rect));
-        }
         if include_values && now.value_hash != before.value_hash {
             fields.insert("value".into(), json!(node.value));
         }
-        if fields.is_empty() {
+        let rect_changed = now.rect != before.rect;
+        if fields.is_empty() && rect_changed {
+            moved.push(node.reference.clone());
+        } else if fields.is_empty() {
             unchanged += 1;
         } else {
+            if rect_changed {
+                fields.insert("rect".into(), json!(node.rect));
+            }
             let mut entry = Map::new();
             entry.insert("ref".into(), json!(node.reference));
             entry.extend(fields);
@@ -270,6 +277,7 @@ pub fn diff_snapshots(
         added,
         removed,
         changed,
+        moved,
         unchanged,
     }
 }
@@ -317,6 +325,28 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn s024_r7_rect_only_changes_are_listed_as_moved() {
+        // A layout shift moves every node below it: listing each new rect would make the
+        // delta as big as the snapshot. Rect-only changes are refs in `moved`.
+        let before = [node("r1", "button", "A"), node("r2", "button", "B")];
+        let base = baseline(&before);
+        let mut shifted = node("r2", "button", "B");
+        shifted.rect.y += 40;
+        let mut renamed = node("r1", "button", "A2");
+        renamed.rect.y += 40;
+        let delta = diff_snapshots(&base, &[renamed, shifted], false);
+        assert_eq!(delta.moved, vec!["r2".to_string()]);
+        assert_eq!(delta.changed.len(), 1);
+        assert_eq!(delta.changed[0]["ref"], "r1");
+        assert!(
+            delta.changed[0].get("rect").is_some(),
+            "a real change keeps its rect"
+        );
+        assert_eq!(delta.unchanged, 0);
+        assert_eq!(delta.to_json()["moved"], json!(["r2"]));
     }
 
     #[test]
