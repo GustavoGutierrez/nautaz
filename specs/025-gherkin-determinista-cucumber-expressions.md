@@ -1,7 +1,7 @@
 # 025 — Gherkin determinista con Cucumber Expressions
 
-> **Estado:** backlog — 2026-12-06 — propuesta pendiente de decisión. No iniciada. Depende de
-> la spec 023 (`expect`); aprovecha la 024 (`find` por rol y nombre).
+> **Estado:** in-progress — 2026-12-06 — iniciada. Primera unidad: unificar `Locator` (023) y
+> `FindLocator` (024). Depende de la 023 (hecha); usa la 024 (hecha).
 
 ## Problema
 
