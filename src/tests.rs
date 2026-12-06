@@ -1797,7 +1797,6 @@ fn f19_plan_schema_defaults_and_validation() {
     };
     let too_many = Command::Plan {
         allow_evaluate: false,
-        allow_evaluate_main_world: false,
         space: "s".into(),
         lease: None,
         deadline_ms: DEFAULT_PLAN_DEADLINE_MS,
@@ -1809,7 +1808,6 @@ fn f19_plan_schema_defaults_and_validation() {
     for deadline in [0, MAX_PLAN_DEADLINE_MS + 1] {
         let plan = Command::Plan {
             allow_evaluate: false,
-            allow_evaluate_main_world: false,
             space: "s".into(),
             lease: None,
             deadline_ms: deadline,
@@ -1826,7 +1824,6 @@ fn f19_plan_schema_defaults_and_validation() {
     variables.insert("bad-name".into(), "x".into());
     let plan = Command::Plan {
         allow_evaluate: false,
-        allow_evaluate_main_world: false,
         space: "s".into(),
         lease: None,
         deadline_ms: DEFAULT_PLAN_DEADLINE_MS,
