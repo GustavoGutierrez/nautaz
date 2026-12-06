@@ -42,7 +42,14 @@ SUBMITTED = """<!doctype html><meta charset="utf-8"><title>Submitted</title>
 <p id="content">Submitted</p>
 <script>fetch('/report?tag=loaded&value=' + encodeURIComponent(location.search));</script>"""
 
-PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED}
+CONSENT = """<!doctype html><meta charset="utf-8"><title>banner</title>
+<div id="banner"><button id="reject">Reject all</button><button id="accept">Accept all</button></div>
+<script>
+document.getElementById('reject').onclick = () => { banner.hidden = true; document.title = 'rejected'; };
+document.getElementById('accept').onclick = () => { banner.hidden = true; document.title = 'accepted'; };
+</script>"""
+
+PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED, "/consent": CONSENT}
 reports = {}
 report_lock = threading.Lock()
 
@@ -453,6 +460,34 @@ def main():
         tool("act", {"action": "route", "space": space, "route": {"action": "clear"}})
         tool("act", {"action": "emulation", "space": space, "emulation": {"reset": True}})
 
+        # Spec 032 R2: claim/release through workspace; the token is returned once.
+        _, claimed = tool("workspace", {"action": "claim", "space": space, "owner": "mcp-e2e", "ttlMs": 60000})
+        lease = claimed.get("lease")
+        check("032 R2 workspace claim returns a lease token", isinstance(lease, str) and len(lease) >= 8, claimed)
+        other = subprocess.run([str(binary), "cli", "space.claim", json.dumps({"space": space, "owner": "other"}),
+                                "--socket", str(socket)], capture_output=True, text=True, env=env_for(None))
+        check("032 R2 a second client cannot claim the leased space (LEASE_BUSY)", "LEASE_BUSY" in other.stdout + other.stderr,
+              other.stdout + other.stderr)
+        blocked, blocked_body = tool("act", {"action": "navigate", "space": space, "url": base + "/consent"})
+        check("032 R2 act without the lease is refused", blocked.get("isError") is True
+              and blocked_body["error"]["code"] in ("LEASE_REQUIRED", "LEASE_MISMATCH"), blocked_body)
+        _, status_leased = tool("workspace", {"action": "status", "space": space})
+        check("032 R2 status never shows the token", lease not in json.dumps(status_leased), status_leased.get("lease"))
+        _, released = tool("workspace", {"action": "release", "space": space, "lease": lease})
+        check("032 R2 workspace release frees the space", "LEASE" not in json.dumps(released) or released.get("released") is True, released)
+
+        # Spec 032 R4: consent through act, reject only.
+        tool("act", {"action": "navigate", "space": space, "url": base + "/consent"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "banner", 10)
+        accept = rpc("tools/call", {"name": "act", "arguments": {"action": "consent", "space": space,
+                                                                 "consent": {"action": "accept", "selector": "#accept"}}})
+        check("032 R4 consent accept over MCP is refused and names the CLI",
+              accept.get("error", {}).get("code") == -32602 and "nautaz cli consent" in accept["error"]["message"], accept)
+        _, rejected = tool("act", {"action": "consent", "space": space, "consent": {"action": "reject", "selector": "#reject"}})
+        _, after = tool("workspace", {"action": "status", "space": space})
+        check("032 R4 consent reject over MCP clicks reject", rejected.get("clicked") is True and after.get("title") == "rejected",
+              (rejected, after.get("title")))
+
         error, error_body = tool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(
             "daemon error becomes isError",
@@ -595,6 +630,10 @@ def main():
             minvalid.get("isError") is True and minvalid_text.get("error", {}).get("code") == "INVALID_ARGUMENT",
             minvalid,
         )
+        maccept = mtool("act", {"action": "consent", "space": space, "consent": {"action": "accept", "selector": "#accept"}})
+        maccept_body = json.loads(maccept["content"][0]["text"])
+        check("032 R4 2026-07-28 consent accept -> isError CONSENT_REJECT_ONLY",
+              maccept.get("isError") is True and maccept_body["error"]["code"] == "CONSENT_REJECT_ONLY", maccept)
         mdaemon_error = mtool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(
             "021 modern daemon error -> isError without structuredContent",
