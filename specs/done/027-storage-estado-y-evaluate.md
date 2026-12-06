@@ -1,9 +1,13 @@
 # 027 — Acceso a la página: almacenamiento, estado de sesión y `evaluate` restringido
 
-> **Estado:** in-progress — 2026-12-06 — implementada y verificada en Linux headless (R1–R13:
-> `e2e_s3_storage027.py` 91/0/0, regresiones en verde; ver «Implementación y evidencia»). Falta
-> la verificación manual en la ventana antes de cerrarla. Agrupa las capacidades 4 (almacenamiento web y
-> guardar/cargar el estado de sesión) y 6 (`evaluate` restringido) del mapa de `specs/README.md`.
+> **Estado:** done — 2026-12-06 — implementada y verificada en Linux headless con evidencia
+> automática (R1–R13: `e2e_s3_storage027.py` 91/0/0, `e2e_s3_cookies.py` 65/0/0,
+> `e2e_s2_mcp.py --headless` 58/58, `e2e_s2.py --headless` 171/171, 643 tests; texto del chip de
+> sesión con TDD; ver «Implementación y evidencia»). La revisión visual en la ventana y las
+> preguntas P2, P4, P6 y P7 pasan a la spec 033
+> ([`backlog/033-storage-estado-seguimiento.md`](../backlog/033-storage-estado-seguimiento.md)).
+> Agrupa las capacidades 4 (almacenamiento web y guardar/cargar el estado de sesión) y 6
+> (`evaluate` restringido) del mapa de `specs/README.md`.
 
 ## Problema
 

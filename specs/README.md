@@ -15,7 +15,6 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
-| 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](027-storage-estado-y-evaluate.md) | in-progress (2026-12-06): implementada y verificada headless (`e2e_s3_storage027.py` 91/0/0); falta la revisión manual en la ventana |
 
 
 ## Done
@@ -45,6 +44,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 021 | [MCP 2026-07-28 y respuestas más eficientes](done/021-mcp-2026.md) | Spec | Hosts reales: Claude Code 2.1.337 (2026-07-28) y SDK oficial TS 1.32.2 (2025-11-25); `nautaz mcp` de doble era (2025-11-25 con `initialize` intacto; 2026-07-28 sin handshake: `server/discover`, `_meta` por petición, `resultType`, caché, `-32022`), anotaciones, `structuredContent` en 2026-07-28, catálogo −42 %, snapshot compacto −57 % (`detail:"full"` para el JSON completo), captura como imagen MCP con `inline:true`; `e2e_s2_mcp.py --headless` 51/51, 506 tests |
 | 023 | [`expect`: aserciones deterministas con reintento y diferencia visual](done/023-expect-aserciones-deterministas.md) | Spec | `expect` (texto, URL, título, conteo, estado, valor, atributo, `not`, reintento) y diferencia visual con referencias y máscaras; `e2e_s3_expect.py` 77/0/0, 559 tests; seguimiento en la 029 |
 | 024 | [Snapshot de accesibilidad (AX), `find` y snapshots incrementales](done/024-snapshot-ax-find-y-delta.md) | Spec | `snapshot mode:"ax"` con las mismas refs que DOM, `interactiveOnly`, `scopeRef`, `delta` (con `moved`) y `find`; `e2e_s3_snapshot_ax.py` 84/0/0, 589 tests; `find` 0,5–1,7 % y `delta` 2–6 % de un snapshot; seguimiento en la 030 |
+| 027 | [Almacenamiento, estado de sesión y `evaluate` restringido](done/027-storage-estado-y-evaluate.md) | Spec | `storage` (localStorage/sessionStorage/IndexedDB de orígenes cargados), archivo de estado `nautaz.state/v1` con la política de cookies de la 017, `evaluate` en mundo aislado con doble llave; `e2e_s3_storage027.py` 91/0/0, 643 tests; seguimiento en la 033 |
 | 025 | [Gherkin determinista con Cucumber Expressions](done/025-gherkin-determinista-cucumber-expressions.md) | Spec | Registro de 65 pasos ES/EN con Cucumber Expressions y parámetros tipados, localizador unificado (023/024), DataTables, DocStrings, `--list-steps`, `--dry-run`, `suggest`, NDJSON (Messages 35.0.0); `e2e_s3_gherkin025.py` 23/23, 619 tests, `audit.sh` limpio; seguimiento en la 031 |
 | 026 | [Red y entorno: interceptación, emulación ampliada, MCP, HAR y traza](done/026-red-y-entorno.md) | Spec | `route` opt-in (abort/fulfill/continue), red/CPU/geolocalización/permisos por espacio, `har`, `trace`, MCP (D6), «Red simulada»; `e2e_s3_network.py` 56/0/1 (GAP = *service worker*), `e2e_s3_network_window.py` 6/6, `e2e_s2_mcp.py --headless` 58/58, `e2e_s2.py --headless` 171/171; seguimiento en la [032](backlog/032-red-y-entorno-seguimiento.md) |
 
@@ -61,8 +61,9 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 030 | [Seguimiento del snapshot AX: latencia, OOPIF, `interactiveOnly` y modo por defecto](backlog/030-snapshot-ax-seguimiento.md) | Creada al cerrar la 024: latencia `ax` ≤ 2×, `interactiveOnly` en formularios, E2E de `AX_UNAVAILABLE`, AX de OOPIF, un solo `find`, líneas base y modo por defecto |
 | 031 | [Seguimiento de Gherkin: alias, espacio por `Rule`, tiempos y `suggest`](backlog/031-gherkin-seguimiento.md) | Creada al cerrar la 025: alias declarativos, espacio compartido por `Rule`, `--step-timeout`, secretos en `plan.run`, `suggest` con roles, `contenteditable` |
 | 032 | [Seguimiento de red y entorno: plan, MCP, `fulfill` desde archivo, carpetas y *service workers*](backlog/032-red-y-entorno-seguimiento.md) | Creada al cerrar la 026: pasos de plan `route`/`emulation` (D5), `claim`/`release` por MCP (P7), `fulfill` desde archivo (P1), `consent` solo `reject` por MCP (P6), carpetas y retención de HAR y trazas, `fetch` de *service workers*, icono de «Red simulada» |
+| 033 | [Seguimiento de almacenamiento, estado y `evaluate`](backlog/033-storage-estado-seguimiento.md) | Creada al cerrar la 027: revisión del chip en la ventana, cifrado opcional del archivo de estado, `state` por MCP en carpeta configurada, `world:"main"`, red a terceros con `evaluate` |
 
-Siguiente ID libre: **033**.
+Siguiente ID libre: **034**.
 
 ### Mapa de capacidades pendientes (2026-12-06)
 
