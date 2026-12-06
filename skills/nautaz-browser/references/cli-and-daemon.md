@@ -140,8 +140,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.s
 | `NAUTAZ_DOWNLOADS` / `--downloads-dir` | download root (default `<artifacts>/downloads`); files go to `<root>/<space>/` |
 | `NAUTAZ_UPLOADS` / `--uploads-dir` | the only directory `upload` may read (default `<artifacts>/uploads`) |
 | `NAUTAZ_UPLOAD_MAX_FILE_BYTES` / `NAUTAZ_UPLOAD_MAX_TOTAL_BYTES` | upload size limits in whole bytes (1 MiB–64 GiB); override the saved ones (`artifacts setUploadLimits`) per limit; default 4 GiB per file, 8 GiB per upload; invalid values are ignored (`artifacts uploadLimits` lists them in `ignoredEnv`) |
-| `NAUTAZ_QUOTA_ARTIFACTS_BYTES` | quota for screenshots (default 2 GiB; `0` = unlimited) |
-| `NAUTAZ_QUOTA_RECORDINGS_BYTES` | quota for recordings (default 1 GiB) |
+| `NAUTAZ_QUOTA_ARTIFACTS_BYTES` | quota for screenshots (default 6 GiB; `0` = unlimited) |
+| `NAUTAZ_QUOTA_RECORDINGS_BYTES` | quota for recordings (default 4 GiB, one 2 h recording; a `record start` without `maxBytes` is lowered to what is left) |
 | `NAUTAZ_QUOTA_EVIDENCE_BYTES` | quota for evidence bundles (default 512 MiB) |
 | `NAUTAZ_LOG` | tracing filter for stderr (default `warn`; e.g. `info`) |
 | `NAUTAZ_CRUX_API_KEY` | CrUX key, sent only as `X-Goog-Api-Key`, never returned |

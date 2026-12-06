@@ -96,6 +96,16 @@ pub fn with_capabilities(mut capabilities: Value) -> Value {
         "backend": if available() { json!("libvpx (static) + libwebm / built-in MP4 muxer; h264: system ffmpeg") } else { Value::Null },
         "ffmpeg": ffmpeg,
         "fps": {"min": MIN_RECORD_FPS, "max": MAX_RECORD_FPS, "default": nautaz_protocol::DEFAULT_RECORD_FPS},
+        "maxDurationClock": "wall",
+        "idle": {
+            "modes": ["skip", "keep"],
+            "default": "skip",
+            "thresholdMs": {"min": nautaz_protocol::MIN_IDLE_THRESHOLD_MS, "max": nautaz_protocol::MAX_IDLE_THRESHOLD_MS, "default": nautaz_protocol::DEFAULT_IDLE_THRESHOLD_MS},
+            "holdMs": nautaz_protocol::IDLE_HOLD_MS,
+            "minorChangePixels": nautaz_protocol::IDLE_MINOR_CHANGE_PIXELS,
+            "activity": ["frame-change", "agent-action", "overlay-animation"],
+        },
+        "tailMs": {"min": 0, "max": nautaz_protocol::MAX_RECORD_TAIL_MS, "default": nautaz_protocol::DEFAULT_RECORD_TAIL_MS, "onAutostop": false},
         "timeline": "vfr-real-timestamps",
         "h264Timeline": "cfr-repeated-frames",
         "mp4Index": {"vp9": "moov-at-end", "h264": "faststart"},
@@ -164,7 +174,7 @@ pub fn execute(
             }
             start(shared, config)
         }
-        RecordAction::Stop => stop(shared, StopReason::Requested),
+        RecordAction::Stop { tail_ms } => stop(shared, StopReason::Requested, tail_ms),
         RecordAction::Status => {
             refresh(shared);
             let surface = shared.lock().unwrap();
@@ -185,7 +195,7 @@ pub fn refresh(shared: &Shared) {
 pub fn stop_for_close(shared: &Shared, reason: StopReason) {
     let active = shared.lock().unwrap().recording.is_active();
     if active {
-        let _ = stop(shared, reason);
+        let _ = stop(shared, reason, None);
     }
 }
 
@@ -217,7 +227,11 @@ mod backend {
     pub fn start(_shared: &Shared, _config: RecordingConfig) -> Result<Value, CommandError> {
         Err(unavailable())
     }
-    pub fn stop(_shared: &Shared, _reason: StopReason) -> Result<Value, CommandError> {
+    pub fn stop(
+        _shared: &Shared,
+        _reason: StopReason,
+        _tail_ms: Option<u64>,
+    ) -> Result<Value, CommandError> {
         Err(unavailable())
     }
 }
@@ -227,12 +241,13 @@ mod backend {
     use super::*;
     use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
     use nautaz_protocol::{
-        CaptionLocale, CursorPalette, FramePacer, FrameSender, Mp4Writer, MuxTimeline, Offer,
-        OverlayPalette, OverlayTimeline, PaceDecision, RECORD_CONTAINER_RESERVE_BYTES,
-        RECORD_STOP_TIMEOUT_MS, RecordingConfig, RecordingCounters, Rgb, Vp9Params, blend_pixel,
-        caption_locale, caption_rect, draw_overlay_shapes, fill_rounded_rect, frame_queue,
+        CaptionLocale, CursorPalette, FrameChange, FramePacer, FrameSender,
+        IDLE_MINOR_CHANGE_PIXELS, IdleCompactor, Mp4Writer, MuxTimeline, Offer, OverlayPalette,
+        OverlayTimeline, PaceDecision, RECORD_CONTAINER_RESERVE_BYTES, RECORD_STOP_TIMEOUT_MS,
+        RecordingConfig, RecordingCounters, Rgb, Vp9Params, blend_pixel, caption_locale,
+        caption_rect, draw_overlay_shapes, fill_rounded_rect, frame_change, frame_queue,
         glide_duration_ms, mp4_index_estimate, overlay_agent_cursor, quota_allows,
-        record_dimensions,
+        record_dimensions, record_stop_wait_ms,
     };
     use sha2::{Digest, Sha256};
     use shiguredo_libvpx as vpx;
@@ -265,6 +280,10 @@ mod backend {
         reason: Mutex<Option<StopReason>>,
         finished: AtomicBool,
         marks_dropped: AtomicU64,
+        /// Spec 019: set by `record stop` while the tail is being recorded.
+        tailing: AtomicBool,
+        /// Spec 019: the tail the worker keeps visible at the end, in ns.
+        tail_ns: AtomicU64,
     }
     impl Control {
         fn request(&self, reason: StopReason) {
@@ -280,6 +299,8 @@ mod backend {
 
     struct Outcome {
         reason: StopReason,
+        /// Wall-clock time from start to the end of the recording.
+        wall_ms: u64,
         duration_ms: u64,
         file_bytes: Option<u64>,
         path: Option<String>,
@@ -331,8 +352,13 @@ mod backend {
                 actions: self.config.actions,
                 max_duration_ms: self.config.max_duration_ms,
                 max_bytes: self.config.max_bytes,
+                idle: self.config.idle,
+                idle_threshold_ms: self.config.idle_threshold_ms,
+                tail_ms: self.config.tail_ms,
                 started_at: self.started_at,
-                elapsed_ms: self.started.elapsed().as_millis() as u64,
+                elapsed_ms: outcome
+                    .map(|o| o.wall_ms)
+                    .unwrap_or_else(|| self.started.elapsed().as_millis() as u64),
                 duration_ms: outcome.map_or(0, |o| o.duration_ms),
                 counts,
                 stop_reason: outcome.map(|o| o.reason).or_else(|| self.control.reason()),
@@ -477,6 +503,7 @@ mod backend {
                 }
                 Err(TryRecvError::Empty) => {
                     let state = if active.control.finished.load(Ordering::Relaxed)
+                        || active.control.tailing.load(Ordering::Relaxed)
                         || active.sender.is_none()
                     {
                         "stopping"
@@ -612,26 +639,89 @@ mod backend {
         Ok(json!({"recording": view}))
     }
 
-    pub fn stop(shared: &Shared, reason: StopReason) -> Result<Value, CommandError> {
-        let done = {
+    fn not_recording(surface: &crate::engine::Surface) -> Result<Value, CommandError> {
+        match surface.state.recording.clone() {
+            // Already autostopped (duration/quota): return that result once more.
+            Some(view) if view.state == "stopped" => Ok(json!({"recording": view})),
+            _ => Err(CommandError::new(
+                "NO_RECORDING",
+                "this space is not recording",
+            )),
+        }
+    }
+
+    /// Spec 019: `record stop` keeps recording `tailMs` (pumping CEF so the page keeps
+    /// painting), then finalizes and returns the path and sha256. Closing a space or
+    /// shutting down never waits for a tail.
+    pub fn stop(
+        shared: &Shared,
+        reason: StopReason,
+        tail_ms: Option<u64>,
+    ) -> Result<Value, CommandError> {
+        let requested = reason == StopReason::Requested;
+        let tail = {
             let mut surface = shared.lock().unwrap();
             let Some(active) = surface.recording.active.as_mut() else {
-                return match surface.state.recording.clone() {
-                    // Already autostopped (duration/quota): return that result once more.
-                    Some(view) if view.state == "stopped" => Ok(json!({"recording": view})),
-                    _ => Err(CommandError::new(
-                        "NO_RECORDING",
-                        "this space is not recording",
-                    )),
-                };
+                return not_recording(&surface);
+            };
+            let live = active.sender.is_some() && !active.control.finished.load(Ordering::Relaxed);
+            let tail_ms = if requested && live {
+                tail_ms.unwrap_or(active.config.tail_ms)
+            } else {
+                0
+            };
+            active
+                .control
+                .tail_ns
+                .store(tail_ms * 1_000_000, Ordering::Relaxed);
+            active.control.tailing.store(tail_ms > 0, Ordering::Relaxed);
+            let control = active.control.clone();
+            (Duration::from_millis(tail_ms), control)
+        };
+        let (tail, control) = tail;
+        let tail_started = Instant::now();
+        while tail_started.elapsed() < tail && !control.finished.load(Ordering::Relaxed) {
+            crate::pump::wait_pump();
+            crate::pump::pause(
+                (tail.saturating_sub(tail_started.elapsed())).min(Duration::from_millis(10)),
+            );
+        }
+        let (done, bytes) = {
+            let mut surface = shared.lock().unwrap();
+            let Some(active) = surface.recording.active.as_mut() else {
+                return not_recording(&surface);
             };
             active.control.request(reason);
             // Dropping the sender lets the worker drain the queue and finalize.
             active.sender = None;
-            std::mem::replace(&mut active.done, sync_channel(1).1)
+            let bytes = active.counters.bytes.load(Ordering::Relaxed);
+            (
+                std::mem::replace(&mut active.done, sync_channel(1).1),
+                bytes,
+            )
         };
-        // Wait outside the surface lock; the worker never touches the surface.
-        let outcome = done.recv_timeout(Duration::from_millis(RECORD_STOP_TIMEOUT_MS));
+        // Wait outside the surface lock; the worker never touches the surface. Long
+        // recordings take longer to finalize (index, sha256): the wait scales with the
+        // file and, for a requested stop, keeps CEF pumped meanwhile (closing or shutting
+        // down keeps the old 2 s blocking bound).
+        let wait = Duration::from_millis(if requested {
+            record_stop_wait_ms(bytes)
+        } else {
+            RECORD_STOP_TIMEOUT_MS
+        });
+        let outcome = if requested {
+            let started = Instant::now();
+            loop {
+                match done.recv_timeout(Duration::from_millis(10)) {
+                    Err(RecvTimeoutError::Timeout) if started.elapsed() < wait => {
+                        crate::pump::wait_pump();
+                    }
+                    other => break other,
+                }
+            }
+        } else {
+            done.recv_timeout(wait)
+        };
         let mut surface = shared.lock().unwrap();
         let view = match outcome {
             Ok(outcome) => {
@@ -652,7 +742,8 @@ mod backend {
                 active.done = done;
                 let mut view = active.view("stopping", None);
                 view.error = Some(format!(
-                    "finalization still running after {RECORD_STOP_TIMEOUT_MS} ms"
+                    "finalization still running after {} ms",
+                    wait.as_millis()
                 ));
                 view
             }
@@ -1237,6 +1328,7 @@ mod backend {
         } = job;
         let fail = |message: String| Outcome {
             reason: StopReason::Error,
+            wall_ms: started.elapsed().as_millis() as u64,
             duration_ms: 0,
             file_bytes: None,
             path: None,
@@ -1281,15 +1373,29 @@ mod backend {
         let mut overlay_dirty = false;
         let mut limit: Option<StopReason> = None;
         let mut error: Option<String> = None;
+        // Spec 019: wall clock -> video time (idle pauses cut); `last_video` is the video
+        // time of the last encoded picture.
+        let mut idle = IdleCompactor::new(config.idle, config.idle_threshold_ms);
+        let mut last_video: Option<u64> = None;
 
-        let drain = |painter: &mut Painter| {
+        // Every agent action is activity: it ends a pause at the time it happened.
+        let drain = |painter: &mut Painter, idle: &mut IdleCompactor| {
             while let Ok((at, mark)) = marks.try_recv() {
                 painter.timeline.push(at, mark);
+                idle.activity(at.saturating_mul(1_000_000));
             }
         };
+        let publish = |idle: &IdleCompactor| {
+            counters
+                .idle_skipped_ns
+                .store(idle.skipped_ns(), Ordering::Relaxed);
+            counters.idle_skips.store(idle.skips(), Ordering::Relaxed);
+        };
 
-        // One picture: the clean frame with the overlay of `ts_ns`, converted and encoded.
+        // One picture: the clean frame with the overlay of wall time `wall_ns` (marks are
+        // stamped on the wall clock), encoded at video time `ts_ns`.
         let emit = |clean: &[u8],
+                    wall_ns: u64,
                     ts_ns: u64,
                     painter: &Painter,
                     scratch: &mut Vec<u8>,
@@ -1298,7 +1404,7 @@ mod backend {
                     limit: &mut Option<StopReason>|
          -> Result<bool, String> {
             let begin = Instant::now();
-            let t_ms = ts_ns / 1_000_000;
+            let t_ms = wall_ns / 1_000_000;
             let drawn = config.overlay() && painter.paint(clean, scratch, width, height, t_ms);
             let source: &[u8] = if drawn { scratch } else { clean };
             yuv::bgra_to_yuv420(
@@ -1334,13 +1440,33 @@ mod backend {
             }
             match frames.recv_timeout(wait) {
                 Ok(frame) => {
-                    drain(&mut painter);
+                    drain(&mut painter, &mut idle);
+                    let wall = frame.ts_ns;
+                    // Spec 019: a repaint is activity when enough pixels changed (or the
+                    // overlay moves); identical or tiny repaints (a blinking caret) are
+                    // kept inside the hold and dropped once the pause is being cut.
+                    let overlay_active = config.overlay()
+                        && (overlay_dirty || painter.timeline.animating(wall / 1_000_000));
+                    let change = clean.as_deref().map_or(FrameChange::Major, |previous| {
+                        frame_change(previous, &frame.bgra, IDLE_MINOR_CHANGE_PIXELS)
+                    });
+                    let video = if change == FrameChange::Major || overlay_active {
+                        Some(idle.activity(wall))
+                    } else {
+                        idle.quiet(wall)
+                    };
+                    publish(&idle);
+                    let Some(ts) = video else {
+                        counters.idle_dropped.fetch_add(1, Ordering::Relaxed);
+                        let _ = recycle.try_send(frame.bgra);
+                        continue;
+                    };
                     if let Some(old) = clean.replace(frame.bgra) {
                         let _ = recycle.try_send(old);
                     }
-                    let ts = frame.ts_ns;
                     match emit(
                         clean.as_deref().unwrap_or_default(),
+                        wall,
                         ts,
                         &painter,
                         &mut scratch,
@@ -1350,7 +1476,8 @@ mod backend {
                     ) {
                         Ok(animating) => {
                             overlay_dirty = animating;
-                            last_emit = Some(last_emit.map_or(ts, |last| last.max(ts)));
+                            last_emit = Some(last_emit.map_or(wall, |last| last.max(wall)));
+                            last_video = Some(last_video.map_or(ts, |last| last.max(ts)));
                         }
                         Err(e) => {
                             error = Some(e);
@@ -1363,7 +1490,7 @@ mod backend {
                         limit = Some(StopReason::MaxDuration);
                         break;
                     }
-                    drain(&mut painter);
+                    drain(&mut painter, &mut idle);
                     let now_ns = started.elapsed().as_nanos() as u64;
                     let due =
                         last_emit.is_none_or(|last| now_ns >= last + period.as_nanos() as u64);
@@ -1373,9 +1500,13 @@ mod backend {
                         && due
                         && let Some(frame) = clean.as_deref()
                     {
+                        // The overlay moving is activity too.
+                        let ts = idle.activity(now_ns);
+                        publish(&idle);
                         match emit(
                             frame,
                             now_ns,
+                            ts,
                             &painter,
                             &mut scratch,
                             &mut image,
@@ -1386,6 +1517,7 @@ mod backend {
                                 counters.synthesized.fetch_add(1, Ordering::Relaxed);
                                 overlay_dirty = animating;
                                 last_emit = Some(now_ns);
+                                last_video = Some(last_video.map_or(ts, |last| last.max(ts)));
                             }
                             Err(e) => {
                                 error = Some(e);
@@ -1397,7 +1529,9 @@ mod backend {
                             counters: &counters,
                             limit: &mut limit,
                         };
-                        if let Err(e) = sink.idle(now_ns, &mut ctx) {
+                        // H.264 (constant frame rate) repeats the last picture only up to
+                        // the video time, which stops at the end of the hold while idle.
+                        if let Err(e) = sink.idle(idle.video_now(now_ns), &mut ctx) {
                             error = Some(e);
                             break;
                         }
@@ -1423,9 +1557,42 @@ mod backend {
             .dropped_limit
             .fetch_add(leftover, Ordering::Relaxed);
         drop(frames);
-        drain(&mut painter);
+        drain(&mut painter, &mut idle);
 
-        let end_ns = last_emit.unwrap_or(0) + period.as_nanos() as u64;
+        // Spec 019: the video does not end abruptly on the last action. Its last picture
+        // is repeated at the end chosen by the compactor: the tail of `record stop` (or the
+        // normal hold) after the last activity, never more than the real time since it.
+        // Never past the wall-clock limit, even when the worker noticed it late.
+        let wall_end = (started.elapsed().as_nanos() as u64)
+            .min(config.max_duration_ms.saturating_mul(1_000_000));
+        let tail_ns = control.tail_ns.load(Ordering::Relaxed);
+        let video_end = idle.end(wall_end, tail_ns);
+        if error.is_none()
+            && limit != Some(StopReason::MaxBytes)
+            && let (Some(frame), Some(last)) = (clean.as_deref(), last_video)
+            && video_end > last + period.as_nanos() as u64
+        {
+            match emit(
+                frame,
+                wall_end,
+                video_end,
+                &painter,
+                &mut scratch,
+                &mut image,
+                &mut sink,
+                &mut limit,
+            ) {
+                Ok(_) => {
+                    counters.synthesized.fetch_add(1, Ordering::Relaxed);
+                    last_video = Some(video_end);
+                }
+                Err(e) => error = Some(e),
+            }
+        }
+        publish(&idle);
+        control.tailing.store(false, Ordering::Relaxed);
+
+        let end_ns = last_video.unwrap_or(0) + period.as_nanos() as u64;
         let finished = {
             let mut ctx = Ctx {
                 counters: &counters,
@@ -1453,6 +1620,7 @@ mod backend {
             let _ = std::fs::remove_file(&part_path);
             return Outcome {
                 reason,
+                wall_ms: wall_end / 1_000_000,
                 duration_ms: 0,
                 file_bytes: None,
                 path: None,
@@ -1463,6 +1631,7 @@ mod backend {
         if let Err(message) = std::fs::rename(&part_path, &final_path).map_err(|e| e.to_string()) {
             return Outcome {
                 reason: StopReason::Error,
+                wall_ms: wall_end / 1_000_000,
                 duration_ms,
                 file_bytes: None,
                 path: Some(part_path.display().to_string()),
@@ -1481,6 +1650,7 @@ mod backend {
         };
         let outcome = Outcome {
             reason,
+            wall_ms: wall_end / 1_000_000,
             duration_ms,
             file_bytes,
             path: Some(final_path.display().to_string()),
@@ -1533,6 +1703,16 @@ mod backend {
             "width": job.width,
             "height": job.height,
             "durationMs": outcome.duration_ms,
+            "wallMs": outcome.wall_ms,
+            "idle": {
+                "mode": job.config.idle,
+                "thresholdMs": job.config.idle_threshold_ms,
+                "holdMs": nautaz_protocol::IDLE_HOLD_MS.min(job.config.idle_threshold_ms),
+                "skippedMs": job.counters.idle_skipped_ns.load(Ordering::Relaxed) / 1_000_000,
+                "skips": job.counters.idle_skips.load(Ordering::Relaxed),
+                "droppedFrames": job.counters.idle_dropped.load(Ordering::Relaxed),
+            },
+            "tailMs": job.control.tail_ns.load(Ordering::Relaxed) / 1_000_000,
             "counts": job.counters.snapshot(),
             "overlay": {
                 "cursor": job.config.cursor,

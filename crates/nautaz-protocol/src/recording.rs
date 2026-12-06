@@ -17,11 +17,14 @@ pub const MIN_RECORD_FPS: u32 = 1;
 pub const MAX_RECORD_FPS: u32 = 30;
 pub const DEFAULT_RECORD_FPS: u32 = 10;
 pub const MIN_RECORD_DURATION_MS: u64 = 100;
-pub const DEFAULT_RECORD_MAX_DURATION_MS: u64 = 60_000;
-pub const MAX_RECORD_DURATION_MS: u64 = 600_000;
+/// Wall-clock limits (spec 019, "Sesiones largas"): 30 min by default, up to 2 h.
+pub const DEFAULT_RECORD_MAX_DURATION_MS: u64 = 30 * 60 * 1_000;
+pub const MAX_RECORD_DURATION_MS: u64 = 2 * 60 * 60 * 1_000;
 pub const MIN_RECORD_BYTES: u64 = 256 * 1024;
-pub const DEFAULT_RECORD_MAX_BYTES: u64 = 200 * 1024 * 1024;
-pub const MAX_RECORD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Sizes chosen so the size limit never cuts first at the worst-case target bitrate
+/// (1080p, ~4.1 Mb/s): 30 min fit in 1 GiB and 2 h in 4 GiB (the MP4 `mdat` stays 32-bit).
+pub const DEFAULT_RECORD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Bytes kept free for the WebM header, cues and finalization so the file stays under
 /// `maxBytes` after the last accepted block.
 pub const RECORD_CONTAINER_RESERVE_BYTES: u64 = 64 * 1024;
@@ -210,6 +213,35 @@ pub fn resolve_record_output(
     Ok((format, codec))
 }
 
+/// Spec 019 ("Sesiones largas"): what happens to the time the page stays still.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordIdle {
+    /// Pauses longer than `idleThresholdMs` are cut down to a short hold (default).
+    #[default]
+    Skip,
+    /// The video follows the wall clock, pauses included.
+    Keep,
+}
+impl RecordIdle {
+    pub fn parse(value: &str) -> Result<Self, CommandError> {
+        match value.to_ascii_lowercase().as_str() {
+            "skip" => Ok(Self::Skip),
+            "keep" => Ok(Self::Keep),
+            _ => Err(CommandError::invalid_argument(format!(
+                "record idle must be skip or keep; got {value:?}"
+            ))),
+        }
+    }
+}
+
+pub const MIN_IDLE_THRESHOLD_MS: u64 = 500;
+pub const DEFAULT_IDLE_THRESHOLD_MS: u64 = 1_500;
+pub const MAX_IDLE_THRESHOLD_MS: u64 = 60_000;
+/// Extra recording after `record stop` so the effect of the last action is visible.
+pub const DEFAULT_RECORD_TAIL_MS: u64 = 2_000;
+pub const MAX_RECORD_TAIL_MS: u64 = 10_000;
+
 /// Validated `record start` parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,12 +249,18 @@ pub struct RecordingConfig {
     pub fps: u32,
     pub format: RecordFormat,
     pub codec: RecordCodec,
+    /// Wall-clock limit since `start` (idle time counts even when it is cut).
     pub max_duration_ms: u64,
     pub max_bytes: u64,
     /// Spec 019: the agent cursor is drawn by default (`cursor:false` hides it).
     pub cursor: bool,
     /// Spec 019: click/drag/wheel/touch marks and the key/typing caption.
     pub actions: bool,
+    /// Spec 019: idle pauses are cut from the video by default.
+    pub idle: RecordIdle,
+    pub idle_threshold_ms: u64,
+    /// Spec 019: recording continues this long after `record stop` (default 2 s).
+    pub tail_ms: u64,
 }
 impl Default for RecordingConfig {
     fn default() -> Self {
@@ -234,6 +272,9 @@ impl Default for RecordingConfig {
             max_bytes: DEFAULT_RECORD_MAX_BYTES,
             cursor: true,
             actions: true,
+            idle: RecordIdle::Skip,
+            idle_threshold_ms: DEFAULT_IDLE_THRESHOLD_MS,
+            tail_ms: DEFAULT_RECORD_TAIL_MS,
         }
     }
 }
@@ -247,11 +288,14 @@ impl RecordingConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordAction {
     Start(RecordingConfig),
-    Stop,
+    /// `tail_ms` overrides the tail chosen at `start`.
+    Stop {
+        tail_ms: Option<u64>,
+    },
     Status,
 }
 
-/// Wire parameters of `record` (all optional; start-only except `action`).
+/// Wire parameters of `record` (all optional; start-only except `action` and `tailMs`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RecordParams<'a> {
     pub fps: Option<u32>,
@@ -261,6 +305,9 @@ pub struct RecordParams<'a> {
     pub max_bytes: Option<u64>,
     pub cursor: Option<bool>,
     pub actions: Option<bool>,
+    pub idle: Option<&'a str>,
+    pub idle_threshold_ms: Option<u64>,
+    pub tail_ms: Option<u64>,
 }
 impl RecordParams<'_> {
     fn has_start_options(&self) -> bool {
@@ -271,12 +318,23 @@ impl RecordParams<'_> {
             || self.max_bytes.is_some()
             || self.cursor.is_some()
             || self.actions.is_some()
+            || self.idle.is_some()
+            || self.idle_threshold_ms.is_some()
     }
 }
 
+fn check_tail(tail_ms: u64) -> Result<u64, CommandError> {
+    if tail_ms > MAX_RECORD_TAIL_MS {
+        return Err(CommandError::invalid_argument(format!(
+            "record tailMs must be 0..={MAX_RECORD_TAIL_MS}"
+        )));
+    }
+    Ok(tail_ms)
+}
+
 /// Validate the wire parameters of `record`. Start-only options on `stop`/`status` are
-/// rejected instead of being silently ignored. `defaults` completes a missing
-/// format/codec (spec 019).
+/// rejected instead of being silently ignored (`stop` takes `tailMs`). `defaults`
+/// completes a missing format/codec (spec 019).
 pub fn parse_record_request(
     action: &str,
     params: RecordParams<'_>,
@@ -306,6 +364,25 @@ pub fn parse_record_request(
                     "record maxBytes must be {MIN_RECORD_BYTES}..={MAX_RECORD_BYTES}"
                 )));
             }
+            let idle = params
+                .idle
+                .map(RecordIdle::parse)
+                .transpose()?
+                .unwrap_or(builtin.idle);
+            if idle == RecordIdle::Keep && params.idle_threshold_ms.is_some() {
+                return Err(CommandError::invalid_argument(
+                    "record idleThresholdMs only applies with idle \"skip\"",
+                ));
+            }
+            let idle_threshold_ms = params
+                .idle_threshold_ms
+                .unwrap_or(builtin.idle_threshold_ms);
+            if !(MIN_IDLE_THRESHOLD_MS..=MAX_IDLE_THRESHOLD_MS).contains(&idle_threshold_ms) {
+                return Err(CommandError::invalid_argument(format!(
+                    "record idleThresholdMs must be {MIN_IDLE_THRESHOLD_MS}..={MAX_IDLE_THRESHOLD_MS}"
+                )));
+            }
+            let tail_ms = check_tail(params.tail_ms.unwrap_or(builtin.tail_ms))?;
             Ok(RecordAction::Start(RecordingConfig {
                 fps,
                 format,
@@ -314,14 +391,22 @@ pub fn parse_record_request(
                 max_bytes,
                 cursor: params.cursor.unwrap_or(builtin.cursor),
                 actions: params.actions.unwrap_or(builtin.actions),
+                idle,
+                idle_threshold_ms,
+                tail_ms,
             }))
         }
         "stop" | "status" if params.has_start_options() => {
             Err(CommandError::invalid_argument(format!(
-                "record {action} does not accept fps, format, codec, maxDurationMs, maxBytes, cursor or actions"
+                "record {action} does not accept fps, format, codec, maxDurationMs, maxBytes, cursor, actions, idle or idleThresholdMs"
             )))
         }
-        "stop" => Ok(RecordAction::Stop),
+        "status" if params.tail_ms.is_some() => Err(CommandError::invalid_argument(
+            "record status does not accept tailMs",
+        )),
+        "stop" => Ok(RecordAction::Stop {
+            tail_ms: params.tail_ms.map(check_tail).transpose()?,
+        }),
         "status" => Ok(RecordAction::Status),
         _ => Err(CommandError::invalid_argument(format!(
             "record action must be start, stop or status; got {action:?}"
@@ -407,6 +492,10 @@ pub struct RecordingCounters {
     pub dropped_limit: AtomicU64,
     pub encoded: AtomicU64,
     pub synthesized: AtomicU64,
+    /// Spec 019: wall time cut from the video, pauses cut and quiet frames not encoded.
+    pub idle_skipped_ns: AtomicU64,
+    pub idle_skips: AtomicU64,
+    pub idle_dropped: AtomicU64,
     pub bytes: AtomicU64,
     pub last_ts_ns: AtomicU64,
     pub encode_ns_total: AtomicU64,
@@ -423,6 +512,12 @@ pub struct RecordingCounts {
     pub encoded: u64,
     /// Spec 019: frames repeated from the last paint so the overlay animation is visible.
     pub synthesized: u64,
+    /// Spec 019: wall time cut from the video by idle skipping, in ms.
+    pub idle_skipped_ms: u64,
+    /// Number of pauses cut.
+    pub idle_skips: u64,
+    /// Frames without a visible change that fell inside a cut pause (not encoded).
+    pub idle_dropped: u64,
     pub bytes: u64,
     /// Mean BGRA->I420 + encode + mux time per encoded frame, in microseconds.
     pub encode_avg_us: u64,
@@ -439,6 +534,9 @@ impl RecordingCounters {
             dropped_limit: self.dropped_limit.load(Ordering::Relaxed),
             encoded,
             synthesized: self.synthesized.load(Ordering::Relaxed),
+            idle_skipped_ms: self.idle_skipped_ns.load(Ordering::Relaxed) / NS_PER_MS,
+            idle_skips: self.idle_skips.load(Ordering::Relaxed),
+            idle_dropped: self.idle_dropped.load(Ordering::Relaxed),
             bytes: self.bytes.load(Ordering::Relaxed),
             encode_avg_us: total.checked_div(encoded).unwrap_or(0) / 1_000,
             encode_max_us: self.encode_ns_max.load(Ordering::Relaxed) / 1_000,
@@ -570,9 +668,15 @@ pub struct RecordingStatus {
     pub actions: bool,
     pub max_duration_ms: u64,
     pub max_bytes: u64,
+    /// Spec 019: `skip` (default) or `keep`, the threshold and the tail after `stop`.
+    pub idle: RecordIdle,
+    pub idle_threshold_ms: u64,
+    pub tail_ms: u64,
     pub started_at: u64,
+    /// Wall-clock time since `start` (frozen at the end once stopped).
     pub elapsed_ms: u64,
-    /// Declared WebM duration (last block + one period); `0` until stopped.
+    /// Declared video duration (last block + one period); `0` until stopped. With idle
+    /// skipping it is shorter than `elapsedMs` by about `idleSkippedMs`.
     pub duration_ms: u64,
     #[serde(flatten)]
     pub counts: RecordingCounts,
@@ -736,7 +840,7 @@ mod tests {
     fn stop_and_status_reject_start_options() {
         assert_eq!(
             parse("stop", RecordParams::default()).unwrap(),
-            RecordAction::Stop
+            RecordAction::Stop { tail_ms: None }
         );
         assert_eq!(
             parse("status", RecordParams::default()).unwrap(),
@@ -959,6 +1063,9 @@ mod tests {
             actions: true,
             max_duration_ms: 60_000,
             max_bytes: DEFAULT_RECORD_MAX_BYTES,
+            idle: RecordIdle::Skip,
+            idle_threshold_ms: DEFAULT_IDLE_THRESHOLD_MS,
+            tail_ms: DEFAULT_RECORD_TAIL_MS,
             started_at: 1,
             elapsed_ms: 2,
             duration_ms: 3,
@@ -977,6 +1084,159 @@ mod tests {
         assert_eq!(value["encoded"], 4);
         assert_eq!(value["droppedQueue"], 1);
         assert_eq!(value["stopReason"], "maxBytes");
+    }
+
+    #[test]
+    fn long_sessions_limits_and_defaults() {
+        // 30 min by default, up to 2 h; the default size never cuts a default-length
+        // recording at the worst-case target bitrate (1080p, ~4.1 Mb/s).
+        assert_eq!(DEFAULT_RECORD_MAX_DURATION_MS, 30 * 60 * 1_000);
+        assert_eq!(MAX_RECORD_DURATION_MS, 2 * 60 * 60 * 1_000);
+        assert_eq!(DEFAULT_RECORD_MAX_BYTES, 1024 * 1024 * 1024);
+        assert_eq!(MAX_RECORD_BYTES, 4 * 1024 * 1024 * 1024);
+        let worst_bits_per_sec = 1920u64 * 1080 * 2;
+        let at_default = worst_bits_per_sec * DEFAULT_RECORD_MAX_DURATION_MS / 1_000 / 8;
+        assert!(at_default < DEFAULT_RECORD_MAX_BYTES, "{at_default}");
+        let at_max = worst_bits_per_sec * MAX_RECORD_DURATION_MS / 1_000 / 8;
+        assert!(at_max < MAX_RECORD_BYTES, "{at_max}");
+        for duration in [600_001, 3_600_000, MAX_RECORD_DURATION_MS] {
+            let config = start(RecordParams {
+                max_duration_ms: Some(duration),
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(config.max_duration_ms, duration);
+        }
+        assert!(
+            start(RecordParams {
+                max_bytes: Some(3 * 1024 * 1024 * 1024),
+                ..Default::default()
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn idle_and_tail_params() {
+        let config = start(RecordParams::default()).unwrap();
+        assert_eq!(config.idle, RecordIdle::Skip);
+        assert_eq!(config.idle_threshold_ms, DEFAULT_IDLE_THRESHOLD_MS);
+        assert_eq!(config.tail_ms, DEFAULT_RECORD_TAIL_MS);
+        let keep = start(RecordParams {
+            idle: Some("keep"),
+            tail_ms: Some(0),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!((keep.idle, keep.tail_ms), (RecordIdle::Keep, 0));
+        let tuned = start(RecordParams {
+            idle: Some("skip"),
+            idle_threshold_ms: Some(5_000),
+            tail_ms: Some(MAX_RECORD_TAIL_MS),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(tuned.idle_threshold_ms, 5_000);
+        let bad = |params: RecordParams<'_>| start(params).unwrap_err().code;
+        assert_eq!(
+            bad(RecordParams {
+                idle: Some("pause"),
+                ..Default::default()
+            }),
+            "INVALID_ARGUMENT"
+        );
+        for threshold in [MIN_IDLE_THRESHOLD_MS - 1, MAX_IDLE_THRESHOLD_MS + 1] {
+            assert_eq!(
+                bad(RecordParams {
+                    idle_threshold_ms: Some(threshold),
+                    ..Default::default()
+                }),
+                "INVALID_ARGUMENT"
+            );
+        }
+        // A threshold only means something when idle time is skipped.
+        assert_eq!(
+            bad(RecordParams {
+                idle: Some("keep"),
+                idle_threshold_ms: Some(2_000),
+                ..Default::default()
+            }),
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            bad(RecordParams {
+                tail_ms: Some(MAX_RECORD_TAIL_MS + 1),
+                ..Default::default()
+            }),
+            "INVALID_ARGUMENT"
+        );
+        // `stop` may override the tail; every other start option is still refused there.
+        assert_eq!(
+            parse(
+                "stop",
+                RecordParams {
+                    tail_ms: Some(500),
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+            RecordAction::Stop { tail_ms: Some(500) }
+        );
+        assert!(
+            parse(
+                "stop",
+                RecordParams {
+                    tail_ms: Some(MAX_RECORD_TAIL_MS + 1),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "stop",
+                RecordParams {
+                    idle: Some("keep"),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "status",
+                RecordParams {
+                    tail_ms: Some(0),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        for json in [
+            r#"{"id":"1","method":"record","params":{"space":"s","action":"start","idle":"keep","tailMs":0,"maxDurationMs":7200000,"maxBytes":4294967296}}"#,
+            r#"{"id":"1","method":"record","params":{"space":"s","action":"start","idleThresholdMs":3000}}"#,
+            r#"{"id":"1","method":"record","params":{"space":"s","action":"stop","tailMs":0}}"#,
+        ] {
+            let wire: Request = serde_json::from_str(json).unwrap();
+            wire.command
+                .validate()
+                .unwrap_or_else(|e| panic!("{json}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn status_reports_idle_and_tail() {
+        let counts = RecordingCounts {
+            idle_skipped_ms: 4_200,
+            idle_skips: 2,
+            idle_dropped: 3,
+            ..Default::default()
+        };
+        let value = serde_json::to_value(counts).unwrap();
+        assert_eq!(value["idleSkippedMs"], 4_200);
+        assert_eq!(value["idleSkips"], 2);
+        assert_eq!(value["idleDropped"], 3);
+        assert_eq!(serde_json::to_value(RecordIdle::Skip).unwrap(), "skip");
     }
 
     #[test]

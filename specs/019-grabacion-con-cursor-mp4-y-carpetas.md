@@ -4,7 +4,9 @@
 > los vídeos (activados por defecto), MP4 VP9 nativo y H.264 con el `ffmpeg` del sistema,
 > carpetas de capturas/grabaciones/PDF/evidencia configurables sin reiniciar (comando
 > `artifacts`, preferencias de la ventana). Evidencia en «Evidencia». Falta la revisión manual
-> de los vídeos y de la sección de preferencias con ratón y teclado reales.
+> de los vídeos y de la sección de preferencias con ratón y teclado reales. 2026-12-06:
+> sesiones largas (30 min por defecto, hasta 2 h), pausas sin actividad recortadas y cola de
+> 2 s tras `stop` («Sesiones largas y sin tiempos muertos»).
 
 ## Problema
 
@@ -123,6 +125,59 @@ fotograma a los fps pedidos.
 - **D13 — Rótulos con Manrope** (`ab_glyph` 0.2.32, ya en el árbol por egui; Apache-2.0) en
   vez de una fuente de mapa de bits: misma tipografía que la marca.
 
+## Sesiones largas y sin tiempos muertos (2026-12-06)
+
+Las sesiones de un agente duran decenas de minutos y la mayor parte es el agente pensando
+con la página quieta. Antes: 60 s por defecto, tope 10 min, 200 MiB/2 GiB, y el vídeo se
+cortaba justo tras la última acción.
+
+- **D14 — Límites.** `maxDurationMs` 30 min por defecto, tope **2 h**; `maxBytes` **1 GiB**
+  por defecto, tope **4 GiB**. Referencias: Playwright graba VP8 a 1 Mb/s fijo en tiempo
+  real (<https://dev.to/mutsuntsai/replacing-playwrights-hardcoded-vp8-encoder-a-deep-dive-into-pagescreencast-43ee>,
+  <https://github.com/microsoft/playwright/issues/31424>); Loom limita a 5 min en el plan
+  gratuito y no limita en Business
+  (<https://support.atlassian.com/loom/docs/how-long-can-i-record/>); YouTube recomienda
+  8 Mb/s para 1080p30 de vídeo natural (<https://support.google.com/youtube/answer/1722171>),
+  muy por encima de lo que necesita una interfaz casi estática. Nuestro objetivo de libvpx es
+  ~2 bit/píxel/s (≈ 2 Mb/s a 1280×800, ≈ 4,1 Mb/s a 1080p) en VBR, VFR (una página quieta no
+  produce fotogramas): en el peor caso 30 min a 1080p son ≈ 0,93 GB (< 1 GiB) y 2 h ≈ 3,7 GB
+  (< 4 GiB), así que el tamaño no corta antes que la duración. 4 GiB mantiene el `mdat` del
+  MP4 propio en 32 bits (ISO-BMFF exige `largesize` por encima); WebM (EBML) y el MP4 de
+  `ffmpeg` no tienen ese límite. Las cuotas por defecto suben a 4 GiB de grabaciones y 6 GiB
+  en total (cabe una grabación máxima) y un `record start` **sin** `maxBytes` baja el tamaño
+  por defecto a lo que quede de cuota (`QUOTA_EXCEEDED` solo si quedan < 256 KiB); un
+  `maxBytes` explícito sigue reservándose entero.
+- **D15 — Memoria acotada.** El índice MP4 crece 24 B por muestra en memoria (≈ 5 MB a
+  30 fps durante 2 h; mucho menos con VFR y recorte de pausas) y el `moov` ≈ 16 B por
+  muestra; las escenas de la capa, los rótulos del *sidecar* (64) y el *stderr* de `ffmpeg`
+  (4 KiB) ya estaban acotados; las *cues* de libwebm son una por fotograma clave.
+- **D16 — `maxDurationMs` es reloj real** desde `start`, pausas recortadas incluidas: es un
+  límite de seguridad predecible (un agente que olvida parar no deja un proceso grabando para
+  siempre) y acota también la duración del vídeo, que siempre es ≤ la real.
+- **D17 — Sin tiempos muertos (`idle:"skip"`, por defecto).** Una pausa sin actividad más
+  larga que `idleThresholdMs` (1,5 s; 0,5–60 s) se recorta a 0,8 s de imagen quieta y el
+  vídeo sigue sin hueco en la siguiente actividad (`IdleCompactor`, puro y TDD). Actividad:
+  un repintado que cambia **más de 256 píxeles** respecto al último fotograma codificado
+  (animaciones, vídeo, navegación), una acción del agente (las marcas llegan con su hora) o
+  la capa animándose. Se comparan píxeles y no se confía en `on_paint` porque CEF repinta sin
+  cambios y un cursor de texto parpadeando repinta cada ~0,5 s: el parpadeo (y los repintados
+  idénticos) se codifican dentro de los 0,8 s y se descartan después (`idleDropped`). La
+  comparación va en el hilo del codificador, por bloques de 64 bytes y con salida temprana.
+  Con H.264 (tasa constante) el relleno de fotogramas repetidos sigue el tiempo de vídeo, que
+  se detiene al acabar la pausa visible. `idle:"keep"` conserva el comportamiento anterior.
+- **D18 — Cola (`tailMs`, 2 s; 0–10 s; también en `stop`).** `record stop` sigue grabando
+  `tailMs` (bombeando CEF), luego finaliza y devuelve `path`/`sha256`. El vídeo termina con el
+  último fotograma repetido al menos `tailMs` después de la última actividad (o hasta la
+  parada si la página seguía cambiando), nunca con toda la pausa previa. La parada automática
+  (`maxDuration`/`maxBytes`), cerrar el espacio y el apagado no esperan cola: son límites
+  duros. La espera de finalización escala con el archivo (5 s + 1 s por 64 MiB, ≤ 2 min) y,
+  en una parada pedida, bombea CEF.
+- **D19 — Informe.** `record status/stop` añaden `idle`, `idleThresholdMs`, `tailMs`,
+  `idleSkippedMs`, `idleSkips` e `idleDropped`; `elapsedMs` es el reloj real (congelado al
+  parar) y `durationMs` la duración del vídeo. El *sidecar* añade `wallMs`, `idle {mode,
+  thresholdMs, holdMs, skippedMs, skips, droppedFrames}` y `tailMs`. Los valores por defecto
+  de `idle`/`tailMs` no se guardan con `setDefaults` (solo parámetros del protocolo).
+
 ## Requisitos
 
 | ID | Requisito | Criterio de aceptación |
@@ -143,6 +198,10 @@ fotograma a los fps pedidos.
 | R14 | Validación de carpetas (D10) y sin rutas por comando | TDD + E2E (`/etc/nautaz`, `/`, perfil, enlace, relativa) |
 | R15 | Cuotas y `nautaz artifacts prune` sobre las carpetas efectivas sin tocar archivos ajenos | TDD + E2E (`holiday.png` sobrevive) |
 | R16 | `capabilities` informa carpetas, formatos, códecs y `ffmpeg` | E2E |
+| R18 | Sesiones largas: 30 min por defecto, tope 2 h (reloj real), 1 GiB/4 GiB, tamaño por defecto ajustado a la cuota | TDD (`long_sessions_limits_and_defaults`, `record_budget`); E2E: 1 h aceptada, > 2 h rechazada |
+| R19 | Pausas sin actividad recortadas por defecto (`idle`, `idleThresholdMs`), `keep` las conserva | TDD de `IdleCompactor`/`frame_change`; E2E: pausa de 5 s recortada (duración ≪ reloj), `keep` ≥ 5 s, también con H.264 |
+| R20 | Cola tras `stop` (`tailMs`, 2 s) con `path`/`sha256` al terminar | TDD de `IdleCompactor::end`; E2E: +~2 s frente a `tailMs:0` |
+| R21 | `stop`/`status`/*sidecar* informan reloj real, duración del vídeo y pausas recortadas | E2E |
 | R17 | Preferencias «Grabaciones y capturas»: carpetas, abrir, restablecer, formato por defecto (H.264 desactivado con motivo sin `ffmpeg`), por el mismo camino que el protocolo (`source:"ui"`) | TDD del modelo; E2E de ventana con el hook `ui.artifacts` |
 
 ## Contrato
@@ -256,6 +315,32 @@ Binario `--features desktop,recording`, Linux, 2026-11-28.
   **34/34**, `e2e_s3_session_ui.py` **30/0**.
 - Vídeos de muestra (`--samples DIR`): el mismo recorrido (deslizamientos, onda de clic,
   `fill` con rótulo, `Enter`, arrastre, doble clic) en WebM VP8 y MP4 VP9, ~4 s.
+
+### Sesiones largas (2026-12-06)
+
+Binario `--features cef-engine,recording`, Linux, *headless*.
+
+- `cargo test --locked`: 498 (106 raíz + 2 arquitectura + 3 contrato + 24 import + 15
+  interfaces + 195 protocolo + 108 runtime + 10 theme + 35 update). TDD nuevo:
+  `long_sessions_limits_and_defaults`, `idle_and_tail_params`, `status_reports_idle_and_tail`,
+  `recording_idle::*` (`frame_change`, `IdleCompactor`, `end`, espera de parada) y
+  `s019_record_budget_clamps_the_default_size_to_the_quota_left`.
+- `cargo clippy --all-targets --locked -- -D warnings`, `cargo clippy -p nautaz-cef --features
+  recording --all-targets --locked -- -D warnings`, `cargo check --locked --features
+  cef-check,desktop`: limpios.
+- `e2e_s3_recording019.py` **50/50** (nueve comprobaciones nuevas, apartado D): pausa de 5 s
+  recortada (5,34 s reales → 1,74 s de vídeo, `idleSkips` ≥ 1, *sidecar* con `wallMs` e
+  `idle`), `idle:"keep"` → 5,35 s, H.264 también recortado, cola: 2,32 s con cola frente a
+  0,31 s con `tailMs:0` y la parada respondió con `path`/`sha256` a los 2,08 s; 1 h y 3 GiB
+  aceptados, > 2 h rechazado.
+- `e2e_s2_recording.py` **30/30** (varias corridas). Ajustes: la comprobación del timeline de
+  ~4 s para con `tailMs:0`; la de `spaceClosed` espera el *sidecar* (cerrar sigue esperando
+  como mucho 2 s y, con la máquina cargada, termina justo después).
+- Corregido de paso: `glide_cursor` restaba `wait - elapsed` tras bombear CEF y con la máquina
+  cargada el hilo principal entraba en pánico (`overflow when subtracting durations`); ahora
+  `saturating_sub`. Era previo a este cambio (aparecía como un cuelgue de 60 s del E2E).
+- La duración del vídeo nunca supera `maxDurationMs` aunque el trabajador detecte el límite
+  tarde.
 
 ## Riesgos
 

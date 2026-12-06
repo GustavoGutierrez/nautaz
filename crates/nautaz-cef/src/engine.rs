@@ -3202,7 +3202,10 @@ fn glide_cursor(page: &Page, x: i32, y: i32) {
     let started = Instant::now();
     while started.elapsed() < wait {
         crate::pump::wait_pump();
-        crate::pump::pause((wait - started.elapsed()).min(Duration::from_millis(10)));
+        crate::pump::pause(
+            wait.saturating_sub(started.elapsed())
+                .min(Duration::from_millis(10)),
+        );
     }
 }
 

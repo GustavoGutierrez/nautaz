@@ -398,6 +398,14 @@ pub enum Command {
         cursor: Option<bool>,
         #[serde(default)]
         actions: Option<bool>,
+        /// Spec 019: `skip` (default) cuts idle pauses from the video, `keep` keeps them.
+        #[serde(default)]
+        idle: Option<String>,
+        #[serde(rename = "idleThresholdMs", default)]
+        idle_threshold_ms: Option<u64>,
+        /// Spec 019: recording continues this long after `stop` (start default, stop override).
+        #[serde(rename = "tailMs", default)]
+        tail_ms: Option<u64>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -1140,6 +1148,9 @@ impl Command {
                 max_bytes,
                 cursor,
                 actions,
+                idle,
+                idle_threshold_ms,
+                tail_ms,
                 ..
             } => RecordParams {
                 fps: *fps,
@@ -1149,6 +1160,9 @@ impl Command {
                 max_bytes: *max_bytes,
                 cursor: *cursor,
                 actions: *actions,
+                idle: idle.as_deref(),
+                idle_threshold_ms: *idle_threshold_ms,
+                tail_ms: *tail_ms,
             },
             _ => RecordParams::default(),
         }

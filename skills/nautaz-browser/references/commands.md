@@ -735,11 +735,17 @@ F19 plan that never runs automatically: secrets appear as `${secret_N}` with an 
 
 `action` `start`/`stop`/`status`; with `start` only: `fps` 1–30 (10), `format` `webm`/`mp4`
 (the user's default, built-in `webm`), `codec` `vp8`/`vp9`/`h264` (the format's native one:
-webm → vp8, mp4 → vp9), `maxDurationMs` 100–600000 (60000), `maxBytes` 256 KiB–2 GiB
-(200 MiB), `cursor` (**true** since spec 019), `actions` (true).
+webm → vp8, mp4 → vp9), `maxDurationMs` 100–7200000 (1800000 = 30 min; **wall clock**
+since `start`, idle time included), `maxBytes` 256 KiB–4 GiB (1 GiB; without an explicit
+value it is lowered to what is left of the artifacts/recordings quotas), `cursor` (**true**
+since spec 019), `actions` (true), `idle` `skip`/`keep` (`skip`), `idleThresholdMs`
+500–60000 (1500; only with `skip`), `tailMs` 0–10000 (2000). `stop` also takes `tailMs`
+(overrides the start value).
 
 ```json
-{"method":"record","params":{"space":"SP","action":"start","fps":15,"maxDurationMs":60000,"maxBytes":209715200}}
+{"method":"record","params":{"space":"SP","action":"start","fps":15,"maxDurationMs":3600000}}
+{"method":"record","params":{"space":"SP","action":"start","idle":"keep","tailMs":0}}
+{"method":"record","params":{"space":"SP","action":"stop","tailMs":500}}
 {"method":"record","params":{"space":"SP","action":"start","format":"mp4"}}
 {"method":"record","params":{"space":"SP","action":"start","format":"mp4","codec":"h264"}}
 {"method":"record","params":{"space":"SP","action":"start","cursor":false,"actions":false}}
@@ -756,6 +762,18 @@ webm → vp8, mp4 → vp9), `maxDurationMs` 100–600000 (60000), `maxBytes` 256
   ms) so the movement is visible. The overlay is only in the video (never the page or
   screenshots); frames are repeated while it animates (`synthesized`). Captions follow
   `LC_ALL`/`LC_MESSAGES`/`LANG` (English when it starts with `en`, else Spanish).
+- **No dead time (spec 019)**: with `idle:"skip"` (default) a pause longer than
+  `idleThresholdMs` with no activity is cut down to a 0.8 s hold, and the video resumes
+  without a gap at the next activity. Activity = a repaint that changes more than 256
+  pixels (page animation, video, navigation; a blinking caret does not count), an agent
+  action, or the overlay animating. `idle:"keep"` follows the wall clock. Reported as
+  `idleSkippedMs`, `idleSkips`, `idleDropped`; `elapsedMs` is the wall time and `durationMs`
+  the video time.
+- **Tail**: `stop` keeps recording `tailMs` (2 s) so the last action's effect is visible, then
+  finalizes and returns `path`/`sha256` (`state` is `stopping` meanwhile). The tail keeps at
+  least `tailMs` of the final state after the last activity, never the whole pause. Autostop
+  (`maxDuration`/`maxBytes`), closing the space and shutdown do not wait for a tail. The stop
+  waits for finalization up to 5 s + 1 s per 64 MiB (≤ 2 min).
 - **Formats**: `webm` (VP8/VP9, libvpx + libwebm, VFR) and `mp4`: VP9 with the built-in
   muxer (moov at the end, VFR, plays in Chromium) or H.264 with the user's system `ffmpeg`
   (`libopenh264` > `libx264` > `h264_nvenc` > `h264_qsv`, constant frame rate, faststart).
@@ -769,7 +787,7 @@ webm → vp8, mp4 → vp9), `maxDurationMs` 100–600000 (60000), `maxBytes` 256
 `<artifacts>/recordings/`), 0600, with a `.json` sidecar (config, counters, `overlay.captions`
 as drawn, marks per kind). `stop`/`status` return
 `id`, `state` (`recording`/`stopping`/`stopped`), `format`, `codec`, `encoder`, `fps`, `width`, `height`,
-`cursor`, `actions`, `durationMs`, counters (`captured`, `encoded`, `synthesized`, `skippedByFps`, `droppedQueue`, `droppedLimit`,
+`cursor`, `actions`, `idle`, `idleThresholdMs`, `tailMs`, `elapsedMs`, `durationMs`, counters (`captured`, `encoded`, `synthesized`, `skippedByFps`, `droppedQueue`, `droppedLimit`, `idleSkippedMs`, `idleSkips`, `idleDropped`,
 `bytes`, …), `stopReason` (`requested`, `maxDuration`, `maxBytes`, `spaceClosed`, `shutdown`,
 `rendererCrashed`, `error`), `path`, `sha256`. Viewport ≤ 1920×1080 (`RECORDING_RESOLUTION`),
 2 concurrent recordings (`RECORDING_LIMIT`). Without the feature: `RECORDING_UNAVAILABLE`.
