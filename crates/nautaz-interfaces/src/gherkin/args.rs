@@ -247,13 +247,116 @@ pub fn plan_params(
             )));
         }
     }
+    // Spec 031 R4: `secret_*` variables come only from `--secret`/`NAUTAZ_SECRET_<NAME>`.
+    if let Some(Value::Object(variables)) = params.get("variables")
+        && let Some(name) = variables.keys().find(|name| {
+            name.to_ascii_lowercase()
+                .starts_with(SECRET_VARIABLE_PREFIX)
+        })
+    {
+        return Err(docstring_error(format!(
+            "the plan must not set the secret variable {name:?}: use ${{{name}}} and \
+             --secret/NAUTAZ_SECRET_<NAME>"
+        )));
+    }
     let mut checked = params.clone();
     checked.insert("space".into(), json!("gherkin"));
+    let refs = plan_secret_refs(&checked);
+    if let Some((variable, _)) = refs
+        .iter()
+        .find(|(_, secret)| secret.trim_matches('_').is_empty())
+    {
+        return Err(docstring_error(format!(
+            "invalid secret placeholder ${{{variable}}}: name the secret, e.g. ${{secret_PASSWORD}}"
+        )));
+    }
+    if !refs.is_empty() {
+        // Validate with stand-in values: the real ones are resolved when the step runs.
+        let variables = checked
+            .entry("variables")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(variables) = variables {
+            for (variable, _) in &refs {
+                variables.insert(variable.clone(), json!("secret"));
+            }
+        }
+    }
     let command: Command = serde_json::from_value(json!({"method": "plan", "params": checked}))
         .map_err(|error| docstring_error(format!("invalid plan: {error}")))?;
     command.validate().map_err(|error| {
         docstring_error(format!("invalid plan: {}: {}", error.code, error.message))
     })?;
+    Ok(params)
+}
+
+/// Spec 031 R4: plan variables named `secret_<NAME>` are filled from the runner secrets.
+pub const SECRET_VARIABLE_PREFIX: &str = "secret_";
+
+fn collect_placeholders(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => {
+            let mut rest = text.as_str();
+            while let Some(start) = rest.find("${") {
+                let after = &rest[start + 2..];
+                let Some(end) = after.find('}') else { break };
+                out.push(after[..end].to_string());
+                rest = &after[end + 1..];
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_placeholders(item, out)),
+        Value::Object(map) => map
+            .values()
+            .for_each(|item| collect_placeholders(item, out)),
+        _ => {}
+    }
+}
+
+/// Spec 031 R4: `(variable, secret name)` of every `${secret_NAME}` placeholder in the plan,
+/// sorted and without duplicates. The secret name is canonical (`api_token` -> `API_TOKEN`).
+pub fn plan_secret_refs(params: &Map<String, Value>) -> Vec<(String, String)> {
+    let mut names = Vec::new();
+    for (key, value) in params {
+        if key != "variables" {
+            collect_placeholders(value, &mut names);
+        }
+    }
+    let mut refs: Vec<(String, String)> = names
+        .into_iter()
+        .filter_map(|variable| {
+            let lower = variable.to_ascii_lowercase();
+            lower.starts_with(SECRET_VARIABLE_PREFIX).then(|| {
+                let secret = canonical_secret_name(&variable[SECRET_VARIABLE_PREFIX.len()..]);
+                (variable, secret)
+            })
+        })
+        .collect();
+    refs.sort();
+    refs.dedup();
+    refs
+}
+
+/// Spec 031 R4: the plan with `variables.secret_<NAME>` set from `resolve(NAME)`. The steps
+/// keep their placeholders: the daemon interpolates them and redacts sensitive variables.
+pub fn inject_plan_secrets(
+    params: &Map<String, Value>,
+    resolve: impl Fn(&str) -> Result<String, CommandError>,
+) -> Result<Map<String, Value>, CommandError> {
+    let refs = plan_secret_refs(params);
+    let mut params = params.clone();
+    if refs.is_empty() {
+        return Ok(params);
+    }
+    let variables = params
+        .entry("variables")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(variables) = variables else {
+        return Err(docstring_error("plan variables must be an object"));
+    };
+    for (variable, secret) in refs {
+        variables.insert(variable, Value::String(resolve(&secret)?));
+    }
     Ok(params)
 }
 
@@ -355,6 +458,71 @@ mod tests {
                 "INVALID_STEP_DOCSTRING",
                 "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn s031_r4_plan_secret_placeholders_are_named_validated_and_injected() {
+        let content = r#"{"steps":[
+            {"op":"navigate","url":"https://x.test/?u=${user}"},
+            {"op":"fill","ref":"r1","text":"${secret_PASSWORD}"},
+            {"op":"fill","ref":"r2","text":"${secret_api_token}-${secret_PASSWORD}"}
+          ],"variables":{"user":"ana"}}"#;
+        let params = plan_params(content, Some("json")).expect("placeholders validate");
+        assert_eq!(
+            plan_secret_refs(&params),
+            [
+                ("secret_PASSWORD".to_string(), "PASSWORD".to_string()),
+                ("secret_api_token".to_string(), "API_TOKEN".to_string()),
+            ]
+        );
+        let injected = inject_plan_secrets(&params, |name| match name {
+            "PASSWORD" => Ok("s3cr3t".to_string()),
+            "API_TOKEN" => Ok("t0k3n".to_string()),
+            other => panic!("unexpected secret {other}"),
+        })
+        .unwrap();
+        assert_eq!(
+            injected["variables"],
+            json!({"user": "ana", "secret_PASSWORD": "s3cr3t", "secret_api_token": "t0k3n"})
+        );
+        assert_eq!(
+            injected["steps"], params["steps"],
+            "steps keep the placeholders"
+        );
+        // Without variables the object is created; a missing secret fails the step.
+        let bare =
+            plan_params(r#"{"steps":[{"op":"type","text":"${secret_PIN}"}]}"#, None).unwrap();
+        assert_eq!(
+            inject_plan_secrets(&bare, |_| Ok("1234".into())).unwrap()["variables"],
+            json!({"secret_PIN": "1234"})
+        );
+        let missing = inject_plan_secrets(&bare, |name| {
+            Err(CommandError::new(
+                "SECRET_NOT_FOUND",
+                format!("secret {name} is not configured"),
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(missing.code, "SECRET_NOT_FOUND");
+        assert!(
+            plan_secret_refs(
+                &plan_params(r#"{"steps":[{"op":"press","key":"Tab"}]}"#, None).unwrap()
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn s031_r4_plan_must_not_set_secret_variables_itself() {
+        for bad in [
+            r#"{"steps":[{"op":"type","text":"${secret_X}"}],"variables":{"secret_X":"inline"}}"#,
+            r#"{"steps":[{"op":"press","key":"Tab"}],"variables":{"Secret_y":"inline"}}"#,
+            r#"{"steps":[{"op":"type","text":"${secret_}"}]}"#,
+        ] {
+            let error = plan_params(bad, None).unwrap_err();
+            assert_eq!(error.code, "INVALID_STEP_DOCSTRING", "{bad}");
+            assert!(error.message.contains("secret"), "{}", error.message);
         }
     }
 }

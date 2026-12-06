@@ -6,7 +6,7 @@
 
 use crate::cli::{GherkinMode, GherkinOptions};
 use crate::client::daemon_call;
-use crate::gherkin::args::{FormValue, StepArgument};
+use crate::gherkin::args::{FormValue, StepArgument, inject_plan_secrets, plan_secret_refs};
 use crate::gherkin::expr::Capture;
 use crate::gherkin::messages::{self, MessageInput, PickleRun};
 use crate::gherkin::params::canonical_secret_name;
@@ -1173,7 +1173,7 @@ impl Runner {
                 self.call("click", json!({"space": space, "ref": reference}))?;
             }
             StepAction::RunPlan { params } => {
-                let mut params = params.clone();
+                let mut params = plan_with_secrets(params, &self.secrets)?;
                 params.insert("space".into(), json!(space));
                 let result = self.call("plan", Value::Object(params))?;
                 if result.get("completed").and_then(Value::as_bool) != Some(true) {
@@ -1268,6 +1268,15 @@ impl Runner {
         }
         unreachable!("timeout_slices is never empty")
     }
+}
+
+/// Spec 031 R4: the plan of a `plan.run` step with its `${secret_NAME}` variables resolved
+/// from `--secret`/`NAUTAZ_SECRET_<NAME>` (the store then redacts them everywhere).
+pub fn plan_with_secrets(
+    params: &serde_json::Map<String, Value>,
+    secrets: &SecretStore,
+) -> Result<serde_json::Map<String, Value>, CommandError> {
+    inject_plan_secrets(params, |name| secrets.resolve(name))
 }
 
 /// Spec 031 R3: per-call timeouts for a step timeout, each at most the protocol's
@@ -1421,6 +1430,16 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
                             );
                             if let Some(argument) = StepArgument::from_step(step) {
                                 entry["argument"] = json!(argument.kind().as_str());
+                            }
+                            // Spec 031 R4: secret names of a plan, never their values.
+                            if let StepAction::RunPlan { params } = &resolved.action {
+                                let names: Vec<String> = plan_secret_refs(params)
+                                    .into_iter()
+                                    .map(|(_, secret)| secret)
+                                    .collect();
+                                if !names.is_empty() {
+                                    entry["secrets"] = json!(names);
+                                }
                             }
                         }
                         Err(error) => {
@@ -2140,5 +2159,58 @@ Feature: Messages <demo>
         assert_eq!(timeout_slices(30_000), [30_000]);
         assert_eq!(timeout_slices(45_000), [30_000, 15_000]);
         assert_eq!(timeout_slices(60_000), [30_000, 30_000]);
+    }
+
+    #[test]
+    fn s031_r4_plan_secrets_from_env_are_redacted_in_every_report() {
+        let value = "env-s3cr3t-031";
+        // SAFETY: a variable name used only by this test.
+        unsafe { std::env::set_var("NAUTAZ_SECRET_S031_PLAN_ENV", value) };
+        let secrets = SecretStore::from_cli(&["PASSWORD=cli-s3cr3t-031".into()]).unwrap();
+        let params = crate::gherkin::args::plan_params(
+            r#"{"steps":[{"op":"type","text":"${secret_s031_plan_env}/${secret_PASSWORD}"}]}"#,
+            Some("json"),
+        )
+        .unwrap();
+        let sent = plan_with_secrets(&params, &secrets).unwrap();
+        assert_eq!(sent["variables"]["secret_s031_plan_env"], value);
+        assert_eq!(sent["variables"]["secret_PASSWORD"], "cli-s3cr3t-031");
+        let leak = format!("typed {value} and cli-s3cr3t-031");
+        let scenario = ScenarioResult {
+            name: leak.clone(),
+            tags: vec![],
+            steps: vec![StepResult {
+                keyword: "When".into(),
+                text: "I run the plan:".into(),
+                status: "failed".into(),
+                duration_ms: 1,
+                error: Some(leak.clone()),
+                line: 3,
+                code: Some("PLAN_FAILED".into()),
+                details: Some(json!({"planError": {"message": leak.clone()}})),
+                definitions: vec!["plan.run/en".into()],
+                captures: vec![],
+            }],
+            duration_ms: 1,
+            error: None,
+        };
+        let mut report = RunReport {
+            feature: leak.clone(),
+            path: "f.feature".into(),
+            scenarios: vec![scenario],
+            duration_ms: 1,
+        };
+        redact_report(&mut report, &secrets);
+        let outputs = [
+            human_summary(&report),
+            json_report(&report.feature, &report.path, &report.scenarios).to_string(),
+            junit_report(&report.feature, &report.scenarios),
+        ];
+        for output in outputs {
+            assert!(!output.contains(value), "{output}");
+            assert!(!output.contains("cli-s3cr3t-031"), "{output}");
+            assert!(output.contains("[redacted]"), "{output}");
+        }
+        unsafe { std::env::remove_var("NAUTAZ_SECRET_S031_PLAN_ENV") };
     }
 }
