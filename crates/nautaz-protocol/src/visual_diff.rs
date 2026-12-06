@@ -2,8 +2,10 @@
 //!
 //! Pure Rust over RGBA [`CaptureImage`]s: a pixel differs when its perceptual colour
 //! distance (YIQ, the metric of pixelmatch, normalized to 0..1) is above `threshold`.
-//! No antialias detection and no SSIM (spec 023 P6). PNG decoding/encoding stays in the CEF
-//! adapter; this crate gains no image dependency.
+//! Spec 029 (P6): optional pixelmatch-style antialias detection ([`DiffOptions`]): a
+//! differing pixel whose 3x3 neighbourhood looks like an antialiased edge in either image
+//! is reported apart (`antialiased_pixels`) and does not count as a difference. No SSIM.
+//! PNG decoding/encoding stays in the CEF adapter; this crate gains no image dependency.
 
 use super::*;
 
@@ -26,6 +28,8 @@ pub struct VisualDiff {
     pub height: u32,
     pub diff_pixels: u64,
     pub masked_pixels: u64,
+    /// Differing pixels classified as antialiasing (not counted in `diff_pixels`).
+    pub antialiased_pixels: u64,
 }
 impl VisualDiff {
     /// Differing pixels over all pixels of the image.
@@ -104,6 +108,102 @@ fn yiq_delta(a: [u8; 4], b: [u8; 4]) -> f64 {
     0.5053 * dy * dy + 0.299 * di * di + 0.1957 * dq * dq
 }
 
+/// Brightness (Y of YIQ) of a pixel blended over white.
+fn brightness(rgba: [u8; 4]) -> f64 {
+    let [r, g, b] = blend_over_white(rgba);
+    r * 0.298_895_31 + g * 0.586_622_47 + b * 0.114_482_23
+}
+
+/// The 3x3 neighbourhood bounds of `(x, y)` and the initial count of "equal" siblings
+/// (pixelmatch counts an image border as one).
+fn neighbourhood(image: &CaptureImage, x: u32, y: u32) -> (u32, u32, u32, u32, u32) {
+    let x0 = x.saturating_sub(1);
+    let y0 = y.saturating_sub(1);
+    let x2 = (x + 1).min(image.width - 1);
+    let y2 = (y + 1).min(image.height - 1);
+    let border = u32::from(x == x0 || x == x2 || y == y0 || y == y2);
+    (x0, y0, x2, y2, border)
+}
+
+fn at(image: &CaptureImage, x: u32, y: u32) -> [u8; 4] {
+    pixel(image, (y * image.width + x) as usize)
+}
+
+/// Three or more identical siblings: a flat area, not an antialiased edge.
+fn has_many_siblings(image: &CaptureImage, x: u32, y: u32) -> bool {
+    let (x0, y0, x2, y2, mut zeroes) = neighbourhood(image, x, y);
+    let center = at(image, x, y);
+    for nx in x0..=x2 {
+        for ny in y0..=y2 {
+            if (nx, ny) == (x, y) {
+                continue;
+            }
+            if at(image, nx, ny) == center {
+                zeroes += 1;
+            }
+            if zeroes > 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// pixelmatch's `antialiased`: `(x, y)` of `image` sits between a darker and a brighter
+/// sibling, has at most two equal siblings, and the darkest or the brightest sibling lies
+/// in a flat area in both images.
+fn antialiased(image: &CaptureImage, x: u32, y: u32, other: &CaptureImage) -> bool {
+    let (x0, y0, x2, y2, mut zeroes) = neighbourhood(image, x, y);
+    let center = brightness(at(image, x, y));
+    let (mut min, mut max) = (0.0f64, 0.0f64);
+    let (mut darkest, mut brightest) = ((x, y), (x, y));
+    for nx in x0..=x2 {
+        for ny in y0..=y2 {
+            if (nx, ny) == (x, y) {
+                continue;
+            }
+            let delta = center - brightness(at(image, nx, ny));
+            if delta == 0.0 {
+                zeroes += 1;
+                if zeroes > 2 {
+                    return false;
+                }
+            } else if delta < min {
+                min = delta;
+                darkest = (nx, ny);
+            } else if delta > max {
+                max = delta;
+                brightest = (nx, ny);
+            }
+        }
+    }
+    if min == 0.0 || max == 0.0 {
+        return false;
+    }
+    let flat =
+        |(px, py): (u32, u32)| has_many_siblings(image, px, py) && has_many_siblings(other, px, py);
+    flat(darkest) || flat(brightest)
+}
+
+/// How two images are compared.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiffOptions {
+    /// Per-pixel colour distance above which a pixel differs (0..=1).
+    pub threshold: f64,
+    /// Report antialiased pixels apart instead of counting them (pixelmatch `includeAA:
+    /// false`).
+    pub ignore_antialiasing: bool,
+}
+
+/// Classification of one pixel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PixelState {
+    Same,
+    Different,
+    Antialiased,
+    Masked,
+}
+
 fn in_masks(x: u32, y: u32, masks: &[PixelRect]) -> bool {
     masks
         .iter()
@@ -120,25 +220,34 @@ fn pixel(image: &CaptureImage, index: usize) -> [u8; 4] {
     ]
 }
 
-/// Per pixel: `None` when masked, else whether it differs.
+/// Classify every pixel (same size images).
 fn classify(
     actual: &CaptureImage,
     baseline: &CaptureImage,
-    threshold: f64,
+    options: &DiffOptions,
     masks: &[PixelRect],
-    mut visit: impl FnMut(usize, Option<bool>),
+    mut visit: impl FnMut(usize, PixelState),
 ) {
-    let limit = MAX_YIQ_DELTA * threshold.clamp(0.0, 1.0).powi(2);
+    let limit = MAX_YIQ_DELTA * options.threshold.clamp(0.0, 1.0).powi(2);
     for y in 0..actual.height {
         for x in 0..actual.width {
             let index = (y * actual.width + x) as usize;
             if in_masks(x, y, masks) {
-                visit(index, None);
+                visit(index, PixelState::Masked);
                 continue;
             }
             let a = pixel(actual, index);
             let b = pixel(baseline, index);
-            visit(index, Some(a != b && yiq_delta(a, b) > limit));
+            let state = if a == b || yiq_delta(a, b) <= limit {
+                PixelState::Same
+            } else if options.ignore_antialiasing
+                && (antialiased(actual, x, y, baseline) || antialiased(baseline, x, y, actual))
+            {
+                PixelState::Antialiased
+            } else {
+                PixelState::Different
+            };
+            visit(index, state);
         }
     }
 }
@@ -150,11 +259,30 @@ pub fn color_distance(a: [u8; 4], b: [u8; 4]) -> f64 {
     (yiq_delta(a, b) / MAX_YIQ_DELTA).sqrt().min(1.0)
 }
 
-/// Compare two images; masked pixels never count as different.
+/// Compare two images without antialias detection (spec 023 behaviour); masked pixels
+/// never count as different.
 pub fn compare_images(
     actual: &CaptureImage,
     baseline: &CaptureImage,
     threshold: f64,
+    masks: &[PixelRect],
+) -> VisualCompare {
+    compare_images_with(
+        actual,
+        baseline,
+        &DiffOptions {
+            threshold,
+            ignore_antialiasing: false,
+        },
+        masks,
+    )
+}
+
+/// Compare two images with explicit [`DiffOptions`].
+pub fn compare_images_with(
+    actual: &CaptureImage,
+    baseline: &CaptureImage,
+    options: &DiffOptions,
     masks: &[PixelRect],
 ) -> VisualCompare {
     if (actual.width, actual.height) != (baseline.width, baseline.height) {
@@ -168,11 +296,13 @@ pub fn compare_images(
         height: actual.height,
         diff_pixels: 0,
         masked_pixels: 0,
+        antialiased_pixels: 0,
     };
-    classify(actual, baseline, threshold, masks, |_, state| match state {
-        None => diff.masked_pixels += 1,
-        Some(true) => diff.diff_pixels += 1,
-        Some(false) => {}
+    classify(actual, baseline, options, masks, |_, state| match state {
+        PixelState::Masked => diff.masked_pixels += 1,
+        PixelState::Different => diff.diff_pixels += 1,
+        PixelState::Antialiased => diff.antialiased_pixels += 1,
+        PixelState::Same => {}
     });
     VisualCompare::Compared(diff)
 }
@@ -189,12 +319,30 @@ pub fn diff_passes(
     }
 }
 
-/// Diff picture: the actual capture dimmed to grey, differing pixels in red, masks in
-/// blue. Both images must have the same size.
+/// Diff picture without antialias detection (spec 023 behaviour).
 pub fn render_diff_image(
     actual: &CaptureImage,
     baseline: &CaptureImage,
     threshold: f64,
+    masks: &[PixelRect],
+) -> Result<CaptureImage, CommandError> {
+    render_diff_image_with(
+        actual,
+        baseline,
+        &DiffOptions {
+            threshold,
+            ignore_antialiasing: false,
+        },
+        masks,
+    )
+}
+
+/// Diff picture: the actual capture dimmed to grey, differing pixels in red, antialiased
+/// ones in yellow, masks in blue. Both images must have the same size.
+pub fn render_diff_image_with(
+    actual: &CaptureImage,
+    baseline: &CaptureImage,
+    options: &DiffOptions,
     masks: &[PixelRect],
 ) -> Result<CaptureImage, CommandError> {
     if (actual.width, actual.height) != (baseline.width, baseline.height) {
@@ -204,16 +352,17 @@ pub fn render_diff_image(
         )));
     }
     let mut rgba = vec![0u8; actual.rgba.len()];
-    classify(actual, baseline, threshold, masks, |index, state| {
+    classify(actual, baseline, options, masks, |index, state| {
         let at = index * 4;
         let [r, g, b, _] = pixel(actual, index);
         // Luma of the actual pixel, faded towards white so the marks stand out.
         let luma = (0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64) as u32;
         let grey = (255 - (255 - luma) / 4) as u8;
         let out = match state {
-            Some(true) => [255, 0, 0, 255],
-            Some(false) => [grey, grey, grey, 255],
-            None => [grey / 2, grey / 2, 255, 255],
+            PixelState::Different => [255, 0, 0, 255],
+            PixelState::Antialiased => [255, 255, 0, 255],
+            PixelState::Same => [grey, grey, grey, 255],
+            PixelState::Masked => [grey / 2, grey / 2, 255, 255],
         };
         rgba[at..at + 4].copy_from_slice(&out);
     });
@@ -318,6 +467,7 @@ mod tests {
             height: 10,
             diff_pixels: 3,
             masked_pixels: 0,
+            antialiased_pixels: 0,
         };
         assert!((diff.ratio() - 0.03).abs() < 1e-12);
         assert!(
@@ -449,5 +599,124 @@ mod tests {
         assert!(wire.get("userAgent").is_none());
         let back: BaselineMeta = serde_json::from_value(wire).unwrap();
         assert_eq!(back, meta);
+    }
+
+    /// 6x5 white image with a black block in columns 0..2 and a one-pixel antialiased
+    /// edge of grey `edge` in column 2.
+    fn edge_image(edge: u8) -> CaptureImage {
+        let mut image = solid(6, 5, [255, 255, 255, 255]);
+        for y in 0..5 {
+            paint(&mut image, 0, y, [0, 0, 0, 255]);
+            paint(&mut image, 1, y, [0, 0, 0, 255]);
+            paint(&mut image, 2, y, [edge, edge, edge, 255]);
+        }
+        image
+    }
+
+    #[test]
+    fn s029_r4_antialiased_edge_pixels_are_ignored() {
+        // Same shapes, the antialiased edge rendered with another grey (a different
+        // rasterizer): pixelmatch-style detection ignores it, plain YIQ counts it.
+        let baseline = edge_image(128);
+        let actual = edge_image(64);
+        let aa = compared(compare_images_with(
+            &actual,
+            &baseline,
+            &DiffOptions {
+                threshold: 0.1,
+                ignore_antialiasing: true,
+            },
+            &[],
+        ));
+        assert_eq!(aa.diff_pixels, 0);
+        assert_eq!(aa.antialiased_pixels, 5);
+        let plain = compared(compare_images_with(
+            &actual,
+            &baseline,
+            &DiffOptions {
+                threshold: 0.1,
+                ignore_antialiasing: false,
+            },
+            &[],
+        ));
+        assert_eq!(plain.diff_pixels, 5);
+        assert_eq!(plain.antialiased_pixels, 0);
+        // `compare_images` keeps the spec 023 behaviour (no detection).
+        assert_eq!(
+            compared(compare_images(&actual, &baseline, 0.1, &[])).diff_pixels,
+            5
+        );
+    }
+
+    #[test]
+    fn s029_r4_real_changes_still_count_with_detection() {
+        // A solid block that changes colour inside a flat area is not antialiasing.
+        let baseline = solid(8, 8, [255, 255, 255, 255]);
+        let mut actual = baseline.clone();
+        for y in 2..5 {
+            for x in 2..5 {
+                paint(&mut actual, x, y, [200, 30, 30, 255]);
+            }
+        }
+        let options = DiffOptions {
+            threshold: 0.1,
+            ignore_antialiasing: true,
+        };
+        let diff = compared(compare_images_with(&actual, &baseline, &options, &[]));
+        assert_eq!(diff.diff_pixels, 9);
+        assert_eq!(diff.antialiased_pixels, 0);
+        // A lone changed pixel in a flat area is not antialiasing either.
+        let mut dot = baseline.clone();
+        paint(&mut dot, 6, 1, [0, 0, 0, 255]);
+        let diff = compared(compare_images_with(&dot, &baseline, &options, &[]));
+        assert_eq!((diff.diff_pixels, diff.antialiased_pixels), (1, 0));
+        // Masked pixels are neither.
+        let mask = PixelRect {
+            x: 2,
+            y: 2,
+            width: 3,
+            height: 3,
+        };
+        let diff = compared(compare_images_with(&actual, &baseline, &options, &[mask]));
+        assert_eq!(
+            (
+                diff.diff_pixels,
+                diff.antialiased_pixels,
+                diff.masked_pixels
+            ),
+            (0, 0, 9)
+        );
+    }
+
+    #[test]
+    fn s029_r4_detection_is_deterministic_and_marked_in_the_diff_image() {
+        let baseline = edge_image(128);
+        let mut actual = edge_image(64);
+        paint(&mut actual, 5, 4, [0, 0, 255, 255]);
+        let options = DiffOptions {
+            threshold: 0.1,
+            ignore_antialiasing: true,
+        };
+        let first = compare_images_with(&actual, &baseline, &options, &[]);
+        for _ in 0..3 {
+            assert_eq!(
+                compare_images_with(&actual, &baseline, &options, &[]),
+                first
+            );
+        }
+        let diff = compared(first);
+        assert_eq!((diff.diff_pixels, diff.antialiased_pixels), (1, 5));
+        let image = render_diff_image_with(&actual, &baseline, &options, &[]).unwrap();
+        let pixel = |x: u32, y: u32| {
+            let at = ((y * image.width + x) * 4) as usize;
+            [
+                image.rgba[at],
+                image.rgba[at + 1],
+                image.rgba[at + 2],
+                image.rgba[at + 3],
+            ]
+        };
+        assert_eq!(pixel(5, 4), [255, 0, 0, 255], "real change in red");
+        assert_eq!(pixel(2, 2), [255, 255, 0, 255], "antialiasing in yellow");
     }
 }

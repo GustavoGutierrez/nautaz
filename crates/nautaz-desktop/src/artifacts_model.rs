@@ -31,6 +31,7 @@ pub fn kind_label(locale: Locale, kind: ArtifactKind) -> &'static str {
             ArtifactKind::Recordings => Key::ArtifactsRecordings,
             ArtifactKind::Pdf => Key::ArtifactsPdf,
             ArtifactKind::Evidence => Key::ArtifactsEvidence,
+            ArtifactKind::Baselines => Key::ArtifactsBaselines,
         },
     )
 }
@@ -182,6 +183,7 @@ pub fn apply_input(locale: Locale, kind: ArtifactKind, text: &str) -> ApplyInput
         ArtifactKind::Recordings => query.recordings = dir,
         ArtifactKind::Pdf => query.pdf = dir,
         ArtifactKind::Evidence => query.evidence = dir,
+        ArtifactKind::Baselines => query.baselines = dir,
     }
     ApplyInput::Ready(query)
 }

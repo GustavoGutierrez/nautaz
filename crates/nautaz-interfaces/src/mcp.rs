@@ -721,7 +721,14 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             }
         }
         "expect" => {
-            const KEYS: &[&str] = &["assert", "not", "timeoutMs", "pollMs", "lease"];
+            const KEYS: &[&str] = &[
+                "assert",
+                "not",
+                "timeoutMs",
+                "pollMs",
+                "lease",
+                "crossOriginFrames",
+            ];
             let mut allowed = vec!["action", "space"];
             allowed.extend_from_slice(KEYS);
             ensure_allowed(args, &allowed)?;
@@ -2061,6 +2068,17 @@ mod tests {
             assert_eq!(annotations["destructiveHint"], true, "{name}");
             assert_eq!(annotations["openWorldHint"], false, "{name}");
         }
+    }
+
+    #[test]
+    fn s029_observe_expect_forwards_cross_origin_frames() {
+        let call = map_tool_call(
+            "observe",
+            &json!({"action":"expect","space":"s","crossOriginFrames":true,
+                    "assert":{"kind":"count","locator":{"selector":"li"},"equals":2}}),
+        )
+        .unwrap();
+        assert_eq!(call.params.unwrap()["crossOriginFrames"], json!(true));
     }
 
     #[test]

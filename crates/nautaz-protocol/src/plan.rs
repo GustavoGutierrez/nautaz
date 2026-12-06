@@ -1117,6 +1117,7 @@ fn map_expect(
             max_diff_ratio,
             mask,
             update_baseline,
+            ignore_antialiasing,
         } => Assertion::Screenshot {
             baseline: text(baseline, "baseline")?,
             mode: *mode,
@@ -1136,6 +1137,7 @@ fn map_expect(
                 })
                 .collect::<Result<Vec<_>, CommandError>>()?,
             update_baseline: *update_baseline,
+            ignore_antialiasing: *ignore_antialiasing,
         },
     };
     Ok(ExpectQuery {

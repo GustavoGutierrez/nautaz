@@ -4,7 +4,13 @@
 //! - `<artifacts>/*.png`: screenshots (one unit per file);
 //! - `<artifacts>/pdf/*.pdf`: spec 008 PDF exports (one unit per file);
 //! - `<artifacts>/recordings/<stem>.{webm,json}`: one unit per stem (video + sidecar);
-//! - `<artifacts>/evidence/<session>/`: one unit per exported bundle (never split).
+//! - `<artifacts>/evidence/<session>/`: one unit per exported bundle (never split);
+//! - `<screenshots>/diffs/<uuid>-{actual,diff}.png`: spec 029, one unit per failed visual
+//!   assertion (`expect kind:"screenshot"`), counted as screenshots.
+//!
+//! Visual references (`<screenshots>/baselines/` or the configured baselines folder) are
+//! never measured or pruned: they are the user's, versioned with the project
+//! ([`Layout::protected`]).
 //!
 //! `downloads/` and `uploads/` are never measured or pruned here: downloads have
 //! their own per-space quota (F35) and uploads are user inputs.
@@ -27,6 +33,10 @@ pub const ENV_QUOTA_EVIDENCE: &str = "NAUTAZ_QUOTA_EVIDENCE_BYTES";
 pub const DEFAULT_QUOTA_ARTIFACTS: u64 = 6 * 1024 * 1024 * 1024;
 pub const DEFAULT_QUOTA_RECORDINGS: u64 = 4 * 1024 * 1024 * 1024;
 pub const DEFAULT_QUOTA_EVIDENCE: u64 = 512 * 1024 * 1024;
+/// Spec 029: failed visual comparisons, under the screenshots folder.
+pub const DIFFS_SUBDIR: &str = "diffs";
+/// Spec 023/029: default visual references folder, under the screenshots folder.
+pub const DEFAULT_BASELINES_SUBDIR: &str = "baselines";
 /// Units modified this recently are never pruned: they may still be written.
 pub const IN_USE_GUARD: Duration = Duration::from_secs(60);
 
@@ -435,10 +445,14 @@ fn dir_unit(path: &Path) -> (u64, SystemTime) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub dirs: Vec<(Category, PathBuf, bool)>,
+    /// Spec 029: folders whose files are never units, whatever category folder they are
+    /// in (the visual references).
+    pub protected: Vec<PathBuf>,
 }
 
 impl Layout {
-    /// `<root>/*.png`, `<root>/pdf`, `<root>/recordings`, `<root>/evidence`, not strict.
+    /// `<root>/*.png` (+ `<root>/diffs`), `<root>/pdf`, `<root>/recordings`,
+    /// `<root>/evidence`, not strict; `<root>/baselines` protected.
     pub fn under(root: &Path) -> Self {
         Self {
             dirs: vec![
@@ -447,6 +461,7 @@ impl Layout {
                 (Category::Recordings, root.join("recordings"), false),
                 (Category::Evidence, root.join("evidence"), false),
             ],
+            protected: vec![root.join(DEFAULT_BASELINES_SUBDIR)],
         }
     }
 
@@ -488,7 +503,10 @@ pub fn scan_layout(layout: &Layout) -> Vec<Unit> {
     let mut units = Vec::new();
     for (category, dir, strict) in &layout.dirs {
         match category {
-            Category::Screenshots => scan_files(dir, *strict, &["png"], *category, &mut units),
+            Category::Screenshots => {
+                scan_files(dir, *strict, &["png"], *category, &mut units);
+                scan_diffs(&dir.join(DIFFS_SUBDIR), &mut units);
+            }
             Category::Pdf => scan_files(dir, *strict, &["pdf"], *category, &mut units),
             Category::Recordings => scan_recordings(dir, *strict, &mut units),
             Category::Evidence => scan_evidence(dir, *strict, &mut units),
@@ -496,7 +514,49 @@ pub fn scan_layout(layout: &Layout) -> Vec<Unit> {
     }
     let mut seen = std::collections::BTreeSet::new();
     units.retain(|unit| unit.paths.iter().all(|path| seen.insert(path.clone())));
+    units.retain(|unit| {
+        unit.paths
+            .iter()
+            .all(|path| !layout.protected.iter().any(|dir| path.starts_with(dir)))
+    });
     units
+}
+
+/// The comparison id of a diff file: `<uuid>-actual.png` / `<uuid>-diff.png`.
+pub fn diff_file_id(name: &str) -> Option<&str> {
+    let stem = name
+        .strip_suffix("-actual.png")
+        .or_else(|| name.strip_suffix("-diff.png"))?;
+    (stem.len() == 36 && uuid::Uuid::parse_str(stem).is_ok()).then_some(stem)
+}
+
+/// Spec 029 R6: one unit per failed visual comparison (its actual and diff PNGs).
+fn scan_diffs(dir: &Path, units: &mut Vec<Unit>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut comparisons: BTreeMap<String, Unit> = BTreeMap::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = file_name(&path);
+        let Some(id) = diff_file_id(&name) else {
+            continue;
+        };
+        let Some((bytes, modified)) = file_meta(&path) else {
+            continue;
+        };
+        let unit = comparisons.entry(id.to_string()).or_insert_with(|| Unit {
+            category: Category::Screenshots,
+            paths: Vec::new(),
+            bytes: 0,
+            modified: SystemTime::UNIX_EPOCH,
+        });
+        unit.paths.push(path);
+        unit.paths.sort();
+        unit.bytes += bytes;
+        unit.modified = unit.modified.max(modified);
+    }
+    units.extend(comparisons.into_values());
 }
 
 fn scan_files(
@@ -994,6 +1054,7 @@ mod tests {
                 // The same folder twice is still counted once.
                 (Category::Pdf, shots.clone(), true),
             ],
+            protected: Vec::new(),
         };
         let units = scan_layout(&layout);
         let usage = Usage::of(&units);
@@ -1018,6 +1079,109 @@ mod tests {
         assert_eq!(
             Layout::under(&root).dir(Category::Pdf),
             Some(root.join("pdf").as_path())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s029_r6_diffs_are_pruned_and_baselines_never() {
+        let root = std::env::temp_dir().join(format!("nautaz-diffs-{}", uuid::Uuid::new_v4()));
+        let diffs = root.join("diffs");
+        let baselines = root.join("baselines");
+        std::fs::create_dir_all(&diffs).unwrap();
+        std::fs::create_dir_all(&baselines).unwrap();
+        let a = uuid::Uuid::new_v4().to_string();
+        let b = uuid::Uuid::new_v4().to_string();
+        std::fs::write(diffs.join(format!("{a}-actual.png")), [0u8; 10]).unwrap();
+        std::fs::write(diffs.join(format!("{a}-diff.png")), [0u8; 5]).unwrap();
+        // A size mismatch only writes the actual capture.
+        std::fs::write(diffs.join(format!("{b}-actual.png")), [0u8; 7]).unwrap();
+        // Not ours: kept.
+        std::fs::write(diffs.join("notes.png"), [0u8; 99]).unwrap();
+        std::fs::write(diffs.join(format!("{a}-other.png")), [0u8; 99]).unwrap();
+        std::fs::write(baselines.join("home.png"), [0u8; 40]).unwrap();
+        std::fs::write(baselines.join("home.json"), [0u8; 4]).unwrap();
+        std::fs::write(baselines.join(format!("{a}.png")), [0u8; 40]).unwrap();
+
+        let units = scan(&root);
+        let mut diff_units: Vec<_> = units
+            .iter()
+            .filter(|unit| unit.paths.iter().all(|path| path.starts_with(&diffs)))
+            .collect();
+        diff_units.sort_by_key(|unit| unit.bytes);
+        assert_eq!(diff_units.len(), 2, "{units:?}");
+        // One unit per failed comparison: actual + diff together.
+        assert_eq!(
+            diff_units[0].paths,
+            vec![diffs.join(format!("{b}-actual.png"))]
+        );
+        assert_eq!(
+            diff_units[1].paths,
+            vec![
+                diffs.join(format!("{a}-actual.png")),
+                diffs.join(format!("{a}-diff.png"))
+            ]
+        );
+        assert_eq!(diff_units[1].bytes, 15);
+        assert!(
+            diff_units
+                .iter()
+                .all(|unit| unit.category == Category::Screenshots)
+        );
+        assert!(
+            units
+                .iter()
+                .all(|unit| unit.paths.iter().all(|path| !path.starts_with(&baselines))),
+            "baselines are never units"
+        );
+        assert_eq!(Usage::of(&units).screenshots, 22);
+
+        // Pruning everything that is prunable leaves the references alone.
+        let plan = plan_prune(
+            units,
+            SystemTime::now() + Duration::from_secs(3600),
+            &RetentionPolicy {
+                max_age: Some(Duration::from_secs(1)),
+                max_bytes: Some(0),
+                in_use_guard: Duration::from_secs(60),
+            },
+        );
+        assert_eq!(plan.delete.len(), 2);
+        assert!(apply_prune(&plan).is_empty());
+        assert!(!diffs.join(format!("{a}-diff.png")).exists());
+        assert!(!diffs.join(format!("{b}-actual.png")).exists());
+        assert!(diffs.join("notes.png").exists());
+        assert!(baselines.join("home.png").exists());
+        assert!(baselines.join("home.json").exists());
+        assert!(baselines.join(format!("{a}.png")).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s029_r6_protected_baselines_folder_is_skipped_even_if_shared() {
+        // A user who points the baselines folder at the screenshots folder itself (or
+        // its diffs) still never loses a reference.
+        let root = std::env::temp_dir().join(format!("nautaz-shared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("diffs")).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::write(root.join(format!("{id}.png")), [0u8; 10]).unwrap();
+        std::fs::write(root.join("home.png"), [0u8; 10]).unwrap();
+        std::fs::write(
+            root.join("diffs").join(format!("{id}-actual.png")),
+            [0u8; 3],
+        )
+        .unwrap();
+        let mut layout = Layout::under(&root);
+        assert_eq!(layout.protected, vec![root.join("baselines")]);
+        layout.protected = vec![root.clone()];
+        assert!(scan_layout(&layout).is_empty());
+        layout.protected = vec![root.join("diffs")];
+        let units = scan_layout(&layout);
+        assert_eq!(units.len(), 2);
+        assert!(
+            units
+                .iter()
+                .all(|unit| !unit.paths[0].starts_with(root.join("diffs")))
         );
         let _ = std::fs::remove_dir_all(&root);
     }

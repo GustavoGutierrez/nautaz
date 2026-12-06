@@ -23,13 +23,17 @@ pub enum ArtifactKind {
     Recordings,
     Pdf,
     Evidence,
+    /// Spec 029 (P7): references of `expect kind:"screenshot"`. Versioned with the user's
+    /// project, never pruned; default `<screenshots>/baselines`.
+    Baselines,
 }
 impl ArtifactKind {
-    pub const ALL: [ArtifactKind; 4] = [
+    pub const ALL: [ArtifactKind; 5] = [
         ArtifactKind::Screenshots,
         ArtifactKind::Recordings,
         ArtifactKind::Pdf,
         ArtifactKind::Evidence,
+        ArtifactKind::Baselines,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -37,6 +41,7 @@ impl ArtifactKind {
             Self::Recordings => "recordings",
             Self::Pdf => "pdf",
             Self::Evidence => "evidence",
+            Self::Baselines => "baselines",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -49,6 +54,7 @@ impl ArtifactKind {
             Self::Recordings => "--recordings-dir",
             Self::Pdf => "--pdf-dir",
             Self::Evidence => "--evidence-dir",
+            Self::Baselines => "--baselines-dir",
         }
     }
     /// Environment variable (`NAUTAZ_RECORDINGS_DIR`).
@@ -58,15 +64,26 @@ impl ArtifactKind {
             Self::Recordings => "NAUTAZ_RECORDINGS_DIR",
             Self::Pdf => "NAUTAZ_PDF_DIR",
             Self::Evidence => "NAUTAZ_EVIDENCE_DIR",
+            Self::Baselines => "NAUTAZ_BASELINES_DIR",
         }
     }
-    /// Sub-folder of the artifacts base in the preconfigured layout (`""` = the base).
+    /// Sub-folder of the artifacts base in the preconfigured layout (`""` = the base), or
+    /// of [`Self::default_parent`] when it has one.
     pub fn default_subdir(self) -> &'static str {
         match self {
             Self::Screenshots => "",
             Self::Recordings => "recordings",
             Self::Pdf => "pdf",
             Self::Evidence => "evidence",
+            Self::Baselines => "baselines",
+        }
+    }
+    /// The kind whose effective folder holds this kind's default (baselines follow the
+    /// screenshots folder, as in spec 023); `None` = under the artifacts base.
+    pub fn default_parent(self) -> Option<Self> {
+        match self {
+            Self::Baselines => Some(Self::Screenshots),
+            _ => None,
         }
     }
 }
@@ -141,6 +158,9 @@ pub struct ArtifactsQuery {
     pub pdf: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
+    /// Spec 029: folder of the visual assertion references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baselines: Option<String>,
     /// `reset`: kinds to forget (default all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<ArtifactKind>>,
@@ -169,6 +189,7 @@ impl ArtifactsQuery {
             recordings: None,
             pdf: None,
             evidence: None,
+            baselines: None,
             kinds: None,
             format: None,
             codec: None,
@@ -194,6 +215,7 @@ impl ArtifactsQuery {
             (ArtifactKind::Recordings, &self.recordings),
             (ArtifactKind::Pdf, &self.pdf),
             (ArtifactKind::Evidence, &self.evidence),
+            (ArtifactKind::Baselines, &self.baselines),
         ] {
             if let Some(value) = value {
                 dirs.push((kind, value.as_str()));
@@ -237,7 +259,7 @@ impl ArtifactsQuery {
             return refuse("maxFileBytes/maxTotalBytes");
         }
         if has_dirs && self.action != ArtifactsAction::SetDirs {
-            return refuse("folders (screenshots/recordings/pdf/evidence)");
+            return refuse("folders (screenshots/recordings/pdf/evidence/baselines)");
         }
         if self.kinds.is_some() && self.action != ArtifactsAction::Reset {
             return refuse("kinds");
@@ -258,7 +280,7 @@ impl ArtifactsQuery {
             ArtifactsAction::SetDirs => {
                 if !has_dirs {
                     return Err(CommandError::invalid_argument(
-                        "artifacts setDirs needs at least one of screenshots, recordings, pdf, evidence",
+                        "artifacts setDirs needs at least one of screenshots, recordings, pdf, evidence, baselines",
                     ));
                 }
                 for (kind, dir) in self.dirs() {
@@ -375,7 +397,7 @@ mod tests {
                 .unwrap()
                 .reset_kinds()
                 .len()
-                == 4
+                == 5
         );
         let some = query(json!({"action":"reset","kinds":["recordings","recordings"]})).unwrap();
         assert_eq!(some.reset_kinds(), vec![ArtifactKind::Recordings]);
@@ -482,5 +504,30 @@ mod tests {
             serde_json::to_value(DirVia::Artifacts).unwrap(),
             "artifacts"
         );
+    }
+
+    #[test]
+    fn s029_r5_baselines_is_a_configurable_kind() {
+        let kind = ArtifactKind::Baselines;
+        assert!(ArtifactKind::ALL.contains(&kind));
+        assert_eq!(kind.as_str(), "baselines");
+        assert_eq!(ArtifactKind::parse("baselines"), Some(kind));
+        assert_eq!(kind.flag(), "--baselines-dir");
+        assert_eq!(kind.env(), "NAUTAZ_BASELINES_DIR");
+        // Its default lives under the screenshots folder, not the artifacts base.
+        assert_eq!(kind.default_subdir(), "baselines");
+        assert_eq!(kind.default_parent(), Some(ArtifactKind::Screenshots));
+        assert_eq!(ArtifactKind::Screenshots.default_parent(), None);
+        // `setDirs` and `reset` accept it like the other kinds.
+        let set =
+            query(json!({"action":"setDirs","baselines":"/home/me/project/baselines"})).unwrap();
+        assert_eq!(
+            set.dirs(),
+            vec![(ArtifactKind::Baselines, "/home/me/project/baselines")]
+        );
+        assert!(query(json!({"action":"setDirs","baselines":"relative/dir"})).is_err());
+        assert!(query(json!({"action":"dirs","baselines":"/x"})).is_err());
+        let reset = query(json!({"action":"reset","kinds":["baselines"]})).unwrap();
+        assert_eq!(reset.reset_kinds(), vec![ArtifactKind::Baselines]);
     }
 }
