@@ -16,6 +16,7 @@
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
 | 028 | [Windows y macOS: builds y paquetes en el CI de release](028-windows-y-macos.md) | in-progress: alcance redefinido (2026-12-06): compilar y empaquetar Windows x86_64 (DLL + bootstrap de CEF, NSIS por usuario, zip) y macOS Apple Silicon (`.app` + `.dmg` sin firmar) en `release-linux.yml`; build cruzado de Windows verificado en local (exports `RunWinMain`/`RunConsoleMain`, instalador 146,8 MB, zip 210,7 MB); pendiente la primera corrida del CI (`windows` nativo y `macos`); ejecución real y firma en la 034 |
+| 031 | [Seguimiento de Gherkin: alias, espacio por `Rule`, tiempos y `suggest`](031-gherkin-seguimiento.md) | in-progress (2026-12-06): alias declarativos (`--steps`), `@shared-space` por `Rule`, `--step-timeout`, secretos en `plan.run`, `suggest` con valores, `contenteditable` como campo |
 
 
 ## Done
@@ -59,7 +60,6 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | --- | --- | --- |
 | 020 | [Perfiles de sesión persistentes](backlog/020-perfiles-de-sesion-persistentes.md) | Pendiente de decisión; login propio en Nautaz con contexto en disco por perfil de sesión, alternativa a importar cookies de Google |
 | 022 | [Navegador agéntico con API JavaScript programable](backlog/022-api-javascript.md) | Propuesta (2026-10-21) pendiente de revisión contra el código actual; solapa con `plan`/`run`, refs y MCP |
-| 031 | [Seguimiento de Gherkin: alias, espacio por `Rule`, tiempos y `suggest`](backlog/031-gherkin-seguimiento.md) | Creada al cerrar la 025: alias declarativos, espacio compartido por `Rule`, `--step-timeout`, secretos en `plan.run`, `suggest` con roles, `contenteditable` |
 | 032 | [Seguimiento de red y entorno: plan, MCP, `fulfill` desde archivo, carpetas y *service workers*](backlog/032-red-y-entorno-seguimiento.md) | Creada al cerrar la 026: pasos de plan `route`/`emulation` (D5), `claim`/`release` por MCP (P7), `fulfill` desde archivo (P1), `consent` solo `reject` por MCP (P6), carpetas y retención de HAR y trazas, `fetch` de *service workers*, icono de «Red simulada» |
 | 033 | [Seguimiento de almacenamiento, estado y `evaluate`](backlog/033-storage-estado-seguimiento.md) | Creada al cerrar la 027: revisión del chip en la ventana, cifrado opcional del archivo de estado, `state` por MCP en carpeta configurada, `world:"main"`, red a terceros con `evaluate` |
 | 034 | [Windows y macOS: ejecución real, firma, notarización y actualización](backlog/034-windows-y-macos-ejecucion-y-firma.md) | Creada al redefinir la 028 (2026-12-06): F40/F41 con los gates de `bootstrap.rs` quitados solo con evidencia, firma y notarización, F46 sin symlinks, `platforms`, render; bloqueada por máquinas y certificados |
