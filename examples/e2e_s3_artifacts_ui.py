@@ -64,7 +64,7 @@ def main():
     xauth = pathlib.Path(os.environ.get("XAUTHORITY") or pathlib.Path.home() / ".Xauthority")
     if xauth.exists():
         env["XAUTHORITY"] = str(xauth)
-    for kind in ("SCREENSHOTS", "RECORDINGS", "PDF", "EVIDENCE"):
+    for kind in ("SCREENSHOTS", "RECORDINGS", "PDF", "EVIDENCE", "BASELINES", "HAR", "TRACES", "STATE"):
         env.pop(f"NAUTAZ_{kind}_DIR", None)
     env.pop("NAUTAZ_THEME", None)
     env.pop("NAUTAZ_UPLOAD_MAX_FILE_BYTES", None)
@@ -101,8 +101,15 @@ def main():
         r.check("A1 the preferences open on the section; folders and ffmpeg load", sec, sec)
         sec = sec or section()
         rows = sec["rows"]
-        r.check("A2 two rows: Capturas and Grabaciones",
-                [(x["kind"], x["label"]) for x in rows] == [("screenshots", "Capturas"), ("recordings", "Grabaciones")], rows)
+        r.check("A2 media rows Capturas and Grabaciones, then (spec 039) state, HAR and traces under «Otros datos»",
+                [(x["kind"], x["label"], x["group"]) for x in rows] == [
+                    ("screenshots", "Capturas", "media"), ("recordings", "Grabaciones", "media"),
+                    ("state", "Archivos de estado", "data"), ("har", "Archivos HAR", "data"), ("traces", "Trazas", "data")], rows)
+        r.check("039 R3 the state row says it holds sessions and is never pruned",
+                "nunca" in (row(sec, "state")["note"] or "") and row(sec, "har")["note"] is None, row(sec, "state"))
+        r.check("039 R3 data rows default to <artifacts>/state|har|traces",
+                all(row(sec, k)["path"] == str(artifacts / k) for k in ("state", "har", "traces")),
+                [row(sec, k)["path"] for k in ("state", "har", "traces")])
         r.check("A2 defaults: under NAUTAZ_ARTIFACTS, nothing saved, reset disabled",
                 all(x["via"] == "artifacts" and x["viaText"] == "Dentro de NAUTAZ_ARTIFACTS" and x["saved"] is None
                     and not x["resetEnabled"] and x["path"].startswith(str(artifacts)) for x in rows), rows)
@@ -191,6 +198,37 @@ def main():
         r.check("A11 over the socket too; the old folder is kept",
                 cli_dirs()["dirs"]["recordings"]["via"] == "artifacts" and target.is_dir())
         r.check("A11 the inline error is gone after a successful change", rs.get("ok") and rs["result"]["section"]["lastError"] is None, rs)
+
+        # Spec 039 (R3): the state, HAR and traces folders from the same section.
+        state_dir = home / ".auth" / "nautaz"
+        st = hook({"set": {"kind": "state", "path": str(state_dir)}})
+        srow = row(((st.get("result") or {}).get("section") or sec), "state")
+        r.check("039 R3 «Aplicar» on the state row saves it (via config)",
+                st.get("ok") and st["result"]["artifacts"]["changed"] == ["state"] and srow["path"] == str(state_dir)
+                and srow["via"] == "config" and srow["resetEnabled"], st)
+        r.check("039 R3 `artifacts dirs` over the socket: state via config",
+                cli_dirs()["dirs"]["state"]["path"] == str(state_dir) and cli_dirs()["dirs"]["state"]["via"] == "config")
+        caps_state = app.call("capabilities")["state"]
+        r.check("039 R3 capabilities.state.stateDir follows the folder saved from the window",
+                caps_state.get("stateDir") == str(state_dir), caps_state.get("stateDir"))
+        hr = hook({"set": {"kind": "har", "path": str(home / "har")}})
+        r.check("039 R3 «Aplicar» on the HAR row", hr.get("ok") and cli_dirs()["dirs"]["har"]["path"] == str(home / "har"), hr)
+        bad = hook({"set": {"kind": "traces", "path": "/etc/trazas"}})
+        last = ((bad.get("error") or {}).get("section") or {}).get("lastError") or {}
+        r.check("039 R3 a refused traces folder is shown under its own row",
+                (bad.get("error") or {}).get("code") == "ARTIFACT_DIR_REFUSED" and last.get("kind") == "traces"
+                and not pathlib.Path("/etc/trazas").exists(), bad)
+        o = hook({"openFolder": "state", "dryRun": True})
+        r.check("039 R3 «Abrir carpeta» of the state row (dry run)",
+                o.get("ok") and o["result"]["argv"] == ["xdg-open", str(state_dir)] and o["result"]["spawned"] is False, o)
+        for kind in ("state", "har"):
+            rs = hook({"reset": kind})
+            r.check(f"039 R3 «Restablecer» of {kind} goes back to <artifacts>/{kind}",
+                    rs.get("ok") and row(rs["result"]["section"], kind)["path"] == str(artifacts / kind)
+                    and cli_dirs()["dirs"][kind]["via"] == "artifacts", rs)
+        pdf = hook({"set": {"kind": "pdf", "path": str(home / "pdf")}})
+        r.check("039 R3 kinds without a row (pdf) are refused by the hook",
+                (pdf.get("error") or {}).get("code") == "INVALID_ARGUMENT", pdf)
 
         # «Archivos adjuntos»: upload size limits.
         mib = 1024 * 1024

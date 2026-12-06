@@ -509,6 +509,8 @@ pub enum Key {
     ArtifactsHar,
     ArtifactsTraces,
     ArtifactsState,
+    ArtifactsStateNote,
+    ArtifactsDataHeading,
     ArtifactsViaFlag,
     ArtifactsViaEnv,
     ArtifactsViaConfig,
@@ -557,7 +559,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 484] = [
+    pub const ALL: [Key; 486] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -997,6 +999,8 @@ impl Key {
         Key::ArtifactsHar,
         Key::ArtifactsTraces,
         Key::ArtifactsState,
+        Key::ArtifactsStateNote,
+        Key::ArtifactsDataHeading,
         Key::ArtifactsViaFlag,
         Key::ArtifactsViaEnv,
         Key::ArtifactsViaConfig,
@@ -1647,9 +1651,11 @@ fn es(key: Key) -> &'static str {
         Key::ArtifactsPdf => "PDF",
         Key::ArtifactsEvidence => "Evidencia",
         Key::ArtifactsBaselines => "Referencias visuales",
-        Key::ArtifactsHar => "HAR",
+        Key::ArtifactsHar => "Archivos HAR",
         Key::ArtifactsTraces => "Trazas",
         Key::ArtifactsState => "Archivos de estado",
+        Key::ArtifactsStateNote => "Guarda sesiones (cookies): nunca se borra sola.",
+        Key::ArtifactsDataHeading => "Otros datos",
         Key::ArtifactsViaFlag => "Opción {n}",
         Key::ArtifactsViaEnv => "Variable {n}",
         Key::ArtifactsViaConfig => "Guardada en preferencias",
@@ -2240,9 +2246,11 @@ fn en(key: Key) -> &'static str {
         Key::ArtifactsPdf => "PDF",
         Key::ArtifactsEvidence => "Evidence",
         Key::ArtifactsBaselines => "Visual baselines",
-        Key::ArtifactsHar => "HAR",
+        Key::ArtifactsHar => "HAR files",
         Key::ArtifactsTraces => "Traces",
         Key::ArtifactsState => "State files",
+        Key::ArtifactsStateNote => "Holds sessions (cookies); never pruned.",
+        Key::ArtifactsDataHeading => "Other data",
         Key::ArtifactsViaFlag => "Option {n}",
         Key::ArtifactsViaEnv => "Variable {n}",
         Key::ArtifactsViaConfig => "Saved in preferences",
