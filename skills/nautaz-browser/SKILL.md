@@ -4,7 +4,7 @@ description: "Trigger: control Nautaz browser, web E2E tests, Gherkin features, 
 license: Proprietary
 metadata:
   author: Nautaz
-  version: "2.1"
+  version: "2.2"
 ---
 
 ## Activation Contract
@@ -52,7 +52,8 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | SEO / head / metadata | `meta` (issues + sections), recipe in `references/recipes.md` |
 | Save the page as a document (print CSS, every page) | `pdf` (`paper`, `landscape`, `margins`, `pageRanges`, `media:"screen"`; lease-gated); MCP `observe` `action:"pdf"`; plan step `{"op":"pdf"}` |
 | The site needs the user's login (already signed in in their browser) | `cookies` `import` with explicit `domains` (omit `from` = the user's default browser/profile; `from:{browser,profile}` to pick another); `cookies sources` lists profiles. Values are never returned; `clear` `session:ID` undoes one import. Ask before `allDomains:true` |
-| Video of what the agent did | `record` (cursor and action marks on by default; `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg); typed secrets show as `•••` |
+| Video of what the agent did | `record` (CLI only, not MCP). Defaults: up to 30 min (`maxDurationMs` ≤ 2 h, wall clock), 1 GiB; cursor and action marks on; idle pauses while you think are cut (`idle:"skip"`, `idleThresholdMs` 1500; `idle:"keep"` to keep them); `stop` records `tailMs` 2000 more so the last action is visible. `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg; typed secrets show as `•••` |
+| Check that something is true (UI test, after an action) | `expect` (`text`/`url`/`title`/`count`/`state`/`value`/`attribute`, `not`, retries until `timeoutMs`); in `plan`/`run` as `{"op":"expect","assert":…}`; visual regression with `kind:"screenshot"` + `baseline` (first run `updateBaseline:true`, needs the lease) |
 | Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
 | A file is too big to `upload` (`UPLOAD_TOO_LARGE`) | `artifacts` `uploadLimits` (read; default 4 GiB per file, 8 GiB per upload); `setUploadLimits` only when the user asks |
 | Check that something is true (text, URL, title, count, state, value, attribute, pixels) | `expect` with one `assert` (retries until `timeoutMs`; `EXPECT_FAILED` with `expected`/`actual`/`candidates`); MCP `observe` `action:"expect"`; plan step `{"op":"expect"}`. Visual: `kind:"screenshot"` against a baseline (`updateBaseline:true` once) |
@@ -63,9 +64,13 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Show one space big in the desktop window without pausing the others | `layout` `maximize`/`restore` (no lease; `fitViewport` resizes and needs the lease; no-op without desktop) |
 | The Nautaz window is already open (user wants to watch) | do **not** start `serve`: `nautaz cli`/`nautaz mcp` on the default socket drive that window; confirm `capabilities.window.present:true` |
 
-Token-efficient strategy order (measured in the repo's `docs/benchmarks-s2.md`): **plan** (fewest round trips) >
-**snapshot + refs** (filtered by `role`/`text`/`scope`/`limit`) > **act** (heavy responses) >
-**screenshots** (only for visual questions; never to navigate, see "Screenshot-free loop").
+Token-efficient strategy order (measured in `docs/benchmarks-s2.md` and
+`docs/benchmarks-snapshot-ax.md`): **plan/run** (fewest round trips, with `expect` steps to
+verify) > **`find`** (one element: ~0.5–1.7 % of a full snapshot) > **`snapshot` `delta:true`**
+(only what changed: ~2–6 %) > **`snapshot` `mode:"ax"` `interactiveOnly:true`** (controls only;
+big savings on articles/SPAs, little on forms) > full filtered **snapshot** > **act** (heavy
+responses) > **screenshots** (only for visual questions; never to navigate, see
+"Screenshot-free loop").
 
 ## Screenshot-free loop
 
@@ -190,5 +195,5 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 - `references/gherkin.md` — ES/EN step vocabulary, tags, secrets, reports, worked feature
 - `references/testing.md` — E2E with waits/plans, evidence, repo E2E scripts and gates
 - `references/errors.md` — every error code and what to do
-- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording
+- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression
 - `scripts/` — `nautaz_client.py`, `demo_fixture.py`, `check_examples.py`; `assets/` — demo features
