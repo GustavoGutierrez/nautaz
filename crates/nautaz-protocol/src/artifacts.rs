@@ -549,6 +549,8 @@ mod tests {
         );
     }
 
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s033_r3_state_is_a_configurable_kind() {
         let kind = ArtifactKind::State;
@@ -570,6 +572,8 @@ mod tests {
         assert_eq!(reset.reset_kinds(), vec![ArtifactKind::State]);
     }
 
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s029_r5_baselines_is_a_configurable_kind() {
         let kind = ArtifactKind::Baselines;

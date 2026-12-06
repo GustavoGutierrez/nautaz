@@ -1149,6 +1149,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s033_r3_state_folder_precedence_and_never_pruned() {
         // Same precedence as spec 019; default `<artifacts>/state`; no retention category.
@@ -1191,6 +1193,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s029_r5_baselines_follow_screenshots_unless_configured() {
         let root = temp("baselines");
@@ -1263,6 +1267,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s032_r5_har_and_traces_dir_precedence_and_quota() {
         use crate::retention::{QuotaPolicy, Usage, check_quota, scan_layout};

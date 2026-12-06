@@ -999,6 +999,8 @@ mod tests {
         }
     }
 
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s031_cli_gherkin_steps_file_and_step_timeout() {
         let mode = |list: &[&str]| match parse_invocation(&args(list), None, None) {
