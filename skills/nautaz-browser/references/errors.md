@@ -18,7 +18,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `UNSUPPORTED_FORMAT` | Screenshot format other than png | Use png |
 | `USE_PRESS` ✓ | Control character (`\n`, `\t`…) in `type`/`fill` text | Split text and send `press` `Enter`/`Tab` |
 | `INVALID_KEY` ✓ | Unknown key or chord | Use the key names in `commands.md` § Input |
-| `AX_UNAVAILABLE` | `snapshot`/`find` `mode:"ax"`: a DevTools step failed (`details.step`) | Retry once, or use `mode:"dom"` |
+| `AX_UNAVAILABLE` | `snapshot`/`find` `mode:"ax"`: a DevTools step on the page failed (`step`, `retry:"mode:dom"`); never replaced silently by the DOM probe. A cross-origin frame whose own session fails is not an error: its nodes come from the DOM probe and say `derivation:"dom-js"` | Retry once, or use `mode:"dom"` |
 
 ## Targets, refs and focus (nothing sent)
 
@@ -44,7 +44,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `ACT_TIMEOUT` ✓ | `act` wait/frame not reached; `actionApplied:true` | The action was sent: inspect before repeating |
 | `CANCELLED` | `cancel` hit a running `wait`/`act`/`expect` (`cancelledAt`, `effectsMayHaveApplied`, `actionCompleted`) | Inspect the page |
 | `EXPECT_FAILED` | `expect` assertion not met in `timeoutMs`; details `reason` (`mismatch`/`noMatch`/`ambiguous`/`sizeMismatch`/`environmentMismatch`), `expected`, `actual` (sensitive values `[redacted]`), `attempts`, `candidates?`, `lastProbeError?`; visual failures add `actualPath`/`diffPath` | Read `actual` and `candidates`; `ambiguous` → tighten the locator; `noMatch` → pick a candidate; do not just raise the timeout |
-| `EXPECT_BASELINE_MISSING` | Visual `expect` without `<screenshots>/baselines/<baseline>.png` (`path` in details) | Create it once with `updateBaseline:true` (needs the lease if the space is claimed) |
+| `EXPECT_BASELINE_MISSING` | Visual `expect` without `<baselines>/<baseline>.png` (default `<screenshots>/baselines`, configurable with `artifacts setDirs` `baselines`; `path` in details) | Create it once with `updateBaseline:true` (needs the lease if the space is claimed); after moving the folder, copy the old PNG + JSON pairs |
 | `EXPECT_BASELINE_INVALID` | The baseline file is not a readable PNG | Recreate it with `updateBaseline:true` |
 | `PLAN_TIMEOUT` ✓ | Plan deadline exceeded (inside `planError`) | Read `steps`; resume from `stoppedAt` |
 | `PLAN_CANCELLED` | Plan cancelled (`cancelled`, `completedSteps`, `effectsMayHaveApplied`) | Inspect the page |
@@ -79,6 +79,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `INVALID_CONSENT_TARGET` | Bad action, not exactly one target, or target not a visible enabled button/link | Pick one precise target |
 | `CONSENT_TARGET_NOT_FOUND` ✓ | No element for the selector/text | Snapshot the banner |
 | `CONSENT_MARKETING_NOT_CONFIRMED` ✓ | `accept` without `acceptMarketing:true`; no click | Prefer `reject`; accept only when the user explicitly wants it |
+| `CONSENT_REJECT_ONLY` | MCP `act consent` with `accept` or `acceptMarketing` (spec 032); nothing clicked | Use `reject`; if the user wants to accept, they run the CLI `consent` command themselves |
 | `PATH_NOT_ALLOWED` ✓ | Upload path outside the uploads dir (`..`, `\`, symlink out) | Copy the file under `NAUTAZ_UPLOADS` and pass a relative path |
 | `UPLOAD_NOT_FOUND` | Not a readable regular file | Check the path |
 | `UPLOAD_TOO_LARGE` | Over the upload limit (default 4 GiB per file, 8 GiB total); `details.limit` is `maxFileBytes` or `maxTotalBytes` with the configured values | Smaller files, or (only if the user asks) `artifacts setUploadLimits` / Preferences > Attachments |
@@ -88,6 +89,8 @@ timed-out mutation as possibly applied (inspect the page).
 | `POLICY_BLOCK`, `BLANK_POPUP`, `UNSUPPORTED_URL`, `SPACE_LIMIT` | `popupEvents[].reason` for a refused popup | Change `policy.popups`, close spaces |
 | `POLICY_DENY` (on `route add`) | Interception is off for the space (`policy.routes` deny, the default) | `policy` `routes:"allow"` (lease), only when the task needs mocks |
 | `ROUTE_LIMIT` | Already 32 rules in the space | `route remove`/`clear` |
+| `ROUTE_BODY_TOO_LARGE` | `fulfill.bodyFile` over 1 MiB (spec 032) | Use a smaller file |
+| `PATH_NOT_ALLOWED` / `UPLOAD_NOT_FOUND` (on `route add`) | `fulfill.bodyFile` outside the uploads folder (`..`, other folder, symlink out) or missing | Put the file under `capabilities.uploads.dir` and pass a relative path |
 | `ROUTE_NOT_FOUND` | `route remove` with an unknown id | `route list` |
 | `INVALID_ARGUMENT` (route rule) | Not exactly one of `url`/`urlRegex` or of `abort`/`fulfill`/`continue`, bad status, header with CR/LF, body > 1 MiB, navigation fulfill without `contentType` | Fix the rule (`commands.md` § route) |
 | `TRACE_BUSY` | A trace already runs (one per process, any space) | `trace status`/`stop` it first |
@@ -98,12 +101,17 @@ timed-out mutation as possibly applied (inspect the page).
 | `STORAGE_FAILED` | DevTools refused the storage call | Report; retry once |
 | `STATE_PATH_INVALID` | `state` path relative, with `.`/`..`, folder missing, a symlink, not a regular file, inside a Nautaz folder (artifacts, evidence, downloads, profile), or (load) no such file | Ask the user for an absolute path in their own folder |
 | `STATE_EXISTS` | `state save` onto an existing file | `overwrite:true` only if the user wants to replace it |
-| `STATE_FORMAT` | Not a `nautaz.state/v1` file (version, shape, size > 32 MiB); never echoes values | Save the state again with this Nautaz |
+| `STATE_FORMAT` | Not a `nautaz.state/v1`/`v2` file (version, shape, size > 32 MiB); never echoes values | Save the state again with this Nautaz |
+| `STATE_FILE_INVALID` | An encrypted state file (`v2`) failed authentication: a changed byte, header or `keyId` that does not match its key (spec 033) | The file was altered or damaged: save it again |
+| `STATE_KEY_UNAVAILABLE` | Encrypted `save`/`load` without the key: no Secret Service (no session bus, locked or refused keyring) or the file's `keyId` is not in this user's keyring (another machine); `keyId` and `keySource` in the error | Unlock the keyring, use the machine that saved it, or ask the user for a plain (portable) file |
+| `STATE_KEY_CONFIRM_REQUIRED` | `state keyDelete` without `confirm:true` (spec 039); the message says every file encrypted with that key becomes unreadable; `keyId` in the error | Never add `confirm` on your own: only the user decides to delete their key |
+| `STATE_KEY_NOT_FOUND` | `state keyDelete` of a `keyId` the keyring does not hold (spec 039) | Check `state keyStatus` |
+| `STATE_PATH_INVALID` (on `name`) | `name` empty, > 128 bytes, with `/`, `\`, `..` or a leading `.`, or a symlink in the state folder | Use a plain file name such as `shop.json` |
 | `STATE_SPACE_NOT_FRESH` | `state load` into a space that already navigated | `space.create`, load, then `navigate` |
 | `STATE_FAILED` | The file could not be written/read, or seeding `localStorage` failed (`effectsMayHaveApplied`, `cookieSession`) | Check the folder and disk; clear the session and retry in a new space |
 | `POLICY_DENY` (on `state`) | `policy.state` is `deny` for the space | Only the user re-enables it |
-| `EVALUATE_DISABLED` | The process was not started with `--allow-evaluate` (also refuses `policy {evaluate:"allow"}`) | Do not enable it; use `find`/`text`/`html`/`storage`/`expect` |
-| `POLICY_DENY` (on `evaluate`) | The space policy is `deny` (default) | Same: only the user allows it, with the `policy` command from the CLI |
+| `EVALUATE_DISABLED` | The process was not started with `--allow-evaluate` (also refuses `policy {evaluate:"allow"}`); for `world:"main"` or `policy {evaluate:"main"}`, not started with `--allow-evaluate-main-world` | Do not enable it; use `find`/`text`/`html`/`storage`/`expect` (or the isolated world) |
+| `POLICY_DENY` (on `evaluate`) | The space policy is `deny` (default), or `allow` for a `world:"main"` call (needs `main`) | Same: only the user allows it, with the `policy` command from the CLI |
 | `EVALUATE_TIMEOUT` | Code ran past `timeoutMs` (stopped; `effectsMayHaveApplied:true`) or its promise never settled | Make it shorter; check the page state |
 | `EVALUATE_EXCEPTION` | The code threw (first line of the message) | Fix the code |
 | `EVALUATE_RESULT_TOO_LARGE` | Result JSON over `maxResultBytes` (`bytes`, `maxResultBytes`) | Return less (a count, a slice) or raise `maxResultBytes` (≤ 256 KiB) |
@@ -163,17 +171,20 @@ daemon). Each failing step in the JSON report has `code` and redacted `details`.
 | `UNEXPECTED_STEP_ARGUMENT` ✓ | 1 | DataTable/DocString on a step that takes none |
 | `MISSING_STEP_ARGUMENT` ✓ | 1 | `I fill the form:`/`I see the rows:`/`I type:`/`I run the plan:` without its table or DocString |
 | `INVALID_STEP_TABLE` | 1 | Form table header is not `field`+`value`/`secret` (`campo`+`valor`/`secreto`), empty name, over 64 rows |
-| `INVALID_STEP_DOCSTRING` | 1 | DocString over 64 KiB, or the plan JSON is invalid / sets `space` or `lease` |
-| `ELEMENT_NOT_FOUND` ✓ | 1 | No element with that role/name within 5 s; `details.candidates` lists up to 5 near names |
+| `INVALID_STEP_DOCSTRING` | 1 | DocString over 64 KiB, or the plan JSON is invalid / sets `space`, `lease` or a `variables.secret_*` / has an empty `${secret_}` |
+| `ELEMENT_NOT_FOUND` ✓ | 1 | No element with that role/name within the step timeout (5 s, `--step-timeout`); `details.candidates` lists up to 5 near names |
 | `AMBIGUOUS_ELEMENT` ✓ | 1 | Several elements share the role/name; `details.candidates` (`ref`, `role`, `name`) |
-| `EXPECT_FAILED` ✓ | 1 | An assertion step failed after 5 s; `details` has `reason`, `expected`, `actual` |
+| `EXPECT_FAILED` ✓ | 1 | An assertion step failed after the step timeout; `details` has `reason`, `expected`, `actual` |
 | `PLAN_FAILED` | 1 | `I run the plan:` did not complete; `details.planError`, `stoppedAt`, `failedSteps` |
 | `MISSING_BASE_URL` ✓ | 1 | Fixture/relative URL without `--base-url` |
-| `SECRET_NOT_FOUND` ✓ | 1 | Secret not given by flag or env |
+| `SECRET_NOT_FOUND` ✓ | 1 | Secret not given by flag or env (also a `${secret_NAME}` of a `plan.run` DocString) |
+| `SHARED_BACKGROUND_FAILED` ✓ | 1 | `@shared-space` Rule: the first scenario failed before its Background completed, so this one did not run |
 | `JAVASCRIPT_ERROR` | 1 | Console error not in the allowlist |
 | `WAIT_TIMEOUT` | 1 | Navigation/load wait failed |
 | `GHERKIN_REGISTRY` | 1 | Internal: two step definitions overlap; every step fails with it (a build defect, never a feature problem) |
-| `GHERKIN_IO` ✓, `GHERKIN_PARSE`, `INVALID_FEATURE`, `INVALID_TAG` ✓, `INVALID_SECRET` ✓, `GHERKIN_DAEMON`, `GHERKIN_REPORT` | 2 | Cannot read/parse the feature, bad Examples, bad tag or secret flag, daemon problem, report not written |
+| `GHERKIN_IO` ✓, `GHERKIN_PARSE`, `INVALID_FEATURE` ✓, `INVALID_TAG` ✓, `INVALID_SECRET` ✓, `GHERKIN_DAEMON`, `GHERKIN_REPORT` | 2 | Cannot read/parse the feature, bad Examples or `@shared-space` outside a `Rule`, bad tag or secret flag, daemon problem, report not written |
+| `INVALID_STEPS_FILE` ✓ | 2 | `--steps FILE` rejected, message `file:line: …`: JSON, unknown field, `schema`/`id`/`lang`, duplicate alias, bad expression, `{N}` out of range, 0 or > 32 steps, a sub-step that is unknown/ambiguous/has the wrong argument, an alias calling an alias, an overlap with another step |
+| `INVALID_ARGUMENT` ✓ | 2 | Bad option value, e.g. `--step-timeout` outside 1000–60000 |
 
 ## Updates and artifacts (`nautaz update`, `nautaz artifacts`)
 

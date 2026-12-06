@@ -1,12 +1,13 @@
 //! F47: `nautaz artifacts usage|prune`, the opt-in retention command.
 //!
 //! It works on the directory alone (no daemon, no CEF, no display):
-//! `nautaz artifacts prune --max-age-hours 24 --max-bytes 1073741824 [--dir D] [--dry-run]`.
+//! `nautaz artifacts prune --max-age-hours 24 --max-bytes 1073741824 [--dir D] [--dry-run]`;
+//! `--category har` (spec 032) limits the command to one category.
 //! Nothing is ever pruned automatically.
 
 use nautaz_protocol::CommandError;
 use nautaz_runtime::retention::{
-    IN_USE_GUARD, Layout, RetentionPolicy, Usage, apply_prune, plan_prune, scan_layout,
+    Category, IN_USE_GUARD, Layout, RetentionPolicy, Usage, apply_prune, plan_prune, scan_layout,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -27,6 +28,8 @@ pub struct ArtifactsOptions {
     pub max_age: Option<Duration>,
     pub max_bytes: Option<u64>,
     pub dry_run: bool,
+    /// Spec 032: only this category (`--category har`).
+    pub category: Option<Category>,
 }
 
 /// Parse `artifacts <usage|prune> [options]` (arguments after `artifacts`).
@@ -42,6 +45,7 @@ pub fn parse(args: &[String]) -> Result<ArtifactsOptions, CommandError> {
         max_age: None,
         max_bytes: None,
         dry_run: false,
+        category: None,
     };
     let mut index = 1;
     while index < args.len() {
@@ -76,6 +80,14 @@ pub fn parse(args: &[String]) -> Result<ArtifactsOptions, CommandError> {
             }
             "--max-age-secs" => options.max_age = Some(Duration::from_secs(number(&value)?)),
             "--max-bytes" => options.max_bytes = Some(number(&value)?),
+            "--category" => {
+                options.category = Some(Category::parse(&value).ok_or_else(|| {
+                    invalid(format!(
+                        "--category must be one of {}",
+                        Category::ALL.map(Category::as_str).join(", ")
+                    ))
+                })?)
+            }
             _ => return Err(invalid(format!("unknown artifacts option {arg:?}"))),
         }
     }
@@ -95,20 +107,23 @@ pub fn run(options: &ArtifactsOptions) -> i32 {
     // `--dir D`: the preconfigured layout under D. Otherwise spec 019's effective folders
     // (env, saved setting, artifacts base), where only Nautaz names are units in a folder
     // the user chose.
-    let (dir, layout) = match &options.dir {
+    let (dir, mut layout) = match &options.dir {
         Some(dir) => (dir.clone(), Layout::under(dir)),
         None => {
             let layout = nautaz_runtime::artifact_dirs::layout();
             (nautaz_runtime::retention::artifacts_dir(), layout)
         }
     };
+    if let Some(category) = options.category {
+        layout.dirs.retain(|(c, _, _)| *c == category);
+    }
     let scan = |layout: &Layout| scan_layout(layout);
     let units = scan(&layout);
     let before = Usage::of(&units);
     if options.action == ArtifactsAction::Usage {
         println!(
             "{}",
-            json!({"ok": true, "dir": dir, "dirs": dirs_json(&layout), "units": units.len(), "usage": before.to_json()})
+            json!({"ok": true, "dir": dir, "dirs": dirs_json(&layout), "neverPruned": layout.protected, "units": units.len(), "usage": before.to_json()})
         );
         return 0;
     }
@@ -135,6 +150,7 @@ pub fn run(options: &ArtifactsOptions) -> i32 {
             "ok": failures.is_empty(),
             "dir": dir,
             "dirs": dirs_json(&layout),
+            "neverPruned": layout.protected,
             "dryRun": options.dry_run,
             "deleted": deleted,
             "freedBytes": plan.freed_bytes(),

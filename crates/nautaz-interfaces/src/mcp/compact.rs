@@ -12,6 +12,8 @@ pub const INLINE_IMAGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// Container nodes repeat the text of their descendants; their name is cut to this many
 /// characters in the compact snapshot (the children keep the full text).
 pub const CONTAINER_NAME_CHARS: usize = 80;
+/// Spec 030 R2: roles whose `editable:true` goes without saying in an action row.
+const TEXT_ENTRY_ROLES: [&str; 3] = ["textbox", "searchbox", "spinbutton"];
 
 /// How the MCP layer shapes one daemon result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,23 +37,37 @@ pub enum Shape {
 /// `visible:false`, `true` markers); every other field (value, frame ids…) as is. The
 /// informative CSS `path` and `childCount` go. Paging metadata stays; `hint` says how to
 /// continue when the result is truncated.
+///
+/// Spec 030 R2: an `interactiveOnly` result is a flat action list, so its nodes are rows:
+/// `ref`, `role`, `name`, `states`, `value` and the exception flags, without `depth`,
+/// `rect` or an `editable:true` implied by a text-entry role (`detail:"full"` and `find`
+/// still give the geometry).
 pub fn compact_snapshot(value: Value) -> Value {
     let Value::Object(mut snapshot) = value else {
         return value;
     };
+    let rows = snapshot.get("interactiveOnly").and_then(Value::as_bool) == Some(true);
+    let shape = |node: Value| {
+        let node = compact_node(node);
+        if rows { action_row(node) } else { node }
+    };
     if let Some(Value::Array(nodes)) = snapshot.remove("nodes") {
-        let nodes = nodes.into_iter().map(compact_node).collect();
+        let nodes = nodes.into_iter().map(shape).collect();
         snapshot.insert("nodes".into(), Value::Array(nodes));
     }
     // Spec 024: a delta carries added nodes (compacted like any node) and changed fields.
     if let Some(Value::Object(delta)) = snapshot.get_mut("delta") {
         if let Some(Value::Array(added)) = delta.remove("added") {
-            let added = added.into_iter().map(compact_node).collect();
+            let added = added.into_iter().map(shape).collect();
             delta.insert("added".into(), Value::Array(added));
         }
         if let Some(Value::Array(changed)) = delta.get_mut("changed") {
             for entry in changed.iter_mut() {
-                if let Some(rect) = entry.get_mut("rect") {
+                if rows {
+                    if let Some(entry) = entry.as_object_mut() {
+                        entry.remove("rect");
+                    }
+                } else if let Some(rect) = entry.get_mut("rect") {
                     *rect = compact_rect(rect.take());
                 }
             }
@@ -69,6 +85,23 @@ pub fn compact_snapshot(value: Value) -> Value {
         snapshot.insert("hint".into(), Value::from(hint));
     }
     Value::Object(snapshot)
+}
+
+/// Spec 030 R2: one compact node as an action row (see [`compact_snapshot`]).
+fn action_row(node: Value) -> Value {
+    let Value::Object(mut node) = node else {
+        return node;
+    };
+    node.remove("depth");
+    node.remove("rect");
+    let text_entry = node
+        .get("role")
+        .and_then(Value::as_str)
+        .is_some_and(|role| TEXT_ENTRY_ROLES.contains(&role));
+    if text_entry && node.get("editable") == Some(&Value::Bool(true)) {
+        node.remove("editable");
+    }
+    Value::Object(node)
 }
 
 fn compact_node(node: Value) -> Value {
@@ -473,5 +506,89 @@ mod tests {
         assert_eq!(compact["matches"][1]["inViewport"], false);
         assert_eq!(compact["total"], 2);
         assert_eq!(compact["detail"], "compact");
+    }
+
+    #[test]
+    fn s030_r2_interactive_only_compact_rows_are_an_action_list() {
+        // `interactiveOnly` is a flat list of controls: `depth` says nothing there, `rect`
+        // is not needed to act by ref (scroll-into-view is automatic), and `editable` is
+        // implied by a text-entry role. What the model acts on stays: ref, role, name,
+        // states, value and every exception flag.
+        let mut field = node("r7", "textbox", "Field 1", 2, 0);
+        field["editable"] = json!(true);
+        let mut select = node("r8", "combobox", "Idioma", 2, 0);
+        select["editable"] = json!(true);
+        let mut checkbox = node("r9", "checkbox", "Recordarme", 3, 0);
+        checkbox["states"] = json!({"checked": false});
+        let mut hidden = node("r10", "button", "Oculto", 1, 0);
+        hidden["visible"] = json!(false);
+        let mut secret = node("r11", "textbox", "Clave", 2, 0);
+        secret["value"] = json!("[redacted]");
+        let snapshot = json!({"derivation": "ax", "interactiveOnly": true, "snapshotId": "1:2",
+                              "count": 5, "total": 5, "truncated": false,
+                              "nodes": [field, select, checkbox, hidden, secret]});
+        let compact = compact_snapshot(snapshot);
+        assert_eq!(
+            compact["nodes"],
+            json!([
+                {"ref": "r7", "role": "textbox", "name": "Field 1"},
+                {"ref": "r8", "role": "combobox", "name": "Idioma", "editable": true},
+                {"ref": "r9", "role": "checkbox", "name": "Recordarme", "states": {"checked": false}},
+                {"ref": "r10", "role": "button", "name": "Oculto", "visible": false},
+                {"ref": "r11", "role": "textbox", "name": "Clave", "value": "[redacted]"}
+            ])
+        );
+        assert_eq!(compact["interactiveOnly"], true);
+        // Delta nodes of an interactive snapshot are rows too; a changed rect is layout.
+        let delta = json!({"derivation": "ax", "interactiveOnly": true, "snapshotId": "1:3",
+            "since": "1:2", "unchanged": 4, "delta": {
+                "added": [node("r40", "button", "Nuevo", 2, 0)],
+                "removed": [], "moved": ["r7"],
+                "changed": [{"ref": "r9", "states": {"checked": true},
+                             "rect": {"x": 1, "y": 2, "width": 3, "height": 4}}]}});
+        let compact = compact_snapshot(delta);
+        assert_eq!(
+            compact["delta"]["added"],
+            json!([{"ref": "r40", "role": "button", "name": "Nuevo"}])
+        );
+        assert_eq!(
+            compact["delta"]["changed"],
+            json!([{"ref": "r9", "states": {"checked": true}}])
+        );
+        // Without `interactiveOnly` nothing changes (depth and rect stay).
+        let full = compact_snapshot(json!({"nodes": [node("r3", "link", "Home", 2, 0)]}));
+        assert_eq!(full["nodes"][0]["depth"], 2);
+        assert_eq!(full["nodes"][0]["rect"], json!([8, 8, 39, 17]));
+    }
+
+    #[test]
+    fn s030_r2_interactive_rows_are_much_smaller() {
+        // A long form: 80 labelled fields. Rows must be well under 60 % of the full
+        // compact nodes (the bench measures the real pages).
+        let nodes: Vec<Value> = (0..80)
+            .map(|index| {
+                let mut field = node(
+                    &format!("r{}", 7 + 4 * index),
+                    "textbox",
+                    &format!("Field {index}"),
+                    2,
+                    0,
+                );
+                field["editable"] = json!(true);
+                field
+            })
+            .collect();
+        let full =
+            serde_json::to_string(&compact_snapshot(json!({"nodes": nodes.clone()}))).unwrap();
+        let rows = serde_json::to_string(&compact_snapshot(
+            json!({"interactiveOnly": true, "nodes": nodes}),
+        ))
+        .unwrap();
+        assert!(
+            rows.len() * 100 <= full.len() * 60,
+            "{} vs {}",
+            rows.len(),
+            full.len()
+        );
     }
 }

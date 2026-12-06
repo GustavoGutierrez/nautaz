@@ -42,7 +42,14 @@ SUBMITTED = """<!doctype html><meta charset="utf-8"><title>Submitted</title>
 <p id="content">Submitted</p>
 <script>fetch('/report?tag=loaded&value=' + encodeURIComponent(location.search));</script>"""
 
-PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED}
+CONSENT = """<!doctype html><meta charset="utf-8"><title>banner</title>
+<div id="banner"><button id="reject">Reject all</button><button id="accept">Accept all</button></div>
+<script>
+document.getElementById('reject').onclick = () => { banner.hidden = true; document.title = 'rejected'; };
+document.getElementById('accept').onclick = () => { banner.hidden = true; document.title = 'accepted'; };
+</script>"""
+
+PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED, "/consent": CONSENT}
 reports = {}
 report_lock = threading.Lock()
 
@@ -296,7 +303,7 @@ def main():
             legacy_hints,
         )
         list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
-        check("021/026/027 tools/list under 14 000 bytes", list_bytes <= 14000, list_bytes)
+        check("021/026/027/032 tools/list under 14 500 bytes", list_bytes <= 14500, list_bytes)
 
         _, created = tool("workspace", {"action": "create", "viewport": {"width": 800, "height": 600}})
         space = created["space"]
@@ -402,6 +409,32 @@ def main():
             (resources, console, assets),
         )
 
+        # Spec 029 R3: observe expect (pass, EXPECT_FAILED grouped in details) and an expect step in run.
+        passed, expect_ok = tool("observe", {"action": "expect", "space": space,
+                                             "assert": {"kind": "text", "text": "Submitted"}})
+        check("029 observe expect passes (isError false)",
+              passed.get("isError") is False and expect_ok.get("passed") is True, expect_ok)
+        failed, expect_bad = tool("observe", {"action": "expect", "space": space, "timeoutMs": 300,
+                                              "assert": {"kind": "title", "title": "Nope"}})
+        bad = expect_bad.get("error", {})
+        check("029 observe expect failure -> isError with EXPECT_FAILED and grouped details",
+              failed.get("isError") is True and bad.get("code") == "EXPECT_FAILED"
+              and bad.get("details", {}).get("reason") == "mismatch"
+              and bad["details"].get("actual", {}).get("title") == "Submitted"
+              and "expected" in bad["details"] and bad["details"].get("attempts", 0) >= 1, expect_bad)
+        _, expect_plan = tool("run", {"space": space, "steps": [
+            {"op": "expect", "assert": {"kind": "url", "url": "/submitted", "match": "contains"}},
+            {"op": "expect", "assert": {"kind": "title", "title": "Submitted"}}]})
+        check("029 run with expect steps completes",
+              expect_plan.get("completed") is True and all(step.get("ok") for step in expect_plan.get("steps", [])),
+              expect_plan)
+        failed_plan, failed_plan_body = tool("run", {"space": space, "steps": [
+            {"op": "expect", "timeoutMs": 0, "assert": {"kind": "title", "title": "Nope"}}]})
+        failed_step = (failed_plan_body.get("steps") or failed_plan_body.get("error", {}).get("details", {}).get("steps") or [{}])[0]
+        check("029 run with a failing expect step reports EXPECT_FAILED with details",
+              "EXPECT_FAILED" in json.dumps(failed_plan_body) and '"mismatch"' in json.dumps(failed_plan_body),
+              (failed_plan.get("isError"), failed_plan_body, failed_step))
+
         # Spec 026 (D6): emulation/policy/route through act; route list/har/trace/record through inspect.
         _, emulated = tool("act", {"action": "emulation", "space": space, "emulation": {
             "geolocation": {"latitude": 35.6762, "longitude": 139.6503}, "permissions": {"geolocation": "grant"},
@@ -426,6 +459,37 @@ def main():
         check("026 inspect trace status", trace_status.get("active") is False, trace_status)
         tool("act", {"action": "route", "space": space, "route": {"action": "clear"}})
         tool("act", {"action": "emulation", "space": space, "emulation": {"reset": True}})
+
+        # Spec 032 R2: claim/release through workspace; the token is returned once.
+        _, claimed = tool("workspace", {"action": "claim", "space": space, "owner": "mcp-e2e", "ttlMs": 60000})
+        lease = claimed.get("lease")
+        check("032 R2 workspace claim returns a lease token", isinstance(lease, str) and len(lease) >= 8, claimed)
+        other = subprocess.run([str(binary), "cli", "space.claim", json.dumps({"space": space, "owner": "other"}),
+                                "--socket", str(socket)], capture_output=True, text=True, env=env_for(None))
+        check("032 R2 a second client cannot claim the leased space (LEASE_BUSY)", "LEASE_BUSY" in other.stdout + other.stderr,
+              other.stdout + other.stderr)
+        blocked, blocked_body = tool("act", {"action": "navigate", "space": space, "url": base + "/consent"})
+        check("032 R2 act without the lease is refused", blocked.get("isError") is True
+              and blocked_body["error"]["code"] in ("LEASE_REQUIRED", "LEASE_MISMATCH"), blocked_body)
+        _, status_leased = tool("workspace", {"action": "status", "space": space})
+        check("032 R2 status never shows the token", lease not in json.dumps(status_leased), status_leased.get("lease"))
+        _, released = tool("workspace", {"action": "release", "space": space, "lease": lease})
+        check("032 R2 workspace release frees the space", "LEASE" not in json.dumps(released) or released.get("released") is True, released)
+
+        # Spec 032 R4: consent through act, reject only.
+        tool("act", {"action": "navigate", "space": space, "url": base + "/consent"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "banner", 10)
+        accept = rpc("tools/call", {"name": "act", "arguments": {"action": "consent", "space": space,
+                                                                 "consent": {"action": "accept", "selector": "#accept"}}})
+        check("032 R4 consent accept over MCP is refused and names the CLI",
+              accept.get("error", {}).get("code") == -32602 and "nautaz cli consent" in accept["error"]["message"], accept)
+        _, rejected = tool("act", {"action": "consent", "space": space, "consent": {"action": "reject", "selector": "#reject"}})
+        _, after = tool("workspace", {"action": "status", "space": space})
+        check("032 R4 consent reject over MCP clicks reject", rejected.get("clicked") is True and after.get("title") == "rejected",
+              (rejected, after.get("title")))
+        # Back to the page the later checks (029, modern era) expect.
+        tool("act", {"action": "navigate", "space": space, "url": base + "/submitted"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "Submitted", 10)
 
         error, error_body = tool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(
@@ -569,12 +633,30 @@ def main():
             minvalid.get("isError") is True and minvalid_text.get("error", {}).get("code") == "INVALID_ARGUMENT",
             minvalid,
         )
+        maccept = mtool("act", {"action": "consent", "space": space, "consent": {"action": "accept", "selector": "#accept"}})
+        maccept_body = json.loads(maccept["content"][0]["text"])
+        check("032 R4 2026-07-28 consent accept -> isError CONSENT_REJECT_ONLY",
+              maccept.get("isError") is True and maccept_body["error"]["code"] == "CONSENT_REJECT_ONLY", maccept)
         mdaemon_error = mtool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(
             "021 modern daemon error -> isError without structuredContent",
             mdaemon_error.get("isError") is True and "structuredContent" not in mdaemon_error,
             mdaemon_error,
         )
+        mexpect = mtool("observe", {"action": "expect", "space": space,
+                                    "assert": {"kind": "url", "url": "/submitted", "match": "contains"}})
+        check("029 modern observe expect passes in structuredContent",
+              mexpect.get("isError") is False and mexpect.get("structuredContent", {}).get("passed") is True, mexpect)
+        mexpect_bad = mtool("observe", {"action": "expect", "space": space, "timeoutMs": 300,
+                                        "assert": {"kind": "title", "title": "Nope"}})
+        mbad = json.loads(mexpect_bad["content"][0]["text"]).get("error", {}) if mexpect_bad.get("content") else {}
+        check("029 modern observe expect failure -> isError, EXPECT_FAILED, details, no structuredContent",
+              mexpect_bad.get("isError") is True and "structuredContent" not in mexpect_bad
+              and mbad.get("code") == "EXPECT_FAILED" and mbad.get("details", {}).get("reason") == "mismatch", mexpect_bad)
+        mplan = mtool("run", {"space": space, "steps": [
+            {"op": "expect", "assert": {"kind": "title", "title": "Submitted"}}]})
+        check("029 modern run with an expect step",
+              mplan.get("isError") is False and mplan.get("structuredContent", {}).get("completed") is True, mplan)
         legacy_init = mrpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "x", "version": "1"}})
         check(
             "021 initialize still answers the legacy revision in the same process",

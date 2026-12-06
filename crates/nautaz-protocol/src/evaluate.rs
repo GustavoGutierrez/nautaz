@@ -24,27 +24,60 @@ pub const EVALUATE_WORLD: &str = "nautaz-evaluate";
 /// Process switch (serve, stdin service and window) and its environment variable.
 pub const ALLOW_EVALUATE_FLAG: &str = "--allow-evaluate";
 pub const ENV_ALLOW_EVALUATE: &str = "NAUTAZ_ALLOW_EVALUATE";
+/// Spec 033 (R4): the third key of `world:"main"` (process switch and its variable).
+pub const ALLOW_EVALUATE_MAIN_WORLD_FLAG: &str = "--allow-evaluate-main-world";
+pub const ENV_ALLOW_EVALUATE_MAIN_WORLD: &str = "NAUTAZ_ALLOW_EVALUATE_MAIN_WORLD";
 /// Longest exception message returned (first line only, no stack).
 pub const MAX_EVALUATE_MESSAGE_CHARS: usize = 512;
 
-/// `policy.evaluate`: `deny` (default) | `allow`.
+/// `policy.evaluate`: `deny` (default) | `allow` (isolated world) | `main` (spec 033:
+/// also the page's main world; needs both process switches).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum EvaluatePolicy {
     #[default]
     Deny,
     Allow,
+    Main,
 }
 impl EvaluatePolicy {
     pub fn parse(value: &str) -> Result<Self, CommandError> {
         match value {
             "deny" => Ok(Self::Deny),
             "allow" => Ok(Self::Allow),
+            "main" => Ok(Self::Main),
             other => Err(CommandError::invalid_argument(format!(
-                "evaluate must be deny or allow, got {other:?}"
+                "evaluate must be deny, allow or main, got {other:?}"
             ))),
         }
     }
+}
+
+/// Spec 033 (R4): where the code runs. `isolated` (default) shares the DOM but not the
+/// page's globals; `main` is the page's own world (can call the app's functions, and the
+/// page can see and alter the code and its result).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EvaluateWorld {
+    #[default]
+    Isolated,
+    Main,
+}
+impl EvaluateWorld {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Isolated => "isolated",
+            Self::Main => "main",
+        }
+    }
+}
+
+/// The process switches of `evaluate`, set only on the user's command line or
+/// environment: `--allow-evaluate` and (spec 033) `--allow-evaluate-main-world`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EvaluateSwitches {
+    pub evaluate: bool,
+    pub main_world: bool,
 }
 
 /// `policy.state`: `allow` (default, lease-gated) | `deny`.
@@ -84,6 +117,9 @@ pub struct EvaluateQuery {
     /// F24 frame (`f0` = main document, the default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<String>,
+    /// Spec 033 (R4): `isolated` (default) or `main` (third key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<EvaluateWorld>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +181,11 @@ impl EvaluateQuery {
                 "maxResultBytes must be 1..={MAX_EVALUATE_RESULT_BYTES}"
             )));
         }
+        if self.world() == EvaluateWorld::Main && self.frame_number()? != 0 {
+            return Err(CommandError::invalid_argument(
+                "world main reaches the main document only (frame f0)",
+            ));
+        }
         self.frame_number()?;
         if let Some(name) = &self.as_var {
             validate_variable_name(name)?;
@@ -169,6 +210,9 @@ impl EvaluateQuery {
     }
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms.unwrap_or(DEFAULT_EVALUATE_TIMEOUT_MS)
+    }
+    pub fn world(&self) -> EvaluateWorld {
+        self.world.unwrap_or_default()
     }
     pub fn max_result_bytes(&self) -> u64 {
         self.max_result_bytes
@@ -204,7 +248,7 @@ pub fn evaluate_allowed(process_enabled: bool, policy: EvaluatePolicy) -> Result
         return Err(evaluate_disabled());
     }
     match policy {
-        EvaluatePolicy::Allow => Ok(()),
+        EvaluatePolicy::Allow | EvaluatePolicy::Main => Ok(()),
         EvaluatePolicy::Deny => Err(CommandError::new(
             "POLICY_DENY",
             "evaluate is denied in this space; the user can allow it with `nautaz cli policy` \
@@ -223,15 +267,56 @@ fn evaluate_disabled() -> CommandError {
     )
 }
 
-/// `policy.evaluate` may be set to `allow` only in a process started with the switch;
-/// `deny` is always accepted.
+fn main_world_disabled() -> CommandError {
+    CommandError::new(
+        "EVALUATE_DISABLED",
+        format!(
+            "world main is disabled in this process: only the user can start Nautaz with \
+             {ALLOW_EVALUATE_FLAG} and {ALLOW_EVALUATE_MAIN_WORLD_FLAG} (or \
+             {ENV_ALLOW_EVALUATE_MAIN_WORLD}=1); an agent must not enable it on its own"
+        ),
+    )
+    .with_details(json!({"world": "main"}))
+}
+
+/// Spec 033 (R4): the decision for one call. The isolated world keeps the double key of
+/// spec 027 (`policy.evaluate` `allow` or `main`); the main world needs three keys: both
+/// process switches and `policy.evaluate:"main"`.
+pub fn evaluate_world_allowed(
+    switches: EvaluateSwitches,
+    policy: EvaluatePolicy,
+    world: EvaluateWorld,
+) -> Result<(), CommandError> {
+    evaluate_allowed(switches.evaluate, policy)?;
+    if world == EvaluateWorld::Isolated {
+        return Ok(());
+    }
+    if !switches.main_world {
+        return Err(main_world_disabled());
+    }
+    if policy != EvaluatePolicy::Main {
+        return Err(CommandError::new(
+            "POLICY_DENY",
+            "world main is denied in this space; the user can allow it with `nautaz cli policy` \
+             ({\"evaluate\":\"main\"}); never through MCP",
+        )
+        .with_details(json!({"world": "main"})));
+    }
+    Ok(())
+}
+
+/// `policy.evaluate` may be set to `allow` only in a process started with the switch, and
+/// to `main` (spec 033) only with both switches; `deny` is always accepted.
 pub fn evaluate_policy_change(
-    process_enabled: bool,
+    switches: EvaluateSwitches,
     requested: &str,
 ) -> Result<EvaluatePolicy, CommandError> {
     let policy = EvaluatePolicy::parse(requested)?;
-    if policy == EvaluatePolicy::Allow && !process_enabled {
+    if policy != EvaluatePolicy::Deny && !switches.evaluate {
         return Err(evaluate_disabled());
+    }
+    if policy == EvaluatePolicy::Main && !switches.main_world {
+        return Err(main_world_disabled());
     }
     Ok(policy)
 }
@@ -318,12 +403,29 @@ pub fn evaluate_timeout(timeout_ms: u64) -> CommandError {
     .with_details(json!({"timeoutMs": timeout_ms, "effectsMayHaveApplied": true}))
 }
 
-/// `capabilities.evaluate`.
+/// `capabilities.evaluate` (spec 027 shape; the main world off).
 pub fn evaluate_capability(process_enabled: bool) -> Value {
+    evaluate_capability_with(EvaluateSwitches {
+        evaluate: process_enabled,
+        main_world: false,
+    })
+}
+
+/// `capabilities.evaluate` with both process switches (spec 033: `worlds`, `mainWorld`).
+pub fn evaluate_capability_with(switches: EvaluateSwitches) -> Value {
     json!({
-        "enabled": process_enabled,
+        "enabled": switches.evaluate,
         "world": "isolated",
-        "policy": {"default": "deny", "values": ["deny", "allow"], "mcp": false},
+        "worlds": ["isolated", "main"],
+        "mainWorld": {
+            "enabled": switches.evaluate && switches.main_world,
+            "flag": ALLOW_EVALUATE_MAIN_WORLD_FLAG,
+            "env": ENV_ALLOW_EVALUATE_MAIN_WORLD,
+            "policy": "main",
+            "frames": "main-document",
+            "pageCanObserve": true,
+        },
+        "policy": {"default": "deny", "values": ["deny", "allow", "main"], "mcp": false},
         "processSwitch": {"flag": ALLOW_EVALUATE_FLAG, "env": ENV_ALLOW_EVALUATE},
         "maxSourceBytes": MAX_EVALUATE_SOURCE_BYTES,
         "maxArgBytes": MAX_EVALUATE_ARG_BYTES,
@@ -369,20 +471,25 @@ mod tests {
         );
         assert_eq!(code(evaluate_allowed(true, EvaluatePolicy::Allow)), "OK");
         // The policy cannot be opened without the process switch.
+        let off = EvaluateSwitches::default();
+        let on = EvaluateSwitches {
+            evaluate: true,
+            main_world: false,
+        };
         assert_eq!(
-            evaluate_policy_change(false, "allow").unwrap_err().code,
+            evaluate_policy_change(off, "allow").unwrap_err().code,
             "EVALUATE_DISABLED"
         );
         assert_eq!(
-            evaluate_policy_change(false, "deny").unwrap(),
+            evaluate_policy_change(off, "deny").unwrap(),
             EvaluatePolicy::Deny
         );
         assert_eq!(
-            evaluate_policy_change(true, "allow").unwrap(),
+            evaluate_policy_change(on, "allow").unwrap(),
             EvaluatePolicy::Allow
         );
         assert_eq!(
-            evaluate_policy_change(true, "yes").unwrap_err().code,
+            evaluate_policy_change(on, "yes").unwrap_err().code,
             "INVALID_ARGUMENT"
         );
         // The switch: flag or env 1/true only.
@@ -397,6 +504,110 @@ mod tests {
         assert!(StatePolicy::parse("maybe").is_err());
         assert_eq!(evaluate_capability(false)["enabled"], false);
         assert_eq!(evaluate_capability(true)["policy"]["mcp"], false);
+    }
+
+    #[test]
+    fn s033_r4_main_world_needs_a_third_key() {
+        // The query: isolated by default, main only when named.
+        let isolated = query(json!({"space":"s","expression":"1"})).unwrap();
+        assert_eq!(isolated.world(), EvaluateWorld::Isolated);
+        let main =
+            query(json!({"space":"s","expression":"window.app.version","world":"main"})).unwrap();
+        assert_eq!(main.world(), EvaluateWorld::Main);
+        assert_eq!(main.world().as_str(), "main");
+        assert!(query(json!({"space":"s","expression":"1","world":"isolated"})).is_ok());
+        assert!(query(json!({"space":"s","expression":"1","world":"page"})).is_err());
+        // Main world reaches the main document only.
+        assert!(query(json!({"space":"s","expression":"1","world":"main","frame":"f1"})).is_err());
+        assert!(query(json!({"space":"s","expression":"1","world":"main","frame":"f0"})).is_ok());
+        // policy.evaluate gains "main" (which also allows the isolated world).
+        assert_eq!(EvaluatePolicy::parse("main").unwrap(), EvaluatePolicy::Main);
+        let code =
+            |r: Result<(), CommandError>| r.map(|_| "OK".to_string()).unwrap_or_else(|e| e.code);
+        let both = EvaluateSwitches {
+            evaluate: true,
+            main_world: true,
+        };
+        let only_evaluate = EvaluateSwitches {
+            evaluate: true,
+            main_world: false,
+        };
+        let only_main = EvaluateSwitches {
+            evaluate: false,
+            main_world: true,
+        };
+        use EvaluatePolicy::{Allow, Deny, Main};
+        use EvaluateWorld::{Isolated, Main as MainWorld};
+        // Isolated: unchanged double key; main policy allows it too.
+        assert_eq!(
+            code(evaluate_world_allowed(only_evaluate, Allow, Isolated)),
+            "OK"
+        );
+        assert_eq!(code(evaluate_world_allowed(both, Main, Isolated)), "OK");
+        assert_eq!(
+            code(evaluate_world_allowed(only_evaluate, Deny, Isolated)),
+            "POLICY_DENY"
+        );
+        assert_eq!(
+            code(evaluate_world_allowed(only_main, Main, Isolated)),
+            "EVALUATE_DISABLED"
+        );
+        // Main: the process switch of evaluate, the main-world switch and policy main.
+        assert_eq!(code(evaluate_world_allowed(both, Main, MainWorld)), "OK");
+        assert_eq!(
+            code(evaluate_world_allowed(only_main, Main, MainWorld)),
+            "EVALUATE_DISABLED"
+        );
+        let missing = evaluate_world_allowed(only_evaluate, Main, MainWorld).unwrap_err();
+        assert_eq!(missing.code, "EVALUATE_DISABLED");
+        assert!(
+            missing.message.contains(ALLOW_EVALUATE_MAIN_WORLD_FLAG),
+            "{}",
+            missing.message
+        );
+        let policy = evaluate_world_allowed(both, Allow, MainWorld).unwrap_err();
+        assert_eq!(policy.code, "POLICY_DENY");
+        assert!(policy.message.contains("\"main\""), "{}", policy.message);
+        assert_eq!(
+            code(evaluate_world_allowed(both, Deny, MainWorld)),
+            "POLICY_DENY"
+        );
+        // The policy can only be set to main with both switches.
+        assert_eq!(
+            evaluate_policy_change(only_evaluate, "main")
+                .unwrap_err()
+                .code,
+            "EVALUATE_DISABLED"
+        );
+        assert_eq!(
+            evaluate_policy_change(only_main, "main").unwrap_err().code,
+            "EVALUATE_DISABLED"
+        );
+        assert_eq!(evaluate_policy_change(both, "main").unwrap(), Main);
+        assert_eq!(
+            evaluate_policy_change(only_evaluate, "allow").unwrap(),
+            Allow
+        );
+        // The main-world switch: flag or env 1/true only.
+        assert!(!process_allows_evaluate(false, Some("yes")));
+        assert!(process_allows_evaluate(false, Some("1")));
+        assert_eq!(
+            ENV_ALLOW_EVALUATE_MAIN_WORLD,
+            "NAUTAZ_ALLOW_EVALUATE_MAIN_WORLD"
+        );
+        // Capabilities announce the worlds and the switch.
+        let capability = evaluate_capability_with(both);
+        assert_eq!(capability["worlds"], json!(["isolated", "main"]));
+        assert_eq!(capability["mainWorld"]["enabled"], true);
+        assert_eq!(
+            capability["mainWorld"]["flag"],
+            ALLOW_EVALUATE_MAIN_WORLD_FLAG
+        );
+        assert_eq!(
+            evaluate_capability_with(only_evaluate)["mainWorld"]["enabled"],
+            false
+        );
+        assert_eq!(evaluate_capability(true)["world"], "isolated");
     }
 
     #[test]
@@ -438,7 +649,7 @@ mod tests {
             json!({"space":"s","expression":"1","maxResultBytes":262145}),
             json!({"space":"s","expression":"1","frame":"main"}),
             json!({"space":"s","expression":"1","frame":"f-1"}),
-            json!({"space":"s","expression":"1","world":"main"}),
+            json!({"space":"s","expression":"1","world":"top"}),
         ] {
             assert!(query(bad.clone()).is_err(), "{bad}");
         }
@@ -511,6 +722,8 @@ mod command_tests {
         Ok(command)
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s027_r13_plan_rejects_evaluate_without_allow_evaluate() {
         let step = json!({"op":"evaluate","function":"(s) => document.querySelectorAll(s).length","arg":"h1","as":"count"});
@@ -599,6 +812,54 @@ mod command_tests {
         let policies = serde_json::to_value(PagePolicies::default()).unwrap();
         assert_eq!(policies["evaluate"], "deny");
         assert_eq!(policies["state"], "allow");
+    }
+
+    #[test]
+    fn s033_evidence_records_the_world_and_the_encryption_and_plans_keep_the_keys() {
+        // evaluate: the world of the run; state: whether the file is encrypted (never keys).
+        let data = evidence_result_data(
+            "evaluate",
+            &json!({"result":1,"bytes":1,"sha256":"aa","world":"main"}),
+        )
+        .unwrap();
+        assert_eq!(data["world"], "main");
+        let data = evidence_result_data(
+            "state",
+            &json!({"path":"/s/t.json","cookies":1,"bytes":9,"sha256":"bb","encrypted":true,
+                "keyId":"k-1","key":"SECRET-KEY"}),
+        )
+        .unwrap();
+        assert_eq!(data["encrypted"], true);
+        assert_eq!(data["keyId"], "k-1");
+        assert!(!data.to_string().contains("SECRET-KEY"));
+        // The world travels in the args and in a plan step (the engine checks the keys at
+        // run time, so a plan never widens them).
+        let args = redact_evidence_args(
+            "evaluate",
+            &json!({"space":"s","expression":"1","world":"main"}),
+        );
+        assert_eq!(args["world"], "main");
+        let plan = command(
+            json!({"method":"plan","params":{"space":"s","allowEvaluate":true,
+            "steps":[{"op":"evaluate","expression":"window.app.v","world":"main"}]}}),
+        )
+        .unwrap();
+        let Command::Plan { steps, .. } = plan else {
+            panic!()
+        };
+        let Command::Evaluate(query) = steps[0]
+            .interpolate(&Default::default())
+            .unwrap()
+            .to_command("s", None, 1_000)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(query.world(), EvaluateWorld::Main);
+        // policy main parses as a policy patch.
+        assert!(
+            command(json!({"method":"policy","params":{"space":"s","evaluate":"main"}})).is_ok()
+        );
     }
 
     #[test]

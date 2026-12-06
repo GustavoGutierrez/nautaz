@@ -1,6 +1,7 @@
 //! Spec 024: incremental snapshots. Every snapshot gets a `snapshotId`
-//! (`<navigationId>:<seq>`) and the host keeps the last `MAX_SNAPSHOT_BASELINES` baselines
-//! per space: refs, roles, names, states and rects rounded to 4 px, plus a hash of the
+//! (`<navigationId>:<seq>`) and the host keeps, per space, the last
+//! `MAX_SNAPSHOT_BASELINES_PER_PARAMETERS` baselines of each of the last
+//! `MAX_SNAPSHOT_PARAMETER_SETS` parameter sets (spec 030 R6): refs, roles, names, states and rects rounded to 4 px, plus a hash of the
 //! (already redacted) value. Never the value itself. `delta:true` diffs the current nodes
 //! against one baseline by `ref`; any doubt (other navigation, other filters, evicted or
 //! incomplete baseline) falls back to a full snapshot instead of a wrong delta.
@@ -12,8 +13,15 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
-/// Baselines kept per space (the latest ones).
-pub const MAX_SNAPSHOT_BASELINES: usize = 2;
+/// Spec 030 R6: baselines kept per parameter set (fingerprint), the latest ones.
+pub const MAX_SNAPSHOT_BASELINES_PER_PARAMETERS: usize = 2;
+/// Spec 030 R6: parameter sets kept per space; storing a new one evicts the least recently
+/// stored. The default `dom` snapshot of `act` `include.snapshot` is one set, so it never
+/// pushes out the `ax`/`interactiveOnly` baseline an agent diffs against.
+pub const MAX_SNAPSHOT_PARAMETER_SETS: usize = 4;
+/// Baselines kept per space at most.
+pub const MAX_SNAPSHOT_BASELINES: usize =
+    MAX_SNAPSHOT_BASELINES_PER_PARAMETERS * MAX_SNAPSHOT_PARAMETER_SETS;
 /// Rects are compared on this grid so sub-pixel jitter is not a change.
 pub const SNAPSHOT_RECT_GRID: i32 = 4;
 
@@ -153,10 +161,42 @@ impl SnapshotBaselines {
         }
     }
     pub fn store(&mut self, baseline: SnapshotBaseline) {
+        let fingerprint = baseline.fingerprint.clone();
         self.baselines.push_back(baseline);
-        while self.baselines.len() > MAX_SNAPSHOT_BASELINES {
-            self.baselines.pop_front();
+        while self
+            .baselines
+            .iter()
+            .filter(|kept| kept.fingerprint == fingerprint)
+            .count()
+            > MAX_SNAPSHOT_BASELINES_PER_PARAMETERS
+        {
+            let oldest = self
+                .baselines
+                .iter()
+                .position(|kept| kept.fingerprint == fingerprint)
+                .expect("counted above");
+            self.baselines.remove(oldest);
         }
+        loop {
+            // Parameter sets from the most to the least recently stored.
+            let mut sets: Vec<&str> = Vec::new();
+            for kept in self.baselines.iter().rev() {
+                if !sets.contains(&kept.fingerprint.as_str()) {
+                    sets.push(&kept.fingerprint);
+                }
+            }
+            if sets.len() <= MAX_SNAPSHOT_PARAMETER_SETS {
+                break;
+            }
+            let least = sets[sets.len() - 1].to_string();
+            self.baselines.retain(|kept| kept.fingerprint != least);
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.baselines.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.baselines.is_empty()
     }
     pub fn latest(&self) -> Option<&SnapshotBaseline> {
         self.baselines.back()
@@ -164,7 +204,8 @@ impl SnapshotBaselines {
 
     /// The baseline a delta compares against, or why there is none usable:
     /// `navigated` (other document), `parameters` (other filters), `evicted` (unknown or
-    /// dropped id), `incomplete` (the baseline did not hold every match).
+    /// dropped id), `incomplete` (the baseline did not hold every match). Without `since`
+    /// it is the latest baseline with the same parameters (spec 030 R6).
     pub fn baseline_for(
         &self,
         since: Option<SnapshotId>,
@@ -180,7 +221,16 @@ impl SnapshotBaselines {
                 .iter()
                 .find(|baseline| baseline.id == since)
                 .ok_or("evicted")?,
-            None => self.latest().ok_or("evicted")?,
+            None => {
+                if self.latest().ok_or("evicted")?.id.navigation_id != navigation_id {
+                    return Err("navigated");
+                }
+                self.baselines
+                    .iter()
+                    .rev()
+                    .find(|baseline| baseline.fingerprint == fingerprint)
+                    .ok_or("parameters")?
+            }
         };
         if baseline.id.navigation_id != navigation_id {
             return Err("navigated");
@@ -499,5 +549,90 @@ mod tests {
             vec![json!({"ref": "r3", "value": "[redacted]"})]
         );
         assert_eq!(diff_snapshots(&without, &[typed], false).unchanged, 1);
+    }
+
+    fn store_empty(
+        store: &mut SnapshotBaselines,
+        navigation: u64,
+        fingerprint: &str,
+    ) -> SnapshotId {
+        let id = store.next_id(navigation);
+        store.store(SnapshotBaseline::from_nodes(
+            id,
+            fingerprint.into(),
+            true,
+            &[],
+            false,
+        ));
+        id
+    }
+
+    #[test]
+    fn s030_r6_other_parameters_never_evict_a_baseline() {
+        // `act` with `include.snapshot` stores a default `dom` baseline after every action:
+        // it must not push out the `ax` + `interactiveOnly` baseline the agent diffs against.
+        let mut store = SnapshotBaselines::default();
+        let interactive = store_empty(&mut store, 4, "ax-interactive");
+        for _ in 0..5 {
+            store_empty(&mut store, 4, "dom");
+        }
+        assert_eq!(
+            store
+                .baseline_for(Some(interactive), 4, "ax-interactive")
+                .unwrap()
+                .id,
+            interactive
+        );
+    }
+
+    #[test]
+    fn s030_r6_delta_without_since_uses_the_latest_with_the_same_parameters() {
+        let mut store = SnapshotBaselines::default();
+        let ax = store_empty(&mut store, 4, "ax");
+        let dom = store_empty(&mut store, 4, "dom");
+        assert_eq!(store.baseline_for(None, 4, "ax").unwrap().id, ax);
+        assert_eq!(store.baseline_for(None, 4, "dom").unwrap().id, dom);
+        // Baselines exist, none with these parameters.
+        assert_eq!(
+            store.baseline_for(None, 4, "other").unwrap_err(),
+            "parameters"
+        );
+        // The latest one belongs to another document.
+        assert_eq!(store.baseline_for(None, 5, "ax").unwrap_err(), "navigated");
+    }
+
+    #[test]
+    fn s030_r6_two_baselines_per_parameters_and_four_parameter_sets() {
+        assert_eq!(MAX_SNAPSHOT_BASELINES_PER_PARAMETERS, 2);
+        assert_eq!(MAX_SNAPSHOT_PARAMETER_SETS, 4);
+        assert_eq!(
+            MAX_SNAPSHOT_BASELINES,
+            MAX_SNAPSHOT_BASELINES_PER_PARAMETERS * MAX_SNAPSHOT_PARAMETER_SETS
+        );
+        let mut store = SnapshotBaselines::default();
+        let first = store_empty(&mut store, 4, "a");
+        let second = store_empty(&mut store, 4, "a");
+        let third = store_empty(&mut store, 4, "a");
+        assert_eq!(
+            store.baseline_for(Some(first), 4, "a").unwrap_err(),
+            "evicted"
+        );
+        assert!(store.baseline_for(Some(second), 4, "a").is_ok());
+        assert!(store.baseline_for(Some(third), 4, "a").is_ok());
+        // A fifth parameter set evicts the least recently stored one ("a").
+        let b = store_empty(&mut store, 4, "b");
+        let c = store_empty(&mut store, 4, "c");
+        let d = store_empty(&mut store, 4, "d");
+        // Storing "a" again refreshes it: "b" becomes the least recent.
+        let a = store_empty(&mut store, 4, "a");
+        let e = store_empty(&mut store, 4, "e");
+        assert_eq!(store.baseline_for(Some(b), 4, "b").unwrap_err(), "evicted");
+        for (id, fingerprint) in [(c, "c"), (d, "d"), (a, "a"), (e, "e"), (third, "a")] {
+            assert!(
+                store.baseline_for(Some(id), 4, fingerprint).is_ok(),
+                "{fingerprint}"
+            );
+        }
+        assert!(store.len() <= MAX_SNAPSHOT_BASELINES);
     }
 }

@@ -8,6 +8,25 @@ use serde_json::{Value, json};
 /// Longest `I wait` accepted (ms).
 pub const MAX_WAIT_MS: u64 = 60_000;
 
+/// Spec 031 R3: default and bounds of `--step-timeout` (ms).
+pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 5_000;
+pub const MIN_STEP_TIMEOUT_MS: u64 = 1_000;
+pub const MAX_STEP_TIMEOUT_MS: u64 = 60_000;
+
+/// Spec 031 R3: `--step-timeout MS`, an integer in `1000..=60000`.
+pub fn parse_step_timeout(raw: &str) -> Result<u64, CommandError> {
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|ms| (MIN_STEP_TIMEOUT_MS..=MAX_STEP_TIMEOUT_MS).contains(ms))
+        .ok_or_else(|| {
+            CommandError::invalid_argument(format!(
+                "--step-timeout must be an integer of milliseconds in \
+                 {MIN_STEP_TIMEOUT_MS}..={MAX_STEP_TIMEOUT_MS}, got {raw:?}"
+            ))
+        })
+}
+
 /// Non-interactive roles also accepted by `{role}` (headings, tables, landmarks…).
 pub const STRUCTURAL_ROLES: [&str; 24] = [
     "heading",
@@ -303,6 +322,33 @@ mod tests {
             value: raw.to_string(),
             start: 0,
             single_quoted: false,
+        }
+    }
+
+    #[test]
+    fn s031_r3_step_timeout_accepts_1000_to_60000_ms() {
+        assert_eq!(DEFAULT_STEP_TIMEOUT_MS, 5_000);
+        for (raw, ms) in [
+            ("1000", 1_000),
+            ("7500", 7_500),
+            ("60000", 60_000),
+            (" 9000 ", 9_000),
+        ] {
+            assert_eq!(parse_step_timeout(raw).unwrap(), ms, "{raw}");
+        }
+        for raw in [
+            "999",
+            "60001",
+            "0",
+            "-5",
+            "5s",
+            "",
+            "1e4",
+            "99999999999999999999",
+        ] {
+            let error = parse_step_timeout(raw).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{raw}");
+            assert!(error.message.contains("1000..=60000"), "{}", error.message);
         }
     }
 

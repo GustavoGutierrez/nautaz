@@ -208,9 +208,9 @@ fn params_schema() -> Value {
 fn workspace() -> Value {
     tool(
         "workspace",
-        "Create, list, close or read the status of browser spaces (create returns the space id). maximize/restore/layout drive the desktop mosaic (presentation only; no-op without a window; fitViewport resizes the page, lease-gated).",
+        "Create, list, close or read the status of browser spaces (create returns the space id). claim returns a lease token (pass it as lease) when another agent shares the daemon; release frees it. maximize/restore/layout drive the desktop mosaic (presentation only; no-op without a window; fitViewport resizes the page, lease-gated).",
         json!({
-            "action": strings(&["create", "list", "close", "status", "maximize", "restore", "layout"]),
+            "action": strings(&["create", "list", "close", "status", "claim", "release", "maximize", "restore", "layout"]),
             "space": string(),
             "viewport": {
                 "type": "object",
@@ -223,6 +223,8 @@ fn workspace() -> Value {
             },
             "fitViewport": boolean(),
             "lease": string(),
+            "owner": string(),
+            "ttlMs": integer(),
             "detail": detail_schema()
         }),
         &["action"],
@@ -382,6 +384,8 @@ fn act() -> Value {
             "route",
             "storage",
             "evaluate",
+            "consent",
+            "state",
         ]),
     );
     for key in [
@@ -431,12 +435,20 @@ fn act() -> Value {
             &["import", "clear", "setDefault"],
         ),
     );
-    for key in ["emulation", "policy", "route", "storage", "evaluate"] {
+    for key in [
+        "emulation",
+        "policy",
+        "route",
+        "storage",
+        "evaluate",
+        "consent",
+        "state",
+    ] {
         properties.insert(key.into(), params_schema());
     }
     tool(
         "act",
-        "Change a space: click/type/fill/clear/press/select/hover/drag/touch/mouseMove/wheel/scroll* by ref (from snapshot) or x,y; navigate/back/forward/reload; answer a dialog; arm an upload; Canopy overlay changes; import/clear cookies; emulation/policy/route, storage set/remove/clear and evaluate {params in an object of that name}. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space (never ask for it). Lease-gated when a lease is active. May submit forms or change remote state.",
+        "Change a space: click/type/fill/clear/press/select/hover/drag/touch/mouseMove/wheel/scroll* by ref (from snapshot) or x,y; navigate/back/forward/reload; answer a dialog; arm an upload; Canopy overlay changes; import/clear cookies; emulation/policy/route, storage set/remove/clear, evaluate, consent (reject only) and state save/load by name in the state folder {params in an object of that name}. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space (never ask for it). Lease-gated when a lease is active. May submit forms or change remote state.",
         Value::Object(properties),
         &["action"],
         Hints {
@@ -533,6 +545,19 @@ const STEP_FIELDS: &[&str] = &[
     "delta",
     "since",
     "locator",
+    "rule",
+    "network",
+    "cpuThrottling",
+    "geolocation",
+    "permissions",
+    "reset",
+    "dpr",
+    "userAgent",
+    "acceptLanguage",
+    "timezone",
+    "colorScheme",
+    "reducedMotion",
+    "touch",
 ];
 
 fn run() -> Value {
@@ -560,6 +585,8 @@ fn run() -> Value {
             "pdf",
             "canopy",
             "expect",
+            "route",
+            "emulation",
         ]),
     );
     step.insert("as".into(), string());

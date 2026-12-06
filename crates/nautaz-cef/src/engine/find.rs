@@ -27,7 +27,8 @@ const inCanopy = (el) => {
   }
   return false;
 };
-const roots = deepRoots(document);
+// Spec 030 R5: Canopy `find` without `frames` looks at the top document only.
+const roots = options.deep === false ? [document] : deepRoots(document);
 const seen = new Set();
 const matches = [];
 let scanTruncated = false;
@@ -72,7 +73,7 @@ if (options.kind === 'selector') {
   }
 } else {
   const role = options.role === null ? null : options.role.toLowerCase();
-  const query = '[role],button,a[href],input,select,textarea,summary,details,[aria-label],[contenteditable="true"],h1,h2,h3,h4,h5,h6,img,nav,main,header,footer,form,table,ul,ol,li,dialog,section,article,p,tr,td,th,pre,code';
+  const query = '[role],button,a[href],input,select,textarea,summary,details,[aria-label],[contenteditable]:not([contenteditable="false"]),h1,h2,h3,h4,h5,h6,img,nav,main,header,footer,form,table,ul,ol,li,dialog,section,article,p,tr,td,th,pre,code';
   for (const root of roots) for (const el of root.querySelectorAll(query)) {
     const node = roleOf(el, el.localName);
     if (role === null ? !node : node.toLowerCase() !== role) continue;
@@ -103,6 +104,17 @@ pub(super) fn take_find(page: &Page, query: &FindElementsQuery) -> Result<Value,
 type Found = (Vec<FindMatch>, bool, u64);
 
 fn find_dom(page: &Page, query: &FindElementsQuery) -> Result<Found, CommandError> {
+    scan_dom(page, query, true)
+}
+
+/// Spec 030 R5: the DOM matching of `find` (up to [`FIND_SCAN_CAP`] matches, hidden ones
+/// included), shared with Canopy `find`. `deep:false` stays in the top document (no
+/// shadow roots, no iframes).
+pub(super) fn scan_dom(
+    page: &Page,
+    query: &FindElementsQuery,
+    deep: bool,
+) -> Result<Found, CommandError> {
     let options = match query.locator.strategy()? {
         LocatorStrategy::Role { role, name, exact } => {
             json!({"kind": "role", "role": role.trim(), "name": name, "exact": exact})
@@ -123,6 +135,7 @@ fn find_dom(page: &Page, query: &FindElementsQuery) -> Result<Found, CommandErro
     };
     let mut options = options;
     options["cap"] = json!(FIND_SCAN_CAP);
+    options["deep"] = json!(deep);
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
     let body = FIND_PROBE_BODY.replace("__OPTIONS__", &options.to_string());
     let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(10))?;

@@ -841,13 +841,13 @@ impl Viewer {
         }
         // Spec 026: «Red simulada» while an agent intercepts this space's network.
         if let Some(badge) = crate::network_ui::badge(locale, &space.routes) {
-            let full = crate::canopy_ui::chip_width(ui, &badge.label);
+            let full = crate::network_ui::badge_width(ui, &badge.label);
             let compact = right_limit - (row.left() + 34.0) - full < 120.0;
-            let shown = crate::canopy_ui::CanopyIndicator {
+            let shown = crate::network_ui::NetworkBadge {
                 label: if compact { String::new() } else { badge.label },
                 tooltip: badge.tooltip,
             };
-            let chip = crate::canopy_ui::paint_chip(
+            let chip = crate::network_ui::paint_badge(
                 ui,
                 base.with("network-chip"),
                 right_limit,

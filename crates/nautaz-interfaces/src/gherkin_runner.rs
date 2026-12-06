@@ -6,14 +6,16 @@
 
 use crate::cli::{GherkinMode, GherkinOptions};
 use crate::client::daemon_call;
-use crate::gherkin::args::{FormValue, StepArgument};
+use crate::gherkin::args::{FormValue, StepArgument, inject_plan_secrets, plan_secret_refs};
 use crate::gherkin::expr::Capture;
 use crate::gherkin::messages::{self, MessageInput, PickleRun};
 use crate::gherkin::params::canonical_secret_name;
-use crate::gherkin::steps::{Resolved, registry};
+#[cfg(test)]
+use crate::gherkin::steps::registry;
+use crate::gherkin::steps::{Registry, Resolved, registry_for};
 use crate::gherkin::suggest;
 use gherkin::{Feature, GherkinEnv, Scenario, Step};
-use nautaz_protocol::{CommandError, ElementState, is_interactive_role};
+use nautaz_protocol::{CommandError, ElementState, MAX_TIMEOUT_MS, is_interactive_role};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,7 +25,8 @@ use url::Url;
 
 pub use crate::gherkin::steps::{StepAction, parse_step};
 
-pub const STEP_TIMEOUT_MS: u64 = 5_000;
+/// Default per-step timeout; `--step-timeout` overrides it (spec 031 R3).
+pub const STEP_TIMEOUT_MS: u64 = crate::gherkin::params::DEFAULT_STEP_TIMEOUT_MS;
 pub const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
 pub const DEFAULT_VIEWPORT_HEIGHT: u32 = 800;
 pub const MAX_WAIT_MS: u64 = crate::gherkin::params::MAX_WAIT_MS;
@@ -41,6 +44,8 @@ pub struct ExpandedScenario {
     pub line: usize,
     /// Outline row this scenario comes from (its source line), for Cucumber Messages.
     pub example_row_line: Option<usize>,
+    /// Spec 031 R2: index of its `@shared-space` Rule; members share one space.
+    pub shared_group: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -303,7 +308,29 @@ fn read_feature(path: &Path) -> Result<String, CommandError> {
     })
 }
 
+/// Spec 031 R2: the Rule tag that makes its scenarios share one space.
+pub const SHARED_SPACE_TAG: &str = "@shared-space";
+
+fn has_shared_tag(tags: &[String]) -> Result<bool, CommandError> {
+    for tag in tags {
+        if normalize_tag(tag)? == SHARED_SPACE_TAG {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn misplaced_shared_tag(place: &str) -> CommandError {
+    CommandError::new(
+        "INVALID_FEATURE",
+        format!("{SHARED_SPACE_TAG} applies only to a Rule, not to a {place}"),
+    )
+}
+
 fn expand_feature(feature: &Feature) -> Result<Vec<ExpandedScenario>, CommandError> {
+    if has_shared_tag(&feature.tags)? {
+        return Err(misplaced_shared_tag("Feature"));
+    }
     let feature_tags = feature
         .tags
         .iter()
@@ -320,9 +347,11 @@ fn expand_feature(feature: &Feature) -> Result<Vec<ExpandedScenario>, CommandErr
             scenario,
             &feature_tags,
             &feature_background,
+            None,
         )?);
     }
-    for rule in &feature.rules {
+    for (rule_index, rule) in feature.rules.iter().enumerate() {
+        let shared = has_shared_tag(&rule.tags)?.then_some(rule_index);
         let mut rule_tags = feature_tags.clone();
         rule_tags.extend(
             rule.tags
@@ -335,7 +364,7 @@ fn expand_feature(feature: &Feature) -> Result<Vec<ExpandedScenario>, CommandErr
             background.extend(rule_background.steps.clone());
         }
         for scenario in &rule.scenarios {
-            scenarios.extend(expand_scenario(scenario, &rule_tags, &background)?);
+            scenarios.extend(expand_scenario(scenario, &rule_tags, &background, shared)?);
         }
     }
     Ok(scenarios)
@@ -345,7 +374,18 @@ fn expand_scenario(
     scenario: &Scenario,
     inherited_tags: &[String],
     background: &[Step],
+    shared_group: Option<usize>,
 ) -> Result<Vec<ExpandedScenario>, CommandError> {
+    if has_shared_tag(&scenario.tags)?
+        || scenario
+            .examples
+            .iter()
+            .map(|examples| has_shared_tag(&examples.tags))
+            .collect::<Result<Vec<_>, _>>()?
+            .contains(&true)
+    {
+        return Err(misplaced_shared_tag("Scenario"));
+    }
     let mut tags = inherited_tags.to_vec();
     tags.extend(
         scenario
@@ -362,6 +402,7 @@ fn expand_scenario(
             steps: scenario.steps.clone(),
             line: scenario.position.line,
             example_row_line: None,
+            shared_group,
         }]);
     }
     let mut expanded = Vec::new();
@@ -410,6 +451,7 @@ fn expand_scenario(
                 steps,
                 line: scenario.position.line,
                 example_row_line: Some(table.position.line + index),
+                shared_group,
             });
         }
     }
@@ -676,10 +718,16 @@ fn definition_key(id: &str, lang: &str) -> String {
     format!("{id}/{lang}")
 }
 
-/// Resolve a step: registry match, typed parameters, declared argument.
+/// Resolve a step against the built-in registry (tests).
+#[cfg(test)]
 fn prepare(step: &Step) -> Prepared<'_> {
+    prepare_with(step, registry())
+}
+
+/// Resolve a step: registry match, typed parameters, declared argument.
+fn prepare_with<'a>(step: &'a Step, registry: Result<&Registry, CommandError>) -> Prepared<'a> {
     let argument = StepArgument::from_step(step);
-    let (resolved, definitions) = match registry() {
+    let (resolved, definitions) = match registry {
         Ok(registry) => {
             let definitions = registry
                 .matching(&step.value)
@@ -750,11 +798,23 @@ fn candidates(matches: &[Value]) -> Value {
     )
 }
 
+/// Spec 031 R2: the space of a `@shared-space` Rule while its scenarios run.
+struct SharedSpace {
+    group: usize,
+    space: Option<String>,
+    /// `None` until the first scenario ran the Background; then whether it passed.
+    ready: Option<bool>,
+}
+
 struct Runner {
+    /// Built-in steps plus the `--steps` aliases (spec 031 R1).
+    registry: &'static Registry,
     socket: std::path::PathBuf,
     base_url: Option<Url>,
     secrets: SecretStore,
     allow_console_errors: Vec<String>,
+    /// Spec 031 R3: element lookup, `expect` and load waits.
+    step_timeout_ms: u64,
 }
 
 impl Runner {
@@ -790,19 +850,57 @@ impl Runner {
         ))
     }
 
-    fn run_scenario(&self, scenario: &ExpandedScenario) -> Result<ScenarioResult, CommandError> {
+    fn run_scenario(
+        &self,
+        scenario: &ExpandedScenario,
+        mut shared: Option<&mut SharedSpace>,
+    ) -> Result<ScenarioResult, CommandError> {
         let started = Instant::now();
         let all: Vec<&Step> = scenario
             .background
             .iter()
             .chain(scenario.steps.iter())
             .collect();
-        let prepared: Vec<Prepared> = all.iter().map(|step| prepare(step)).collect();
+        let prepared: Vec<Prepared> = all
+            .iter()
+            .map(|step| prepare_with(step, Ok(self.registry)))
+            .collect();
         let mut steps: Vec<StepResult> = Vec::new();
         let mut error = None;
+        // Spec 031 R2: the shared Background failed in an earlier scenario of the Rule.
+        if let Some(group) = shared.as_deref()
+            && group.ready == Some(false)
+        {
+            for (index, item) in prepared.iter().enumerate() {
+                let mut result = StepResult::new(item.step, "skipped");
+                result.definitions = item.definitions.clone();
+                if index == 0 {
+                    self.fail(
+                        &mut result,
+                        &CommandError::new(
+                            "SHARED_BACKGROUND_FAILED",
+                            "the Background of this @shared-space Rule failed in an earlier scenario",
+                        ),
+                    );
+                }
+                steps.push(result);
+            }
+            return Ok(ScenarioResult {
+                name: self.secrets.redact(&scenario.name),
+                tags: scenario.tags.clone(),
+                steps,
+                duration_ms: started.elapsed().as_millis() as u64,
+                error: None,
+            });
+        }
         // Load errors (unknown, ambiguous, bad parameter or argument) fail the scenario
         // before a space is created: nothing runs.
         if let Some(bad) = prepared.iter().position(|item| item.resolved.is_err()) {
+            if let Some(group) = shared.as_deref_mut()
+                && group.ready.is_none()
+            {
+                group.ready = Some(false);
+            }
             for (index, item) in prepared.iter().enumerate() {
                 let mut result = StepResult::new(item.step, "skipped");
                 result.definitions = item.definitions.clone();
@@ -824,8 +922,21 @@ impl Runner {
                 error: None,
             });
         }
-        let viewport = scenario_viewport(&prepared);
-        let space = self.create_space(viewport.0, viewport.1)?;
+        let space = match shared.as_deref_mut() {
+            Some(SharedSpace {
+                space: Some(space), ..
+            }) => space.clone(),
+            Some(group) => {
+                let viewport = scenario_viewport(&prepared);
+                let space = self.create_space(viewport.0, viewport.1)?;
+                group.space = Some(space.clone());
+                space
+            }
+            None => {
+                let viewport = scenario_viewport(&prepared);
+                self.create_space(viewport.0, viewport.1)?
+            }
+        };
         for item in &prepared {
             let mut result = StepResult::new(item.step, "skipped");
             result.definitions = item.definitions.clone();
@@ -844,14 +955,22 @@ impl Runner {
             }
             steps.push(result);
         }
-        let close = self.call("space.close", json!({"space": space}));
-        if let Err(close_error) = close {
-            let message = self.secrets.redact(&format!(
-                "space.close {}: {}: {}",
-                space, close_error.code, close_error.message
-            ));
-            if error.is_none() {
-                error = Some(message);
+        match shared {
+            // The first scenario of the group ran the Background: record whether it passed.
+            Some(group) => {
+                if group.ready.is_none() {
+                    let background = scenario.background.len();
+                    group.ready = Some(
+                        steps[..background]
+                            .iter()
+                            .all(|step| step.status == "passed"),
+                    );
+                }
+            }
+            None => {
+                if let Err(message) = self.close_space(&space) {
+                    error.get_or_insert(message);
+                }
             }
         }
         let steps_failed = steps.iter().any(|step| step.error.is_some());
@@ -862,6 +981,18 @@ impl Runner {
             duration_ms: started.elapsed().as_millis() as u64,
             error: if steps_failed { None } else { error },
         })
+    }
+
+    /// Close a space; the error message is redacted.
+    fn close_space(&self, space: &str) -> Result<(), String> {
+        self.call("space.close", json!({"space": space}))
+            .map(|_| ())
+            .map_err(|close_error| {
+                self.secrets.redact(&format!(
+                    "space.close {}: {}: {}",
+                    space, close_error.code, close_error.message
+                ))
+            })
     }
 
     /// Mark a step failed with `line N: CODE: message` and redacted details.
@@ -900,7 +1031,7 @@ impl Runner {
             Roles::Exact(role) => json!({"role": role, "name": name}),
             _ => json!({"name": name}),
         };
-        let deadline = Instant::now() + Duration::from_millis(STEP_TIMEOUT_MS);
+        let deadline = Instant::now() + Duration::from_millis(self.step_timeout_ms);
         loop {
             let found: Vec<Value> = self
                 .find(space, locator.clone(), 50)?
@@ -946,8 +1077,9 @@ impl Runner {
                 return Err(CommandError::new(
                     "ELEMENT_NOT_FOUND",
                     format!(
-                        "{} {name:?} was not found within {STEP_TIMEOUT_MS} ms",
-                        roles.label()
+                        "{} {name:?} was not found within {} ms",
+                        roles.label(),
+                        self.step_timeout_ms
                     ),
                 )
                 .with_details(json!({"candidates": candidates(&near)})));
@@ -958,10 +1090,25 @@ impl Runner {
 
     /// `expect` with the step timeout; `EXPECT_FAILED` keeps `expected`/`actual` details.
     fn expect(&self, space: &str, assertion: Value, not: bool) -> Result<Value, CommandError> {
-        self.call(
-            "expect",
-            json!({"space": space, "assert": assertion, "not": not, "timeoutMs": STEP_TIMEOUT_MS}),
+        self.expect_within(
+            json!({"space": space, "assert": assertion, "not": not}),
+            self.step_timeout_ms,
         )
+    }
+
+    /// Spec 031 R3: `expect` accepts at most `MAX_TIMEOUT_MS` per call; a longer step
+    /// timeout is split into slices and only the last `EXPECT_FAILED` is reported.
+    fn expect_within(&self, mut params: Value, timeout_ms: u64) -> Result<Value, CommandError> {
+        let slices = timeout_slices(timeout_ms);
+        let last = slices.len() - 1;
+        for (index, slice) in slices.into_iter().enumerate() {
+            params["timeoutMs"] = json!(slice);
+            match self.call("expect", params.clone()) {
+                Err(error) if error.code == "EXPECT_FAILED" && index < last => continue,
+                other => return other,
+            }
+        }
+        unreachable!("timeout_slices is never empty")
     }
 
     fn checked(
@@ -971,10 +1118,10 @@ impl Runner {
         state: ElementState,
         timeout: u64,
     ) -> Result<bool, CommandError> {
-        let result = self.call(
-            "expect",
+        let result = self.expect_within(
             json!({"space": space, "assert": {"kind": "state", "state": state.as_str(),
-                   "locator": {"ref": reference}}, "timeoutMs": timeout}),
+                   "locator": {"ref": reference}}}),
+            timeout,
         );
         match result {
             Ok(_) => Ok(true),
@@ -1008,12 +1155,12 @@ impl Runner {
                     CommandError::invalid_argument(format!("invalid fixture path: {error}"))
                 })?;
                 self.call("navigate", json!({"space": space, "url": url.to_string()}))?;
-                self.wait_condition(space, json!({"kind": "load"}), STEP_TIMEOUT_MS)?;
+                self.wait_condition(space, json!({"kind": "load"}), self.step_timeout_ms)?;
             }
             StepAction::Navigate { url } => {
                 let url = resolve_url(self.base_url.as_ref(), url)?;
                 self.call("navigate", json!({"space": space, "url": url}))?;
-                self.wait_condition(space, json!({"kind": "load"}), STEP_TIMEOUT_MS)?;
+                self.wait_condition(space, json!({"kind": "load"}), self.step_timeout_ms)?;
             }
             StepAction::Fill { field, value } => self.fill_value(space, field, value)?,
             StepAction::FillSecret { field, secret } => {
@@ -1133,7 +1280,7 @@ impl Runner {
                 // Idempotent: click only when the state differs (there is no `check` command).
                 if !self.checked(space, &reference, wanted, 0)? {
                     self.call("click", json!({"space": space, "ref": reference}))?;
-                    self.checked(space, &reference, wanted, STEP_TIMEOUT_MS)?;
+                    self.checked(space, &reference, wanted, self.step_timeout_ms)?;
                 }
             }
             StepAction::Hover { name } => {
@@ -1154,7 +1301,7 @@ impl Runner {
                 self.call("click", json!({"space": space, "ref": reference}))?;
             }
             StepAction::RunPlan { params } => {
-                let mut params = params.clone();
+                let mut params = plan_with_secrets(params, &self.secrets)?;
                 params.insert("space".into(), json!(space));
                 let result = self.call("plan", Value::Object(params))?;
                 if result.get("completed").and_then(Value::as_bool) != Some(true) {
@@ -1178,6 +1325,20 @@ impl Runner {
             }
             StepAction::WaitMs { ms } => {
                 std::thread::sleep(Duration::from_millis(*ms));
+            }
+            StepAction::Alias { steps, .. } => {
+                for (number, step) in steps.iter().enumerate() {
+                    self.execute_step(space, &step.action)
+                        .map_err(|error| CommandError {
+                            message: format!(
+                                "alias step {} ({:?}): {}",
+                                number + 1,
+                                step.text,
+                                error.message
+                            ),
+                            ..error
+                        })?;
+                }
             }
             StepAction::Capture => {
                 self.call("screenshot", json!({"space": space, "mode": "viewport"}))?;
@@ -1230,29 +1391,83 @@ impl Runner {
         condition: Value,
         timeout_ms: u64,
     ) -> Result<(), CommandError> {
-        let result = self.call(
-            "wait",
-            json!({"space": space, "condition": condition, "timeoutMs": timeout_ms}),
-        )?;
-        if result.get("matched").and_then(Value::as_bool) == Some(true) {
-            Ok(())
-        } else {
-            Err(CommandError::new("WAIT_TIMEOUT", "condition did not match"))
+        let slices = timeout_slices(timeout_ms);
+        let last = slices.len() - 1;
+        for (index, slice) in slices.into_iter().enumerate() {
+            let result = self.call(
+                "wait",
+                json!({"space": space, "condition": condition, "timeoutMs": slice}),
+            );
+            match result {
+                Ok(result) if result.get("matched").and_then(Value::as_bool) == Some(true) => {
+                    return Ok(());
+                }
+                Ok(_) if index < last => {}
+                Err(error) if error.code == "WAIT_TIMEOUT" && index < last => {}
+                Ok(_) => return Err(CommandError::new("WAIT_TIMEOUT", "condition did not match")),
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("timeout_slices is never empty")
+    }
+}
+
+/// Spec 031 R2: close the space of a finished `@shared-space` group; a close error goes to
+/// its last scenario when that one passed.
+fn finish_shared(runner: &Runner, shared: Option<SharedSpace>, results: &mut [ScenarioResult]) {
+    let Some(space) = shared.and_then(|group| group.space) else {
+        return;
+    };
+    if let Err(message) = runner.close_space(&space)
+        && let Some(last) = results.last_mut()
+        && last.passed()
+    {
+        last.error = Some(message);
+    }
+}
+
+/// Spec 031 R4: the plan of a `plan.run` step with its `${secret_NAME}` variables resolved
+/// from `--secret`/`NAUTAZ_SECRET_<NAME>` (the store then redacts them everywhere).
+pub fn plan_with_secrets(
+    params: &serde_json::Map<String, Value>,
+    secrets: &SecretStore,
+) -> Result<serde_json::Map<String, Value>, CommandError> {
+    inject_plan_secrets(params, |name| secrets.resolve(name))
+}
+
+/// Spec 031 R3: per-call timeouts for a step timeout, each at most the protocol's
+/// `MAX_TIMEOUT_MS` (`expect`/`wait` reject more). Never empty.
+pub fn timeout_slices(total_ms: u64) -> Vec<u64> {
+    let mut slices = Vec::new();
+    let mut remaining = total_ms;
+    loop {
+        let slice = remaining.min(MAX_TIMEOUT_MS);
+        slices.push(slice);
+        remaining -= slice;
+        if remaining == 0 {
+            return slices;
         }
     }
 }
 
-fn scenario_viewport(prepared: &[Prepared]) -> (u32, u32) {
-    for item in prepared {
-        if let Ok(Resolved {
-            action: StepAction::CleanSpace { width, height },
-            ..
-        }) = &item.resolved
-        {
-            return (*width, *height);
-        }
+fn clean_space(action: &StepAction) -> Option<(u32, u32)> {
+    match action {
+        StepAction::CleanSpace { width, height } => Some((*width, *height)),
+        StepAction::Alias { steps, .. } => steps.iter().find_map(|step| clean_space(&step.action)),
+        _ => None,
     }
-    (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
+}
+
+fn scenario_viewport(prepared: &[Prepared]) -> (u32, u32) {
+    prepared
+        .iter()
+        .find_map(|item| {
+            item.resolved
+                .as_ref()
+                .ok()
+                .and_then(|resolved| clean_space(&resolved.action))
+        })
+        .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT))
 }
 
 /// A loaded feature: parsed, expanded and filtered by tags.
@@ -1263,15 +1478,30 @@ struct Loaded {
     scenarios: Vec<ExpandedScenario>,
 }
 
+/// The scenarios a tag filter selects. Spec 031 R2: in a `@shared-space` group only the
+/// first selected scenario keeps the Background (it runs once, on the shared space).
+fn select_scenarios(scenarios: Vec<ExpandedScenario>, filter: &TagFilter) -> Vec<ExpandedScenario> {
+    let mut seen = std::collections::BTreeSet::new();
+    scenarios
+        .into_iter()
+        .filter(|scenario| filter.matches(&scenario.tags))
+        .map(|mut scenario| {
+            if let Some(group) = scenario.shared_group
+                && !seen.insert(group)
+            {
+                scenario.background.clear();
+            }
+            scenario
+        })
+        .collect()
+}
+
 fn load(options: &GherkinOptions) -> Result<Loaded, CommandError> {
     let source = read_feature(&options.feature)?;
     let (feature, language) = parse_feature_with_language(&source)?;
     let scenarios = expand_feature(&feature)?;
     let filter = TagFilter::parse(&options.tags)?;
-    let scenarios = scenarios
-        .into_iter()
-        .filter(|scenario| filter.matches(&scenario.tags))
-        .collect();
+    let scenarios = select_scenarios(scenarios, &filter);
     Ok(Loaded {
         source,
         feature,
@@ -1307,6 +1537,7 @@ pub struct Execution {
     started: std::time::SystemTime,
     finished: std::time::SystemTime,
     secrets: SecretStore,
+    registry: &'static Registry,
 }
 
 pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
@@ -1314,20 +1545,33 @@ pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
 }
 
 fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
+    let registry = registry_for(options.steps.as_deref())?;
     let loaded = load(options)?;
     let secrets = SecretStore::from_cli(&options.secrets)?;
     let runner = Runner {
+        registry,
         socket: options.socket.clone(),
         base_url: base_url(options)?,
         secrets,
         allow_console_errors: options.allow_console_errors.clone(),
+        step_timeout_ms: options.step_timeout_ms,
     };
     let started_at = std::time::SystemTime::now();
     let started = Instant::now();
-    let mut results = Vec::new();
+    let mut results: Vec<ScenarioResult> = Vec::new();
+    let mut shared: Option<SharedSpace> = None;
     for scenario in &loaded.scenarios {
-        results.push(runner.run_scenario(scenario)?);
+        if shared.as_ref().map(|group| group.group) != scenario.shared_group {
+            finish_shared(&runner, shared.take(), &mut results);
+            shared = scenario.shared_group.map(|group| SharedSpace {
+                group,
+                space: None,
+                ready: None,
+            });
+        }
+        results.push(runner.run_scenario(scenario, shared.as_mut())?);
     }
+    finish_shared(&runner, shared.take(), &mut results);
     let mut report = RunReport {
         feature: loaded.feature.name.clone(),
         path: options.feature.display().to_string(),
@@ -1344,12 +1588,14 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
         started: started_at,
         finished: std::time::SystemTime::now(),
         secrets: runner.secrets,
+        registry,
     })
 }
 
 /// Spec 025 `--dry-run`: resolve every selected step without the daemon. Secrets are
 /// checked by name only; output text is redacted with the `--secret` values given.
 pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> {
+    let registry = registry_for(options.steps.as_deref())?;
     let loaded = load(options)?;
     let secrets = SecretStore::from_cli(&options.secrets)?;
     let mut ok = true;
@@ -1362,7 +1608,7 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
                 .iter()
                 .chain(scenario.steps.iter())
                 .map(|step| {
-                    let item = prepare(step);
+                    let item = prepare_with(step, Ok(registry));
                     let mut entry = json!({
                         "line": step.position.line,
                         "keyword": step.keyword.trim(),
@@ -1377,6 +1623,23 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
                             );
                             if let Some(argument) = StepArgument::from_step(step) {
                                 entry["argument"] = json!(argument.kind().as_str());
+                            }
+                            // Spec 031 R1: an alias shows its expanded steps.
+                            if let StepAction::Alias { steps, .. } = &resolved.action {
+                                entry["alias"] = json!({
+                                    "source": resolved.def.alias.map(|index| registry.aliases[index].source.clone()),
+                                    "steps": steps.iter().map(|step| step.text.as_str()).collect::<Vec<_>>(),
+                                });
+                            }
+                            // Spec 031 R4: secret names of a plan, never their values.
+                            if let StepAction::RunPlan { params } = &resolved.action {
+                                let names: Vec<String> = plan_secret_refs(params)
+                                    .into_iter()
+                                    .map(|(_, secret)| secret)
+                                    .collect();
+                                if !names.is_empty() {
+                                    entry["secrets"] = json!(names);
+                                }
                             }
                         }
                         Err(error) => {
@@ -1411,6 +1674,7 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
 
 fn message_input<'a>(execution: &'a Execution, uri: &'a str) -> MessageInput<'a> {
     MessageInput {
+        registry: execution.registry,
         uri,
         source: &execution.loaded_source,
         feature: &execution.loaded_feature,
@@ -1443,7 +1707,7 @@ fn print_json(value: &Value) {
 
 pub fn run(options: &GherkinOptions) -> i32 {
     match &options.mode {
-        GherkinMode::ListSteps => match registry() {
+        GherkinMode::ListSteps => match registry_for(options.steps.as_deref()) {
             Ok(registry) => {
                 print_json(&registry.list());
                 0
@@ -1453,7 +1717,7 @@ pub fn run(options: &GherkinOptions) -> i32 {
                 2
             }
         },
-        GherkinMode::Suggest(text) => match registry() {
+        GherkinMode::Suggest(text) => match registry_for(options.steps.as_deref()) {
             Ok(registry) => {
                 let suggestions = suggest::suggest(text, &registry.defs, suggest::MAX_SUGGESTIONS);
                 print_json(&json!({
@@ -1926,6 +2190,7 @@ Feature: Messages <demo>
         let results: Vec<ScenarioResult> = scenarios.iter().map(simulate).collect();
         let secrets = SecretStore::from_cli(&[format!("TOKEN={secret}")]).unwrap();
         let input = MessageInput {
+            registry: registry().unwrap(),
             uri: "features/demo.feature",
             source: S025_FEATURE,
             feature: &feature,
@@ -2042,6 +2307,8 @@ Feature: Messages <demo>
             junit_report: None,
             messages: None,
             connect_timeout: None,
+            steps: None,
+            step_timeout_ms: crate::gherkin::params::DEFAULT_STEP_TIMEOUT_MS,
         };
         let (value, ok) = dry_run(&options).unwrap();
         std::fs::remove_file(&path).ok();
@@ -2064,13 +2331,15 @@ Feature: Messages <demo>
     #[test]
     fn s025_load_error_fails_the_scenario_before_any_daemon_call() {
         let runner = Runner {
+            registry: registry().unwrap(),
             socket: std::path::PathBuf::from("/nonexistent/nautaz-s025.sock"),
             base_url: None,
             secrets: SecretStore::from_cli(&[]).unwrap(),
             allow_console_errors: Vec::new(),
+            step_timeout_ms: STEP_TIMEOUT_MS,
         };
         let scenarios = expand_feature(&parse_feature_text(S025_FEATURE).unwrap()).unwrap();
-        let result = runner.run_scenario(&scenarios[1]).unwrap();
+        let result = runner.run_scenario(&scenarios[1], None).unwrap();
         assert!(!result.passed());
         let statuses: Vec<&str> = result
             .steps
@@ -2083,6 +2352,171 @@ Feature: Messages <demo>
         assert_eq!(
             report["summary"]["steps"], 1,
             "skipped steps stay out of the JSON report"
+        );
+    }
+
+    #[test]
+    fn s031_r3_long_step_timeouts_are_split_into_protocol_slices() {
+        assert_eq!(timeout_slices(5_000), [5_000]);
+        assert_eq!(timeout_slices(0), [0]);
+        assert_eq!(timeout_slices(30_000), [30_000]);
+        assert_eq!(timeout_slices(45_000), [30_000, 15_000]);
+        assert_eq!(timeout_slices(60_000), [30_000, 30_000]);
+    }
+
+    #[test]
+    fn s031_r4_plan_secrets_from_env_are_redacted_in_every_report() {
+        let value = "env-s3cr3t-031";
+        // SAFETY: a variable name used only by this test.
+        unsafe { std::env::set_var("NAUTAZ_SECRET_S031_PLAN_ENV", value) };
+        let secrets = SecretStore::from_cli(&["PASSWORD=cli-s3cr3t-031".into()]).unwrap();
+        let params = crate::gherkin::args::plan_params(
+            r#"{"steps":[{"op":"type","text":"${secret_s031_plan_env}/${secret_PASSWORD}"}]}"#,
+            Some("json"),
+        )
+        .unwrap();
+        let sent = plan_with_secrets(&params, &secrets).unwrap();
+        assert_eq!(sent["variables"]["secret_s031_plan_env"], value);
+        assert_eq!(sent["variables"]["secret_PASSWORD"], "cli-s3cr3t-031");
+        let leak = format!("typed {value} and cli-s3cr3t-031");
+        let scenario = ScenarioResult {
+            name: leak.clone(),
+            tags: vec![],
+            steps: vec![StepResult {
+                keyword: "When".into(),
+                text: "I run the plan:".into(),
+                status: "failed".into(),
+                duration_ms: 1,
+                error: Some(leak.clone()),
+                line: 3,
+                code: Some("PLAN_FAILED".into()),
+                details: Some(json!({"planError": {"message": leak.clone()}})),
+                definitions: vec!["plan.run/en".into()],
+                captures: vec![],
+            }],
+            duration_ms: 1,
+            error: None,
+        };
+        let mut report = RunReport {
+            feature: leak.clone(),
+            path: "f.feature".into(),
+            scenarios: vec![scenario],
+            duration_ms: 1,
+        };
+        redact_report(&mut report, &secrets);
+        let outputs = [
+            human_summary(&report),
+            json_report(&report.feature, &report.path, &report.scenarios).to_string(),
+            junit_report(&report.feature, &report.scenarios),
+        ];
+        for output in outputs {
+            assert!(!output.contains(value), "{output}");
+            assert!(!output.contains("cli-s3cr3t-031"), "{output}");
+            assert!(output.contains("[redacted]"), "{output}");
+        }
+        unsafe { std::env::remove_var("NAUTAZ_SECRET_S031_PLAN_ENV") };
+    }
+
+    const S031_SHARED: &str = r#"Feature: Shared space
+  Background:
+    Given a clean space of 800 by 600
+
+  Scenario: Alone
+    Then I see "a"
+
+  @shared-space @session
+  Rule: Logged in
+    Background:
+      Given the fixture app at "/login"
+
+    @first
+    Scenario: One
+      Then I see "one"
+
+    Scenario Outline: Many <n>
+      Then I see "<n>"
+      Examples:
+        | n   |
+        | two |
+        | three |
+
+  Rule: Separate
+    Scenario: Clean
+      Then I see "clean"
+"#;
+
+    #[test]
+    fn s031_r2_shared_space_rule_groups_scenarios_and_runs_background_once() {
+        let scenarios = expand_feature(&parse_feature_text(S031_SHARED).unwrap()).unwrap();
+        let groups: Vec<Option<usize>> = scenarios.iter().map(|s| s.shared_group).collect();
+        assert_eq!(groups, [None, Some(0), Some(0), Some(0), None]);
+        let all = select_scenarios(scenarios.clone(), &TagFilter::parse(&[]).unwrap());
+        let backgrounds: Vec<usize> = all.iter().map(|s| s.background.len()).collect();
+        assert_eq!(
+            backgrounds,
+            [1, 2, 0, 0, 1],
+            "the Rule background runs once"
+        );
+        assert!(all[1].tags.contains(&SHARED_SPACE_TAG.to_string()));
+        // Filtered: the first selected member of the group carries the background.
+        let filtered = select_scenarios(scenarios, &TagFilter::parse(&["~@first".into()]).unwrap());
+        let names: Vec<&str> = filtered.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Alone", "Many <n> [two]", "Many <n> [three]", "Clean"]
+        );
+        let backgrounds: Vec<usize> = filtered.iter().map(|s| s.background.len()).collect();
+        assert_eq!(backgrounds, [1, 2, 0, 1]);
+    }
+
+    #[test]
+    fn s031_r2_shared_space_tag_only_on_a_rule() {
+        for text in [
+            "@shared-space\nFeature: F\n  Scenario: S\n    Then I see \"a\"\n",
+            "Feature: F\n  @shared-space\n  Scenario: S\n    Then I see \"a\"\n",
+            "Feature: F\n  Rule: R\n    @shared-space\n    Scenario: S\n      Then I see \"a\"\n",
+        ] {
+            let error = expand_feature(&parse_feature_text(text).unwrap()).unwrap_err();
+            assert_eq!(error.code, "INVALID_FEATURE", "{text}");
+            assert!(error.message.contains("@shared-space"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn s031_r2_failed_shared_background_fails_the_rest_without_running() {
+        let runner = Runner {
+            registry: registry().unwrap(),
+            socket: std::path::PathBuf::from("/nonexistent/nautaz-s031.sock"),
+            base_url: None,
+            secrets: SecretStore::from_cli(&[]).unwrap(),
+            allow_console_errors: Vec::new(),
+            step_timeout_ms: STEP_TIMEOUT_MS,
+        };
+        let text = "Feature: F\n  @shared-space\n  Rule: R\n    Background:\n      Given I clik \"x\"\n\n    Scenario: A\n      Then I see \"a\"\n\n    Scenario: B\n      Then I see \"b\"\n";
+        let scenarios = select_scenarios(
+            expand_feature(&parse_feature_text(text).unwrap()).unwrap(),
+            &TagFilter::parse(&[]).unwrap(),
+        );
+        let mut group = SharedSpace {
+            group: 0,
+            space: None,
+            ready: None,
+        };
+        // A load error in the first scenario: nothing runs, no daemon call, group not ready.
+        let first = runner
+            .run_scenario(&scenarios[0], Some(&mut group))
+            .unwrap();
+        assert_eq!(first.steps[0].code.as_deref(), Some("UNKNOWN_STEP"));
+        assert_eq!(group.ready, Some(false));
+        assert!(group.space.is_none());
+        let second = runner
+            .run_scenario(&scenarios[1], Some(&mut group))
+            .unwrap();
+        assert!(!second.passed());
+        assert_eq!(second.steps.len(), 1, "no Background in later scenarios");
+        assert_eq!(
+            second.steps[0].code.as_deref(),
+            Some("SHARED_BACKGROUND_FAILED")
         );
     }
 }

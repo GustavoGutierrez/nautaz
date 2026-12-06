@@ -440,6 +440,8 @@ mod tests {
     }
     use BrowserKind::*;
 
+    // Unix paths ("/x" is not absolute on Windows); the crate reads Linux profiles.
+    #[cfg(unix)]
     #[test]
     fn s017_r10_precedence_flag_env_config() {
         let flag = src(Some(Brave), None, None);
@@ -672,6 +674,8 @@ mod tests {
         assert_eq!(e.code, "COOKIE_SOURCE_NOT_FOUND");
     }
 
+    // Unix paths ("/x" is not absolute on Windows); the crate reads Linux profiles.
+    #[cfg(unix)]
     #[test]
     fn s017_r11_saved_default_round_trip() {
         let tmp = crate::source::testutil::TempDir::new("config");

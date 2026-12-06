@@ -10,11 +10,22 @@ measures the daemon result of:
 - `delta`: `snapshot mode:"ax", interactiveOnly:true, delta:true` after one small page
   change (a button toggles one element)
 - `find`: `find {role:"button", name:...}` for one element
+- `dom-100`/`ax-100`: latency with `limit:100` (spec 030 R1: `ax` within 2x `dom`)
+
+Spec 036 R5: `crossOriginFrames` reports `dom`/`ax` with and without `crossOriginFrames:true`
+on a page with 1 and with 4 cross-origin iframes (`localhost` vs `127.0.0.1`: OOPIFs), and
+how many frame nodes came from the frames' own AX trees (`axFrameNodes`) or the DOM fill
+(`domFillNodes`).
+
+Spec 030 R2/P6: `order` compares the document order of the `ax` + `interactiveOnly` nodes
+with a paint/box order (top-to-bottom, then left-to-right, like browser-use): how many
+nodes change place and the share of inverted pairs. The bytes do not depend on the order.
 
 and the MCP compact view of the same call (`nautaz mcp`, `observe`, default
 `detail:"compact"`). Bytes are the compact JSON; tokens use `bench/tokenizers.py`
 (`tiktoken:o200k_base` by default, a proxy, not Claude's tokenizer). Latency is the median
-wall-clock of --runs calls. Prints one JSON document on stdout.
+wall-clock of --runs calls (`medianMs`) and of the daemon's own `duration_ms`
+(`engineMedianMs`, spec 030). Prints one JSON document on stdout.
 
 Headless, never a window:
   export LD_LIBRARY_PATH=$PWD/target/debug
@@ -108,6 +119,26 @@ FIXTURES = {
     "spa": (SPA, "Open 7"),
 }
 
+# Spec 036 R5: `crossOriginFrames` with 1 and 4 cross-origin iframes (another site:
+# `localhost` vs `127.0.0.1`, so each one is an OOPIF with its own renderer).
+FRAME_CHILD = """<!doctype html><meta charset="utf-8"><title>Widget</title>
+<h2>Widget</h2><label>Code <input name="code"></label>
+<button type="button">Apply</button> <button type="button">Reset</button>
+<a href="#help">Help</a>"""
+
+
+def frames_page(count, cross):
+    frames = "".join(
+        f'<iframe name="w{i}" src="{cross}/child?n={i}" style="width:300px;height:120px;border:0"></iframe>'
+        for i in range(count)
+    )
+    return f"""<!doctype html><meta charset="utf-8"><title>Frames</title>
+<main><h1>Embedded widgets</h1><button type="button">Toggle notice</button>
+<p>{"Some text around the widgets. " * 10}</p>{frames}</main>"""
+
+
+FRAME_COUNTS = (1, 4)
+
 
 def size(value):
     return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
@@ -135,10 +166,13 @@ def main():
                 "dom": {"limit": 500},
                 "ax": {"mode": "ax", "limit": 500},
                 "ax-interactive": {"mode": "ax", "interactiveOnly": True, "limit": 500},
+                "dom-100": {"limit": 100},
+                "ax-100": {"mode": "ax", "limit": 100},
             }
             rows = {}
             for label, params in calls.items():
                 rows[label] = measure(daemon, mcp, tokenizer, "snapshot", {"space": space, **params}, args.runs)
+            order = box_order(rows["ax-interactive"]["_result"]["nodes"])
             # delta: baseline, one small change, delta against it (one run: it mutates).
             base = daemon.call("snapshot", {"space": space, "mode": "ax", "interactiveOnly": True, "limit": 500})
             toggle = daemon.call("find", {"space": space, "locator": {"role": "button", "name": "Toggle notice"}})
@@ -158,9 +192,10 @@ def main():
                 row.pop("_result", None)
             report["fixtures"][name] = {"nodes": {"dom": rows["dom"].pop("total"), "ax": rows["ax"].pop("total"),
                                                   "ax-interactive": rows["ax-interactive"].pop("total")},
-                                        "modes": rows}
+                                        "modes": rows, "order": order}
             for row in rows.values():
                 row.pop("total", None)
+        report["crossOriginFrames"] = cross_origin_frames(daemon, mcp, tokenizer, space, args.runs)
         mcp.close()
         daemon.shutdown()
         fixture.close()
@@ -169,13 +204,71 @@ def main():
     print(json.dumps(report, indent=2))
 
 
+def cross_origin_frames(daemon, mcp, tokenizer, space, runs):
+    """Spec 036 R5: cost of `crossOriginFrames` per mode with 1 and 4 OOPIFs."""
+    child = Fixture({"/child": FRAME_CHILD})
+    cross = child.base.replace("127.0.0.1", "localhost")
+    host = Fixture({f"/frames{count}": frames_page(count, cross) for count in FRAME_COUNTS})
+    out = {}
+    try:
+        for count in FRAME_COUNTS:
+            daemon.goto(space, f"{host.base}/frames{count}")
+            wait_until(lambda: len([f for f in daemon.call("frames", {"space": space}).get("frames", [])
+                                    if f.get("crossOrigin")]) >= count, timeout=10)
+            # Every frame painted its widget before measuring (the DOM fill sees them).
+            wait_until(lambda: sum(1 for n in daemon.call("snapshot", {"space": space, "crossOriginFrames": True, "limit": 500})["nodes"]
+                                   if n.get("crossOrigin") and n.get("name") == "Apply") >= count, timeout=10)
+            calls = {
+                "dom": {"limit": 500},
+                "ax": {"mode": "ax", "limit": 500},
+                "dom-frames": {"crossOriginFrames": True, "limit": 500},
+                "ax-frames": {"mode": "ax", "crossOriginFrames": True, "limit": 500},
+            }
+            rows = {}
+            for label, params in calls.items():
+                rows[label] = measure(daemon, mcp, tokenizer, "snapshot", {"space": space, **params}, runs)
+            ax_nodes = rows["ax-frames"]["_result"]["nodes"]
+            rows["ax-frames"]["axFrameNodes"] = sum(1 for n in ax_nodes if n.get("crossOrigin") and "derivation" not in n)
+            rows["ax-frames"]["domFillNodes"] = sum(1 for n in ax_nodes if n.get("derivation") == "dom-js")
+            for row in rows.values():
+                row.pop("_result", None)
+                row.pop("total", None)
+            out[f"frames{count}"] = rows
+    finally:
+        host.close()
+        child.close()
+    return out
+
+
+def box_order(nodes):
+    """Document order vs paint/box order (y, then x) of the same nodes."""
+    document = [node["ref"] for node in nodes]
+    boxed = [node["ref"] for node in sorted(nodes, key=lambda node: (node["rect"]["y"], node["rect"]["x"]))]
+    position = {ref: index for index, ref in enumerate(boxed)}
+    ranks = [position[ref] for ref in document]
+    pairs = len(ranks) * (len(ranks) - 1) // 2
+    inversions = sum(1 for i in range(len(ranks)) for j in range(i + 1, len(ranks)) if ranks[i] > ranks[j])
+    return {
+        "nodes": len(document),
+        "moved": sum(1 for index, ref in enumerate(document) if boxed[index] != ref),
+        "invertedPairs": round(inversions / pairs, 4) if pairs else 0.0,
+    }
+
+
 def measure(daemon, mcp, tokenizer, method, params, runs):
     latencies = []
+    engine = []
     result = None
     for _ in range(runs):
         started = time.perf_counter()
-        result = daemon.call(method, params)
+        reply = daemon.raw(method, params)
         latencies.append((time.perf_counter() - started) * 1000)
+        assert reply.get("ok") is True, (method, reply)
+        result = reply["result"]
+        # Spec 030: the daemon's own execution time, without the socket polling tick that
+        # rounds the wall clock of a fast command up to ~10/20 ms.
+        if isinstance(reply.get("duration_ms"), (int, float)):
+            engine.append(reply["duration_ms"])
     raw = json.dumps(result, separators=(",", ":"), ensure_ascii=False)
     tool = {"action": method, **{k: v for k, v in params.items() if k != "locator"}}
     if method == "find":
@@ -192,6 +285,7 @@ def measure(daemon, mcp, tokenizer, method, params, runs):
         "mcpCompactBytes": None if error else len(compact_text.encode()),
         "mcpCompactTokens": None if error else tokenizer.count_text(compact_text),
         "medianMs": round(statistics.median(latencies), 1),
+        "engineMedianMs": round(statistics.median(engine), 1) if engine else None,
         "total": result.get("total"),
         "_result": result,
     }

@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "nautaz"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nautaz-cef",
  "nautaz-desktop",
@@ -2192,9 +2192,11 @@ name = "nautaz-import"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "base64",
  "cbc",
  "nautaz-protocol",
  "pbkdf2",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

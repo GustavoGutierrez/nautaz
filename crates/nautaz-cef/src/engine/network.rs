@@ -441,6 +441,29 @@ pub(super) fn throttling_view(state: &EmulationState) -> Value {
 impl Engine {
     pub(super) fn execute_route(&mut self, query: RouteQuery) -> Result<Value, CommandError> {
         let page = self.pages.get(&query.space).ok_or("Unknown space")?;
+        // Spec 032: a `fulfill.bodyFile` is read (≤ 1 MiB, F35 rules under <uploads>)
+        // before the lock; the lease and the policy are still checked first below.
+        let body_file = query
+            .rule
+            .as_ref()
+            .and_then(|rule| rule.fulfill.as_ref())
+            .and_then(|fulfill| fulfill.body_file.clone());
+        let file_body = match (&body_file, query.action.as_str()) {
+            (Some(file), "add") => {
+                let uploads = {
+                    let mut surface = page.shared.lock().unwrap();
+                    surface
+                        .state
+                        .check_lease(query.lease.as_deref(), unix_time_ms())?;
+                    if surface.state.policies.routes != RoutePolicy::Allow {
+                        return Err(route_policy_deny());
+                    }
+                    surface.uploads_root.clone()
+                };
+                Some(nautaz_protocol::resolve_route_body_file(&uploads, file)?)
+            }
+            _ => None,
+        };
         let mut surface = page.shared.lock().unwrap();
         if query.requires_lease() {
             surface
@@ -451,13 +474,18 @@ impl Engine {
         let mut response = match query.action.as_str() {
             "add" => {
                 if policy != RoutePolicy::Allow {
-                    return Err(CommandError::new(
-                        "POLICY_DENY",
-                        "network interception is off for this space: set policy routes:\"allow\" first",
-                    ));
+                    return Err(route_policy_deny());
                 }
                 let rule = query.rule.clone().expect("validated");
-                let id = surface.state.routes.add(rule)?;
+                let id = surface.state.routes.add_with_body_file(rule, file_body)?;
+                // Spec 032 R6: service worker fetches skip the RequestHandler; route them
+                // through DevTools `Fetch` on the worker's auto-attached session.
+                if !self.sw_routes.contains_key(&query.space)
+                    && let Some(registration) =
+                        intercept_service_workers(&page.browser, page.shared.clone())
+                {
+                    self.sw_routes.insert(query.space.clone(), registration);
+                }
                 json!({"added": id})
             }
             "remove" => {
@@ -498,7 +526,7 @@ impl Engine {
         let pages = document["log"]["pages"].as_array().map_or(0, Vec::len);
         let truncated = document["log"].get("comment").is_some();
         let path = write_artifact(
-            "har",
+            nautaz_protocol::ArtifactKind::Har,
             "har",
             &serde_json::to_vec_pretty(&document).unwrap_or_default(),
         )?;
@@ -518,9 +546,13 @@ impl Engine {
     }
 }
 
-/// `<evidence dir>/<sub>/<uuid>.<ext>`, 0600, in a 0700 directory.
-fn write_artifact(sub: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, CommandError> {
-    let dir = nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Evidence).join(sub);
+/// Spec 032: `<effective har/traces folder>/<uuid>.<ext>`, 0600, in a 0700 directory.
+fn write_artifact(
+    kind: nautaz_protocol::ArtifactKind,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, CommandError> {
+    let dir = nautaz_runtime::artifact_dirs::dir(kind);
     nautaz_runtime::retention::create_private_dir(&dir).map_err(|error| {
         CommandError::new(
             "ARTIFACT_WRITE_FAILED",
@@ -553,6 +585,160 @@ fn private_file(path: &Path) -> Result<std::fs::File, CommandError> {
             format!("{}: {error}", path.display()),
         )
     })
+}
+
+// ---------------------------------------------------------------------------------------
+// Service workers (spec 032 R6)
+// ---------------------------------------------------------------------------------------
+
+/// Message ids of the service worker interception, below the other DevTools ranges
+/// (whose observers keep only ids from `DEVTOOLS_ID_BASE` up).
+const SW_ID_BASE: i32 = 1_200_000;
+static SW_NEXT_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+fn sw_send(host: &cef::BrowserHost, session: Option<&str>, method: &str, params: Value) {
+    let id = SW_ID_BASE + SW_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 200_000;
+    let mut message = json!({"id": id, "method": method, "params": params});
+    if let Some(session) = session {
+        message["sessionId"] = json!(session);
+    }
+    host.send_dev_tools_message(Some(message.to_string().as_bytes()));
+}
+
+/// DevTools `Fetch` resource types to the F26 names rules filter on.
+fn fetch_resource_type(kind: &str) -> &'static str {
+    match kind {
+        "Document" => "main_frame",
+        "Stylesheet" => "stylesheet",
+        "Image" => "image",
+        "Media" => "media",
+        "Font" => "font",
+        "Script" => "script",
+        "XHR" | "Fetch" | "EventSource" => "xhr",
+        "Ping" => "ping",
+        "Prefetch" => "prefetch",
+        "CSPViolationReport" => "csp_report",
+        _ => "other",
+    }
+}
+
+/// `abort` reasons as DevTools `Network.ErrorReason`.
+fn fetch_error_reason(reason: &str) -> &'static str {
+    match reason {
+        "aborted" => "Aborted",
+        "timedout" => "TimedOut",
+        "accessdenied" => "AccessDenied",
+        "connectionrefused" => "ConnectionRefused",
+        "connectionreset" => "ConnectionReset",
+        "internetdisconnected" => "InternetDisconnected",
+        "namenotresolved" => "NameNotResolved",
+        "blockedbyclient" => "BlockedByClient",
+        _ => "Failed",
+    }
+}
+
+wrap_dev_tools_message_observer! {
+    struct ServiceWorkerRoutes {
+        shared: Shared,
+    }
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_message(&self, browser: Option<&mut Browser>, message: Option<&[u8]>) -> i32 {
+            let Some(message) = message.filter(|bytes| {
+                // Only events of child sessions concern us; skip everything else unparsed.
+                bytes.windows(9).any(|w| w == b"sessionId")
+                    || bytes.windows(22).any(|w| w == b"Target.attachedToTarget")
+            }) else {
+                return 0;
+            };
+            let Some(host) = browser.and_then(|browser| browser.host()) else {
+                return 0;
+            };
+            let Ok(message) = serde_json::from_slice::<Value>(message) else {
+                return 0;
+            };
+            match message["method"].as_str() {
+                Some("Target.attachedToTarget")
+                    if message["params"]["targetInfo"]["type"] == "service_worker" =>
+                {
+                    if let Some(session) = message["params"]["sessionId"].as_str() {
+                        sw_send(&host, Some(session), "Fetch.enable",
+                            json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}));
+                    }
+                }
+                Some("Fetch.requestPaused") => {
+                    let session = message["sessionId"].as_str();
+                    let params = &message["params"];
+                    let request_id = params["requestId"].clone();
+                    let url = params["request"]["url"].as_str().unwrap_or_default();
+                    let method = params["request"]["method"].as_str().unwrap_or("GET");
+                    let kind = fetch_resource_type(params["resourceType"].as_str().unwrap_or_default());
+                    let decision = {
+                        let mut surface = self.shared.lock().unwrap();
+                        route_request(&mut surface, url, method, kind, false)
+                    };
+                    let (verb, reply) = match decision.map(|decision| decision.action) {
+                        Some(RouteAction::Abort { reason }) => ("Fetch.failRequest",
+                            json!({"requestId": request_id, "errorReason": fetch_error_reason(&reason)})),
+                        Some(RouteAction::Fulfill { status, headers, body }) => ("Fetch.fulfillRequest",
+                            json!({"requestId": request_id, "responseCode": status,
+                                   "responseHeaders": headers.iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>(),
+                                   "body": encode_base64(&body)})),
+                        Some(RouteAction::Continue { headers }) => {
+                            let mut merged: Vec<(String, String)> = params["request"]["headers"]
+                                .as_object()
+                                .map(|object| object.iter()
+                                    .filter(|(name, _)| !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+                                    .map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_string()))
+                                    .collect())
+                                .unwrap_or_default();
+                            merged.extend(headers);
+                            ("Fetch.continueRequest", json!({"requestId": request_id,
+                                "headers": merged.iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>()}))
+                        }
+                        None => ("Fetch.continueRequest", json!({"requestId": request_id})),
+                    };
+                    sw_send(&host, session, verb, reply);
+                }
+                _ => {}
+            }
+            0
+        }
+    }
+}
+
+/// Standard base64 with padding (DevTools `Fetch.fulfillRequest` body).
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if index <= chunk.len() {
+                out.push(TABLE[((n >> shift) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Spec 032 R6: auto-attach the page's DevTools session to its service workers and route
+/// their fetches with the space's rules (measured in `e2e_s3_network.py`). The observer
+/// lives until the space closes: a worker with `Fetch` enabled waits for our answer.
+fn intercept_service_workers(browser: &Browser, shared: Shared) -> Option<cef::Registration> {
+    let host = browser.host()?;
+    let mut observer = ServiceWorkerRoutes::new(shared);
+    let registration = host.add_dev_tools_message_observer(Some(&mut observer))?;
+    sw_send(
+        &host,
+        None,
+        "Target.setAutoAttach",
+        json!({"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}),
+    );
+    Some(registration)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -708,7 +894,7 @@ impl Engine {
             CommandError::new("TRACE_FAILED", "tracingComplete carried no stream")
         })?;
         let dir_bytes: Vec<u8> = Vec::new();
-        let path = write_artifact("traces", "json", &dir_bytes)?;
+        let path = write_artifact(nautaz_protocol::ArtifactKind::Traces, "json", &dir_bytes)?;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -807,6 +993,13 @@ impl Engine {
     }
 }
 
+fn route_policy_deny() -> CommandError {
+    CommandError::new(
+        "POLICY_DENY",
+        "network interception is off for this space: set policy routes:\"allow\" first",
+    )
+}
+
 /// Spec 026 capabilities.
 pub(super) fn with_capabilities(mut capabilities: Value) -> Value {
     if let Some(commands) = capabilities["commands"].as_array_mut() {
@@ -829,6 +1022,8 @@ pub(super) fn with_capabilities(mut capabilities: Value) -> Value {
             "maxBodyBytes": nautaz_protocol::MAX_ROUTE_BODY_BYTES,
             "patterns": ["glob", "regex"],
             "notIntercepted": ["websocket", "webrtc"],
+            "serviceWorkers": true,
+            "bodyFile": {"root": "uploads", "maxBytes": nautaz_protocol::MAX_ROUTE_BODY_BYTES},
         },
         "emulation": {
             "network": true,

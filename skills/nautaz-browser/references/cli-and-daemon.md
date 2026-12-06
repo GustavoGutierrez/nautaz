@@ -27,7 +27,7 @@ build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
 
 | Invocation | Purpose |
 | --- | --- |
-| `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless] [--allow-evaluate]` | Persistent daemon. Spaces survive between client calls. Linux only (other OSes are gated). |
+| `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless] [--allow-evaluate [--allow-evaluate-main-world]]` | Persistent daemon. Spaces survive between client calls. Linux only (other OSes are gated). |
 | `nautaz cli METHOD ['PARAMS_JSON'] [--socket PATH] [--connect-timeout SECS]` | One request per process. Prints the response line; exit 0 if `ok:true`, 1 if `ok:false`, 2 on usage/transport errors (`INVALID_ARGUMENT`, `SOCKET_CONNECT`, `SOCKET_IO`). |
 | `nautaz mcp [--socket PATH] [--connect-timeout SECS]` | MCP stdio server (see `mcp.md`). |
 | `nautaz gherkin FEATURE [options]` | Gherkin runner (see `gherkin.md`). `--dry-run` resolves the steps without a daemon; `nautaz gherkin --list-steps` and `nautaz gherkin suggest TEXT` never connect. |
@@ -36,14 +36,19 @@ build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
 | `nautaz --service [--headless] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR]` | Legacy stdin/stdout service: one JSON request per stdin line, one response per stdout line; EOF shuts down. `cancel` here is best-effort. |
 | `nautaz [--socket PATH \| --no-socket] [--profile DIR] ...` (desktop build, no subcommand) | The visible Nautaz window. It reads stdin **and** serves the daemon socket (default endpoint below), so `nautaz cli`/`mcp`/`gherkin` drive the window you are watching. stdin EOF only stops reading stdin. |
 
-Flags accept `--flag value` and `--flag=value` (except the switches `--headless` and
-`--allow-evaluate`). `cli`, `mcp` and `gherkin` never start CEF and never need a display.
+Flags accept `--flag value` and `--flag=value` (except the switches `--headless`,
+`--allow-evaluate` and `--allow-evaluate-main-world`). `cli`, `mcp` and `gherkin` never start CEF and never need a display.
 
 `--allow-evaluate` (spec 027; also the window and `--service`, or `NAUTAZ_ALLOW_EVALUATE=1`) is
 the process half of the `evaluate` double key: without it `evaluate` answers
 `EVALUATE_DISABLED` and `policy {evaluate:"allow"}` is refused. Only the user starts Nautaz with
 it; no socket, CLI or MCP request can turn it on, and each space still needs
 `nautaz cli policy '{"space":"SP","evaluate":"allow"}'`. An agent never adds it on its own.
+
+`--allow-evaluate-main-world` (spec 033; or `NAUTAZ_ALLOW_EVALUATE_MAIN_WORLD=1`) is a third
+key, only valid together with `--allow-evaluate` (`INVALID_ARGUMENT` alone): it lets
+`policy {evaluate:"main"}` and `evaluate {world:"main"}` run in the page's own world. Same rule:
+the user's decision only.
 
 ```bash
 nautaz cli capabilities
@@ -139,7 +144,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.s
 | `NAUTAZ_HEADLESS` | display mode override (above) |
 | `NAUTAZ_PROFILE` | persistent profile dir |
 | `NAUTAZ_ARTIFACTS` | screenshots, `evidence/`, `recordings/` and the default `downloads/`/`uploads/` roots. Default: `$XDG_DATA_HOME/nautaz/artifacts` (else `~/.local/share/nautaz/artifacts`, dirs 0700); `./artifacts` of the daemon cwd only for a source build run from Cargo's `target/` |
-| `NAUTAZ_SCREENSHOTS_DIR` / `--screenshots-dir`, `NAUTAZ_RECORDINGS_DIR` / `--recordings-dir`, `NAUTAZ_PDF_DIR` / `--pdf-dir`, `NAUTAZ_EVIDENCE_DIR` / `--evidence-dir` | spec 019 output folder of one kind; precedence flag > env > saved (`artifacts setDirs`, `<config>/artifacts.json`) > `NAUTAZ_ARTIFACTS` > default. Change it at runtime with `nautaz cli artifacts '{"action":"setDirs","recordings":"/home/me/Videos/nautaz"}'` (no restart) |
+| `NAUTAZ_SCREENSHOTS_DIR` / `--screenshots-dir`, `NAUTAZ_RECORDINGS_DIR` / `--recordings-dir`, `NAUTAZ_PDF_DIR` / `--pdf-dir`, `NAUTAZ_EVIDENCE_DIR` / `--evidence-dir`, `NAUTAZ_BASELINES_DIR` / `--baselines-dir` (visual `expect` references; default `<screenshots>/baselines`) | spec 019 output folder of one kind; precedence flag > env > saved (`artifacts setDirs`, `<config>/artifacts.json`) > `NAUTAZ_ARTIFACTS` > default. Change it at runtime with `nautaz cli artifacts '{"action":"setDirs","recordings":"/home/me/Videos/nautaz"}'` (no restart) |
 | `NAUTAZ_CONFIG_DIR` | folder of `artifacts.json`/`cookies.json`/`desktop.json` (default `$XDG_CONFIG_HOME/nautaz`, else `~/.config/nautaz`) |
 | `NAUTAZ_FFMPEG` | absolute path of the system `ffmpeg` used for `record` `codec:"h264"` (default: `ffmpeg` in `PATH`; never bundled) |
 | `NAUTAZ_CONNECT_TIMEOUT` | client connect retry budget in seconds (default 10, `0` = off); `--connect-timeout` wins |
@@ -156,6 +161,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY nautaz serve --headless --socket /tmp/nautaz.s
 | `NAUTAZ_THEME` | `light`/`dark` for the desktop window only |
 | `NAUTAZ_NO_SOCKET` | `1` keeps the desktop window stdin-only (no socket); `--socket` wins |
 | `NAUTAZ_ALLOW_EVALUATE` | `1`/`true` = `--allow-evaluate` (the user's decision; see above) |
+| `NAUTAZ_ALLOW_EVALUATE_MAIN_WORLD` | `1`/`true` = `--allow-evaluate-main-world` (spec 033; needs the evaluate switch too) |
+| `NAUTAZ_STATE_DIR` | state folder for `state` by `name` (spec 033; `--state-dir` wins; default `<artifacts>/state`) |
 
 A write that would exceed its quota fails with `QUOTA_EXCEEDED`; usage and quotas are in
 `capabilities.artifacts`. Nothing is pruned automatically.
@@ -172,7 +179,9 @@ nautaz artifacts prune --max-age-secs 3600
 Without `--dir` the command scans the effective folders (spec 019: env, the saved setting, the
 artifacts base); in a folder the user chose only Nautaz names (`<uuid>.png`, `<uuid>.mp4`…)
 are counted or pruned, so the user's own files there are never touched. `--dir D` keeps the
-preconfigured layout under `D`. The output lists `dirs` per category.
+preconfigured layout under `D`. The output lists `dirs` per category. Failed visual
+comparisons (`<screenshots>/diffs/`) are pruned like screenshots; the baselines folder is never
+pruned (`neverPruned` in the output).
 
 ```bash
 nautaz cli artifacts '{"action":"dirs"}'

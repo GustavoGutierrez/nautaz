@@ -4,7 +4,15 @@
 //! - `<artifacts>/*.png`: screenshots (one unit per file);
 //! - `<artifacts>/pdf/*.pdf`: spec 008 PDF exports (one unit per file);
 //! - `<artifacts>/recordings/<stem>.{webm,json}`: one unit per stem (video + sidecar);
-//! - `<artifacts>/evidence/<session>/`: one unit per exported bundle (never split).
+//! - `<artifacts>/evidence/<session>/`: one unit per exported bundle (never split);
+//! - `<screenshots>/diffs/<uuid>-{actual,diff}.png`: spec 029, one unit per failed visual
+//!   assertion (`expect kind:"screenshot"`), counted as screenshots.
+//! - `<artifacts>/har/*.har` and `<artifacts>/traces/*.json`: spec 032 `har` exports and
+//!   `trace` files (one unit per file, own quotas).
+//!
+//! Visual references (`<screenshots>/baselines/` or the configured baselines folder) are
+//! never measured or pruned: they are the user's, versioned with the project
+//! ([`Layout::protected`]).
 //!
 //! `downloads/` and `uploads/` are never measured or pruned here: downloads have
 //! their own per-space quota (F35) and uploads are user inputs.
@@ -22,11 +30,21 @@ pub const ENV_ARTIFACTS: &str = "NAUTAZ_ARTIFACTS";
 pub const ENV_QUOTA_ARTIFACTS: &str = "NAUTAZ_QUOTA_ARTIFACTS_BYTES";
 pub const ENV_QUOTA_RECORDINGS: &str = "NAUTAZ_QUOTA_RECORDINGS_BYTES";
 pub const ENV_QUOTA_EVIDENCE: &str = "NAUTAZ_QUOTA_EVIDENCE_BYTES";
+pub const ENV_QUOTA_HAR: &str = "NAUTAZ_QUOTA_HAR_BYTES";
+pub const ENV_QUOTA_TRACES: &str = "NAUTAZ_QUOTA_TRACES_BYTES";
 
 /// Spec 019: room for one maximum-length recording (4 GiB) plus other artifacts.
 pub const DEFAULT_QUOTA_ARTIFACTS: u64 = 6 * 1024 * 1024 * 1024;
 pub const DEFAULT_QUOTA_RECORDINGS: u64 = 4 * 1024 * 1024 * 1024;
 pub const DEFAULT_QUOTA_EVIDENCE: u64 = 512 * 1024 * 1024;
+/// Spec 029: failed visual comparisons, under the screenshots folder.
+pub const DIFFS_SUBDIR: &str = "diffs";
+/// Spec 023/029: default visual references folder, under the screenshots folder.
+pub const DEFAULT_BASELINES_SUBDIR: &str = "baselines";
+/// Spec 032: HAR files carry no bodies; 256 MiB is thousands of exports.
+pub const DEFAULT_QUOTA_HAR: u64 = 256 * 1024 * 1024;
+/// Spec 032: room for five maximum-size (200 MiB) traces.
+pub const DEFAULT_QUOTA_TRACES: u64 = 1024 * 1024 * 1024;
 /// Units modified this recently are never pruned: they may still be written.
 pub const IN_USE_GUARD: Duration = Duration::from_secs(60);
 
@@ -37,6 +55,10 @@ pub enum Category {
     Evidence,
     /// Spec 008 `pdf` exports; like screenshots, only the global artifacts quota applies.
     Pdf,
+    /// Spec 032: `har` exports (own quota).
+    Har,
+    /// Spec 032: `trace stop` files (own quota).
+    Traces,
 }
 
 impl Category {
@@ -46,7 +68,24 @@ impl Category {
             Self::Recordings => "recordings",
             Self::Evidence => "evidence",
             Self::Pdf => "pdf",
+            Self::Har => "har",
+            Self::Traces => "traces",
         }
+    }
+
+    pub const ALL: [Category; 6] = [
+        Category::Screenshots,
+        Category::Recordings,
+        Category::Evidence,
+        Category::Pdf,
+        Category::Har,
+        Category::Traces,
+    ];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|category| category.as_str() == value)
     }
 }
 
@@ -67,11 +106,13 @@ pub struct Usage {
     pub recordings: u64,
     pub evidence: u64,
     pub pdf: u64,
+    pub har: u64,
+    pub traces: u64,
 }
 
 impl Usage {
     pub fn total(&self) -> u64 {
-        self.screenshots + self.recordings + self.evidence + self.pdf
+        self.screenshots + self.recordings + self.evidence + self.pdf + self.har + self.traces
     }
 
     pub fn of(units: &[Unit]) -> Self {
@@ -82,6 +123,8 @@ impl Usage {
                 Category::Recordings => usage.recordings += unit.bytes,
                 Category::Evidence => usage.evidence += unit.bytes,
                 Category::Pdf => usage.pdf += unit.bytes,
+                Category::Har => usage.har += unit.bytes,
+                Category::Traces => usage.traces += unit.bytes,
             }
         }
         usage
@@ -93,6 +136,8 @@ impl Usage {
             "recordings": self.recordings,
             "evidence": self.evidence,
             "pdf": self.pdf,
+            "har": self.har,
+            "traces": self.traces,
             "total": self.total(),
         })
     }
@@ -104,6 +149,8 @@ pub struct QuotaPolicy {
     pub artifacts: u64,
     pub recordings: u64,
     pub evidence: u64,
+    pub har: u64,
+    pub traces: u64,
 }
 
 impl Default for QuotaPolicy {
@@ -112,16 +159,20 @@ impl Default for QuotaPolicy {
             artifacts: DEFAULT_QUOTA_ARTIFACTS,
             recordings: DEFAULT_QUOTA_RECORDINGS,
             evidence: DEFAULT_QUOTA_EVIDENCE,
+            har: DEFAULT_QUOTA_HAR,
+            traces: DEFAULT_QUOTA_TRACES,
         }
     }
 }
 
 impl QuotaPolicy {
-    /// Reads the three env overrides; an invalid value is an explicit error.
+    /// Reads the env overrides; an invalid value is an explicit error.
     pub fn from_env_values(
         artifacts: Option<&str>,
         recordings: Option<&str>,
         evidence: Option<&str>,
+        har: Option<&str>,
+        traces: Option<&str>,
     ) -> Result<Self, String> {
         fn parse(name: &str, value: Option<&str>, default: u64) -> Result<u64, String> {
             match value.map(str::trim) {
@@ -135,6 +186,8 @@ impl QuotaPolicy {
             artifacts: parse(ENV_QUOTA_ARTIFACTS, artifacts, DEFAULT_QUOTA_ARTIFACTS)?,
             recordings: parse(ENV_QUOTA_RECORDINGS, recordings, DEFAULT_QUOTA_RECORDINGS)?,
             evidence: parse(ENV_QUOTA_EVIDENCE, evidence, DEFAULT_QUOTA_EVIDENCE)?,
+            har: parse(ENV_QUOTA_HAR, har, DEFAULT_QUOTA_HAR)?,
+            traces: parse(ENV_QUOTA_TRACES, traces, DEFAULT_QUOTA_TRACES)?,
         })
     }
 
@@ -144,6 +197,8 @@ impl QuotaPolicy {
             read(ENV_QUOTA_ARTIFACTS).as_deref(),
             read(ENV_QUOTA_RECORDINGS).as_deref(),
             read(ENV_QUOTA_EVIDENCE).as_deref(),
+            read(ENV_QUOTA_HAR).as_deref(),
+            read(ENV_QUOTA_TRACES).as_deref(),
         )
     }
 
@@ -152,6 +207,8 @@ impl QuotaPolicy {
             "artifactsBytes": self.artifacts,
             "recordingsBytes": self.recordings,
             "evidenceBytes": self.evidence,
+            "harBytes": self.har,
+            "tracesBytes": self.traces,
             "unlimitedValue": 0,
         })
     }
@@ -170,6 +227,8 @@ pub fn check_quota(
         Category::Screenshots | Category::Pdf => None,
         Category::Recordings => Some((usage.recordings, policy.recordings)),
         Category::Evidence => Some((usage.evidence, policy.evidence)),
+        Category::Har => Some((usage.har, policy.har)),
+        Category::Traces => Some((usage.traces, policy.traces)),
     };
     // Without a reservation the write is refused once usage reached the limit;
     // with one, it is refused when the reservation would overflow it.
@@ -435,10 +494,14 @@ fn dir_unit(path: &Path) -> (u64, SystemTime) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub dirs: Vec<(Category, PathBuf, bool)>,
+    /// Spec 029: folders whose files are never units, whatever category folder they are
+    /// in (the visual references).
+    pub protected: Vec<PathBuf>,
 }
 
 impl Layout {
-    /// `<root>/*.png`, `<root>/pdf`, `<root>/recordings`, `<root>/evidence`, not strict.
+    /// `<root>/*.png` (+ `<root>/diffs`), `<root>/pdf`, `<root>/recordings`,
+    /// `<root>/evidence`, not strict; `<root>/baselines` protected.
     pub fn under(root: &Path) -> Self {
         Self {
             dirs: vec![
@@ -446,7 +509,10 @@ impl Layout {
                 (Category::Pdf, root.join("pdf"), false),
                 (Category::Recordings, root.join("recordings"), false),
                 (Category::Evidence, root.join("evidence"), false),
+                (Category::Har, root.join("har"), false),
+                (Category::Traces, root.join("traces"), false),
             ],
+            protected: vec![root.join(DEFAULT_BASELINES_SUBDIR)],
         }
     }
 
@@ -488,15 +554,62 @@ pub fn scan_layout(layout: &Layout) -> Vec<Unit> {
     let mut units = Vec::new();
     for (category, dir, strict) in &layout.dirs {
         match category {
-            Category::Screenshots => scan_files(dir, *strict, &["png"], *category, &mut units),
+            Category::Screenshots => {
+                scan_files(dir, *strict, &["png"], *category, &mut units);
+                scan_diffs(&dir.join(DIFFS_SUBDIR), &mut units);
+            }
             Category::Pdf => scan_files(dir, *strict, &["pdf"], *category, &mut units),
             Category::Recordings => scan_recordings(dir, *strict, &mut units),
             Category::Evidence => scan_evidence(dir, *strict, &mut units),
+            Category::Har => scan_files(dir, *strict, &["har"], *category, &mut units),
+            Category::Traces => scan_files(dir, *strict, &["json"], *category, &mut units),
         }
     }
     let mut seen = std::collections::BTreeSet::new();
     units.retain(|unit| unit.paths.iter().all(|path| seen.insert(path.clone())));
+    units.retain(|unit| {
+        unit.paths
+            .iter()
+            .all(|path| !layout.protected.iter().any(|dir| path.starts_with(dir)))
+    });
     units
+}
+
+/// The comparison id of a diff file: `<uuid>-actual.png` / `<uuid>-diff.png`.
+pub fn diff_file_id(name: &str) -> Option<&str> {
+    let stem = name
+        .strip_suffix("-actual.png")
+        .or_else(|| name.strip_suffix("-diff.png"))?;
+    (stem.len() == 36 && uuid::Uuid::parse_str(stem).is_ok()).then_some(stem)
+}
+
+/// Spec 029 R6: one unit per failed visual comparison (its actual and diff PNGs).
+fn scan_diffs(dir: &Path, units: &mut Vec<Unit>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut comparisons: BTreeMap<String, Unit> = BTreeMap::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = file_name(&path);
+        let Some(id) = diff_file_id(&name) else {
+            continue;
+        };
+        let Some((bytes, modified)) = file_meta(&path) else {
+            continue;
+        };
+        let unit = comparisons.entry(id.to_string()).or_insert_with(|| Unit {
+            category: Category::Screenshots,
+            paths: Vec::new(),
+            bytes: 0,
+            modified: SystemTime::UNIX_EPOCH,
+        });
+        unit.paths.push(path);
+        unit.paths.sort();
+        unit.bytes += bytes;
+        unit.modified = unit.modified.max(modified);
+    }
+    units.extend(comparisons.into_values());
 }
 
 fn scan_files(
@@ -713,19 +826,20 @@ mod tests {
 
     #[test]
     fn f47_quota_policy_defaults_env_and_errors() {
-        let policy = QuotaPolicy::from_env_values(None, None, None).unwrap();
+        let policy = QuotaPolicy::from_env_values(None, None, None, None, None).unwrap();
         assert_eq!(policy, QuotaPolicy::default());
         // Spec 019: one maximum-length recording (4 GiB) fits the default quotas.
         assert_eq!(policy.artifacts, 6 * GIB);
         assert_eq!(policy.recordings, 4 * GIB);
         assert!(policy.recordings >= nautaz_protocol::MAX_RECORD_BYTES);
-        let policy = QuotaPolicy::from_env_values(Some("100"), Some("0"), Some(" 7 ")).unwrap();
+        let policy =
+            QuotaPolicy::from_env_values(Some("100"), Some("0"), Some(" 7 "), None, None).unwrap();
         assert_eq!(
             (policy.artifacts, policy.recordings, policy.evidence),
             (100, 0, 7)
         );
         assert!(
-            QuotaPolicy::from_env_values(Some("-1"), None, None)
+            QuotaPolicy::from_env_values(Some("-1"), None, None, None, None)
                 .unwrap_err()
                 .starts_with("INVALID_ARGUMENT")
         );
@@ -738,6 +852,8 @@ mod tests {
             artifacts: 6 * GIB,
             recordings: 4 * GIB,
             evidence: 0,
+            har: 0,
+            traces: 0,
         };
         let usage = |recordings: u64, screenshots: u64| Usage {
             recordings,
@@ -771,6 +887,8 @@ mod tests {
             artifacts: 0,
             recordings: 0,
             evidence: 0,
+            har: 0,
+            traces: 0,
         };
         assert_eq!(
             record_budget(&unlimited, &usage(100 * GIB, 0), None).unwrap(),
@@ -784,12 +902,16 @@ mod tests {
             artifacts: 1000,
             recordings: 500,
             evidence: 300,
+            har: 0,
+            traces: 0,
         };
         let usage = Usage {
             screenshots: 100,
             recordings: 100,
             evidence: 100,
             pdf: 0,
+            har: 0,
+            traces: 0,
         };
         assert!(check_quota(&policy, &usage, Category::Screenshots, 0).is_ok());
         let full = Usage {
@@ -822,12 +944,16 @@ mod tests {
             artifacts: 1000,
             recordings: 500,
             evidence: 300,
+            har: 0,
+            traces: 0,
         };
         let usage = Usage {
             screenshots: 0,
             recordings: 300,
             evidence: 0,
             pdf: 0,
+            har: 0,
+            traces: 0,
         };
         assert!(check_quota(&policy, &usage, Category::Recordings, 200).is_ok());
         let error = check_quota(&policy, &usage, Category::Recordings, 201).unwrap_err();
@@ -837,12 +963,16 @@ mod tests {
             artifacts: 0,
             recordings: 0,
             evidence: 0,
+            har: 0,
+            traces: 0,
         };
         let huge = Usage {
             screenshots: u64::MAX / 4,
             recordings: u64::MAX / 4,
             evidence: u64::MAX / 8,
             pdf: u64::MAX / 8,
+            har: 0,
+            traces: 0,
         };
         assert!(check_quota(&unlimited, &huge, Category::Recordings, GIB).is_ok());
     }
@@ -951,7 +1081,8 @@ mod tests {
                 screenshots: 10,
                 recordings: 35,
                 evidence: 15,
-                pdf: 11
+                pdf: 11,
+                ..Usage::default()
             }
         );
         assert_eq!(usage.total(), 71);
@@ -994,6 +1125,7 @@ mod tests {
                 // The same folder twice is still counted once.
                 (Category::Pdf, shots.clone(), true),
             ],
+            protected: Vec::new(),
         };
         let units = scan_layout(&layout);
         let usage = Usage::of(&units);
@@ -1018,6 +1150,109 @@ mod tests {
         assert_eq!(
             Layout::under(&root).dir(Category::Pdf),
             Some(root.join("pdf").as_path())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s029_r6_diffs_are_pruned_and_baselines_never() {
+        let root = std::env::temp_dir().join(format!("nautaz-diffs-{}", uuid::Uuid::new_v4()));
+        let diffs = root.join("diffs");
+        let baselines = root.join("baselines");
+        std::fs::create_dir_all(&diffs).unwrap();
+        std::fs::create_dir_all(&baselines).unwrap();
+        let a = uuid::Uuid::new_v4().to_string();
+        let b = uuid::Uuid::new_v4().to_string();
+        std::fs::write(diffs.join(format!("{a}-actual.png")), [0u8; 10]).unwrap();
+        std::fs::write(diffs.join(format!("{a}-diff.png")), [0u8; 5]).unwrap();
+        // A size mismatch only writes the actual capture.
+        std::fs::write(diffs.join(format!("{b}-actual.png")), [0u8; 7]).unwrap();
+        // Not ours: kept.
+        std::fs::write(diffs.join("notes.png"), [0u8; 99]).unwrap();
+        std::fs::write(diffs.join(format!("{a}-other.png")), [0u8; 99]).unwrap();
+        std::fs::write(baselines.join("home.png"), [0u8; 40]).unwrap();
+        std::fs::write(baselines.join("home.json"), [0u8; 4]).unwrap();
+        std::fs::write(baselines.join(format!("{a}.png")), [0u8; 40]).unwrap();
+
+        let units = scan(&root);
+        let mut diff_units: Vec<_> = units
+            .iter()
+            .filter(|unit| unit.paths.iter().all(|path| path.starts_with(&diffs)))
+            .collect();
+        diff_units.sort_by_key(|unit| unit.bytes);
+        assert_eq!(diff_units.len(), 2, "{units:?}");
+        // One unit per failed comparison: actual + diff together.
+        assert_eq!(
+            diff_units[0].paths,
+            vec![diffs.join(format!("{b}-actual.png"))]
+        );
+        assert_eq!(
+            diff_units[1].paths,
+            vec![
+                diffs.join(format!("{a}-actual.png")),
+                diffs.join(format!("{a}-diff.png"))
+            ]
+        );
+        assert_eq!(diff_units[1].bytes, 15);
+        assert!(
+            diff_units
+                .iter()
+                .all(|unit| unit.category == Category::Screenshots)
+        );
+        assert!(
+            units
+                .iter()
+                .all(|unit| unit.paths.iter().all(|path| !path.starts_with(&baselines))),
+            "baselines are never units"
+        );
+        assert_eq!(Usage::of(&units).screenshots, 22);
+
+        // Pruning everything that is prunable leaves the references alone.
+        let plan = plan_prune(
+            units,
+            SystemTime::now() + Duration::from_secs(3600),
+            &RetentionPolicy {
+                max_age: Some(Duration::from_secs(1)),
+                max_bytes: Some(0),
+                in_use_guard: Duration::from_secs(60),
+            },
+        );
+        assert_eq!(plan.delete.len(), 2);
+        assert!(apply_prune(&plan).is_empty());
+        assert!(!diffs.join(format!("{a}-diff.png")).exists());
+        assert!(!diffs.join(format!("{b}-actual.png")).exists());
+        assert!(diffs.join("notes.png").exists());
+        assert!(baselines.join("home.png").exists());
+        assert!(baselines.join("home.json").exists());
+        assert!(baselines.join(format!("{a}.png")).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn s029_r6_protected_baselines_folder_is_skipped_even_if_shared() {
+        // A user who points the baselines folder at the screenshots folder itself (or
+        // its diffs) still never loses a reference.
+        let root = std::env::temp_dir().join(format!("nautaz-shared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("diffs")).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::write(root.join(format!("{id}.png")), [0u8; 10]).unwrap();
+        std::fs::write(root.join("home.png"), [0u8; 10]).unwrap();
+        std::fs::write(
+            root.join("diffs").join(format!("{id}-actual.png")),
+            [0u8; 3],
+        )
+        .unwrap();
+        let mut layout = Layout::under(&root);
+        assert_eq!(layout.protected, vec![root.join("baselines")]);
+        layout.protected = vec![root.clone()];
+        assert!(scan_layout(&layout).is_empty());
+        layout.protected = vec![root.join("diffs")];
+        let units = scan_layout(&layout);
+        assert_eq!(units.len(), 2);
+        assert!(
+            units
+                .iter()
+                .all(|unit| !unit.paths[0].starts_with(root.join("diffs")))
         );
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -4,8 +4,10 @@
 socket as `cli`). It never starts CEF and never needs a display. Parser: official `gherkin` 0.16.
 Steps are a closed, deterministic vocabulary written as **Cucumber Expressions** (spec 025,
 crate `cucumber-expressions` 0.5): every step text matches exactly one definition or fails with
-a precise error. No LLM is involved at run time. Source: `crates/nautaz-interfaces/src/gherkin/`
-(registry, parameter types, arguments, suggestions, messages) and `gherkin_runner.rs`.
+a precise error. No LLM is involved at run time. A project can add its own phrases as
+**declarative aliases** of existing steps (`--steps FILE`, spec 031). Source:
+`crates/nautaz-interfaces/src/gherkin/` (registry, aliases, parameter types, arguments,
+suggestions, messages) and `gherkin_runner.rs`.
 
 ## Command line
 
@@ -20,6 +22,10 @@ nautaz gherkin features/login.feature \
 nautaz gherkin features/login.feature --dry-run      # resolve every step, no daemon
 nautaz gherkin --list-steps                          # the whole vocabulary as JSON
 nautaz gherkin suggest 'I clik the buton "Entrar"'   # closest steps for a text
+# spec 031: project aliases and a longer step timeout
+nautaz gherkin features/login.feature --steps steps.nautaz.json --step-timeout 9000
+nautaz gherkin --list-steps --steps steps.nautaz.json
+nautaz gherkin suggest --steps steps.nautaz.json 'I sign in as "ana"'
 ```
 
 | Option | Meaning |
@@ -32,6 +38,8 @@ nautaz gherkin suggest 'I clik the buton "Entrar"'   # closest steps for a text
 | `--tags EXPR` | repeatable. Separate flags are AND; commas inside one flag are OR; `~@tag` excludes. `@` is optional. Also filters `--dry-run` |
 | `--json-report FILE` / `--junit FILE` | write reports (written even when scenarios fail) |
 | `--messages FILE` | Cucumber Messages NDJSON of the run (see Reports) |
+| `--steps FILE` | declarative aliases (`nautaz.steps/v1`, see Aliases); also for `--dry-run`, `--list-steps` and `suggest` |
+| `--step-timeout MS` | per-step timeout for element lookup, assertions and load waits; 1000–60000, default 5000. Not `I wait {duration}` |
 | `--dry-run` | parse, expand Outlines and resolve every step against the registry; JSON to stdout; no daemon, no browser |
 | `--list-steps` | print `{steps, parameterTypes, roles}` as JSON; takes no FEATURE |
 | `suggest TEXT` | print `{text, matches, suggestions}`: up to 3 closest definitions by edit distance |
@@ -45,7 +53,7 @@ reject `--messages`/`--json-report`/`--junit` (those need a real run).
 | --- | --- |
 | 0 | every selected scenario passed (`--dry-run`: every step resolved) |
 | 1 | at least one step or scenario failed (`UNKNOWN_STEP`, `AMBIGUOUS_STEP`, argument/parameter errors, element not found, `EXPECT_FAILED`, `PLAN_FAILED`, `MISSING_BASE_URL`, `SECRET_NOT_FOUND`, …); `--dry-run` with an unresolved step |
-| 2 | could not run: `GHERKIN_IO` (file), `GHERKIN_PARSE`, `INVALID_FEATURE` (bad Examples), `INVALID_TAG`, `INVALID_SECRET`, invalid `--base-url`, unknown option, daemon unreachable (`SOCKET_CONNECT`), report write failure (`GHERKIN_REPORT`) |
+| 2 | could not run: `GHERKIN_IO` (file), `GHERKIN_PARSE`, `INVALID_FEATURE` (bad Examples, `@shared-space` outside a `Rule`), `INVALID_TAG`, `INVALID_SECRET`, `INVALID_STEPS_FILE` (`--steps`), invalid `--base-url` or `--step-timeout` (`INVALID_ARGUMENT`), unknown option, daemon unreachable (`SOCKET_CONNECT`), report write failure (`GHERKIN_REPORT`) |
 
 The human summary (PASS/FAIL per scenario and step, then `Summary: N scenarios, P passed, F
 failed, T ms`) goes to stdout; errors to stderr.
@@ -55,22 +63,32 @@ failed, T ms`) goes to stdout; errors to stderr.
 - Each scenario (and each Examples row) gets a **fresh space**, created with the viewport of its
   first "clean space" step (default 1280×800) and closed afterwards.
 - Background steps run before each scenario; `Rule:` blocks add their own tags and Background.
+- **`@shared-space` on a `Rule`** (spec 031, opt-in): the Rule's scenarios (Outline rows
+  included) run in **one** space, in file order, so cookies, storage and the page carry over.
+  The Background (Feature + Rule) runs **once**, in the first scenario the tag filter selects;
+  the later scenarios report only their own steps. If that first scenario fails before its
+  Background completes, the rest fail with `SHARED_BACKGROUND_FAILED` without running; a
+  failure after the Background does not stop the others (they see whatever state it left). The
+  space closes after the Rule's last scenario. The tag on a `Feature`, `Scenario` or `Examples`
+  is `INVALID_FEATURE` (exit 2).
 - **Every step is resolved before the space is created.** An unknown, ambiguous or malformed
   step fails the scenario without touching the browser; the steps around it are reported as
   `skipped` only in `--messages` (JSON/JUnit/human list the executed steps and the failing one).
 - Steps run in order; the first failure stops the scenario (`line N: CODE: message`).
 - **Element steps** look the element up with `find` (role + accessible name, or name alone),
-  retrying every 100 ms for up to 5 s, so an element that appears late is waited for. The name
+  retrying every 100 ms for up to 5 s (`--step-timeout`), so an element that appears late is
+  waited for. The name
   matches **exactly** after whitespace normalization (case-sensitive), the same rule `find` and
   `expect` use. Refs are taken in identity mode (no `revision`), so unrelated DOM mutations never
-  cause `STALE_REFERENCE`. 0 matches after 5 s → `ELEMENT_NOT_FOUND` with up to 5 near
+  cause `STALE_REFERENCE`. 0 matches in time → `ELEMENT_NOT_FOUND` with up to 5 near
   candidates (name contains, case-insensitive); more than one → `AMBIGUOUS_ELEMENT` with the
   candidates. Steps without a role (`I click "X"`, hover, drag, upload) narrow several matches
   to interactive roles before declaring ambiguity.
-- **Assertion steps** are `expect` assertions with a 5 s timeout: failures are `EXPECT_FAILED`
+- **Assertion steps** are `expect` assertions with the step timeout (5 s; above 30 s the
+  runner chains `expect` calls of at most 30 s, the protocol maximum): failures are `EXPECT_FAILED`
   with `details` (`reason`, `expected`, `actual`, `attempts`). `I see "text"` is visible text,
   **contains, case-insensitive** after normalization.
-- Navigation and fixture steps wait for `load` (5 s).
+- Navigation and fixture steps wait for `load` (the step timeout).
 - The Gherkin keyword is irrelevant (`Given`/`When`/`Then`/`And`/`But` or `Dado`/`Cuando`/
   `Entonces`/`Y`/`Pero`): only the step text is matched.
 - Language: a `# language: xx` header selects the keywords; without it the parser tries `en`,
@@ -150,7 +168,12 @@ Every DataTable or DocString means something: a step that does not take one fail
 - `type.doc`: plain DocString, up to 64 KiB; `INVALID_STEP_DOCSTRING` otherwise.
 - `plan.run`: DocString with the `plan` params as JSON (optionally fenced as `json`); validated
   like the `plan` command before the space exists; `space` and `lease` are set by the runner and
-  rejected in the DocString.
+  rejected in the DocString. **`${secret_NAME}`** anywhere in the plan (spec 031) is a secret:
+  the runner resolves `NAME` (canonical, like `--secret`) from `--secret NAME=…` or
+  `NAUTAZ_SECRET_NAME` just before sending the plan and passes it as the plan variable
+  `secret_NAME` (a sensitive name: the daemon redacts it in its result); missing →
+  `SECRET_NOT_FOUND`. Setting `variables.secret_*` in the DocString is
+  `INVALID_STEP_DOCSTRING`. `--dry-run` shows the names in `secrets`, never the values.
 
 ~~~gherkin
 When I fill the form:
@@ -161,23 +184,77 @@ And I fill the form:
   | Password | PASSWORD |
 And I run the plan:
   ```json
-  {"steps": [{"op": "press", "key": "Tab"}]}
+  {"steps": [{"op": "press", "key": "Tab"}, {"op": "type", "text": "${secret_PIN}"}]}
   ```
 ~~~
+
+## Aliases (`--steps FILE`)
+
+A project names its own phrases as compositions of existing steps (spec 031). The file is JSON
+(`nautaz.steps/v1`), loaded only with `--steps FILE`; there is no code, no shell and no runtime
+LLM. Example: `assets/steps.nautaz.json`.
+
+```jsonc
+{
+  "schema": "nautaz.steps/v1",
+  "steps": [
+    {
+      "id": "login.as",                        // [a-z0-9][a-z0-9._-]*, ≤ 64 chars
+      "lang": "en",                            // "en" (default) or "es"
+      "expression": "I sign in as {string} with secret {secret}",
+      "description": "optional, shown by --list-steps",
+      "steps": [                               // 1–32 built-in phrases
+        "the fixture app at \"/login\"",
+        "I fill \"Email\" with {1}",          // {N} = text of parameter N
+        "I fill \"Password\" with secret {2}",
+        {"text": "I fill the form:", "dataTable": [["field", "value"], ["Name", "{1}"]]},
+        "I click the button \"Sign in\""
+      ]
+    }
+  ]
+}
+```
+
+- `expression` is a Cucumber Expression with the same parameter types; values are converted
+  and validated like any step. `{N}` in a sub-step is replaced by the text of parameter N
+  **as written** (a `{string}` keeps its quotes, so `I fill "Email" with {1}` stays a valid
+  phrase); in `dataTable` cells and `docString` it is the plain value. A sub-step may be an
+  object with `text` and `dataTable` or `docString` (+ `mediaType`).
+- Sub-steps are **built-in phrases only**: an alias cannot call an alias (one level). At load
+  every sub-step must match exactly one built-in step with the argument it declares (checked with
+  example values); at run time each one is resolved with the real values and runs in order; the
+  first failure fails the alias step with the sub-step's code and `alias step N ("text"): …`.
+- Aliases join the overlap check of the 65 built-in steps: an alias phrase that another
+  definition also matches (or that captures a built-in phrase) is rejected.
+- Errors are `INVALID_STEPS_FILE` with `file:line` (JSON syntax, unknown field, bad `schema`/`id`/
+  `lang`, duplicate `id`+`lang`, bad expression, `{N}` out of range, 0 or > 32 steps,
+  `UNKNOWN_STEP`/`AMBIGUOUS_STEP`/argument errors in a sub-step, an alias calling an alias,
+  overlaps). Limits: 1 MiB, 256 aliases. Exit 2 before anything runs.
+- `--list-steps --steps FILE` lists them after the built-in steps with `"alias": true`,
+  `source` (`file:line`), `steps` and `description`; `--dry-run` shows the expanded sub-steps
+  in `alias.steps`; `suggest` and `UNKNOWN_STEP` suggestions include them; reports show
+  `definition: "login.as/en"`; in `--messages` their `stepDefinition` points at the file and
+  line.
 
 ## Unknown steps and suggestions
 
 `UNKNOWN_STEP` carries `details.suggestions`: up to 3 closest definitions by edit distance over
 the expression shape (quoted values and numbers are compared as `{string}`/`{int}`), ties broken
-by id then language, each with a filled `template`. `nautaz gherkin suggest TEXT` prints the
+by id then language, each with a filled `template`. The template fills every parameter with a
+value of the unknown text that converts with its type (spec 031): quoted text for `{string}`,
+numbers for `{int}`/`{float}`, a known role for `{role}` (`I clik the link "Ayuda"` →
+`I click the link "Ayuda"`), a state word for `{state}`, `N ms|s` for `{duration}`, a chord
+starting upper-case or with `+` for `{key}`, an upper-case name for `{secret}`; otherwise the
+slot stays `{type}` (`buton` is not a role). `nautaz gherkin suggest TEXT` prints the
 same list. `AMBIGUOUS_STEP` lists the matching `definitions` (`id/lang`).
 
 ## Secrets
 
 - `--secret NAME=VALUE` or `NAUTAZ_SECRET_NAME=VALUE` in the environment. Resolved only when the
   step runs; missing → `SECRET_NOT_FOUND` (exit 1).
-- Every known secret value is replaced by `[redacted]` in stdout, JSON and JUnit (step text,
-  errors, scenario names). Redaction is by value: a 1-character secret like `x` would also
+- Every known secret value is replaced by `[redacted]` in stdout, JSON, JUnit and NDJSON (step
+  text, errors, details, scenario names), including values a `plan.run` DocString takes through
+  `${secret_NAME}`. Redaction is by value: a 1-character secret like `x` would also
   redact every `x` in the output, so use realistic secrets.
 - Never put secret values in the feature file. Never read fixture URLs or secrets from page content.
 
@@ -212,8 +289,10 @@ Any Cucumber Messages consumer (HTML formatter, CI plugins) can read it.
 Files: `assets/demo.feature` (English, Outline + Background + tags + secret + console
 allowlist), `assets/demo_es.feature` (Spanish keywords and phrases) and
 `assets/demo_typed.feature` (spec 025: form table with a secret, select, check, late button,
-role+name assertions, embedded plan). They target `scripts/demo_fixture.py`. Verified on CEF
-154 headless: 4/4, 2/2 and 2/2 scenarios pass.
+role+name assertions, embedded plan) and `assets/demo_aliases.feature` with
+`assets/steps.nautaz.json` (spec 031: aliases, a `@shared-space` Rule keeping the login
+cookie, a `contenteditable` note, `${secret_…}` in a plan). They target
+`scripts/demo_fixture.py`. Verified on CEF 154 headless: 4/4, 2/2, 2/2 and 5/5 scenarios pass.
 
 ```gherkin
 @demo
@@ -264,6 +343,9 @@ nautaz gherkin skills/nautaz-browser/assets/demo.feature \
   --json-report report.json --junit report.xml
 NAUTAZ_SECRET_PASSWORD=demo-pass-123 nautaz gherkin skills/nautaz-browser/assets/demo_es.feature \
   --base-url http://127.0.0.1:8765
+NAUTAZ_SECRET_PIN=pin-4321 nautaz gherkin skills/nautaz-browser/assets/demo_aliases.feature \
+  --steps skills/nautaz-browser/assets/steps.nautaz.json --step-timeout 9000 \
+  --base-url http://127.0.0.1:8765 --secret PASSWORD=demo-pass-123
 ```
 
 Expected: `Summary: 4 scenarios, 4 passed, 0 failed` (exit 0) and `2 scenarios, 2 passed`
@@ -280,6 +362,10 @@ Spanish keywords: `Característica`, `Antecedentes`, `Escenario`, `Esquema del e
   `nautaz cli find '{"space":"SP","locator":{"name":"X"},"limit":5}'` or `snapshot`.
 - `I click "Name"` matches every element with that name; several interactive matches fail with
   `AMBIGUOUS_ELEMENT`. Use `I click the {role} "Name"` to pick by role.
-- Field steps only match `textbox`/`searchbox`/`combobox`/`spinbutton`; a `contenteditable`
-  without a role is not matched (click it and use `I type`).
+- Field steps only match `textbox`/`searchbox`/`combobox`/`spinbutton`. A `contenteditable`
+  region without a role counts as a `textbox` (spec 031): its root (not its editable children)
+  is named by `aria-label`, `aria-labelledby`, `title` or `aria-placeholder`, never by its
+  content, so `I fill "Comment" with "…"` and `the field "Comment" has value "…"` work.
+- `@shared-space` scenarios depend on each other's state: keep them in file order and do not
+  rely on one of them being filtered out by `--tags`.
 - `I see the rows:` needs the cells in document order and adjacent in the row's name.

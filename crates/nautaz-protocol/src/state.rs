@@ -17,6 +17,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub const STATE_FORMAT: &str = "nautaz.state/v1";
+/// Spec 033 (R2): an encrypted state file. The envelope keeps the header in clear (format,
+/// dates, cipher, key id, nonce) and the whole `nautaz.state/v1` document as ciphertext.
+/// A new format id (not an optional field of v1) so an older Nautaz answers "unsupported
+/// state format" instead of a shape error, and plain files stay byte-identical v1.
+pub const STATE_FORMAT_ENCRYPTED: &str = "nautaz.state/v2";
+/// The only cipher of [`STATE_FORMAT_ENCRYPTED`]: AES-256-GCM, 96-bit nonce, 128-bit tag,
+/// the header as associated data.
+pub const STATE_CIPHER: &str = "AES-256-GCM";
+/// Where the key of an encrypted file lives (the freedesktop Secret Service).
+pub const STATE_KEY_SOURCE: &str = "secret-service";
+/// Base64 (standard, padded) length of the 12-byte GCM nonce.
+const STATE_NONCE_B64_LEN: usize = 16;
+const MAX_STATE_KEY_ID_BYTES: usize = 64;
+/// Spec 033 (R3): longest file name inside the `state` folder (MCP `name`).
+pub const MAX_STATE_NAME_BYTES: usize = 128;
 /// Largest state file `load` reads.
 pub const MAX_STATE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_STATE_COOKIES: usize = MAX_IMPORT_COOKIES;
@@ -34,23 +49,44 @@ pub const STATE_SEED_PATH: &str = "/__nautaz_state__";
 pub enum StateAction {
     Save,
     Load,
+    /// Spec 039 (R2): is there a state key in the user's keyring (ids only, never the key)?
+    KeyStatus,
+    /// Spec 039 (R2): delete one state key (`keyId` and `confirm:true`). Every file
+    /// encrypted with it becomes unreadable for good.
+    KeyDelete,
 }
 impl StateAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Save => "save",
             Self::Load => "load",
+            Self::KeyStatus => "keyStatus",
+            Self::KeyDelete => "keyDelete",
         }
+    }
+    /// Spec 039 (R2): key management, not about a space or a file.
+    pub fn is_key(self) -> bool {
+        matches!(self, Self::KeyStatus | Self::KeyDelete)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StateQuery {
-    pub space: String,
+    /// Required by `save`/`load`; absent in the key actions (spec 039).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     pub action: StateAction,
-    /// Absolute path of the state file (explicit; no default folder).
-    pub path: String,
+    /// Absolute path of the state file (explicit). Exactly one of `path` or `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Spec 033 (R3): a file name inside the configured `state` folder (`artifacts`
+    /// kind `state`); the only form MCP accepts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Spec 033 (R2): `save` only — encrypt with a key kept in the Secret Service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypt: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domains: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,19 +98,55 @@ pub struct StateQuery {
     pub overwrite: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<String>,
+    /// Spec 039 (R2): `keyDelete` only — the id of the key to delete (`keyStatus` lists them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// Spec 039 (R2): `keyDelete` only — must be `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
 }
 impl StateQuery {
+    /// The space of `save`/`load` (`None` in the key actions).
+    pub fn space(&self) -> Option<&str> {
+        self.space.as_deref()
+    }
+    /// The space of a validated `save`/`load` (empty in the key actions).
+    pub fn space_id(&self) -> &str {
+        self.space.as_deref().unwrap_or_default()
+    }
     pub fn validate(&self) -> Result<(), CommandError> {
         let action = self.action.as_str();
-        if self.space.is_empty() || self.space.len() > 128 {
+        if self.action.is_key() {
+            return self.validate_key();
+        }
+        if self.key_id.is_some() || self.confirm.is_some() {
+            return Err(CommandError::invalid_argument(format!(
+                "state {action} does not take keyId or confirm (keyDelete options)"
+            )));
+        }
+        let space = self.space.as_deref().unwrap_or_default();
+        if space.is_empty() || space.len() > 128 {
             return Err(CommandError::invalid_argument(format!(
                 "state {action} requires a space (1-128 characters)"
             )));
         }
-        validate_state_path_syntax(&self.path)?;
+        match (&self.path, &self.name) {
+            (Some(path), None) => validate_state_path_syntax(path)?,
+            (None, Some(name)) => validate_state_name(name)?,
+            _ => {
+                return Err(CommandError::invalid_argument(format!(
+                    "state {action} takes exactly one of path (absolute) or name (a file in the state folder)"
+                )));
+            }
+        }
         if self.overwrite.is_some() && self.action != StateAction::Save {
             return Err(CommandError::invalid_argument(format!(
                 "state {action} does not take overwrite"
+            )));
+        }
+        if self.encrypt.is_some() && self.action != StateAction::Save {
+            return Err(CommandError::invalid_argument(format!(
+                "state {action} does not take encrypt (load detects an encrypted file)"
             )));
         }
         if let Some(domains) = &self.domains {
@@ -98,9 +170,45 @@ impl StateQuery {
         self.sensitive_allowance()?;
         Ok(())
     }
-    /// Both actions read or change credentials of the space.
+    /// Spec 039 (R2): the key actions take only `keyId`/`confirm` (delete).
+    fn validate_key(&self) -> Result<(), CommandError> {
+        let action = self.action.as_str();
+        let space_or_file = self.space.is_some()
+            || self.path.is_some()
+            || self.name.is_some()
+            || self.encrypt.is_some()
+            || self.domains.is_some()
+            || self.all_domains.is_some()
+            || self.allow_sensitive.is_some()
+            || self.overwrite.is_some()
+            || self.lease.is_some();
+        if space_or_file {
+            return Err(CommandError::invalid_argument(format!(
+                "state {action} manages the user's state key: it takes no space, lease, file or domains"
+            )));
+        }
+        if self.action == StateAction::KeyStatus {
+            if self.key_id.is_some() || self.confirm.is_some() {
+                return Err(CommandError::invalid_argument(
+                    "state keyStatus takes no options (keyId and confirm are keyDelete options)",
+                ));
+            }
+            return Ok(());
+        }
+        let Some(id) = self.key_id.as_deref().filter(|id| valid_state_key_id(id)) else {
+            return Err(CommandError::invalid_argument(
+                "state keyDelete needs keyId (1..=64 letters, digits or dashes; see state keyStatus)",
+            ));
+        };
+        if self.confirm != Some(true) {
+            return Err(state_key_confirm_required(id));
+        }
+        Ok(())
+    }
+    /// `save`/`load` read or change credentials of the space; the key actions have no
+    /// space to lease.
     pub fn requires_lease(&self) -> bool {
-        true
+        !self.action.is_key()
     }
     pub fn all_domains(&self) -> bool {
         self.all_domains == Some(true)
@@ -119,6 +227,9 @@ impl StateQuery {
     }
     pub fn overwrite(&self) -> bool {
         self.overwrite == Some(true)
+    }
+    pub fn encrypt(&self) -> bool {
+        self.encrypt == Some(true)
     }
 }
 
@@ -286,6 +397,265 @@ pub fn parse_state_file(bytes: &[u8]) -> Result<StateFile, CommandError> {
     Ok(file)
 }
 
+/// Spec 033 (R2): `encryption` of a [`STATE_FORMAT_ENCRYPTED`] file. No secret here: the
+/// key stays in the Secret Service under `keyId`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateEncryption {
+    pub algorithm: String,
+    pub key_source: String,
+    pub key_id: String,
+    /// Base64 of the 12-byte GCM nonce.
+    pub nonce: String,
+}
+
+/// Spec 033 (R2): an encrypted state file. `ciphertext` (base64) is the AES-256-GCM
+/// encryption of a whole `nautaz.state/v1` document with [`Self::aad`] as associated
+/// data: changing any header field or byte of the ciphertext fails authentication.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateEnvelope {
+    pub format: String,
+    pub created_at: String,
+    pub nautaz_version: String,
+    pub encryption: StateEncryption,
+    pub ciphertext: String,
+}
+impl std::fmt::Debug for StateEnvelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateEnvelope")
+            .field("format", &self.format)
+            .field("encryption", &self.encryption)
+            .field("ciphertextBytes", &self.ciphertext.len())
+            .finish()
+    }
+}
+impl StateEnvelope {
+    /// The header of a new envelope (`ciphertext` filled after sealing with [`Self::aad`]).
+    pub fn new(created_at_unix_ms: u64, version: &str, key_id: &str, nonce_b64: &str) -> Self {
+        Self {
+            format: STATE_FORMAT_ENCRYPTED.into(),
+            created_at: rfc3339_utc(created_at_unix_ms),
+            nautaz_version: version.into(),
+            encryption: StateEncryption {
+                algorithm: STATE_CIPHER.into(),
+                key_source: STATE_KEY_SOURCE.into(),
+                key_id: key_id.into(),
+                nonce: nonce_b64.into(),
+            },
+            ciphertext: String::new(),
+        }
+    }
+    /// Associated data: every header field, one per line (none may hold a control
+    /// character, so the encoding is unambiguous).
+    pub fn aad(&self) -> Vec<u8> {
+        [
+            self.format.as_str(),
+            &self.created_at,
+            &self.nautaz_version,
+            &self.encryption.algorithm,
+            &self.encryption.key_source,
+            &self.encryption.key_id,
+            &self.encryption.nonce,
+        ]
+        .join("\n")
+        .into_bytes()
+    }
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec_pretty(self).unwrap_or_default();
+        bytes.push(b'\n');
+        bytes
+    }
+}
+
+/// What a state file holds: a plain v1 document or an encrypted v2 envelope.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateDocument {
+    Plain(StateFile),
+    Encrypted(StateEnvelope),
+}
+
+fn is_base64(text: &str) -> bool {
+    let body = text.trim_end_matches('=');
+    !text.is_empty()
+        && text.len().is_multiple_of(4)
+        && text.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+}
+
+/// A key id: 1..=64 of `[A-Za-z0-9-]`.
+pub fn valid_state_key_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_STATE_KEY_ID_BYTES
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Parse a state file of either format: v1 through [`parse_state_file`], v2 as an
+/// envelope whose shape is checked here (decryption needs the key: `nautaz-import`).
+/// Shape problems are `STATE_FORMAT`; a failed authentication later is
+/// `STATE_FILE_INVALID`.
+pub fn parse_state_document(bytes: &[u8]) -> Result<StateDocument, CommandError> {
+    let format_error = |message: String| CommandError::new("STATE_FORMAT", message);
+    if bytes.len() as u64 > MAX_STATE_FILE_BYTES {
+        return Err(format_error(format!(
+            "the state file is larger than {MAX_STATE_FILE_BYTES} bytes"
+        )));
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|error| {
+        format_error(format!(
+            "the state file is not JSON (line {})",
+            error.line()
+        ))
+    })?;
+    if value.get("format").and_then(Value::as_str) != Some(STATE_FORMAT_ENCRYPTED) {
+        return parse_state_file(bytes).map(StateDocument::Plain);
+    }
+    let envelope: StateEnvelope = serde_json::from_value(value).map_err(|error| {
+        let text = error.to_string();
+        let field = text
+            .split('`')
+            .nth(1)
+            .filter(|_| text.starts_with("unknown field") || text.starts_with("missing field"))
+            .map(|field| format!(" (field {field})"))
+            .unwrap_or_default();
+        format_error(format!(
+            "the state file does not have the {STATE_FORMAT_ENCRYPTED} shape{field}"
+        ))
+    })?;
+    let encryption = &envelope.encryption;
+    if encryption.algorithm != STATE_CIPHER {
+        return Err(format_error(format!(
+            "unsupported cipher {:?} (expected {STATE_CIPHER})",
+            encryption.algorithm
+        )));
+    }
+    if encryption.key_source != STATE_KEY_SOURCE {
+        return Err(format_error(format!(
+            "unsupported key source {:?} (expected {STATE_KEY_SOURCE})",
+            encryption.key_source
+        )));
+    }
+    if !valid_state_key_id(&encryption.key_id) {
+        return Err(format_error(
+            "encryption.keyId must be 1..=64 letters, digits or dashes".into(),
+        ));
+    }
+    if encryption.nonce.len() != STATE_NONCE_B64_LEN || !is_base64(&encryption.nonce) {
+        return Err(format_error(
+            "encryption.nonce must be the base64 of 12 bytes".into(),
+        ));
+    }
+    if !is_base64(&envelope.ciphertext) {
+        return Err(format_error("ciphertext must be base64".into()));
+    }
+    if bad_text(&envelope.created_at, 64) || bad_text(&envelope.nautaz_version, 64) {
+        return Err(format_error(
+            "createdAt and nautazVersion must be short text".into(),
+        ));
+    }
+    Ok(StateDocument::Encrypted(envelope))
+}
+
+/// Spec 033 (R2): the envelope did not authenticate (changed header or ciphertext, or not
+/// the key it names). Never says which byte.
+pub fn state_file_invalid() -> CommandError {
+    CommandError::new(
+        "STATE_FILE_INVALID",
+        "the encrypted state file failed authentication: it was changed after it was saved, or it is damaged",
+    )
+}
+
+/// Spec 033 (R2): the key named by an encrypted file is not available. `reason` names the
+/// cause (no Secret Service, locked, not on this machine); never key material.
+pub fn state_key_unavailable(key_id: &str, reason: &str) -> CommandError {
+    CommandError::new(
+        "STATE_KEY_UNAVAILABLE",
+        format!(
+            "the key {key_id} of this encrypted state file is not available: {reason}. An encrypted state file only opens on the machine and user account that saved it; save it again without encrypt to move it"
+        ),
+    )
+    .with_details(json!({"keyId": key_id, "keySource": STATE_KEY_SOURCE}))
+}
+
+/// Spec 039 (R2): label of the key item in the user's keyring (Seahorse shows it).
+pub const STATE_KEY_LABEL: &str = "Nautaz state file key";
+
+const STATE_KEY_DELETE_CONSEQUENCE: &str = "every state file encrypted with this key cannot be opened any more, on any machine; there is no recovery";
+
+/// Spec 039 (R2): `keyDelete` without `confirm:true`.
+pub fn state_key_confirm_required(key_id: &str) -> CommandError {
+    CommandError::new(
+        "STATE_KEY_CONFIRM_REQUIRED",
+        format!(
+            "deleting the state key {key_id} needs confirm:true: {STATE_KEY_DELETE_CONSEQUENCE}. Load and save those files again without encrypt first if you still need them"
+        ),
+    )
+    .with_details(json!({"keyId": key_id}))
+}
+
+/// Spec 039 (R2): `keyDelete` of an id the keyring does not hold.
+pub fn state_key_not_found(key_id: &str) -> CommandError {
+    CommandError::new(
+        "STATE_KEY_NOT_FOUND",
+        format!("there is no state key {key_id} in this user's keyring (see state keyStatus)"),
+    )
+    .with_details(json!({"keyId": key_id}))
+}
+
+/// Spec 039 (R2): one state key as `keyStatus` shows it (never the key itself).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateKeyInfo {
+    pub key_id: String,
+    /// The key new encrypted files are sealed with.
+    pub current: bool,
+}
+
+/// Spec 039 (R2): the `keyStatus` answer. A keyring that does not answer is a report
+/// (`available:false` with the reason), not an error.
+pub fn state_key_status_report(
+    key_source: &str,
+    keys: Result<Vec<StateKeyInfo>, CommandError>,
+) -> Value {
+    let mut report = json!({
+        "action": StateAction::KeyStatus.as_str(),
+        "keySource": key_source,
+        "label": STATE_KEY_LABEL,
+        "warning": format!("state keyDelete removes a key for good: {STATE_KEY_DELETE_CONSEQUENCE}"),
+    });
+    match keys {
+        Ok(keys) => {
+            report["available"] = json!(true);
+            report["present"] = json!(!keys.is_empty());
+            report["current"] = json!(keys.iter().find(|key| key.current).map(|key| &key.key_id));
+            report["keys"] = keys
+                .iter()
+                .map(|key| json!({"keyId": key.key_id, "current": key.current}))
+                .collect();
+        }
+        Err(error) => {
+            report["available"] = json!(false);
+            report["present"] = Value::Null;
+            report["current"] = Value::Null;
+            report["keys"] = json!([]);
+            report["reason"] = json!(error.message);
+        }
+    }
+    report
+}
+
+/// Spec 039 (R2): the `keyDelete` answer.
+pub fn state_key_delete_report(key_source: &str, key_id: &str) -> Value {
+    json!({
+        "action": StateAction::KeyDelete.as_str(),
+        "deleted": true,
+        "keyId": key_id,
+        "keySource": key_source,
+        "warning": format!("deleted: {STATE_KEY_DELETE_CONSEQUENCE}. The next encrypted save creates a new key"),
+    })
+}
+
 fn bad_text(text: &str, max: usize) -> bool {
     text.len() > max || text.chars().any(char::is_control)
 }
@@ -409,15 +779,47 @@ pub fn validate_state_path_syntax(path: &str) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// Spec 033 (R3): a file name inside the `state` folder: 1..=128 bytes of
+/// `[A-Za-z0-9._-]`, starting with a letter or digit, no `..`, ending in `.json`. No
+/// separators, so it can never leave the folder.
+pub fn validate_state_name(name: &str) -> Result<(), CommandError> {
+    let valid = name.len() > ".json".len()
+        && name.len() <= MAX_STATE_NAME_BYTES
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !name.contains("..")
+        && name.ends_with(".json");
+    if valid {
+        Ok(())
+    } else {
+        Err(path_error(format!(
+            "name must be a file name in the state folder: 1..={MAX_STATE_NAME_BYTES} letters, digits, '.', '_' or '-', starting with a letter or digit and ending in .json (no folders, no absolute paths, no ..)"
+        )))
+    }
+}
+
+/// Spec 033 (R3): the absolute path of `name` in the state folder `state_dir`.
+pub fn state_name_path(state_dir: &Path, name: &str) -> Result<String, CommandError> {
+    validate_state_name(name)?;
+    Ok(state_dir.join(name).display().to_string())
+}
+
 /// The file `save`/`load` may use: explicit absolute path without `.`/`..`, an existing
 /// parent folder, no symlink as last component, a regular file (`load`: existing; `save`:
 /// absent unless `overwrite`) and outside `forbidden` (Nautaz artifacts, evidence and
 /// profile folders). Returns the path with its parent canonicalized.
+///
+/// Spec 033 (R3): a file directly inside `state_dir` (the configured `state` folder,
+/// itself under the artifacts base by default) is allowed whatever `forbidden` says;
+/// `name` (MCP) is always resolved there.
 pub fn check_state_path(
     path: &str,
     action: StateAction,
     overwrite: bool,
     forbidden: &[PathBuf],
+    state_dir: Option<&Path>,
 ) -> Result<PathBuf, CommandError> {
     validate_state_path_syntax(path)?;
     let parsed = Path::new(path);
@@ -433,7 +835,10 @@ pub fn check_state_path(
         .filter(|parent| parent.is_dir())
         .ok_or_else(|| path_error("the folder of path does not exist"))?;
     let resolved = parent.join(name);
-    for root in forbidden {
+    let in_state_dir = state_dir
+        .map(|dir| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()))
+        .is_some_and(|dir| dir == parent);
+    for root in forbidden.iter().filter(|_| !in_state_dir) {
         let root = root.canonicalize().unwrap_or_else(|_| root.clone());
         if resolved.starts_with(&root) {
             return Err(path_error(format!(
@@ -701,9 +1106,9 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         let forbidden = vec![artifacts.clone(), profile.clone()];
         let save = |path: &str, overwrite: bool| {
-            check_state_path(path, StateAction::Save, overwrite, &forbidden)
+            check_state_path(path, StateAction::Save, overwrite, &forbidden, None)
         };
-        let load = |path: &str| check_state_path(path, StateAction::Load, false, &forbidden);
+        let load = |path: &str| check_state_path(path, StateAction::Load, false, &forbidden, None);
         let file = root.join("tienda.json");
         let file_text = file.to_str().unwrap();
         // A new file in an existing folder.
@@ -862,6 +1267,8 @@ mod tests {
         assert_eq!(parse_state_file(&too_big).unwrap_err().code, "STATE_FORMAT");
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s027_r7_state_load_is_a_clearable_cookie_session() {
         let load = query(
@@ -899,6 +1306,8 @@ mod tests {
         assert!(sessions.remove("id-1").is_some());
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s027_r6_state_applies_cookie_policy_and_domains_required() {
         // Domains are required in save and load (domains or allDomains:true, not both).
@@ -997,5 +1406,331 @@ mod tests {
         for value in ["v1", "v2", "v4", "cf_clearance\":"] {
             assert!(!text.contains(&format!("\"{value}\"")), "{text}");
         }
+    }
+
+    #[test]
+    fn s033_r2_encrypt_is_a_save_option_and_the_envelope_shape_is_checked() {
+        // encrypt only on save; load detects the format.
+        let save = query(json!({"space":"s","action":"save","name":"tienda.json",
+            "domains":["tienda.example.test"],"encrypt":true}))
+        .unwrap();
+        assert!(save.encrypt());
+        assert!(
+            query(json!({"space":"s","action":"load","name":"tienda.json",
+            "domains":["tienda.example.test"],"encrypt":true}))
+            .is_err()
+        );
+        // A new envelope: header in clear, no key material, v2 id.
+        let mut envelope = StateEnvelope::new(
+            1_796_551_200_000,
+            "0.3.0",
+            "6f1c3a2e-0d4b-4c49-9a59-2b1d8f6c7e10",
+            "AAECAwQFBgcICQoL",
+        );
+        envelope.ciphertext = "c2VhbGVkIGJ5dGVz".into();
+        assert_eq!(envelope.format, STATE_FORMAT_ENCRYPTED);
+        assert_eq!(envelope.encryption.algorithm, STATE_CIPHER);
+        assert_eq!(envelope.encryption.key_source, STATE_KEY_SOURCE);
+        let bytes = envelope.to_bytes();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains("\"format\": \"nautaz.state/v2\""), "{text}");
+        assert!(text.contains("\"keyId\""), "{text}");
+        assert_eq!(
+            parse_state_document(&bytes).unwrap(),
+            StateDocument::Encrypted(envelope.clone())
+        );
+        // The associated data covers every header field, never the ciphertext.
+        let aad = envelope.aad();
+        let mut changed = envelope.clone();
+        changed.ciphertext = "b3RoZXI=".into();
+        assert_eq!(changed.aad(), aad);
+        for edit in [
+            |e: &mut StateEnvelope| e.created_at = "2027-01-01T00:00:00Z".into(),
+            |e: &mut StateEnvelope| e.nautaz_version = "9.9.9".into(),
+            |e: &mut StateEnvelope| e.encryption.key_id = "other".into(),
+            |e: &mut StateEnvelope| e.encryption.nonce = "BBECAwQFBgcICQoL".into(),
+        ] {
+            let mut copy = envelope.clone();
+            edit(&mut copy);
+            assert_ne!(copy.aad(), aad);
+        }
+        // Debug shows no ciphertext.
+        assert!(!format!("{envelope:?}").contains("c2VhbGVk"));
+        // A plain v1 document still parses as before.
+        let plain = StateFile::new(0, "0.3.0", vec![cookie("a", "x.test", "v")], vec![]);
+        assert_eq!(
+            parse_state_document(&plain.to_bytes()).unwrap(),
+            StateDocument::Plain(plain)
+        );
+        // Shape problems of the envelope are STATE_FORMAT.
+        let good: Value = serde_json::from_slice(&bytes).unwrap();
+        let broken = |path: &[&str], value: Value| {
+            let mut v = good.clone();
+            let mut slot = &mut v;
+            for key in &path[..path.len() - 1] {
+                slot = &mut slot[*key];
+            }
+            slot[path[path.len() - 1]] = value;
+            v.to_string().into_bytes()
+        };
+        for bad in [
+            broken(&["encryption", "algorithm"], json!("AES-128-CBC")),
+            broken(&["encryption", "keySource"], json!("file")),
+            broken(&["encryption", "keyId"], json!("bad id/../x")),
+            broken(&["encryption", "keyId"], json!("")),
+            broken(&["encryption", "nonce"], json!("short")),
+            broken(&["encryption", "nonce"], json!("AAECAwQFBgcICQoLDA==")),
+            broken(&["ciphertext"], json!("not base64!")),
+            broken(&["ciphertext"], json!("")),
+            broken(&["createdAt"], json!("line\nbreak")),
+            broken(&["extra"], json!(1)),
+            json!({"format": STATE_FORMAT_ENCRYPTED})
+                .to_string()
+                .into_bytes(),
+        ] {
+            let error = parse_state_document(&bad).unwrap_err();
+            assert_eq!(
+                error.code,
+                "STATE_FORMAT",
+                "{}",
+                String::from_utf8_lossy(&bad)
+            );
+        }
+        // Errors of the encrypted path name the cause and carry no key material.
+        let invalid = state_file_invalid();
+        assert_eq!(invalid.code, "STATE_FILE_INVALID");
+        let missing = state_key_unavailable("k-1", "the Secret Service is not running");
+        assert_eq!(missing.code, "STATE_KEY_UNAVAILABLE");
+        assert!(missing.message.contains("Secret Service is not running"));
+        assert!(missing.message.contains("k-1"));
+        assert_eq!(missing.details.unwrap()["keyId"], "k-1");
+        assert!(valid_state_key_id("6f1c3a2e-0d4b-4c49-9a59-2b1d8f6c7e10"));
+        assert!(!valid_state_key_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn s033_r3_state_name_rules() {
+        // Exactly one of path or name.
+        assert!(
+            query(json!({"space":"s","action":"save","name":"tienda.json","allDomains":true}))
+                .is_ok()
+        );
+        assert!(query(json!({"space":"s","action":"save","allDomains":true})).is_err());
+        for good in ["tienda.json", "a.json", "Tienda_2026-12.json", "x.y.json"] {
+            assert!(validate_state_name(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            ".json",
+            ".hidden.json",
+            "-x.json",
+            "tienda",
+            "tienda.txt",
+            "../tienda.json",
+            "a/b.json",
+            "a\\b.json",
+            "/abs.json",
+            "a..json",
+            "espa ce.json",
+            "ñ.json",
+            "a\0.json",
+            &format!("{}.json", "a".repeat(MAX_STATE_NAME_BYTES)),
+        ] {
+            let error = validate_state_name(bad).unwrap_err();
+            assert_eq!(error.code, "STATE_PATH_INVALID", "{bad:?}");
+            assert!(
+                query(json!({"space":"s","action":"load","name":bad,"allDomains":true})).is_err(),
+                "{bad:?}"
+            );
+        }
+        // The name resolves inside the state folder, which may sit under a forbidden root
+        // (the artifacts base): files directly in it are allowed, nothing else is.
+        let root = temp_dir();
+        let artifacts = root.join("artifacts");
+        let state_dir = artifacts.join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(state_dir.join("nested")).unwrap();
+        let forbidden = vec![artifacts.clone()];
+        let path = state_name_path(&state_dir, "tienda.json").unwrap();
+        assert_eq!(
+            check_state_path(
+                &path,
+                StateAction::Save,
+                false,
+                &forbidden,
+                Some(&state_dir)
+            )
+            .unwrap(),
+            state_dir.join("tienda.json")
+        );
+        // Without the state folder exception the artifacts base still refuses it.
+        assert_eq!(
+            check_state_path(&path, StateAction::Save, false, &forbidden, None)
+                .unwrap_err()
+                .code,
+            "STATE_PATH_INVALID"
+        );
+        // A sub-folder of the state folder or another artifact folder stays forbidden.
+        let nested = state_dir.join("nested").join("x.json");
+        assert_eq!(
+            check_state_path(
+                nested.to_str().unwrap(),
+                StateAction::Save,
+                false,
+                &forbidden,
+                Some(&state_dir)
+            )
+            .unwrap_err()
+            .code,
+            "STATE_PATH_INVALID"
+        );
+        assert!(state_name_path(&state_dir, "../x.json").is_err());
+        // A symlink named like a state file is refused (no escaping through a link).
+        #[cfg(unix)]
+        {
+            let outside = root.join("outside.json");
+            std::fs::write(&outside, b"{}").unwrap();
+            std::os::unix::fs::symlink(&outside, state_dir.join("link.json")).unwrap();
+            let link = state_name_path(&state_dir, "link.json").unwrap();
+            assert_eq!(
+                check_state_path(
+                    &link,
+                    StateAction::Load,
+                    false,
+                    &forbidden,
+                    Some(&state_dir)
+                )
+                .unwrap_err()
+                .code,
+                "STATE_PATH_INVALID"
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn s039_r2_key_actions_take_no_space_and_delete_needs_an_id_and_confirm() {
+        // keyStatus: no space, no file, no domains; never gated by a lease.
+        let status = query(json!({"action":"keyStatus"})).unwrap();
+        assert_eq!(status.action, StateAction::KeyStatus);
+        assert!(status.action.is_key());
+        assert!(!status.requires_lease());
+        assert_eq!(status.space(), None);
+        for extra in [
+            json!({"space":"s"}),
+            json!({"name":"t.json"}),
+            json!({"path":"/tmp/t.json"}),
+            json!({"allDomains":true}),
+            json!({"domains":["tienda.example.test"]}),
+            json!({"encrypt":true}),
+            json!({"overwrite":true}),
+            json!({"lease":"t"}),
+            json!({"keyId":"0123abcd"}),
+            json!({"confirm":true}),
+        ] {
+            let mut bad = json!({"action":"keyStatus"});
+            for (key, value) in extra.as_object().unwrap() {
+                bad[key] = value.clone();
+            }
+            assert_eq!(
+                query(bad.clone()).unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
+        // keyDelete: an explicit key id and confirm:true; without confirm the error warns
+        // that the files encrypted with that key become unreadable.
+        let delete =
+            query(json!({"action":"keyDelete","keyId":"0123abcd","confirm":true})).unwrap();
+        assert_eq!(delete.key_id.as_deref(), Some("0123abcd"));
+        assert!(!delete.requires_lease());
+        let error = query(json!({"action":"keyDelete","keyId":"0123abcd"})).unwrap_err();
+        assert_eq!(error.code, "STATE_KEY_CONFIRM_REQUIRED");
+        assert!(
+            error.message.contains("cannot be opened"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.details.as_ref().unwrap()["keyId"], "0123abcd");
+        assert_eq!(
+            query(json!({"action":"keyDelete","keyId":"0123abcd","confirm":false}))
+                .unwrap_err()
+                .code,
+            "STATE_KEY_CONFIRM_REQUIRED"
+        );
+        for bad in [
+            json!({"action":"keyDelete","confirm":true}),
+            json!({"action":"keyDelete","keyId":"","confirm":true}),
+            json!({"action":"keyDelete","keyId":"../x","confirm":true}),
+            json!({"action":"keyDelete","keyId":"a".repeat(65),"confirm":true}),
+            json!({"action":"keyDelete","keyId":"0123abcd","confirm":true,"space":"s"}),
+            json!({"action":"keyDelete","keyId":"0123abcd","confirm":true,"name":"t.json"}),
+        ] {
+            assert_eq!(
+                query(bad.clone()).unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
+        // save/load still need a space; keyId and confirm are key options only.
+        assert!(query(json!({"action":"save","name":"t.json","allDomains":true})).is_err());
+        assert!(
+            query(json!({"space":"s","action":"save","name":"t.json","allDomains":true,"confirm":true}))
+                .is_err()
+        );
+        assert!(
+            query(json!({"space":"s","action":"load","name":"t.json","allDomains":true,"keyId":"0123abcd"}))
+                .is_err()
+        );
+        let save =
+            query(json!({"space":"s","action":"save","name":"t.json","allDomains":true})).unwrap();
+        assert_eq!(save.space(), Some("s"));
+        assert!(!save.action.is_key());
+    }
+
+    #[test]
+    fn s039_r2_key_reports_name_ids_never_key_material() {
+        let report = state_key_status_report(
+            "test-keyring",
+            Ok(vec![StateKeyInfo {
+                key_id: "0123abcd".into(),
+                current: true,
+            }]),
+        );
+        assert_eq!(report["action"], "keyStatus");
+        assert_eq!(report["keySource"], "test-keyring");
+        assert_eq!(report["available"], true);
+        assert_eq!(report["present"], true);
+        assert_eq!(report["current"], "0123abcd");
+        assert_eq!(report["keys"][0]["keyId"], "0123abcd");
+        assert_eq!(report["label"], STATE_KEY_LABEL);
+        assert!(report["warning"].as_str().unwrap().contains("keyDelete"));
+        // No key yet: present false, current null.
+        let empty = state_key_status_report("secret-service", Ok(vec![]));
+        assert_eq!(empty["present"], false);
+        assert!(empty["current"].is_null());
+        assert_eq!(empty["keys"], json!([]));
+        // The store did not answer: a report (not an error) with the reason.
+        let down = state_key_status_report(
+            "secret-service",
+            Err(CommandError::new("STATE_KEY_UNAVAILABLE", "no session bus")),
+        );
+        assert_eq!(down["available"], false);
+        assert!(down["present"].is_null());
+        assert!(down["reason"].as_str().unwrap().contains("no session bus"));
+        // Delete: names the id and the consequence.
+        let deleted = state_key_delete_report("test-keyring", "0123abcd");
+        assert_eq!(deleted["action"], "keyDelete");
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(deleted["keyId"], "0123abcd");
+        assert!(
+            deleted["warning"]
+                .as_str()
+                .unwrap()
+                .contains("cannot be opened")
+        );
+        let missing = state_key_not_found("0123abcd");
+        assert_eq!(missing.code, "STATE_KEY_NOT_FOUND");
+        assert_eq!(missing.details.as_ref().unwrap()["keyId"], "0123abcd");
     }
 }

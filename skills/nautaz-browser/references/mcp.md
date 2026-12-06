@@ -99,6 +99,12 @@ client sends no handshake: every request carries its version and capabilities in
   `path`/`childCount`; container names cut to 80 chars (`nameTruncated`). The result says
   `detail:"compact"` and, when truncated, a `hint` with the next `cursor`. About 57 % smaller.
   AX `states` stay; a `delta` keeps `removed`, compacts `added` nodes and `changed` rects.
+  With `interactiveOnly:true` the nodes are action rows (spec 030): `ref`, `role`, `name`,
+  `states`, `value` and flags that are not default, without `depth`, `rect` or an
+  `editable:true` implied by a text-entry role; on a long form that is about half the tokens
+  of the DOM compact snapshot. Need geometry? `detail:"full"` or `observe find`.
+  With `mode:"ax"`, cross-origin iframes (`crossOriginFrames:true`, nested ones too) and a
+  `scopeRef` `f<n>:r<m>` come from that frame's own accessibility tree (spec 036).
 - `observe find` is compact by default: `rect` as an array, `visible`/`inViewport` only when false.
 - `status` (`observe`, `workspace`, `inspect status`/`navigation`) drops `null`, empty lists
   and `…Dropped: 0` counters.
@@ -123,6 +129,8 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `maximize` | `space`, `fitViewport?`, `lease?` | `layout` (`action:"maximize"`) |
 | `restore` | — | `layout` (`action:"restore"`) |
 | `layout` | — | `layout` (`action:"status"`) |
+| `claim` | `space`, `owner?` (default `"mcp"`), `ttlMs?` | `space.claim` (spec 032): the `lease` token is returned **once**, here; keep it and pass it as `lease` to every later call on that space. It never appears in `status`, evidence or logs |
+| `release` | `space`, `lease` | `space.release` |
 
 ### `observe`
 
@@ -137,7 +145,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `html` | `space`, `selector`, `ref`, `revision`, `all`, `index`, `mode` (`outer`/`inner`), `cursor`, `maxChars`, `pretty`, `strip`, `maxDepth`, `frames` | `html` |
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
 | `pdf` | `space`, `media`, `paper`, `paperWidth`, `paperHeight`, `landscape`, `preferCssPageSize`, `margins`, `scale`, `printBackground`, `pageRanges`, `headerFooter`, `tagged`, `outline`, `lease` | `pdf` |
-| `expect` | `space`, `assert` (required object, see `commands.md` § expect), `not`, `timeoutMs`, `pollMs`, `lease` (only `updateBaseline`) | `expect` |
+| `expect` | `space`, `assert` (required object, see `commands.md` § expect), `not`, `timeoutMs`, `pollMs`, `crossOriginFrames`, `lease` (only `updateBaseline`) | `expect` |
 
 ### `act` (direct commands, not the F54 `act` command)
 
@@ -165,10 +173,12 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, … or `reset:true` | `emulation` |
 | `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate` and `state` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI) | `policy` |
 | `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
+| `consent` | `consent` (object: `action:"reject"` + one target `selector`/`text`/`ref`) — **reject only** (spec 032). `accept` (or `acceptMarketing`) is refused with `CONSENT_REJECT_ONLY` (`-32602` in 2025-11-25): accepting cookies is the user's decision, with the CLI `consent` command | `consent` |
 | `storage` | `storage` (object: `action` `set` + `items`, `remove` + `keys`, or `clear`; `origin?`, `area?`) — `list`/`get`/`indexedDb` go to `inspect` | `storage` |
-| `evaluate` | `evaluate` (object: `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?`). Announced always; answers `EVALUATE_DISABLED` unless the user started Nautaz with `--allow-evaluate`, and `POLICY_DENY` unless the user allowed the space. Never ask to enable it | `evaluate` |
+| `evaluate` | `evaluate` (object: `expression` or `function` + `arg`, `frame?`, `world?`, `timeoutMs?`, `maxResultBytes?`). Announced always; answers `EVALUATE_DISABLED` unless the user started Nautaz with `--allow-evaluate`, and `POLICY_DENY` unless the user allowed the space. `world:"main"` (spec 033) also needs the user's `--allow-evaluate-main-world` and `policy evaluate:"main"`. Never ask to enable it | `evaluate` |
+| `state` | `state` (object: `action` `save`/`load`, **`name`** (a file name in the user's state folder, see `inspect artifacts`), `domains` \| `allDomains`, `allowSensitive?`, `overwrite?`, `encrypt?`) — spec 033. `path` is refused (`-32602`): absolute paths, `..`, sub-folders and symlinks are for the user's CLI. `load` only into a fresh space. Values never returned. `keyStatus`/`keyDelete` (the user's state key, spec 039) are refused | `state` |
 
-The parameters of `emulation`, `policy`, `route`, `storage`, `evaluate`, `record`, `har` and `trace` travel in one
+The parameters of `emulation`, `policy`, `route`, `storage`, `evaluate`, `state`, `record`, `har` and `trace` travel in one
 object named after the command (as with `canopy`/`cookies`); `space`/`lease` stay top-level and
 are rejected inside it. The arguments are validated like the daemon does before it is called
 (`-32602` for an invalid value, `route list` sent to `act` or `route add` sent to `inspect`).
@@ -176,8 +186,9 @@ are rejected inside it. The arguments are validated like the daemon does before 
 ### `run`
 
 `space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
-only) → `plan`. Same step ops as `commands.md` § plan (including `expect`), except `evaluate`:
-a `run` with an `evaluate` step (or `allowEvaluate`) is rejected with `-32602`.
+only) → `plan`. Same step ops as `commands.md` § plan (including `expect`, and `route`/`emulation`
+since spec 032), except `evaluate`: a `run` with an `evaluate` step (or `allowEvaluate`) is
+rejected with `-32602`.
 
 A failed `expect` (`EXPECT_FAILED`, `EXPECT_BASELINE_*`) is `isError:true` and its text keeps
 the details: `{"error":{"code","message","details":{"reason","expected","actual","candidates"?…}}}`.
@@ -211,12 +222,12 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 
 ### Not exposed over MCP
 
-`state` (state files hold credentials in the user's folders: `-32602` pointing to the
-CLI `state` command), `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
-cannot open evaluate for itself), `act` (F54 composite), `consent` (accepting or rejecting cookies and marketing is the user's
-decision), `crux` (needs a key from the environment and external network), `cancel` (the MCP
-server is sequential and does not read stdin during a call, so a cancel tool could never run in
-time), `space.claim`/`space.release`, `shutdown`, and resource record listings. Use
+`state` with a `path` (only `name` inside the state folder, spec 033), `state` in `inspect` and
+in `run` plans, `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
+cannot open evaluate for itself), `act` (F54 composite), `consent accept` (accepting cookies and
+marketing is the user's decision; `reject` is available), `crux` (needs a key from the environment
+and external network), `cancel` (the MCP server is sequential and does not read stdin during a
+call, so a cancel tool could never run in time), `shutdown`, and resource record listings. Use
 `nautaz cli` (or the socket) for those; they work on the same spaces because both talk to the
 same daemon.
 
@@ -252,6 +263,10 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"act","arguments":{"action":"policy","space":"SP","policy":{"routes":"allow"}}}}
 {"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"act","arguments":{"action":"route","space":"SP","route":{"action":"add","rule":{"url":"*/api/cart","fulfill":{"status":500,"contentType":"application/json","body":"{\"error\":\"boom\"}"}}}}}}
 {"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"route","space":"SP","route":{"action":"list"}}}}
+{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"claim","space":"SP","owner":"agent-a"}}}
+{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"consent","space":"SP","lease":"LEASE","consent":{"action":"reject","selector":"#reject-all"}}}}
+{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","lease":"LEASE","steps":[{"op":"route","action":"add","rule":{"url":"*/api/cart","fulfill":{"status":500,"body":"{}"}}},{"op":"emulation","network":"slow3g"},{"op":"navigate","url":"http://127.0.0.1:8765/cart"}]}}}
+{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"release","space":"SP","lease":"LEASE"}}}
 {"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"geolocation":{"latitude":35.6762,"longitude":139.6503},"permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo","acceptLanguage":"ja-JP"}}}}
 {"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"network":"slow3g","cpuThrottling":4}}}}
 {"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"har","space":"SP","har":{"urlContains":"/api/"}}}}
@@ -261,6 +276,8 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"storage","space":"SP","storage":{"action":"get","keys":["theme"]}}}}
 {"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"act","arguments":{"action":"storage","space":"SP","storage":{"action":"set","items":{"theme":"dark"}}}}}
 {"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"act","arguments":{"action":"evaluate","space":"SP","evaluate":{"function":"(sel) => document.querySelectorAll(sel).length","arg":"h2"}}}}
+{"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"act","arguments":{"action":"state","space":"SP","state":{"action":"save","name":"shop.json","domains":["shop.example.test"]}}}}
+{"jsonrpc":"2.0","id":53,"method":"tools/call","params":{"name":"act","arguments":{"action":"state","space":"NEW","state":{"action":"load","name":"shop.json","domains":["shop.example.test"]}}}}
 {"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"start","captureFrames":true}}}
 {"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"observe","arguments":{"action":"screenshot","space":"SP","mode":"clip","clip":{"x":0,"y":0,"width":320,"height":200},"inline":true}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"observe","arguments":{"action":"text","space":"SP","format":"markdown","maxChars":5000}}}

@@ -34,6 +34,9 @@ pub fn artifact_write(command: &Command) -> Option<(Category, u64)> {
             Some((Category::Evidence, 0))
         }
         Command::Pdf(_) => Some((Category::Pdf, 0)),
+        // Spec 032: HAR exports and finished traces have their own folders and quotas.
+        Command::Har(_) => Some((Category::Har, 0)),
+        Command::Trace(query) if query.action == "stop" => Some((Category::Traces, 0)),
         // Spec 023: a visual assertion writes its baseline or the actual/diff PNGs.
         Command::Expect(query) if matches!(query.assertion, Assertion::Screenshot { .. }) => {
             Some((Category::Screenshots, 0))
@@ -422,6 +425,8 @@ mod tests {
             artifacts: 64,
             recordings: 0,
             evidence: 0,
+            har: 0,
+            traces: 0,
         };
         let mut host = HostEngine::new(fake, quotas, root.clone())
             .with_fact("display", json!({"mode": "headless"}))

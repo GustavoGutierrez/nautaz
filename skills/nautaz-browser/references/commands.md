@@ -132,7 +132,7 @@ Always follow `navigate` with `wait` (`load`, a selector, text or URL).
 | `valueMaxChars` | 500 | 1–20,000 |
 | `crossOriginFrames` | false | also probe cross-origin frames (refs `f<n>:r<m>`); ignored when `scope` is set |
 | `mode` | `dom` | `dom` (DOM probe) or `ax` (Chromium accessibility tree, spec 024) |
-| `interactiveOnly` | false | only what you can act on: interactive roles (`button`, `link`, `textbox`, `checkbox`, …), editable or `tabindex>=0` |
+| `interactiveOnly` | false | only what you can act on: interactive roles (`button`, `link`, `textbox`, `checkbox`, …), editable or `tabindex>=0`; in `ax` the options of a native `<select>` are left out (choose them with `select` on the combobox); the result says `"interactiveOnly":true` |
 | `scopeRef` | none | a ref as subtree root (exclusive with `scope`); gone → `STALE_REFERENCE` |
 | `delta` | false | only what changed since a baseline (`since` or the latest one with the same params); not with `cursor` |
 | `since` | none | a `snapshotId` (`"<navigationId>:<n>"`); needs `delta` |
@@ -172,16 +172,25 @@ each node to the same ref registry, so a ref from `ax` and from `dom` for the sa
 the same and acts the same. `role`/`name` are the computed ones (labels, `aria-*`, hidden
 content dropped), nodes carry `states` (`checked`/`pressed` true/false/`"mixed"`, `expanded`,
 `selected`, `disabled`, `focused`, `required`, `invalid`, `level`) and `derivation:"ax"`.
-Same-origin iframes and closed shadow roots are included; cross-origin frames have no tree in
-this session: with `crossOriginFrames:true` the DOM probe fills them and each such node says
-`"derivation":"dom-js"`. A DevTools failure is `AX_UNAVAILABLE` (never a silent fallback).
+Same-origin iframes and closed shadow roots are included. Cross-origin frames (specs 030,
+036): with `crossOriginFrames:true`, every cross-origin frame, also one nested in another
+cross-origin frame, is read through its own DevTools session (its real AX tree: roles, names,
+`states`), with the same `f<n>:r<m>` refs and rects as `dom`. `scopeRef` on an `f<n>:r<m>` ref
+reads that frame's AX tree the same way (run a `crossOriginFrames:true` snapshot first so the
+ref exists). Only a frame whose session fails keeps the DOM probe fill, and each such node says
+`"derivation":"dom-js"`. A DevTools failure of the page itself is `AX_UNAVAILABLE` (never a
+silent fallback).
 
 Every snapshot has `snapshotId`. With `delta:true` the result has no `nodes` but
 `{"since","delta":{"added":[…nodes],"removed":["r7"],"changed":[{"ref","states"|"name"|"role"|"value"(+"rect")}],"moved":["r9"]},"unchanged":N}`
 (`moved`: only the position changed, e.g. a layout shift; snapshot again if you need rects).
 When the baseline cannot be used the result is the full page plus
 `"delta":{"baseline":"missing","reason":"navigated"|"parameters"|"evicted"|"incomplete"|"tooLarge"}`.
-Two baselines per space are kept, in memory, never with values (only a hash).
+Baselines (spec 030): the last two of each parameter set (mode, filters, scope), for up to four
+sets per space, in memory, never with values (only a hash). A different set never evicts
+yours: the default snapshot `act` returns with `include.snapshot` is its own set (and has a
+`snapshotId` you can pass as `since`). `delta:true` without `since` diffs against the latest
+baseline with the same parameters.
 
 Refs (spec 007): a ref stays valid while its element stays connected to the same document, and
 the same element keeps the same ref across snapshots. A removed/replaced element, a navigation
@@ -353,7 +362,7 @@ redacted for sensitive fields and typed secrets.
 
 `space`, `assert` (required), `not` (false), `timeoutMs` (0–30000, default 5000; 0 = one
 attempt), `pollMs` (10–1000, default 100; ≥ 250 for screenshots), `lease?` (only
-`updateBaseline`).
+`updateBaseline`), `crossOriginFrames` (false; also look inside cross-origin iframes).
 
 | `assert.kind` | Fields | Passes when |
 | --- | --- | --- |
@@ -364,7 +373,7 @@ attempt), `pollMs` (10–1000, default 100; ≥ 250 for screenshots), `lease?` (
 | `state` | `locator`, `state` (`visible`, `hidden`, `enabled`, `disabled`, `checked`, `unchecked`, `focused`, `editable`) | the single match is in that state (`hidden` also passes with no match) |
 | `value` | `locator`, `value`, `match?` (default `exact`; `contains`, `regex`) | the single match's form value matches |
 | `attribute` | `locator`, `name`, `value?`, `match?` | the attribute is present (and matches `value`) |
-| `screenshot` | `baseline` (`[a-z0-9._-]`, ≤ 64), `mode?` (`viewport`/`element`/`clip`), `ref?`/`revision?`, `clip?`, `threshold?` (0–1, default 0.1), `maxDiffPixels?` (default 0) or `maxDiffRatio?`, `mask?` (≤ 16 of `{ref}` or `{x,y,width,height}` in viewport CSS px), `updateBaseline?` | the capture matches `<screenshots>/baselines/<baseline>.png` (YIQ distance per pixel) |
+| `screenshot` | `baseline` (`[a-z0-9._-]`, ≤ 64), `mode?` (`viewport`/`element`/`clip`), `ref?`/`revision?`, `clip?`, `threshold?` (0–1, default 0.1), `maxDiffPixels?` (default 0) or `maxDiffRatio?`, `mask?` (≤ 16 of `{ref}` or `{x,y,width,height}` in viewport CSS px), `ignoreAntialiasing?` (default true), `updateBaseline?` | the capture matches `<baselines>/<baseline>.png` (YIQ distance per pixel; antialiased edge pixels do not count unless `ignoreAntialiasing:false`) |
 
 `locator` (shared with `find` and Gherkin, spec 025): exactly one of `{ref, revision?}`,
 `{role, name?, exact?}` (`exact` default true), `{name, exact?}` (any element with a
@@ -375,6 +384,15 @@ collapsed, `exact:true` = whole string, case-sensitive; `exact:false` = case-ins
 substring. Strings up to 2000 characters. Non-ref locators only see visible elements; a ref
 without `revision` that is gone counts as no match.
 
+`crossOriginFrames:true` (spec 029) runs the same probe inside every cross-origin iframe
+(OOPIF, up to 16, like `snapshot` F24) for `role`/`name`/`text`/`selector` locators and for
+page `text`: matches there get `f<n>:r<m>` refs (they act like snapshot refs) and `frameId`
+in `actual` and in `candidates`; `count` sums every document; page text appends each frame's
+text. Rejected (`INVALID_ARGUMENT`) with `url`, `title`, `screenshot` and `ref` locators (an
+`f<n>:r<m>` ref already reaches its frame). Off by default: without it nothing changes. Cost
+measured: one evaluation ~9 ms with 1 OOPIF, ~11 ms with 4 (2 ms without frames); the first
+call binds the frames (~60 ms).
+
 ```json
 {"method":"expect","params":{"space":"SP","assert":{"kind":"text","text":"Pedido confirmado"}}}
 {"method":"expect","params":{"space":"SP","assert":{"kind":"url","url":"/checkout/done","match":"contains"},"timeoutMs":10000}}
@@ -384,6 +402,8 @@ without `revision` that is gone counts as no match.
 {"method":"expect","params":{"space":"SP","assert":{"kind":"attribute","locator":{"ref":"r12"},"name":"aria-expanded","value":"true"}}}
 {"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"home-hero","updateBaseline":true}}}
 {"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"home-hero","maxDiffRatio":0.001,"mask":[{"x":0,"y":0,"width":300,"height":40}]}}}
+{"method":"expect","params":{"space":"SP","crossOriginFrames":true,"assert":{"kind":"state","locator":{"role":"button","name":"Pagar"},"state":"enabled"}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"logo","ignoreAntialiasing":false}}}
 ```
 
 ```jsonc
@@ -402,7 +422,14 @@ passes because the locator matches nothing (except `state:"hidden"` and `count`)
 rejected for `screenshot`. Visual: `updateBaseline:true` writes the PNG and a `.json` sidecar
 (size, dpr, mode, redacted URL) → `baselineCreated`/`baselineUpdated`; a missing baseline is
 `EXPECT_BASELINE_MISSING`; a failure writes `<screenshots>/diffs/<id>-actual.png` and
-`-diff.png` (red = different, blue = masked) and returns `actualPath`/`diffPath` in `actual`.
+`-diff.png` (red = different, yellow = antialiased and ignored, blue = masked) and returns
+`actualPath`/`diffPath` in `actual` (plus `diffPixels`, `antialiasedPixels`, `maskedPixels`).
+Masks are how to compare pages with clocks, counters or animations: mask the moving element
+(`{ref}`) or its rectangle. Baselines folder (spec 029): `<screenshots>/baselines` by default;
+`artifacts setDirs` `baselines`, `--baselines-dir` or `NAUTAZ_BASELINES_DIR` move it (for
+example into the project repository). Changing it moves nothing: copy the existing
+`<name>.png` + `<name>.json` pairs yourself. `artifacts prune` deletes old `diffs/` files and
+never the baselines.
 Canopy overlays are hidden for the capture (`overlaysHidden:true`). A running `expect` stops on
 `cancel` (`CANCELLED`). Plan step: `{"op":"expect","assert":…}` (no `space`/`lease`).
 
@@ -609,10 +636,18 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `screenshot` | `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` |
 | `pdf` | same params as the command (no `space`/`lease`: the plan's are used) |
 | `expect` | `assert`, `not?`, `timeoutMs?` (capped by the remaining deadline), `pollMs?`; `${name}` in texts, URLs, locators; `updateBaseline` only with the plan lease |
+| `route` | `action` (`add`/`remove`/`clear`; not `list`), `rule`, `id` (spec 032). `${name}` only in `rule.url`/`urlRegex` and header values, never in bodies. Needs `policy {routes:"allow"}` first (otherwise the step fails with `POLICY_DENY`) |
+| `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032) |
 | `evaluate` | `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?` (spec 027). Only with `allowEvaluate:true` on the plan (otherwise `INVALID_ARGUMENT`) **and** both evaluate keys on; the code is never interpolated (`${…}` is JavaScript). Not available in MCP `run` |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
-names and select values/labels. No `act` step, no branches, loops or retries.
+names and select values/labels. No `act` step, no branches, loops or retries. `har` and `trace`
+are not plan steps (they write files; call them after the plan). The evidence re-execution plan
+includes `route` and `emulation` steps (bodies and header values come back redacted with a note).
+
+```json
+{"method":"plan","params":{"space":"SP","variables":{"api":"http://127.0.0.1:8765"},"steps":[{"op":"route","action":"add","rule":{"url":"${api}/api/cart","times":1,"fulfill":{"status":500,"contentType":"application/json","body":"{}"}}},{"op":"emulation","network":"slow3g"},{"op":"navigate","url":"${api}/cart"},{"op":"expect","assert":{"kind":"text","text":"Try again"}},{"op":"emulation","reset":true},{"op":"route","action":"clear"}]}}
+```
 
 ```json
 {"method":"plan","params":{"space":"SP","deadlineMs":15000,"variables":{"email":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}
@@ -641,7 +676,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`, default deny; `allow` only in a process started with `--allow-evaluate`, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP) | yes | `{policies}` |
+| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`/`main`, default deny; `allow` only in a process started with `--allow-evaluate`, `main` only with `--allow-evaluate-main-world` too, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP) | yes | `{policies}` |
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
@@ -699,8 +734,8 @@ rule. Rules are checked in order; the **first** match wins.
 | `rule.resourceType` | `main_frame`, `sub_frame`, `stylesheet`, `script`, `image`, `font`, `xhr`, `fetch`… (`capabilities.network`) |
 | `rule.times` | ≥ 1: the rule applies that many times, then stays listed as `exhausted` |
 | `rule.abort` | one of `failed`, `aborted`, `timedout`, `accessdenied`, `connectionrefused`, `connectionreset`, `internetdisconnected`, `namenotresolved`, `blockedbyclient` |
-| `rule.fulfill` | `{status (100–599, 200), headers, body | bodyBase64 (≤ 1 MiB), contentType}`; a `main_frame`/`sub_frame` fulfill needs `contentType` |
-| `rule.continue` | `{headers}`: add or override request headers, then the real request goes out |
+| `rule.fulfill` | `{status (100–599, 200), headers, body | bodyBase64 | bodyFile (≤ 1 MiB), contentType}`; a `main_frame`/`sub_frame` fulfill needs `contentType` (or a `bodyFile` whose extension gives one) |
+| `rule.continue` | `{headers}`: add or override request headers, then the real request goes out; `{}` (no headers, spec 033) lets it through unchanged — an "allow" rule before a catch-all `abort` |
 
 Exactly one of `abort`/`fulfill`/`continue`. ≤ 32 rules, ≤ 64 headers; header names are HTTP
 tokens and values have no CR/LF. Result: `add` → `{added:"rt1", rules, routes}`; `remove` →
@@ -716,6 +751,7 @@ max, routes}`. Bodies and header values are never echoed.
 {"method":"route","params":{"space":"SP","action":"add","rule":{"urlRegex":"\\.(png|jpg)$","abort":"blockedbyclient"}}}
 {"method":"route","params":{"space":"SP","action":"add","rule":{"url":"https://api.example.com/*","continue":{"headers":{"X-Feature-Flag":"beta"}}}}}
 {"method":"route","params":{"space":"SP","action":"add","rule":{"url":"https://example.com/landing","resourceType":"main_frame","fulfill":{"contentType":"text/html; charset=utf-8","body":"<title>Mock</title><p>hola"}}}}
+{"method":"route","params":{"space":"SP","action":"add","rule":{"url":"*/img/logo.png","fulfill":{"bodyFile":"mocks/logo.png"}}}}
 {"method":"route","params":{"space":"SP","action":"list"}}
 {"method":"route","params":{"space":"SP","action":"remove","id":"rt2"}}
 {"method":"route","params":{"space":"SP","action":"clear"}}
@@ -730,12 +766,20 @@ max, routes}`. Bodies and header values are never echoed.
   method, status?, reason?}` (+ `routeEventsDropped`) and an evidence event `route`. Never
   bodies or header values. The window shows **«Red simulada»** on the panel header while
   rules are active.
-- Not intercepted (observed with CEF 154): **WebSocket** handshakes and **service worker**
-  fetches (`fetch()` inside a service worker reaches the server). The page's own `fetch`/XHR,
-  subresources and navigations are intercepted. Clear the service worker (new profile) when
-  the mock must cover it.
+- `fulfill.bodyFile` (spec 032): a path **relative to the uploads folder**
+  (`capabilities.uploads.dir`, the same rules as `upload`): `..`, folders outside it and
+  symlinks that leave it → `PATH_NOT_ALLOWED`; missing → `UPLOAD_NOT_FOUND`; > 1 MiB →
+  `ROUTE_BODY_TOO_LARGE`. Read once at `add` (changing the file later does not change the
+  rule). Exclusive with `body`/`bodyBase64`. `contentType` defaults from the extension
+  (`.json`, `.html`, `.png`, `.svg`, `.woff2`…). `list` and evidence show the path and size,
+  never the bytes.
+- Service workers (spec 032, measured): `fetch()` inside a service worker is routed by the same
+  rules (DevTools `Fetch` on the worker, attached when the space gets its first rule);
+  `capabilities.network.routes.serviceWorkers:true`. Not intercepted (observed with CEF 154):
+  **WebSocket** handshakes. The page's own `fetch`/XHR, subresources and navigations are
+  intercepted.
 - Errors: `POLICY_DENY` (routes off), `ROUTE_LIMIT` (32), `ROUTE_NOT_FOUND`, `INVALID_ARGUMENT`
-  (bad rule).
+  (bad rule), `ROUTE_BODY_TOO_LARGE`, `PATH_NOT_ALLOWED`, `UPLOAD_NOT_FOUND` (`bodyFile`).
 
 ### `emulation` network, CPU, geolocation and permissions (lease)
 
@@ -776,7 +820,7 @@ everything):
 ### `har` (no lease) — HAR 1.2 from the `resources` buffer
 
 Params: `since?` (ms), `urlContains?`, `resourceType?`. Writes
-`<evidence dir>/har/<uuid>.har` (0600) and returns `{path, entries, pages, truncated, bodies:false,
+`<har dir>/<uuid>.har` (0600; `artifacts` kind `har`, spec 032) and returns `{path, entries, pages, truncated, bodies:false,
 bytes, sha256, format:"har/1.2"}`. Built from what `resources` already recorded (no extra
 capture): redacted URLs, no bodies, no cookies, only cache headers; unknown values are `-1`/
 empty as HAR allows; `_nautaz {resourceType, completed, route, error, initiator}` per entry.
@@ -792,7 +836,7 @@ empty as HAR allows; `_nautaz {resourceType, completed, route, error, initiator}
 `action` `start` (`categories`: `"default"` or a list of ≤ 64 Chrome categories), `stop`,
 `status`. Chromium traces the whole browser: **one trace per process** (`TRACE_BUSY` from any
 space while one runs). Auto-ends at 60 s (`stopReason:"maxDuration"`, still read with `stop`);
-closing the space discards it. `stop` writes `<evidence dir>/traces/<uuid>.json` (0600, ≤ 200 MiB)
+closing the space discards it. `stop` writes `<traces dir>/<uuid>.json` (0600, ≤ 200 MiB; `artifacts` kind `traces`)
 and returns `{path, bytes, sha256, durationMs, stopReason, truncated, dataLoss, categories,
 summary:{longTasks:[{startMs, durationMs, url?}], longTaskCount, totalBlockingTimeMs,
 mainThreadMs:{scripting, rendering, painting, other}, layoutShifts, rendererProcesses, events},
@@ -997,15 +1041,27 @@ others → `STORAGE_ORIGIN_NOT_LOADED` with `loaded` origins. Spaces never share
 {"method":"storage","params":{"space":"SP","action":"indexedDb"}}
 ```
 
-### `state` (lease) — save and reuse a session (`nautaz.state/v1`)
+### `state` (lease) — save and reuse a session (`nautaz.state/v1`, encrypted `v2`)
 
 `save` writes the space's cookies (with values) and the `localStorage` of the origins loaded in
-it to a JSON file; `load` puts them into a **new** space. A state file is a set of credentials in
-clear text: the path is the user's, explicit and absolute.
+it to a JSON file; `load` puts them into a **new** space. A state file is a set of credentials:
+plain and portable by default, encrypted with `encrypt:true` (spec 033).
 
-- `path`: absolute, no `.`/`..`, existing folder, not a symlink, outside the Nautaz artifacts,
-  evidence, downloads and profile folders (`STATE_PATH_INVALID`). `save` writes a new file with
-  mode 0600 atomically; an existing file → `STATE_EXISTS` unless `overwrite:true`.
+- Exactly one of `path` or `name`. `path`: absolute, no `.`/`..`, existing folder, not a
+  symlink, outside the Nautaz artifacts, evidence, downloads and profile folders
+  (`STATE_PATH_INVALID`); a file directly in the state folder is allowed. `name` (spec 033): a
+  file name (≤ 128 bytes, no `/`, `\`, `..` or leading `.`) inside the **state folder**
+  (`artifacts` kind `state`: `--state-dir` > `NAUTAZ_STATE_DIR` > saved > `<artifacts>/state`,
+  created 0700 on the first save, never pruned); `capabilities.state.stateDir` tells it.
+  `save` writes a new file with mode 0600 atomically; an existing file → `STATE_EXISTS` unless
+  `overwrite:true`.
+- `encrypt:true` (`save` only; spec 033): the file becomes `nautaz.state/v2`, an AES-256-GCM
+  envelope whose header (format, date, version, `keyId`, nonce) is authenticated. The key is a
+  random 256-bit key of this user in the Secret Service (item "Nautaz state file key", created on
+  the first encrypted save); the file holds only its `keyId`. `load` detects the format by itself.
+  Without a Secret Service (or on another machine without that key) → `STATE_KEY_UNAVAILABLE`
+  naming the cause and the `keyId`; a changed byte or header → `STATE_FILE_INVALID`. An encrypted
+  file is not portable: keep plain files for CI.
 - **Domains are mandatory** in both directions: `domains` (hosts, subdomains included) or
   `allDomains:true`. The spec 017 policy applies to cookies and origins: sensitive sites out
   unless `allowSensitive` (categories or `true`), `cf_clearance`/`__cf_bm` never, expired
@@ -1018,31 +1074,55 @@ clear text: the path is the user's, explicit and absolute.
   from a document Nautaz serves itself (no request leaves the process), then the space is left
   on `about:blank`. Then `navigate`.
 - Results, errors, `status`, activity and evidence never carry values or file contents: counts,
-  `path`, `bytes` and `sha256` only. Not in `plan`, not in MCP, not in evidence re-execution.
+  `path`, `bytes` and `sha256` (plus `encrypted`/`keyId`) only. Not in `plan`, not in evidence
+  re-execution. Over MCP only through `act` with `name` (never `path`; spec 033).
 - `policy {state:"deny"}` turns it off for a space (`POLICY_DENY`).
+- After `load` the seed pages are gone from the history (spec 039): `canGoBack:false`, and
+  `back`/`forward` neither return to `<origin>/__nautaz_state__` nor send a request.
+- **Key management (spec 039, user only — never over MCP):** `keyStatus` and `keyDelete` take no
+  `space`, `lease`, file or domains. `keyStatus` lists the ids of the state keys in the user's
+  keyring (`present`, `current`, `keys[]`; never key material); a keyring that does not answer is
+  `available:false` with a `reason`, not an error. `keyDelete` needs the `keyId` and
+  `confirm:true` (else `STATE_KEY_CONFIRM_REQUIRED`); deleting a key makes every file encrypted
+  with it unreadable for good (`STATE_KEY_UNAVAILABLE`), so load and re-save those files without
+  `encrypt` first. Unknown id → `STATE_KEY_NOT_FOUND`. The next encrypted save creates a new key.
+  There is no rotation: Nautaz cannot find every file sealed with the old key to re-encrypt it.
 
 | `action` | Params | Result |
 | --- | --- | --- |
-| `save` | `path`, `domains` \| `allDomains:true`, `allowSensitive?`, `overwrite?`, `lease?` | `{action, path, cookies, origins, localStorageItems, bytes, sha256, mode:"0600", skipped:{cookies,origins}, sensitiveSkipped, warnings, values:"never-returned"}` |
-| `load` | `path`, `domains` \| `allDomains:true`, `allowSensitive?`, `lease?` | same counts + `cookieSession`, `failed:{cookies}` |
+| `save` | `path` \| `name`, `domains` \| `allDomains:true`, `allowSensitive?`, `overwrite?`, `encrypt?`, `lease?` | `{action, path, name, format, encrypted, keyId?, keySource?, cookies, origins, localStorageItems, bytes, sha256, mode:"0600", skipped:{cookies,origins}, sensitiveSkipped, warnings, values:"never-returned"}` |
+| `load` | `path` \| `name`, `domains` \| `allDomains:true`, `allowSensitive?`, `lease?` | same counts + `name`, `encrypted`, `keyId?`, `cookieSession`, `failed:{cookies}` |
+| `keyStatus` | none (no `space`) | `{action, keySource, label, available, present, current, keys:[{keyId, current}], reason?, warning}` |
+| `keyDelete` | `keyId`, `confirm:true` (no `space`) | `{action, deleted:true, keyId, keySource, warning}` |
 
 ```json
 {"method":"state","params":{"space":"SP","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"],"lease":"TOKEN"}}
 {"method":"state","params":{"space":"SP","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"],"overwrite":true}}
 {"method":"state","params":{"space":"NEW","action":"load","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"]}}
+{"method":"state","params":{"space":"SP","action":"save","name":"shop.json","domains":["shop.example.test"],"encrypt":true}}
+{"method":"state","params":{"space":"NEW","action":"load","name":"shop.json","domains":["shop.example.test"]}}
+{"method":"state","params":{"action":"keyStatus"}}
+{"method":"state","params":{"action":"keyDelete","keyId":"0123456789abcdef0123456789abcdef","confirm":true}}
 ```
 
 ### `evaluate` (lease) — restricted JavaScript, off by default
 
 Runs `expression`, or `function` called with `arg` (any JSON), in an **isolated world** of the
 page: it shares the DOM but not the page's globals (the page cannot see or alter the script,
-and the script cannot call page functions).
+and the script cannot call page functions). `world:"main"` (spec 033) runs it in the page's own
+world instead, behind a third key.
 
 - **Double key**: the process must be started by the user with `--allow-evaluate` (or
   `NAUTAZ_ALLOW_EVALUATE=1`) — else `EVALUATE_DISABLED`, and `policy {evaluate:"allow"}` is
   refused too — **and** the space needs `policy {evaluate:"allow"}` (lease) — else
   `POLICY_DENY`. Neither can be set over MCP. `capabilities.evaluate.enabled` tells the process
   state. An agent never turns either key on its own.
+- **`world:"main"`** (spec 033): also needs the process switch `--allow-evaluate-main-world`
+  (or `NAUTAZ_ALLOW_EVALUATE_MAIN_WORLD=1`; only together with `--allow-evaluate`) — else
+  `EVALUATE_DISABLED` — **and** `policy {evaluate:"main"}` instead of `allow` — else
+  `POLICY_DENY`. Only `f0`. The script calls the app's functions and the page can observe or
+  alter it (it runs with the page's globals). Without `world`, the isolated world is still the
+  default under `policy main`. `capabilities.evaluate.mainWorld` tells the process state.
 - Limits: code and `arg` ≤ 16 KiB each; `timeoutMs` 1–10000 (2000) → `EVALUATE_TIMEOUT`
   (`effectsMayHaveApplied:true`; a busy loop is stopped and the page keeps working; a promise
   that never settles also times out); the result must be JSON-serializable, ≤ `maxResultBytes`
@@ -1055,12 +1135,17 @@ and the script cannot call page functions).
 - Evidence: always `effects:true`, the code (cut at 2 KiB with `codeTruncated`), `arg`
   redacted, `resultBytes` and `resultSha256`, never the result. Re-execution plans include it
   with `requiresEvaluate:true`.
-- Result: `{result, type, bytes, sha256, world:"isolated", frame, navigationId, durationMs}`.
+- Result: `{result, type, bytes, sha256, world:"isolated"|"main", frame, navigationId, durationMs}`;
+  the evidence records the `world` too.
+- Third parties: `evaluate` can reach the network like the page. To keep it on your own origin,
+  combine it with `route` (see the recipe "evaluate without third parties").
 
 ```json
 {"method":"evaluate","params":{"space":"SP","function":"(sel) => [...document.querySelectorAll(sel)].map(e => getComputedStyle(e).fontSize)","arg":"h1, h2","lease":"TOKEN"}}
 {"method":"evaluate","params":{"space":"SP","expression":"document.fonts.size","timeoutMs":1000}}
 {"method":"policy","params":{"space":"SP","evaluate":"allow","lease":"TOKEN"}}
+{"method":"policy","params":{"space":"SP","evaluate":"main","lease":"TOKEN"}}
+{"method":"evaluate","params":{"space":"SP","world":"main","expression":"window.app.version()","lease":"TOKEN"}}
 {"method":"plan","params":{"space":"SP","allowEvaluate":true,"steps":[{"op":"evaluate","expression":"document.title","as":"title"}]}}
 ```
 
@@ -1154,7 +1239,8 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 
 ### `artifacts` (no space, no lease)
 
-`action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`: absolute folders)
+`action` `dirs` / `setDirs` (`screenshots`, `recordings`, `pdf`, `evidence`, `baselines`, `har`,
+`traces`, `state`: absolute folders)
 / `reset` (`kinds?`, default all) / `setDefaults` (`format`/`codec`, or `reset:true`)
 / `uploadLimits` (read) / `setUploadLimits` (`maxFileBytes`/`maxTotalBytes` in bytes, or
 `reset:true`). Every action answers with the same view.
@@ -1173,7 +1259,9 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
 ```jsonc
 {"dirs":{"recordings":{"path":"/home/me/Videos/nautaz","via":"config","saved":"/home/me/Videos/nautaz",
   "overriddenBy":null,"flag":"--recordings-dir","env":"NAUTAZ_RECORDINGS_DIR","default":"/…/artifacts/recordings"},
-  "screenshots":{…},"pdf":{…},"evidence":{…}},
+  "screenshots":{…},"pdf":{…},"evidence":{…},
+  "baselines":{"path":"/…/artifacts/screenshots/baselines","via":"default","defaultUnder":"screenshots",…},
+  "har":{…},"traces":{…},"state":{"path":"/…/artifacts/state","flag":"--state-dir","env":"NAUTAZ_STATE_DIR",…}},
  "base":"/…/artifacts","config":"/home/me/.config/nautaz/artifacts.json",
  "recordingDefaults":{"format":"mp4","codec":"vp9","via":"config"},
  "uploadLimits":{"maxFileBytes":524288000,"maxTotalBytes":1073741824,
@@ -1198,8 +1286,12 @@ file. A folder is refused (`ARTIFACT_DIR_REFUSED`) when it is a system folder (`
 `/proc`, `/sys`, `/dev`, `/boot`, `/run`, `/var/lib`…), a shared root (`/`, `/home`, `/tmp`…),
 inside the browser profile, a symlink or not a folder; `ARTIFACT_DIR_UNWRITABLE` when it
 cannot be created (0700) or written; relative/`..` → `INVALID_ARGUMENT`. Commands never take
-an output path: agents only write into these folders. Quotas and `nautaz artifacts prune`
-work over the effective folders; in a folder the user chose only Nautaz names
+an output path: agents only write into these folders. `har` (`--har-dir`, `NAUTAZ_HAR_DIR`)
+and `traces` (`--traces-dir`, `NAUTAZ_TRACES_DIR`) are protocol/CLI only: the window's
+Preferences show screenshots and recordings. `state` (`--state-dir`, `NAUTAZ_STATE_DIR`; spec 033)
+holds state files saved by `name`: no quota, never pruned. Quotas (`NAUTAZ_QUOTA_HAR_BYTES` 256 MiB,
+`NAUTAZ_QUOTA_TRACES_BYTES` 1 GiB by default) and `nautaz artifacts usage|prune
+[--category har|traces|…]` work over the effective folders; in a folder the user chose only Nautaz names
 (`<uuid>.png`, `<uuid>.mp4`…) are counted or pruned. MCP: `inspect` `action:"artifacts"`
 (read-only).
 
@@ -1272,7 +1364,7 @@ with `pointer-events:none`.
 | `color` | target, `includeOverlays?` | `{color:{rendered:{hex,rgb,hsl},source,point,devicePixel,frameGeneration,overlaysHidden,element,css,cssColors,contrast}}` |
 | `font` | `ref` or `selector` | `{font:{declared,families,size,weight,style,lineHeight,…,fontFaces:[{family,urls}],documentFonts,preloads,rendered:[{familyName,postScriptName,isCustomFont,glyphCount}],renderedFrom?}}` |
 | `xray` | `on?` (true), `maxElements?` (1500, ≤5000) | `{summary:{elements,totalElements,byTag,hidden,fixedOrSticky,zeroSizeWithChildren,overflowing,outsideDocumentWidth,documentOverflowX,truncated}}` |
-| `find` | one of `selector`/`text`/`role` (+`name`), `limit?` (50, ≤200), `highlight?`, `frames?` | `{matches:[{index,ref,tag,selector,name,rect,viewport,visible,inViewport}],total,truncated}` |
+| `find` | one of `selector`/`text`/`role` (+`name`), `limit?` (50, ≤200), `highlight?`, `frames?` | `{matches:[{index,ref,tag,selector,name,rect,viewport,visible,inViewport}],total,truncated}`; matches with the core `find` (same roles and name rule; here `name`/`text` are case-insensitive substrings), Canopy adds numbering and the highlight (spec 030) |
 | `grid` | `on?`, `size?` (8; 2–512), `color?`, `columns?` (1–24), `gutter?`, `maxWidth?`, `margin?` | `{grid:{on,config}}` |
 | `cssGrid` | `ref` or `selector` | `{cssGrid:{grid,columns,rows,areas,columnGap,rowGap,autoFlow,items}}` |
 | `breakpoints` | `draw?` | `{breakpoints:{breakpoints:[{px,kinds,rules}],current:{width,above,below},unreadableStylesheets}}` |

@@ -475,6 +475,8 @@ impl Viewer {
                             "exists": data.exists.get(&row.kind).copied().unwrap_or(false),
                             "input": data.inputs.get(&row.kind),
                             "resetEnabled": row.saved.is_some(),
+                            "group": if model::MEDIA_KINDS.contains(&row.kind) { "media" } else { "data" },
+                            "note": model::kind_note(locale, row.kind),
                         })
                     })
                     .collect()
@@ -533,7 +535,7 @@ impl Viewer {
     /// `{uploads:{maxFile?, maxTotal?}}` types sizes (`"500 MB"`, `"4 GB"`) in the
     /// «Archivos adjuntos» fields and presses «Aplicar»; `{uploads:"reset"}` presses its
     /// «Restablecer».
-    /// `kind` is `screenshots` or `recordings`. Engine actions run as tasks with
+    /// `kind` is `screenshots`, `recordings`, `state`, `har` or `traces` (spec 039). Engine actions run as tasks with
     /// `source:"ui"` and the reply (`artifacts` result + `section`) is printed when they
     /// finish.
     pub(crate) fn ui_artifacts_command(
@@ -583,7 +585,10 @@ impl Viewer {
         }
         if let Some(set) = params.get("set") {
             let Some(kind) = kind_of(set.get("kind")) else {
-                return invalid(id, "set.kind must be screenshots or recordings");
+                return invalid(
+                    id,
+                    "set.kind must be screenshots, recordings, state, har or traces",
+                );
             };
             let Some(path) = set.get("path").and_then(Value::as_str) else {
                 return invalid(id, "set.path must be a string");
@@ -608,16 +613,16 @@ impl Viewer {
                 ),
                 ApplyInput::Ready(query) => {
                     self.artifacts.busy += 1;
-                    Some(ArtifactsHook::Run(
-                        ArtifactsRequest::Query(Box::new(query)),
-                        id,
-                    ))
+                    Some(ArtifactsHook::Run(ArtifactsRequest::Query(query), id))
                 }
             };
         }
         if let Some(kind) = params.get("reset") {
             let Some(kind) = kind_of(Some(kind)) else {
-                return invalid(id, "reset must be screenshots or recordings");
+                return invalid(
+                    id,
+                    "reset must be screenshots, recordings, state, har or traces",
+                );
             };
             self.artifacts.busy += 1;
             return Some(ArtifactsHook::Run(
@@ -701,16 +706,16 @@ impl Viewer {
                 ),
                 Some(UploadApply::Ready(query)) => {
                     self.artifacts.busy += 1;
-                    Some(ArtifactsHook::Run(
-                        ArtifactsRequest::Query(Box::new(query)),
-                        id,
-                    ))
+                    Some(ArtifactsHook::Run(ArtifactsRequest::Query(query), id))
                 }
             };
         }
         if let Some(kind) = params.get("openFolder") {
             let Some(kind) = kind_of(Some(kind)) else {
-                return invalid(id, "openFolder must be screenshots or recordings");
+                return invalid(
+                    id,
+                    "openFolder must be screenshots, recordings, state, har or traces",
+                );
             };
             let dry_run = params.get("dryRun").and_then(Value::as_bool) == Some(true);
             return match self.open_artifact_folder(kind, dry_run) {
@@ -752,123 +757,12 @@ impl Viewer {
             }
         };
         let busy = self.artifacts.busy > 0;
-        for row in &view.rows {
-            let kind = row.kind;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(model::kind_label(locale, kind))
-                        .size(13.0)
-                        .family(family(FAMILY_SEMIBOLD))
-                        .color(fill(palette.text)),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(model::via_text(locale, kind, row.via))
-                            .size(11.0)
-                            .family(family(FAMILY_REGULAR))
-                            .color(muted),
-                    );
-                });
-            });
-            ui.add(
-                egui::Label::new(
-                    RichText::new(model::ellipsize_middle(&row.path, model::PATH_CHARS))
-                        .size(12.0)
-                        .family(family(FAMILY_REGULAR))
-                        .color(fill(palette.text)),
-                )
-                .truncate(),
-            )
-            .on_hover_text(&row.path);
-            if let Some(text) = model::override_text(locale, row) {
-                crate::session_ui::warning_line(ui, &text, palette);
-            }
-            let input = self.artifacts.inputs.entry(kind).or_default();
-            let field = ui.add(
-                egui::TextEdit::singleline(input)
-                    .id_salt(("artifacts-dir", kind.as_str()))
-                    .hint_text(tr(locale, Key::ArtifactsPathHint))
-                    .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(8, 5)),
-            );
-            if field.changed() {
-                self.artifacts.edited.insert(kind);
-            }
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let exists = self.artifacts.exists.get(&kind).copied().unwrap_or(false);
-            let mut apply = enter && !busy;
-            let mut open = false;
-            let mut reset = false;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                apply |= tool_button(
-                    ui,
-                    None,
-                    tr(locale, Key::ArtifactsApply),
-                    !busy,
-                    !busy,
-                    tr(locale, Key::ArtifactsApplyTooltip),
-                    palette,
-                    true,
-                )
-                .clicked();
-                open = tool_button(
-                    ui,
-                    None,
-                    tr(locale, Key::ArtifactsOpenFolder),
-                    false,
-                    exists,
-                    tr(
-                        locale,
-                        if exists {
-                            Key::ArtifactsOpenTooltip
-                        } else {
-                            Key::ArtifactsMissingFolder
-                        },
-                    ),
-                    palette,
-                    false,
-                )
-                .clicked();
-                let can_reset = row.saved.is_some() && !busy;
-                let reset_tip = if row.saved.is_some() {
-                    tr_n(locale, Key::ArtifactsResetTooltip, &row.default)
-                } else {
-                    tr(locale, Key::ArtifactsResetNothing).to_owned()
-                };
-                reset = tool_button(
-                    ui,
-                    None,
-                    tr(locale, Key::ArtifactsReset),
-                    false,
-                    can_reset,
-                    &reset_tip,
-                    palette,
-                    false,
-                )
-                .clicked();
-            });
-            if apply && let ApplyInput::Ready(query) = self.check_artifact_dir(kind) {
-                self.submit_artifacts(ArtifactsRequest::Query(Box::new(query)), None);
-            }
-            if open {
-                self.open_artifact_folder(kind, false);
-            }
-            if reset {
-                self.submit_artifacts(
-                    ArtifactsRequest::Query(Box::new(model::reset_query(kind))),
-                    None,
-                );
-            }
-            if let Some(error) = self
-                .artifacts
-                .error
-                .as_ref()
-                .filter(|e| e.kind == Some(kind))
-            {
-                small(ui, &error.text.clone(), fill(palette.danger));
-            }
-            ui.add_space(8.0);
+        for row in view
+            .rows
+            .iter()
+            .filter(|row| model::MEDIA_KINDS.contains(&row.kind))
+        {
+            self.artifact_dir_row(ui, locale, palette, row, busy);
         }
         // Default recording format.
         ui.label(
@@ -904,6 +798,158 @@ impl Viewer {
                 None,
             );
         }
+        // Spec 039 (R3): state files, HAR files and traces.
+        let data: Vec<model::DirRow> = view
+            .rows
+            .iter()
+            .filter(|row| model::DATA_KINDS.contains(&row.kind))
+            .cloned()
+            .collect();
+        if !data.is_empty() {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(tr(locale, Key::ArtifactsDataHeading))
+                    .size(12.0)
+                    .family(family(FAMILY_SEMIBOLD))
+                    .color(fill(palette.text)),
+            );
+            ui.add_space(4.0);
+            for row in &data {
+                self.artifact_dir_row(ui, locale, palette, row, busy);
+            }
+        }
+    }
+
+    /// One folder row: name and origin, effective path, override warning, field,
+    /// «Aplicar» / «Abrir carpeta» / «Restablecer» and its refused change.
+    fn artifact_dir_row(
+        &mut self,
+        ui: &mut Ui,
+        locale: Locale,
+        palette: &theme::Theme,
+        row: &model::DirRow,
+        busy: bool,
+    ) {
+        let muted = fill(palette.text_muted);
+        let kind = row.kind;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(model::kind_label(locale, kind))
+                    .size(13.0)
+                    .family(family(FAMILY_SEMIBOLD))
+                    .color(fill(palette.text)),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(model::via_text(locale, kind, row.via))
+                        .size(11.0)
+                        .family(family(FAMILY_REGULAR))
+                        .color(muted),
+                );
+            });
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(model::ellipsize_middle(&row.path, model::PATH_CHARS))
+                    .size(12.0)
+                    .family(family(FAMILY_REGULAR))
+                    .color(fill(palette.text)),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&row.path);
+        if let Some(note) = model::kind_note(locale, kind) {
+            small(ui, note, muted);
+        }
+        if let Some(text) = model::override_text(locale, row) {
+            crate::session_ui::warning_line(ui, &text, palette);
+        }
+        let input = self.artifacts.inputs.entry(kind).or_default();
+        let field = ui.add(
+            egui::TextEdit::singleline(input)
+                .id_salt(("artifacts-dir", kind.as_str()))
+                .hint_text(tr(locale, Key::ArtifactsPathHint))
+                .desired_width(f32::INFINITY)
+                .margin(Margin::symmetric(8, 5)),
+        );
+        if field.changed() {
+            self.artifacts.edited.insert(kind);
+        }
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let exists = self.artifacts.exists.get(&kind).copied().unwrap_or(false);
+        let mut apply = enter && !busy;
+        let mut open = false;
+        let mut reset = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            apply |= tool_button(
+                ui,
+                None,
+                tr(locale, Key::ArtifactsApply),
+                !busy,
+                !busy,
+                tr(locale, Key::ArtifactsApplyTooltip),
+                palette,
+                true,
+            )
+            .clicked();
+            open = tool_button(
+                ui,
+                None,
+                tr(locale, Key::ArtifactsOpenFolder),
+                false,
+                exists,
+                tr(
+                    locale,
+                    if exists {
+                        Key::ArtifactsOpenTooltip
+                    } else {
+                        Key::ArtifactsMissingFolder
+                    },
+                ),
+                palette,
+                false,
+            )
+            .clicked();
+            let can_reset = row.saved.is_some() && !busy;
+            let reset_tip = if row.saved.is_some() {
+                tr_n(locale, Key::ArtifactsResetTooltip, &row.default)
+            } else {
+                tr(locale, Key::ArtifactsResetNothing).to_owned()
+            };
+            reset = tool_button(
+                ui,
+                None,
+                tr(locale, Key::ArtifactsReset),
+                false,
+                can_reset,
+                &reset_tip,
+                palette,
+                false,
+            )
+            .clicked();
+        });
+        if apply && let ApplyInput::Ready(query) = self.check_artifact_dir(kind) {
+            self.submit_artifacts(ArtifactsRequest::Query(query), None);
+        }
+        if open {
+            self.open_artifact_folder(kind, false);
+        }
+        if reset {
+            self.submit_artifacts(
+                ArtifactsRequest::Query(Box::new(model::reset_query(kind))),
+                None,
+            );
+        }
+        if let Some(error) = self
+            .artifacts
+            .error
+            .as_ref()
+            .filter(|e| e.kind == Some(kind))
+        {
+            small(ui, &error.text.clone(), fill(palette.danger));
+        }
+        ui.add_space(8.0);
     }
 }
 
@@ -1027,7 +1073,7 @@ impl Viewer {
             .clicked();
         });
         if apply && let Some(UploadApply::Ready(query)) = self.check_upload_limits() {
-            self.submit_artifacts(ArtifactsRequest::Query(Box::new(query)), None);
+            self.submit_artifacts(ArtifactsRequest::Query(query), None);
         }
         if reset {
             self.submit_artifacts(

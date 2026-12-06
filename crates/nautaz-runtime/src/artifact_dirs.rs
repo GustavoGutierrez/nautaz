@@ -1,4 +1,5 @@
-//! Spec 019: configurable output folders (screenshots, recordings, pdf, evidence) and the
+//! Spec 019: configurable output folders (screenshots, recordings, pdf, evidence; spec 032
+//! adds har and traces, protocol and CLI only) and the
 //! default recording format, changed at runtime without a restart.
 //!
 //! Precedence per kind (pure, [`resolve_kind_dir`]): `--<kind>-dir` flag >
@@ -33,12 +34,18 @@ use std::sync::{OnceLock, RwLock};
 pub const CONFIG_FILE: &str = "artifacts.json";
 pub const ENV_CONFIG_DIR: &str = "NAUTAZ_CONFIG_DIR";
 
-pub fn category(kind: ArtifactKind) -> Category {
+/// Retention category of a kind; `None` for the visual references (never pruned).
+pub fn category(kind: ArtifactKind) -> Option<Category> {
     match kind {
-        ArtifactKind::Screenshots => Category::Screenshots,
-        ArtifactKind::Recordings => Category::Recordings,
-        ArtifactKind::Pdf => Category::Pdf,
-        ArtifactKind::Evidence => Category::Evidence,
+        ArtifactKind::Screenshots => Some(Category::Screenshots),
+        ArtifactKind::Recordings => Some(Category::Recordings),
+        ArtifactKind::Pdf => Some(Category::Pdf),
+        ArtifactKind::Evidence => Some(Category::Evidence),
+        ArtifactKind::Baselines => None,
+        ArtifactKind::Har => Some(Category::Har),
+        ArtifactKind::Traces => Some(Category::Traces),
+        // Spec 033: state files are credentials the user keeps; never pruned.
+        ArtifactKind::State => None,
     }
 }
 
@@ -393,37 +400,62 @@ impl ArtifactRegistry {
         (self.env)(crate::retention::ENV_ARTIFACTS).is_some_and(|value| !value.is_empty())
     }
 
-    /// Effective folder of `kind` and its origin.
+    /// Effective folder of `kind` and its origin. A kind with a
+    /// [`ArtifactKind::default_parent`] (baselines) defaults to a sub-folder of its
+    /// parent's effective folder, reported as `default`.
     pub fn resolve(&self, kind: ArtifactKind) -> (PathBuf, DirVia) {
         let env = (self.env)(kind.env());
+        let parent = kind.default_parent().map(|parent| self.dir(parent));
         let (dir, via) = resolve_kind_dir(
             kind,
             DirSources {
                 flag: self.flags.get(&kind).map(PathBuf::as_path),
                 env: env.as_deref(),
                 saved: self.saved.dirs.get(&kind).map(String::as_str),
-                artifacts_env: self.artifacts_env(),
-                base: &self.base,
+                artifacts_env: parent.is_none() && self.artifacts_env(),
+                base: parent.as_deref().unwrap_or(&self.base),
             },
         );
         (absolute(&dir), via)
+    }
+
+    /// The folder of `kind` without flag, env or saved setting.
+    fn default_dir(&self, kind: ArtifactKind) -> PathBuf {
+        let parent = kind.default_parent().map(|parent| self.dir(parent));
+        let (dir, _) = resolve_kind_dir(
+            kind,
+            DirSources {
+                flag: None,
+                env: None,
+                saved: None,
+                artifacts_env: parent.is_none() && self.artifacts_env(),
+                base: parent.as_deref().unwrap_or(&self.base),
+            },
+        );
+        absolute(&dir)
     }
 
     pub fn dir(&self, kind: ArtifactKind) -> PathBuf {
         self.resolve(kind).0
     }
 
-    /// The retention layout of the effective folders (strict when the user chose them).
+    /// The retention layout of the effective folders (strict when the user chose them);
+    /// the baselines and state folders are protected, never a category.
     pub fn layout(&self) -> Layout {
         Layout {
             dirs: ArtifactKind::ALL
                 .iter()
-                .map(|kind| {
+                .filter_map(|kind| {
+                    let category = category(*kind)?;
                     let (dir, via) = self.resolve(*kind);
                     let strict = matches!(via, DirVia::Flag | DirVia::Env | DirVia::Config);
-                    (category(*kind), dir, strict)
+                    Some((category, dir, strict))
                 })
                 .collect(),
+            protected: vec![
+                self.dir(ArtifactKind::Baselines),
+                self.dir(ArtifactKind::State),
+            ],
         }
     }
 
@@ -496,13 +528,8 @@ impl ArtifactRegistry {
                     "overriddenBy": if overridden { json!(via) } else { Value::Null },
                     "flag": kind.flag(),
                     "env": kind.env(),
-                    "default": resolve_kind_dir(kind, DirSources {
-                        flag: None,
-                        env: None,
-                        saved: None,
-                        artifacts_env: self.artifacts_env(),
-                        base: &self.base,
-                    }).0.display().to_string(),
+                    "default": self.default_dir(kind).display().to_string(),
+                    "defaultUnder": kind.default_parent().map(ArtifactKind::as_str),
                 }),
             );
         }
@@ -732,6 +759,8 @@ mod tests {
         );
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_config_path_follows_nautaz_then_xdg_then_home() {
         let get = |pairs: &'static [(&'static str, &'static str)]| {
@@ -877,6 +906,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_registry_set_reset_and_defaults_persist_and_apply_at_once() {
         let root = temp("registry");
@@ -968,6 +999,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s019_saved_file_drops_invalid_entries_and_survives_corruption() {
         let saved = SavedArtifacts::parse(
@@ -1113,6 +1146,224 @@ mod tests {
         let (dir, via) = registry.resolve(ArtifactKind::Screenshots);
         assert_eq!(via, DirVia::Flag);
         assert!(dir.is_absolute() && dir.ends_with("shots"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
+    #[test]
+    fn s033_r3_state_folder_precedence_and_never_pruned() {
+        // Same precedence as spec 019; default `<artifacts>/state`; no retention category.
+        assert_eq!(category(ArtifactKind::State), None);
+        let root = temp("s033");
+        let config = root.join("cfg/artifacts.json");
+        let base = root.join("artifacts");
+        let make = |flags: BTreeMap<ArtifactKind, PathBuf>, env: EnvReader| {
+            ArtifactRegistry::new(flags, None, Some(config.clone()), base.clone(), env)
+        };
+        let mut registry = make(BTreeMap::new(), env_of(&[]));
+        assert_eq!(
+            registry.resolve(ArtifactKind::State),
+            (base.join("state"), DirVia::Default)
+        );
+        let chosen = root.join("auth");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.state = Some(chosen.display().to_string());
+        let view = registry.execute(&set).unwrap();
+        assert_eq!(view["dirs"]["state"]["via"], "config");
+        assert_eq!(view["dirs"]["state"]["flag"], "--state-dir");
+        assert_eq!(registry.dir(ArtifactKind::State), chosen);
+        let env = root.join("env-state");
+        let overridden = make(
+            BTreeMap::new(),
+            env_of(&[("NAUTAZ_STATE_DIR", env.to_str().unwrap())]),
+        );
+        assert_eq!(overridden.resolve(ArtifactKind::State), (env, DirVia::Env));
+        // Never a retention unit, even when it is the screenshots folder's sub-folder.
+        let layout = registry.layout();
+        assert!(layout.dirs.iter().all(|(_, dir, _)| *dir != chosen));
+        assert!(layout.protected.contains(&chosen));
+        // System folders are refused for the state folder too.
+        let mut bad = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        bad.state = Some("/etc/nautaz".into());
+        assert_eq!(
+            registry.execute(&bad).unwrap_err().code,
+            "ARTIFACT_DIR_REFUSED"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
+    #[test]
+    fn s029_r5_baselines_follow_screenshots_unless_configured() {
+        let root = temp("baselines");
+        let config = root.join("cfg/artifacts.json");
+        let base = root.join("artifacts");
+        let make = |flags: BTreeMap<ArtifactKind, PathBuf>, env: EnvReader| {
+            ArtifactRegistry::new(flags, None, Some(config.clone()), base.clone(), env)
+        };
+        let baselines = ArtifactKind::Baselines;
+        // Default: `<screenshots>/baselines`, so nothing moves for existing users.
+        let mut registry = make(BTreeMap::new(), env_of(&[]));
+        assert_eq!(
+            registry.resolve(baselines),
+            (base.join("baselines"), DirVia::Default)
+        );
+        // It follows a moved screenshots folder.
+        let shots = root.join("Pictures");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.screenshots = Some(shots.display().to_string());
+        registry.execute(&set).unwrap();
+        assert_eq!(
+            registry.resolve(baselines),
+            (shots.join("baselines"), DirVia::Default)
+        );
+        let view = registry.view();
+        assert_eq!(
+            view["dirs"]["baselines"]["default"],
+            shots.join("baselines").display().to_string()
+        );
+        assert_eq!(view["dirs"]["baselines"]["defaultUnder"], "screenshots");
+        // Saved folder (e.g. inside the user's repository).
+        let repo = root.join("repo/visual-baselines");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.baselines = Some(repo.display().to_string());
+        let view = registry.execute(&set).unwrap();
+        assert_eq!(view["dirs"]["baselines"]["via"], "config");
+        assert_eq!(registry.dir(baselines), repo);
+        assert_eq!(make(BTreeMap::new(), env_of(&[])).dir(baselines), repo);
+        // Env beats saved, the flag beats env.
+        let env = make(
+            BTreeMap::new(),
+            env_of(&[("NAUTAZ_BASELINES_DIR", "/srv/ci/baselines")]),
+        );
+        assert_eq!(
+            env.resolve(baselines),
+            (PathBuf::from("/srv/ci/baselines"), DirVia::Env)
+        );
+        let mut flags = BTreeMap::new();
+        flags.insert(baselines, PathBuf::from("/flag/baselines"));
+        let flagged = make(flags, env_of(&[("NAUTAZ_BASELINES_DIR", "/env")]));
+        assert_eq!(flagged.resolve(baselines).1, DirVia::Flag);
+        // Retention never measures or prunes it: it is protected, not a category.
+        let layout = registry.layout();
+        assert!(layout.dirs.iter().all(|(_, dir, _)| dir != &repo));
+        assert!(layout.protected.contains(&repo));
+        // Reset brings back the default under screenshots.
+        let mut reset = ArtifactsQuery::new(ArtifactsAction::Reset);
+        reset.kinds = Some(vec![baselines]);
+        registry.execute(&reset).unwrap();
+        assert_eq!(
+            registry.resolve(baselines),
+            (shots.join("baselines"), DirVia::Default)
+        );
+        assert!(
+            registry
+                .layout()
+                .protected
+                .contains(&shots.join("baselines"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
+    #[test]
+    fn s032_r5_har_and_traces_dir_precedence_and_quota() {
+        use crate::retention::{QuotaPolicy, Usage, check_quota, scan_layout};
+        // Wire names, flags and variables of the two new kinds.
+        assert_eq!(ArtifactKind::parse("har"), Some(ArtifactKind::Har));
+        assert_eq!(ArtifactKind::parse("traces"), Some(ArtifactKind::Traces));
+        assert_eq!(ArtifactKind::Har.flag(), "--har-dir");
+        assert_eq!(ArtifactKind::Traces.env(), "NAUTAZ_TRACES_DIR");
+        assert_eq!(category(ArtifactKind::Har), Some(Category::Har));
+        assert_eq!(category(ArtifactKind::Traces), Some(Category::Traces));
+
+        // Same precedence as spec 019: flag > env > saved > NAUTAZ_ARTIFACTS > default.
+        let root = temp("s032");
+        let config = root.join("cfg/artifacts.json");
+        let base = root.join("artifacts");
+        let flag = root.join("flag-traces");
+        let make = |flags: BTreeMap<ArtifactKind, PathBuf>, env: EnvReader| {
+            ArtifactRegistry::new(flags, None, Some(config.clone()), base.clone(), env)
+        };
+        let mut registry = make(BTreeMap::new(), env_of(&[]));
+        assert_eq!(
+            registry.resolve(ArtifactKind::Har),
+            (base.join("har"), DirVia::Default)
+        );
+        assert_eq!(
+            registry.resolve(ArtifactKind::Traces),
+            (base.join("traces"), DirVia::Default)
+        );
+        let har = root.join("Har");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.har = Some(har.display().to_string());
+        let view = registry.execute(&set).unwrap();
+        assert_eq!(view["dirs"]["har"]["via"], "config");
+        assert_eq!(view["dirs"]["traces"]["flag"], "--traces-dir");
+        assert_eq!(registry.dir(ArtifactKind::Har), har);
+        let env = root.join("env-har");
+        let overridden = make(
+            BTreeMap::from([(ArtifactKind::Traces, flag.clone())]),
+            env_of(&[("NAUTAZ_HAR_DIR", env.to_str().unwrap())]),
+        );
+        assert_eq!(overridden.resolve(ArtifactKind::Har), (env, DirVia::Env));
+        assert_eq!(
+            overridden.resolve(ArtifactKind::Traces),
+            (flag, DirVia::Flag)
+        );
+        // System folders are refused for the new kinds too.
+        let mut bad = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        bad.traces = Some("/etc/nautaz".into());
+        assert_eq!(
+            registry.execute(&bad).unwrap_err().code,
+            "ARTIFACT_DIR_REFUSED"
+        );
+        // reset forgets only the kinds given.
+        let mut reset = ArtifactsQuery::new(ArtifactsAction::Reset);
+        reset.kinds = Some(vec![ArtifactKind::Har]);
+        registry.execute(&reset).unwrap();
+        assert_eq!(registry.resolve(ArtifactKind::Har).1, DirVia::Default);
+
+        // Retention: own categories in the layout, own quotas, Nautaz names only in a
+        // folder the user chose.
+        let traces = root.join("Traces");
+        let mut set = ArtifactsQuery::new(ArtifactsAction::SetDirs);
+        set.traces = Some(traces.display().to_string());
+        registry.execute(&set).unwrap();
+        let layout = registry.layout();
+        assert!(
+            layout
+                .dirs
+                .contains(&(Category::Har, base.join("har"), false))
+        );
+        assert!(
+            layout
+                .dirs
+                .contains(&(Category::Traces, traces.clone(), true))
+        );
+        std::fs::create_dir_all(base.join("har")).unwrap();
+        let id = uuid::Uuid::new_v4();
+        std::fs::write(base.join("har").join(format!("{id}.har")), [0u8; 10]).unwrap();
+        std::fs::write(traces.join(format!("{id}.json")), [0u8; 30]).unwrap();
+        std::fs::write(traces.join("user-notes.json"), [0u8; 99]).unwrap();
+        let usage = Usage::of(&scan_layout(&layout));
+        assert_eq!((usage.har, usage.traces), (10, 30));
+        assert_eq!(Usage::of(&scan_layout(&layout)).to_json()["traces"], 30);
+
+        let policy = QuotaPolicy::from_env_values(None, None, None, Some("20"), Some("0")).unwrap();
+        assert_eq!((policy.har, policy.traces), (20, 0));
+        assert!(check_quota(&policy, &usage, Category::Har, 0).is_ok());
+        assert!(check_quota(&policy, &usage, Category::Traces, 0).is_ok());
+        let full = Usage { har: 20, ..usage };
+        let error = check_quota(&policy, &full, Category::Har, 0).unwrap_err();
+        assert_eq!(error.code, "QUOTA_EXCEEDED");
+        assert_eq!(error.details.unwrap()["scope"], "har");
+        assert!(QuotaPolicy::from_env_values(None, None, None, Some("x"), None).is_err());
+        let defaults = QuotaPolicy::default().to_json();
+        assert!(defaults["harBytes"].is_u64() && defaults["tracesBytes"].is_u64());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

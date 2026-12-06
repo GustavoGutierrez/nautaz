@@ -517,6 +517,29 @@ fn map_workspace(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> 
             copy(args, &mut params, &["fitViewport", "lease"]);
             "layout"
         }
+        // Spec 032 (P7): leases over MCP. The token comes back once in this result; the
+        // daemon never shows it in status, evidence or logs.
+        "claim" => {
+            ensure_allowed(args, &["action", "space", "owner", "ttlMs"])?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            let owner = match args.get("owner") {
+                None => "mcp",
+                Some(Value::String(owner)) if !owner.is_empty() => owner.as_str(),
+                Some(_) => return Err(invalid("owner must be a non-empty string")),
+            };
+            params.insert("owner".into(), json!(owner));
+            if args.contains_key("ttlMs") {
+                require_integer(args, "ttlMs")?;
+                copy(args, &mut params, &["ttlMs"]);
+            }
+            "space.claim"
+        }
+        "release" => {
+            ensure_allowed(args, &["action", "space", "lease"])?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            params.insert("lease".into(), json!(require_str(args, "lease")?));
+            "space.release"
+        }
         "restore" | "layout" => {
             ensure_allowed(args, &["action"])?;
             let layout_action = if action == "restore" {
@@ -721,7 +744,14 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             }
         }
         "expect" => {
-            const KEYS: &[&str] = &["assert", "not", "timeoutMs", "pollMs", "lease"];
+            const KEYS: &[&str] = &[
+                "assert",
+                "not",
+                "timeoutMs",
+                "pollMs",
+                "lease",
+                "crossOriginFrames",
+            ];
             let mut allowed = vec!["action", "space"];
             allowed.extend_from_slice(KEYS);
             ensure_allowed(args, &allowed)?;
@@ -902,6 +932,29 @@ fn map_environment(
             }));
         }
     }
+    // Spec 033 (R3): state files only by name inside the user's state folder; never an
+    // absolute path from an agent.
+    if command == "state" {
+        // Spec 039 (R2): the user's state key is never managed by an agent.
+        if matches!(
+            params.get("action").and_then(Value::as_str),
+            Some("keyStatus" | "keyDelete")
+        ) {
+            return Err(invalid(
+                "state keyStatus/keyDelete are not available over MCP; only the user manages the state key with `nautaz cli state`",
+            ));
+        }
+        if params.contains_key("path") {
+            return Err(invalid(
+                "state over MCP takes name (a file in the state folder, see artifacts dirs), never path; absolute paths are for the user's `nautaz cli state`",
+            ));
+        }
+        if !params.contains_key("name") {
+            return Err(invalid(
+                "state over MCP needs name (a file name such as tienda.json in the state folder)",
+            ));
+        }
+    }
     if command == "route" {
         let reads = params.get("action").and_then(Value::as_str) == Some("list");
         if reads == mutating {
@@ -930,7 +983,8 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         Some("route") => return map_environment(args, "route", true),
         Some("storage") => return map_environment(args, "storage", true),
         Some("evaluate") => return map_environment(args, "evaluate", true),
-        Some("state") => return Err(state_not_over_mcp()),
+        Some("state") => return map_environment(args, "state", true),
+        Some("consent") => return map_consent(args),
         _ => {}
     }
     if args.get("action").and_then(Value::as_str) == Some("canopy") {
@@ -1179,11 +1233,26 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
     })
 }
 
+/// Spec 032 (P6): MCP may only reject cookies (the conservative choice); accepting, with
+/// or without marketing, stays a user decision through the CLI.
+fn map_consent(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
+    let consent = args.get("consent").and_then(Value::as_object);
+    let accepts = consent.is_some_and(|consent| {
+        consent.get("action").and_then(Value::as_str) != Some("reject")
+            || consent.contains_key("acceptMarketing")
+    });
+    if accepts {
+        return Err(CommandError::new(
+            "CONSENT_REJECT_ONLY",
+            "MCP only rejects cookie banners; accepting is the user's decision: they run `nautaz cli consent`",
+        ));
+    }
+    map_environment(args, "consent", true)
+}
+
 /// Spec 027 (D5): state files hold credentials in the user's folders; only the CLI.
 fn state_not_over_mcp() -> CommandError {
-    invalid(
-        "state is not available over MCP (state files hold credentials): the user runs `nautaz cli state`",
-    )
+    invalid("state saves or loads files with credentials; call it through act with name")
 }
 
 fn map_run(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
@@ -2064,6 +2133,17 @@ mod tests {
     }
 
     #[test]
+    fn s029_observe_expect_forwards_cross_origin_frames() {
+        let call = map_tool_call(
+            "observe",
+            &json!({"action":"expect","space":"s","crossOriginFrames":true,
+                    "assert":{"kind":"count","locator":{"selector":"li"},"equals":2}}),
+        )
+        .unwrap();
+        assert_eq!(call.params.unwrap()["crossOriginFrames"], json!(true));
+    }
+
+    #[test]
     fn s023_observe_expect_maps_to_the_daemon_and_run_accepts_expect_steps() {
         let call = map_tool_call(
             "observe",
@@ -2178,17 +2258,13 @@ mod tests {
             .unwrap_err();
             assert!(error.message.contains("MCP"), "{}", error.message);
         }
-        // No state over MCP (files with credentials): only the CLI.
+        // Spec 033: state over MCP only by name in the state folder (s033_r3_* below).
         let error = map_tool_call(
             "act",
             &json!({"action":"state","space":"s","state":{"action":"save","path":"/tmp/x.json","allDomains":true}}),
         )
         .unwrap_err();
-        assert!(
-            error.message.contains("nautaz cli state"),
-            "{}",
-            error.message
-        );
+        assert!(error.message.contains("name"), "{}", error.message);
         assert!(map_tool_call("inspect", &json!({"action":"state","space":"s"})).is_err());
         // Plans through MCP never carry evaluate.
         assert!(
@@ -2207,6 +2283,91 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn s033_r3_state_over_mcp_only_by_name_in_the_state_folder() {
+        let save = map_tool_call(
+            "act",
+            &json!({"action":"state","space":"s","lease":"t",
+                "state":{"action":"save","name":"tienda.json","domains":["tienda.example.test"],
+                "encrypt":true,"overwrite":true}}),
+        )
+        .unwrap();
+        assert_eq!(save.method, "state");
+        let params = save.params.unwrap();
+        assert_eq!(params["name"], "tienda.json");
+        assert_eq!(params["space"], "s");
+        assert_eq!(params["lease"], "t");
+        assert!(params.get("path").is_none());
+        let load = map_tool_call(
+            "act",
+            &json!({"action":"state","space":"s2",
+                "state":{"action":"load","name":"tienda.json","allDomains":true}}),
+        )
+        .unwrap();
+        assert_eq!(load.params.unwrap()["action"], "load");
+        // Never an absolute path, a folder, .. or a symlink-looking escape over MCP.
+        for bad in [
+            json!({"action":"save","path":"/home/me/.auth/t.json","allDomains":true}),
+            json!({"action":"save","name":"../t.json","allDomains":true}),
+            json!({"action":"save","name":"/abs/t.json","allDomains":true}),
+            json!({"action":"save","name":"sub/t.json","allDomains":true}),
+            json!({"action":"save","name":"t.json","path":"/x/t.json","allDomains":true}),
+            json!({"action":"save","name":"t.json"}),
+            json!({"action":"load","name":"t.json","allDomains":true,"space":"x"}),
+        ] {
+            assert!(
+                map_tool_call(
+                    "act",
+                    &json!({"action":"state","space":"s","state":bad.clone()})
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+        // Spec 039 (R2): the state key is user-only, with or without confirm.
+        for key in [
+            json!({"action":"keyStatus"}),
+            json!({"action":"keyDelete","keyId":"0123abcd","confirm":true}),
+            json!({"action":"keyDelete","keyId":"0123abcd","confirm":true,"name":"t.json"}),
+        ] {
+            let error = map_tool_call(
+                "act",
+                &json!({"action":"state","space":"s","state":key.clone()}),
+            )
+            .unwrap_err();
+            assert!(
+                error.message.contains("not available over MCP"),
+                "{key}: {}",
+                error.message
+            );
+        }
+        // state changes files and the space: act only.
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"state","space":"s","state":{"action":"save","name":"t.json","allDomains":true}})
+            )
+            .is_err()
+        );
+        // The policies stay user-only.
+        for (key, value) in [("state", "deny"), ("state", "allow"), ("evaluate", "main")] {
+            assert!(
+                map_tool_call(
+                    "act",
+                    &json!({"action":"policy","space":"s","policy":{key: value}})
+                )
+                .is_err()
+            );
+        }
+        // evaluate may name the world; the engine checks the three keys.
+        let main = map_tool_call(
+            "act",
+            &json!({"action":"evaluate","space":"s","evaluate":{"expression":"1","world":"main"}}),
+        )
+        .unwrap();
+        assert_eq!(main.params.unwrap()["world"], "main");
     }
 
     #[test]
@@ -2286,9 +2447,94 @@ mod tests {
             .is_err()
         );
         assert!(map_tool_call("inspect", &json!({"action":"trace","space":"s"})).is_err());
-        // Out of MCP on purpose (D6): consent (user decision) and cancel (sequential server).
+        // Out of MCP on purpose (D6): consent without its object (spec 032 R4 allows only
+        // reject) and cancel (sequential server).
         assert!(map_tool_call("act", &json!({"action":"consent","space":"s"})).is_err());
         assert!(map_tool_call("inspect", &json!({"action":"cancel"})).is_err());
+    }
+
+    #[test]
+    fn s032_r2_mcp_workspace_claim_release_mapping() {
+        let claim = map_tool_call("workspace", &json!({"action":"claim","space":"s"})).unwrap();
+        assert_eq!(claim.method, "space.claim");
+        assert_eq!(claim.params, Some(json!({"space":"s","owner":"mcp"})));
+        let named = map_tool_call(
+            "workspace",
+            &json!({"action":"claim","space":"s","owner":"agent-a","ttlMs":60000}),
+        )
+        .unwrap();
+        assert_eq!(
+            named.params,
+            Some(json!({"space":"s","owner":"agent-a","ttlMs":60000}))
+        );
+        let release = map_tool_call(
+            "workspace",
+            &json!({"action":"release","space":"s","lease":"tok"}),
+        )
+        .unwrap();
+        assert_eq!(release.method, "space.release");
+        assert_eq!(release.params, Some(json!({"space":"s","lease":"tok"})));
+        for bad in [
+            json!({"action":"claim"}),
+            json!({"action":"claim","space":"s","lease":"tok"}),
+            json!({"action":"claim","space":"s","owner":""}),
+            json!({"action":"claim","space":"s","ttlMs":"x"}),
+            json!({"action":"release","space":"s"}),
+            json!({"action":"release","lease":"tok"}),
+        ] {
+            assert!(map_tool_call("workspace", &bad).is_err(), "{bad}");
+        }
+        let catalog = tool_definitions();
+        let actions = catalog[0]["inputSchema"]["properties"]["action"]["enum"].to_string();
+        assert!(
+            actions.contains("\"claim\"") && actions.contains("\"release\""),
+            "{actions}"
+        );
+    }
+
+    #[test]
+    fn s032_r4_mcp_consent_only_reject() {
+        let reject = map_tool_call(
+            "act",
+            &json!({"action":"consent","space":"s","lease":"L",
+                    "consent":{"action":"reject","selector":"#reject-all"}}),
+        )
+        .unwrap();
+        assert_eq!(reject.method, "consent");
+        assert_eq!(
+            reject.params,
+            Some(json!({"space":"s","lease":"L","action":"reject","selector":"#reject-all"}))
+        );
+        for accept in [
+            json!({"action":"accept","text":"Accept all"}),
+            json!({"action":"reject","text":"Reject","acceptMarketing":true}),
+        ] {
+            let error = map_tool_call(
+                "act",
+                &json!({"action":"consent","space":"s","consent":accept}),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "CONSENT_REJECT_ONLY");
+            assert!(
+                error.message.contains("nautaz cli consent"),
+                "{}",
+                error.message
+            );
+        }
+        // The command's own validation still applies (one target).
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"consent","space":"s","consent":{"action":"reject"}})
+            )
+            .is_err()
+        );
+        let catalog = tool_definitions();
+        assert!(
+            catalog[2]["inputSchema"]["properties"]["action"]["enum"]
+                .to_string()
+                .contains("\"consent\"")
+        );
     }
 
     #[test]
@@ -2301,8 +2547,11 @@ mod tests {
         // `find`) adds 362: 13 252 bytes after merging both. Spec 026 (D6: emulation, policy,
         // route, record, har, trace) adds 337: 13 589 bytes after merging with spec 025, so the
         // cap is the measured size rounded up to the next 500 bytes: 14 000. Spec 027 (storage
-        // and evaluate in act/inspect) adds 322: 13 911 bytes, still under the cap.
-        assert!(legacy <= 14_000, "tools/list is {legacy} bytes");
+        // and evaluate in act/inspect) adds 322: 13 911 bytes, still under the cap. Spec 032
+        // (workspace claim/release, act consent, run route/emulation steps) adds 447 over the
+        // 13 919 measured before it: 14 366 bytes, so the cap rises to 14 500. Spec 033 (state
+        // save/load by name in act) adds 71: 14 437 bytes, still under the cap.
+        assert!(legacy <= 14_500, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();

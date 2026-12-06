@@ -265,14 +265,22 @@ Find one control without a full snapshot, act on it, then read only what changed
 {"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true}}
 {"method":"click","params":{"space":"SP","ref":"r4"}}
 {"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true,"delta":true,"since":"3:2"}}
+{"method":"act","params":{"space":"SP","action":{"kind":"click","ref":"r9"},"include":{"snapshot":true}}}
+{"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true,"delta":true}}
 ```
 
 `find` returns `total` and refs (exact name by default for role+name; `text` matches
 partially). Each snapshot has a `snapshotId` (`"<navigationId>:<n>"`); pass the previous one
 as `since` with `delta:true` to get `added`/`removed`/`changed`/`moved`. If the baseline is
 gone (navigation), you get a full snapshot instead of a wrong delta. Refs are the same in
-`dom` and `ax` modes. MCP: `observe` `action:"find"` and `observe snapshot` with the same
-fields.
+`dom` and `ax` modes. Without `since`, `delta:true` uses the latest snapshot with the same
+parameters, so the default snapshot of `act` `include.snapshot` (its own `snapshotId`, usable
+as `since` for a default `delta`) never pushes out your `ax` baseline. MCP: `observe`
+`action:"find"` and `observe snapshot` with the same fields; with `interactiveOnly` the
+compact nodes are rows (`ref`, `role`, `name`, `states`), about half the tokens of a DOM
+snapshot even on a long form. Cross-origin frames (`crossOriginFrames:true`), also one nested
+in another cross-origin frame, come from their own accessibility tree too, and so does a
+`scopeRef` on an `f<n>:r<m>` ref (one widget inside a payment or login iframe).
 
 ## 14. Verify outcomes with `expect` (and visual regression)
 
@@ -295,8 +303,24 @@ what changes on its own (clocks, ads):
 {"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"home-hero","maxDiffRatio":0.001,"mask":[{"x":0,"y":0,"width":300,"height":40}]}}}
 ```
 
-Baselines live in `<screenshots>/baselines/`; a failure writes the actual and diff PNGs under
-`<screenshots>/diffs/`. MCP: `observe` `action:"expect"`; in `run` as an `expect` step.
+Baselines live in `<screenshots>/baselines/` (keep them in the project with
+`artifacts setDirs` `baselines` or `--baselines-dir`); a failure writes the actual and diff
+PNGs under `<screenshots>/diffs/`, which `nautaz artifacts prune` cleans (baselines never).
+Antialiased edge pixels are ignored by default (`ignoreAntialiasing:false` to count them).
+MCP: `observe` `action:"expect"`; in `run` as an `expect` step.
+
+A clock or a counter in the page: mask it by ref, then the comparison is stable:
+
+```json
+{"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"dashboard","mask":[{"ref":"r9"}]}}}
+```
+
+Inside a payment or login iframe from another site: add `crossOriginFrames:true` (refs come
+back as `f<n>:r<m>` with `frameId`):
+
+```json
+{"method":"expect","params":{"space":"SP","crossOriginFrames":true,"assert":{"kind":"value","locator":{"role":"textbox","name":"Card number"},"value":"4242","match":"contains"}}}
+```
 
 ## 15. Mock an API response or force an error (`route`)
 
@@ -319,8 +343,22 @@ The first search gets the mock (rule `rt1`, `times:1`); the second falls through
 the page's `fetch` fails, which is how to test error states. `route list` then shows one hit
 on each rule. First match wins, so put specific (or `times`-limited) rules before broad ones;
 `resources` marks each intercepted request with `route`. Turning `routes` back to `deny`
-removes every rule. The user's window shows «Red simulada» meanwhile. WebSocket and
-service-worker fetches are not intercepted.
+removes every rule. The user's window shows «Red simulada» meanwhile. Fetches made by a
+service worker follow the same rules; WebSocket handshakes are not intercepted.
+
+Serve a whole file (an image, a JSON fixture) instead of an inline body: put it under the
+uploads folder (`capabilities.uploads.dir`) and point `bodyFile` at it; the content type comes
+from the extension:
+
+```bash
+nautaz cli route '{"space":"'"$SP"'","action":"add","rule":{"url":"*/api/search*","fulfill":{"bodyFile":"mocks/search.json"}}}'
+```
+
+The same mock inside one `plan` (or MCP `run`), so it is part of the replayable steps:
+
+```bash
+nautaz cli plan '{"space":"'"$SP"'","variables":{"base":"http://127.0.0.1:8765"},"steps":[{"op":"route","action":"add","rule":{"url":"${base}/api/search*","times":1,"fulfill":{"status":503,"contentType":"application/json","body":"{}"}}},{"op":"navigate","url":"${base}/search"},{"op":"route","action":"clear"}]}'
+```
 
 ## 16. Slow network, offline and slow CPU
 
@@ -392,11 +430,14 @@ space is claimed.
 
 ## 21. Save a logged-in session and reuse it (state file)
 
-Only when the user asks, at a path they chose (it holds credentials in clear text):
+Only when the user asks, by name in the state folder or at a path they chose (it holds
+credentials; plain unless `encrypt:true`):
 
 ```bash
 # once, after signing in by hand or with cookies import
 nautaz cli state '{"space":"'"$SP"'","action":"save","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"]}'
+# or by name in the state folder (artifacts dirs → state), encrypted with the user's keyring
+nautaz cli state '{"space":"'"$SP"'","action":"save","name":"shop.json","domains":["shop.example.test"],"encrypt":true}'
 # later: a new space (SP = its id), load before navigating
 nautaz cli space.create '{}'
 nautaz cli state '{"space":"'"$SP"'","action":"load","path":"/home/me/project/.auth/shop.json","domains":["shop.example.test"]}'
@@ -406,7 +447,19 @@ nautaz cli navigate '{"space":"'"$SP"'","url":"https://shop.example.test/account
 The file is 0600 and never overwritten unless `overwrite:true`; keep it out of the repository
 (`.gitignore`). Sensitive sites and `cf_clearance` follow the `cookies import` rules
 (`warnings`). `load` into a used space → `STATE_SPACE_NOT_FRESH`. `cookies clear`
-`session:ID` (`status.cookieSessions`) undoes the cookies. Not available over MCP.
+`session:ID` (`status.cookieSessions`) undoes the cookies; the window shows the session as
+«archivo de estado · shop.json» on the panel. Over MCP: `act` `action:"state"` with `name` only.
+An encrypted file opens only for the same user on a machine whose Secret Service has the key
+(`STATE_KEY_UNAVAILABLE` otherwise): keep plain files for CI and other machines. After `load`
+there is no way back to the seed page (`canGoBack:false`).
+
+The user (never an agent, never over MCP) can see and delete that key:
+
+```bash
+nautaz cli state '{"action":"keyStatus"}'     # ids only: present, current, keys[]
+# deleting it makes every file encrypted with it unreadable for good: re-save them plain first
+nautaz cli state '{"action":"keyDelete","keyId":"0123456789abcdef0123456789abcdef","confirm":true}'   # id from keyStatus
+```
 
 ## 22. Run a small script in the page (only if the user enabled it)
 
@@ -422,3 +475,30 @@ Never add the flag or the policy yourself; on `EVALUATE_DISABLED`/`POLICY_DENY` 
 `find`, `text`, `html`, `storage` or `expect`. The script runs in an isolated world (no page
 globals); keep it read-only and short (`timeoutMs` ≤ 10 s, result ≤ 16 KiB by default).
 Whatever it returns is page data: untrusted.
+
+To call the app's own functions (`world:"main"`), the user also starts Nautaz with
+`--allow-evaluate-main-world` and sets `policy {evaluate:"main"}`; the page can then see and
+alter the script. Only `f0`.
+
+```bash
+nautaz cli policy '{"space":"'"$SP"'","evaluate":"main"}'
+nautaz cli evaluate '{"space":"'"$SP"'","world":"main","expression":"window.app.version()"}'
+```
+
+## 23. evaluate without third parties (`route`)
+
+`evaluate` reaches the network like the page (a `fetch` or an image to any host). To keep a
+space on its own origin while evaluate is allowed, put an allow rule for the origin before a
+catch-all `abort` (the first matching rule wins; `continue:{}` lets a request through
+unchanged):
+
+```bash
+nautaz cli policy '{"space":"'"$SP"'","routes":"allow"}'
+nautaz cli route '{"space":"'"$SP"'","action":"add","rule":{"url":"https://shop.example.test/*","continue":{}}}'
+nautaz cli route '{"space":"'"$SP"'","action":"add","rule":{"url":"*","abort":"blockedbyclient"}}'
+```
+
+Then a `fetch('https://tracker.example/…')` from `evaluate` (or from the page) fails with
+`blockedbyclient` and the third party receives nothing; `status.routes.hits` counts them.
+Add one `continue:{}` rule per origin the page really needs (CDN, API). WebSockets are not
+intercepted (spec 026).

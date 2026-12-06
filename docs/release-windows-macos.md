@@ -1,6 +1,6 @@
 # Release Windows y macOS: build y paquetes (spec 028)
 
-Guía operativa de la [spec 028](../specs/028-windows-y-macos.md): Nautaz **compila y se empaqueta** para Windows x86_64 (MSVC) y macOS Apple Silicon en el workflow de release. Es documentación, no spec. La ejecución real, la firma y la notarización están en la [spec 034](../specs/backlog/034-windows-y-macos-ejecucion-y-firma.md); el flujo de ramas, versiones y el release Linux, en [`release-linux.md`](release-linux.md).
+Guía operativa de la [spec 028](../specs/done/028-windows-y-macos.md): Nautaz **compila y se empaqueta** para Windows x86_64 (MSVC) y macOS Apple Silicon en el workflow de release. Es documentación, no spec. La ejecución real, la firma y la notarización están en la [spec 034](../specs/backlog/034-windows-y-macos-ejecucion-y-firma.md); el flujo de ramas, versiones y el release Linux, en [`release-linux.md`](release-linux.md).
 
 > **Estado de los paquetes:** vista previa **sin firmar**. El motor del navegador sigue respondiendo `UNSUPPORTED_PLATFORM` en Windows y macOS (gates de `crates/nautaz-cef/src/bootstrap.rs`, que nunca se saltan con `--no-sandbox`). Lo que sí funciona: los clientes puros `cli`, `mcp`, `gherkin` y `update verify` contra un daemon accesible.
 
@@ -51,7 +51,7 @@ Necesita `cargo-xwin` (0.24.2 probado), el target `x86_64-pc-windows-msvc`, LLVM
 - `Nautaz-<V>-Setup-x64.exe` (NSIS 3, Modern UI 2, ES/EN): instalación **por usuario**, sin administrador (`RequestExecutionLevel user`), en `%LOCALAPPDATA%\Programs\Nautaz`, acceso directo «Nautaz Browser» en el menú Inicio, desinstalador en «Aplicaciones instaladas» (`HKCU\...\Uninstall\Nautaz`), sin acceso directo en el escritorio. El desinstalador borra solo la lista exacta de ficheros instalados (generada por `build.sh`); perfiles, artefactos y preferencias se quedan.
 - `nautaz-<V>-windows-x64.zip`: la misma carpeta `nautaz-<V>-windows-x64/`, entradas ordenadas y fecha fija (`SOURCE_DATE_EPOCH` o el último commit).
 - Uso desde una terminal: `nautaz-cli.exe cli capabilities --socket \\.\pipe\nautaz-<usuario>`, `nautaz-cli.exe mcp`, `nautaz-cli.exe update verify ...`.
-- Evidencia local del build cruzado (tamaños, sha256, exports/imports, contenido del instalador, instalación y desinstalación en Wine como señal): [spec 028, Evidencia](../specs/028-windows-y-macos.md#evidencia). Wine no cuenta como prueba de ejecución en Windows.
+- Evidencia local del build cruzado (tamaños, sha256, exports/imports, contenido del instalador, instalación y desinstalación en Wine como señal): [spec 028, Evidencia](../specs/done/028-windows-y-macos.md#evidencia). Wine no cuenta como prueba de ejecución en Windows.
 
 ## macOS Apple Silicon
 

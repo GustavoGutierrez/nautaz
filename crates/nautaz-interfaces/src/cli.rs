@@ -67,6 +67,10 @@ pub struct GherkinOptions {
     /// `--messages FILE`: Cucumber Messages NDJSON.
     pub messages: Option<PathBuf>,
     pub connect_timeout: Option<Duration>,
+    /// Spec 031 R1: `--steps FILE`, declarative step aliases.
+    pub steps: Option<PathBuf>,
+    /// Spec 031 R3: `--step-timeout MS` (1000..=60000, default 5000).
+    pub step_timeout_ms: u64,
 }
 
 /// `--connect-timeout <secs>` / `--connect-timeout=<secs>` at `args[index]`: returns the
@@ -106,6 +110,7 @@ pub fn parse_invocation(
             let mut uploads_dir = None;
             let mut headless = false;
             let mut allow_evaluate = false;
+            let mut allow_evaluate_main_world = false;
             let mut cookie_source = None;
             let mut artifact_dirs = Vec::new();
             let mut index = 1;
@@ -118,6 +123,11 @@ pub fn parse_invocation(
                 }
                 if arg == nautaz_protocol::ALLOW_EVALUATE_FLAG {
                     allow_evaluate = true;
+                    index += 1;
+                    continue;
+                }
+                if arg == nautaz_protocol::ALLOW_EVALUATE_MAIN_WORLD_FLAG {
+                    allow_evaluate_main_world = true;
                     index += 1;
                     continue;
                 }
@@ -174,6 +184,13 @@ pub fn parse_invocation(
                 };
                 *slot = Some(PathBuf::from(value));
             }
+            if allow_evaluate_main_world && !allow_evaluate {
+                return Err(invalid(format!(
+                    "{} needs {} on the same command line",
+                    nautaz_protocol::ALLOW_EVALUATE_MAIN_WORLD_FLAG,
+                    nautaz_protocol::ALLOW_EVALUATE_FLAG
+                )));
+            }
             let socket = resolve_socket_path(socket.as_deref(), xdg_runtime, user)?;
             Ok(Invocation::Serve(ServeOptions {
                 socket,
@@ -182,6 +199,7 @@ pub fn parse_invocation(
                 uploads_dir,
                 headless,
                 allow_evaluate,
+                allow_evaluate_main_world,
                 cookie_source: cookie_source.map(|value: PathBuf| value.display().to_string()),
                 artifact_dirs,
             }))
@@ -219,7 +237,27 @@ pub fn parse_invocation(
             }))
         }
         Some("gherkin") if args.get(1).map(String::as_str) == Some("suggest") => {
-            let text = match &args[2..] {
+            let mut steps = None;
+            let mut rest = Vec::new();
+            let mut index = 2;
+            while index < args.len() {
+                let arg = &args[index];
+                if arg == "--steps" {
+                    let value = args
+                        .get(index + 1)
+                        .ok_or_else(|| invalid("--steps requires a value"))?;
+                    steps = Some(PathBuf::from(value));
+                    index += 2;
+                    continue;
+                }
+                if let Some(value) = arg.strip_prefix("--steps=") {
+                    steps = Some(PathBuf::from(value));
+                } else {
+                    rest.push(arg.clone());
+                }
+                index += 1;
+            }
+            let text = match rest.as_slice() {
                 [text] => text.clone(),
                 _ => return Err(invalid("gherkin suggest takes exactly one step text")),
             };
@@ -235,6 +273,8 @@ pub fn parse_invocation(
                 junit_report: None,
                 messages: None,
                 connect_timeout: None,
+                steps,
+                step_timeout_ms: crate::gherkin::params::DEFAULT_STEP_TIMEOUT_MS,
             }))
         }
         Some("gherkin") => {
@@ -249,6 +289,8 @@ pub fn parse_invocation(
             let mut json_report = None;
             let mut junit_report = None;
             let mut connect_timeout = None;
+            let mut steps = None;
+            let mut step_timeout_ms = crate::gherkin::params::DEFAULT_STEP_TIMEOUT_MS;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
@@ -302,6 +344,17 @@ pub fn parse_invocation(
                     index += 2;
                     continue;
                 }
+                if arg == "--steps" {
+                    steps = Some(PathBuf::from(take_value("--steps")?));
+                    index += 2;
+                    continue;
+                }
+                if arg == "--step-timeout" {
+                    step_timeout_ms =
+                        crate::gherkin::params::parse_step_timeout(&take_value("--step-timeout")?)?;
+                    index += 2;
+                    continue;
+                }
                 if arg == "--dry-run" || arg == "--list-steps" {
                     let wanted = if arg == "--dry-run" {
                         GherkinMode::DryRun
@@ -331,6 +384,10 @@ pub fn parse_invocation(
                     junit_report = Some(PathBuf::from(value));
                 } else if let Some(value) = arg.strip_prefix("--messages=") {
                     messages = Some(PathBuf::from(value));
+                } else if let Some(value) = arg.strip_prefix("--steps=") {
+                    steps = Some(PathBuf::from(value));
+                } else if let Some(value) = arg.strip_prefix("--step-timeout=") {
+                    step_timeout_ms = crate::gherkin::params::parse_step_timeout(value)?;
                 } else if arg.starts_with('-') {
                     return Err(invalid(format!("unknown gherkin option {arg:?}")));
                 } else if feature.is_some() {
@@ -374,6 +431,8 @@ pub fn parse_invocation(
                 json_report,
                 junit_report,
                 connect_timeout,
+                steps,
+                step_timeout_ms,
             }))
         }
         Some("artifacts") => crate::artifacts::parse(&args[1..]).map(Invocation::Artifacts),
@@ -546,6 +605,8 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s027_r9_allow_evaluate_is_a_user_only_process_switch() {
         // serve: boolean switch, off by default.
@@ -585,6 +646,48 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "INVALID_ARGUMENT");
+    }
+
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
+    #[test]
+    fn s033_r4_main_world_is_a_separate_user_only_switch() {
+        let serve = |extra: &[&str]| {
+            let mut all = vec!["serve", "--socket=/tmp/e.sock"];
+            all.extend_from_slice(extra);
+            parse_invocation(&args(&all), None, None)
+        };
+        match serve(&["--allow-evaluate", "--allow-evaluate-main-world"]).unwrap() {
+            Invocation::Serve(options) => {
+                assert!(options.allow_evaluate && options.allow_evaluate_main_world)
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // Off by default; --allow-evaluate alone never opens the main world.
+        match serve(&["--allow-evaluate"]).unwrap() {
+            Invocation::Serve(options) => assert!(!options.allow_evaluate_main_world),
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        // The main-world switch needs the evaluate switch on the same command line.
+        assert_eq!(
+            serve(&["--allow-evaluate-main-world"]).unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+        assert!(serve(&["--allow-evaluate", "--allow-evaluate-main-world=1"]).is_err());
+        // Clients cannot carry it.
+        assert!(
+            parse_invocation(
+                &args(&[
+                    "cli",
+                    "evaluate",
+                    r#"{"space":"s","expression":"1"}"#,
+                    "--allow-evaluate-main-world"
+                ]),
+                None,
+                None
+            )
+            .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -849,6 +952,8 @@ mod tests {
         ));
     }
 
+    // Unix paths and sockets; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
     #[test]
     fn s025_cli_gherkin_list_steps_dry_run_messages_and_suggest() {
         let mode = |list: &[&str]| match parse_invocation(&args(list), None, None) {
@@ -874,6 +979,8 @@ mod tests {
         assert_eq!(run.messages.as_deref(), Some(Path::new("m.ndjson")));
         let suggest = mode(&["gherkin", "suggest", "I clik \"x\""]).unwrap();
         assert_eq!(suggest.mode, GherkinMode::Suggest("I clik \"x\"".into()));
+        assert_eq!(suggest.step_timeout_ms, 5_000);
+        assert_eq!(suggest.steps, None);
         for bad in [
             &["gherkin", "--list-steps", "f.feature"][..],
             &["gherkin", "f.feature", "--dry-run", "--list-steps"],
@@ -887,6 +994,54 @@ mod tests {
                 "--messages=/tmp/m.ndjson",
             ],
             &["gherkin", "--list-steps", "--junit", "r.xml"],
+        ] {
+            assert_eq!(mode(bad).unwrap_err().code, "INVALID_ARGUMENT", "{bad:?}");
+        }
+    }
+
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
+    #[test]
+    fn s031_cli_gherkin_steps_file_and_step_timeout() {
+        let mode = |list: &[&str]| match parse_invocation(&args(list), None, None) {
+            Ok(Invocation::Gherkin(options)) => Ok(options),
+            Ok(other) => panic!("unexpected invocation: {other:?}"),
+            Err(error) => Err(error),
+        };
+        let run = mode(&[
+            "gherkin",
+            "f.feature",
+            "--socket",
+            "/tmp/g.sock",
+            "--steps",
+            "steps.nautaz.json",
+            "--step-timeout",
+            "9000",
+        ])
+        .unwrap();
+        assert_eq!(run.steps.as_deref(), Some(Path::new("steps.nautaz.json")));
+        assert_eq!(run.step_timeout_ms, 9_000);
+        let inline = mode(&[
+            "gherkin",
+            "f.feature",
+            "--dry-run",
+            "--steps=s.json",
+            "--step-timeout=1000",
+        ])
+        .unwrap();
+        assert_eq!(inline.steps.as_deref(), Some(Path::new("s.json")));
+        assert_eq!(inline.step_timeout_ms, 1_000);
+        let list = mode(&["gherkin", "--list-steps", "--steps", "s.json"]).unwrap();
+        assert_eq!(list.steps.as_deref(), Some(Path::new("s.json")));
+        let suggest = mode(&["gherkin", "suggest", "--steps", "s.json", "I log in"]).unwrap();
+        assert_eq!(suggest.mode, GherkinMode::Suggest("I log in".into()));
+        assert_eq!(suggest.steps.as_deref(), Some(Path::new("s.json")));
+        for bad in [
+            &["gherkin", "f.feature", "--step-timeout", "999"][..],
+            &["gherkin", "f.feature", "--step-timeout", "60001"],
+            &["gherkin", "f.feature", "--step-timeout"],
+            &["gherkin", "f.feature", "--steps"],
+            &["gherkin", "suggest", "--steps"],
         ] {
             assert_eq!(mode(bad).unwrap_err().code, "INVALID_ARGUMENT", "{bad:?}");
         }

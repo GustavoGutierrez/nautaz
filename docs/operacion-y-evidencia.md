@@ -111,3 +111,24 @@ Notas de método:
 - No verificado: popups/selects OSR compuestos, Windows/macOS, headless real.
 - Capacidades S1 limitadas: `type` inserta en el foco sin borrar; click solo por coordenadas; sin teclas especiales, selectores DOM, hover/drag ni zoom/DPR.
 - Las capturas pueden contener datos sensibles de la página; tratarlas como evidencia sensible.
+
+## 6. Red: qué intercepta `route` (medido, specs 026 y 032)
+
+- **Interceptado:** `fetch`/XHR de la página, subrecursos y navegaciones (por el
+  `RequestHandler` de CEF), y desde la spec 032 también el `fetch` de un *service worker*.
+- **Cómo se resolvió el *service worker* (R6 de la 032).** En CEF 154 su `fetch` no pasa por el
+  `RequestHandler` del navegador (GAP de la 026). Antes de tocar el motor se midió con Chrome
+  158 y un *script* propio: una sesión DevTools del *target* de la página (lo mismo que da
+  `send_dev_tools_message` en CEF) con `Target.setAutoAttach {flatten:true}` recibe
+  `Target.attachedToTarget` del *worker*; `Fetch.enable` en esa sesión hijo pausa su `fetch` y
+  `Fetch.fulfillRequest` lo contesta sin que llegue al servidor. El motor hace lo mismo al
+  añadir la primera regla de un espacio (`engine/network.rs`, `ServiceWorkerRoutes`): cada
+  petición pausada se decide con las mismas reglas (`fulfill` → `Fetch.fulfillRequest`,
+  `abort` → `Fetch.failRequest`, `continue` → `Fetch.continueRequest` con las cabeceras) y deja
+  su evento en `status.routeEvents`. `e2e_s3_network.py`: la página recibe el cuerpo de la regla,
+  el servidor no recibe la petición (`/sw-upstream` 0 veces) y hay evento de ruta;
+  `capabilities.network.routes.serviceWorkers:true`.
+- **Coste:** mientras el espacio tenga el observador (desde la primera regla hasta cerrarlo),
+  cada petición del *worker* hace un viaje de ida y vuelta por DevTools aunque ninguna regla
+  coincida.
+- **No interceptado:** el *handshake* de WebSocket (medido: llega al servidor) ni WebRTC.

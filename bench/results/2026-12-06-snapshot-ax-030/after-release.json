@@ -1,0 +1,295 @@
+{
+  "tokenizer": {
+    "name": "tiktoken:o200k_base",
+    "proxy": true,
+    "imageMethod": "estimate:(w*h)/750 after scaling to <=1568px edge and <=1.15MP",
+    "tiktokenVersion": "0.9.0"
+  },
+  "runs": 15,
+  "fixtures": {
+    "catalog": {
+      "nodes": {
+        "dom": 195,
+        "ax": 258,
+        "ax-interactive": 128
+      },
+      "modes": {
+        "dom": {
+          "bytes": 42460,
+          "tokens": 14350,
+          "mcpCompactBytes": 18112,
+          "mcpCompactTokens": 6502,
+          "medianMs": 20.2,
+          "engineMedianMs": 12.3
+        },
+        "ax": {
+          "bytes": 42622,
+          "tokens": 14315,
+          "mcpCompactBytes": 18290,
+          "mcpCompactTokens": 6516,
+          "medianMs": 33.1,
+          "engineMedianMs": 25.8
+        },
+        "ax-interactive": {
+          "bytes": 26773,
+          "tokens": 8991,
+          "mcpCompactBytes": 6533,
+          "mcpCompactTokens": 2032,
+          "medianMs": 29.7,
+          "engineMedianMs": 21.4
+        },
+        "dom-100": {
+          "bytes": 21927,
+          "tokens": 7360,
+          "mcpCompactBytes": 9557,
+          "mcpCompactTokens": 3376,
+          "medianMs": 18.5,
+          "engineMedianMs": 11.6
+        },
+        "ax-100": {
+          "bytes": 16969,
+          "tokens": 5659,
+          "mcpCompactBytes": 7472,
+          "mcpCompactTokens": 2619,
+          "medianMs": 24.5,
+          "engineMedianMs": 19.6
+        },
+        "delta": {
+          "bytes": 1051,
+          "tokens": 442,
+          "mcpCompactBytes": 1070,
+          "mcpCompactTokens": 446,
+          "medianMs": 33.5,
+          "engineMedianMs": 27.9,
+          "baseline": "found"
+        },
+        "find": {
+          "bytes": 223,
+          "tokens": 72,
+          "mcpCompactBytes": 202,
+          "mcpCompactTokens": 64,
+          "medianMs": 10.3,
+          "engineMedianMs": 4.4
+        }
+      },
+      "order": {
+        "nodes": 128,
+        "moved": 122,
+        "invertedPairs": 0.0075
+      }
+    },
+    "form": {
+      "nodes": {
+        "dom": 88,
+        "ax": 89,
+        "ax-interactive": 85
+      },
+      "modes": {
+        "dom": {
+          "bytes": 17199,
+          "tokens": 5601,
+          "mcpCompactBytes": 8986,
+          "mcpCompactTokens": 3012,
+          "medianMs": 20.4,
+          "engineMedianMs": 11.8
+        },
+        "ax": {
+          "bytes": 17278,
+          "tokens": 5632,
+          "mcpCompactBytes": 9060,
+          "mcpCompactTokens": 3043,
+          "medianMs": 30.3,
+          "engineMedianMs": 20.8
+        },
+        "ax-interactive": {
+          "bytes": 16306,
+          "tokens": 5323,
+          "mcpCompactBytes": 4526,
+          "mcpCompactTokens": 1349,
+          "medianMs": 26.3,
+          "engineMedianMs": 18.7
+        },
+        "dom-100": {
+          "bytes": 17200,
+          "tokens": 5601,
+          "mcpCompactBytes": 8987,
+          "mcpCompactTokens": 3012,
+          "medianMs": 20.2,
+          "engineMedianMs": 11.6
+        },
+        "ax-100": {
+          "bytes": 17278,
+          "tokens": 5632,
+          "mcpCompactBytes": 9060,
+          "mcpCompactTokens": 3043,
+          "medianMs": 27.3,
+          "engineMedianMs": 22.3
+        },
+        "delta": {
+          "bytes": 819,
+          "tokens": 322,
+          "mcpCompactBytes": 838,
+          "mcpCompactTokens": 326,
+          "medianMs": 27.1,
+          "engineMedianMs": 19.3,
+          "baseline": "found"
+        },
+        "find": {
+          "bytes": 225,
+          "tokens": 70,
+          "mcpCompactBytes": 204,
+          "mcpCompactTokens": 62,
+          "medianMs": 10.2,
+          "engineMedianMs": 4.4
+        }
+      },
+      "order": {
+        "nodes": 85,
+        "moved": 2,
+        "invertedPairs": 0.0003
+      }
+    },
+    "article": {
+      "nodes": {
+        "dom": 143,
+        "ax": 143,
+        "ax-interactive": 65
+      },
+      "modes": {
+        "dom": {
+          "bytes": 43475,
+          "tokens": 12873,
+          "mcpCompactBytes": 18372,
+          "mcpCompactTokens": 5805,
+          "medianMs": 15.1,
+          "engineMedianMs": 9.1
+        },
+        "ax": {
+          "bytes": 43271,
+          "tokens": 12847,
+          "mcpCompactBytes": 18402,
+          "mcpCompactTokens": 5836,
+          "medianMs": 30.0,
+          "engineMedianMs": 22.7
+        },
+        "ax-interactive": {
+          "bytes": 13796,
+          "tokens": 4700,
+          "mcpCompactBytes": 3570,
+          "mcpCompactTokens": 1146,
+          "medianMs": 21.3,
+          "engineMedianMs": 17.7
+        },
+        "dom-100": {
+          "bytes": 30559,
+          "tokens": 9037,
+          "mcpCompactBytes": 13073,
+          "mcpCompactTokens": 4114,
+          "medianMs": 12.3,
+          "engineMedianMs": 7.7
+        },
+        "ax-100": {
+          "bytes": 30305,
+          "tokens": 8996,
+          "mcpCompactBytes": 13053,
+          "mcpCompactTokens": 4127,
+          "medianMs": 22.2,
+          "engineMedianMs": 19.2
+        },
+        "delta": {
+          "bytes": 665,
+          "tokens": 256,
+          "mcpCompactBytes": 684,
+          "mcpCompactTokens": 260,
+          "medianMs": 22.0,
+          "engineMedianMs": 16.2,
+          "baseline": "found"
+        },
+        "find": {
+          "bytes": 226,
+          "tokens": 70,
+          "mcpCompactBytes": 187,
+          "mcpCompactTokens": 57,
+          "medianMs": 10.1,
+          "engineMedianMs": 4.7
+        }
+      },
+      "order": {
+        "nodes": 65,
+        "moved": 0,
+        "invertedPairs": 0.0
+      }
+    },
+    "spa": {
+      "nodes": {
+        "dom": 54,
+        "ax": 54,
+        "ax-interactive": 26
+      },
+      "modes": {
+        "dom": {
+          "bytes": 12668,
+          "tokens": 4195,
+          "mcpCompactBytes": 4904,
+          "mcpCompactTokens": 1747,
+          "medianMs": 10.6,
+          "engineMedianMs": 7.0
+        },
+        "ax": {
+          "bytes": 12799,
+          "tokens": 4204,
+          "mcpCompactBytes": 5152,
+          "mcpCompactTokens": 1822,
+          "medianMs": 20.5,
+          "engineMedianMs": 13.4
+        },
+        "ax-interactive": {
+          "bytes": 6068,
+          "tokens": 1974,
+          "mcpCompactBytes": 1449,
+          "mcpCompactTokens": 449,
+          "medianMs": 18.9,
+          "engineMedianMs": 12.4
+        },
+        "dom-100": {
+          "bytes": 12668,
+          "tokens": 4195,
+          "mcpCompactBytes": 4904,
+          "mcpCompactTokens": 1747,
+          "medianMs": 10.2,
+          "engineMedianMs": 4.9
+        },
+        "ax-100": {
+          "bytes": 12799,
+          "tokens": 4204,
+          "mcpCompactBytes": 5152,
+          "mcpCompactTokens": 1822,
+          "medianMs": 21.0,
+          "engineMedianMs": 14.2
+        },
+        "delta": {
+          "bytes": 406,
+          "tokens": 145,
+          "mcpCompactBytes": 425,
+          "mcpCompactTokens": 149,
+          "medianMs": 24.5,
+          "engineMedianMs": 19.9,
+          "baseline": "found"
+        },
+        "find": {
+          "bytes": 220,
+          "tokens": 71,
+          "mcpCompactBytes": 181,
+          "mcpCompactTokens": 58,
+          "medianMs": 10.2,
+          "engineMedianMs": 4.7
+        }
+      },
+      "order": {
+        "nodes": 26,
+        "moved": 0,
+        "invertedPairs": 0.0
+      }
+    }
+  }
+}

@@ -150,9 +150,14 @@ const PROBE_TEMPLATE: &str = r#"
     }
     return false;
   };
+  // Spec 031 R6: the root of a contenteditable region (not its editable descendants).
+  const isEditingHost = (el) => !!el && el.nodeType === 1 && el.isContentEditable
+    && !(el.parentElement && el.parentElement.isContentEditable);
   const roleOf = (el, tag) => {
     const explicit = el.getAttribute('role');
     if (explicit) return explicit;
+    // Spec 031 R6: an editing host without a role is a textbox (as in Chromium's AX tree).
+    if (tag !== 'input' && tag !== 'textarea' && isEditingHost(el)) return 'textbox';
     if (tag === 'a' && el.hasAttribute('href')) return 'link';
     if (tag === 'button') return 'button';
     if (tag === 'textarea') return 'textbox';
@@ -209,6 +214,11 @@ const PROBE_TEMPLATE: &str = r#"
         .map(node => (node.textContent || '').trim())
         .join(' ').trim();
       if (text) return text;
+    }
+    // Spec 031 R6: a contenteditable textbox is named by aria-label/labelledby/title or
+    // aria-placeholder, never by what was typed into it.
+    if (!el.getAttribute('role') && isEditingHost(el)) {
+      return (el.getAttribute('title') || el.getAttribute('aria-placeholder') || '').trim();
     }
     if (el.labels && el.labels.length) {
       const text = Array.from(el.labels).map(label => (label.textContent || '').trim()).join(' ').trim();
@@ -900,7 +910,7 @@ send({ matched });
 const WAIT_ROLE_BODY: &str = r#"
 const role = __ROLE__.toLowerCase();
 const name = __NAME__;
-const query = '[role],button,a[href],input,select,textarea,[aria-label],[contenteditable="true"],h1,h2,h3,h4,h5,h6,img';
+const query = '[role],button,a[href],input,select,textarea,[aria-label],[contenteditable]:not([contenteditable="false"]),h1,h2,h3,h4,h5,h6,img';
 const scan = (root) => {
   for (const el of root.querySelectorAll(query)) {
     if (!isVisible(el)) continue;
@@ -5251,8 +5261,9 @@ fn collect_dom_snapshot(
     })
 }
 
-/// `scopeRef` `f<n>:r<m>`: the DOM probe runs in that cross-origin frame (both modes: the
-/// AX tree of an OOPIF is not reachable from the main session) and its nodes are qualified.
+/// `scopeRef` `f<n>:r<m>`: the DOM probe runs in that cross-origin frame and its nodes are
+/// qualified. `mode:"ax"` reads the frame's own AX tree instead (spec 036 R4) and comes
+/// here only when the frame's DevTools session cannot be had (`derivation:"dom-js"`).
 fn collect_frame_scoped_snapshot(
     page: &Page,
     query: &SnapshotQuery,
@@ -5359,6 +5370,11 @@ fn take_snapshot(page: &Page, query: &SnapshotQuery) -> Result<Value, CommandErr
     };
     let envelope = |mut snapshot: Value| {
         snapshot["snapshotId"] = json!(id.to_string());
+        if query.interactive_only {
+            // Spec 030 R2: the result says it is a flat list of controls (the MCP compact
+            // view turns its nodes into action rows).
+            snapshot["interactiveOnly"] = json!(true);
+        }
         snapshot["revision"] = json!(collection.revision);
         snapshot["navigationId"] = json!(navigation_id);
         if let Some(frames) = &collection.frames {
@@ -5563,6 +5579,16 @@ struct CrossOriginMerge {
     listing: Value,
     truncated: bool,
     depth_truncated: bool,
+    /// Spec 030 R4: each probed frame with its hosting `<iframe>` chain and top-level
+    /// offset (`snapshot mode:"ax"` replaces its DOM fill with its own AX tree).
+    placements: Vec<FramePlacement>,
+}
+
+/// Spec 030 R4: where one cross-origin frame sits (see [`CrossOriginMerge`]).
+struct FramePlacement {
+    number: u32,
+    chain: String,
+    offset: (i32, i32),
 }
 
 /// F24: run the snapshot probe inside each cross-origin frame (CEF routes
@@ -5583,6 +5609,7 @@ fn snapshot_cross_origin_frames(
     let mut hosts_by_root: HashMap<u32, Vec<Value>> = HashMap::new();
     let mut nodes = Vec::new();
     let mut probe_errors = Vec::new();
+    let mut placements = Vec::new();
     // Each frame probe returns its first matches unpaged; the host paginates the merge.
     let frame_query = SnapshotQuery {
         scope: None,
@@ -5690,6 +5717,11 @@ fn snapshot_cross_origin_frames(
         );
         offsets.insert(entry.number, offset);
         chains.insert(entry.number, chain.clone());
+        placements.push(FramePlacement {
+            number: entry.number,
+            chain: chain.clone(),
+            offset,
+        });
         let Some(frame) = page
             .browser
             .frame_by_identifier(Some(&entry.cef_id.as_str().into()))
@@ -5735,6 +5767,7 @@ fn snapshot_cross_origin_frames(
         listing,
         truncated,
         depth_truncated,
+        placements,
     })
 }
 
@@ -6222,7 +6255,9 @@ pub struct Engine {
     /// Spec 026: the one running trace (Chromium traces the whole browser).
     trace: Option<network::TraceSession>,
     /// Spec 027: process switch of `evaluate` (`--allow-evaluate`); never set over a socket.
-    allow_evaluate: bool,
+    evaluate_switches: nautaz_protocol::EvaluateSwitches,
+    /// Spec 032 R6: per-space DevTools observer that routes service worker fetches.
+    sw_routes: BTreeMap<String, cef::Registration>,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -6239,7 +6274,8 @@ impl Engine {
             canopy: BTreeMap::new(),
             cookie_flag: None,
             trace: None,
-            allow_evaluate: false,
+            evaluate_switches: nautaz_protocol::EvaluateSwitches::default(),
+            sw_routes: BTreeMap::new(),
         }
     }
     pub fn tick(&mut self) {
@@ -6352,6 +6388,7 @@ impl Engine {
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
         self.trace_space_closed(space);
+        self.sw_routes.remove(space);
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
         self.canopy.remove(space);
@@ -7020,9 +7057,9 @@ impl Engine {
         match c {
             Command::Capabilities => {
                 let upload_limits = nautaz_runtime::artifact_dirs::upload_limits();
-                Ok(self.storage_state_capabilities(network::with_capabilities(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
-                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"axCrossOriginFrames":"dom-fallback","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability()}),
-                ))))))))
+                Ok(ax::with_capabilities(self.storage_state_capabilities(network::with_capabilities(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
+                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"baselinesPerParameters":nautaz_protocol::MAX_SNAPSHOT_BASELINES_PER_PARAMETERS,"parameterSets":nautaz_protocol::MAX_SNAPSHOT_PARAMETER_SETS,"axCrossOriginFrames":"frame-session","axCrossOriginFallback":"dom-js","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability()}),
+                )))))))))
             }
             Command::Memory { space } => {
                 if let Some(space) = &space
@@ -7218,7 +7255,7 @@ impl Engine {
                 // Spec 027: `evaluate:allow` only in a process started with the switch.
                 let evaluate = evaluate
                     .map(|evaluate| {
-                        nautaz_protocol::evaluate_policy_change(self.allow_evaluate, &evaluate)
+                        nautaz_protocol::evaluate_policy_change(self.evaluate_switches, &evaluate)
                     })
                     .transpose()?;
                 let state = state

@@ -1,6 +1,6 @@
 # 034 — Windows y macOS: ejecución real, firma, notarización y actualización
 
-> **Estado:** backlog — 2026-12-06 — creada al redefinir la [spec 028](../028-windows-y-macos.md) (decisión del usuario, 2026-12-06): la 028 solo compila y empaqueta Windows/macOS en el CI; aquí queda todo lo que necesita máquinas reales, certificados o cuenta de notarización. Conserva los IDs F40, F41 y F46 de la 004. Bloqueada antes de empezar por máquinas Windows 11 x86_64 y macOS Apple Silicon (o runners con escritorio), certificado de firma de Windows y Apple Developer ID.
+> **Estado:** backlog — 2026-12-06 — creada al redefinir la [spec 028](../done/028-windows-y-macos.md) (decisión del usuario, 2026-12-06): la 028 solo compila y empaqueta Windows/macOS en el CI; aquí queda todo lo que necesita máquinas reales, certificados o cuenta de notarización. Conserva los IDs F40, F41 y F46 de la 004. Bloqueada antes de empezar por máquinas Windows 11 x86_64 y macOS Apple Silicon (o runners con escritorio), certificado de firma de Windows y Apple Developer ID.
 
 ## Problema
 
@@ -31,6 +31,7 @@ Tras la 028, los paquetes de Windows (`Nautaz-<V>-Setup-x64.exe`, zip) y macOS (
 | D-CI | CI de plataformas | `platforms` pasa en `windows-latest` y `macos-latest`; smoke del paquete instalado en los jobs de release o motivo documentado |
 | D-RENDER | Render por plataforma | Pipeline CPU BGRA correcto antes de optimizar; texturas compartidas D3D/IOSurface solo con *fences*, *ownership* y cierre validados |
 | D-SIZE | Una sola DLL | DLL de reenvío `nautaz-cli.dll` → `nautaz.dll` (o alternativa documentada) probada con el bootstrap real |
+| D-STATEKEY | Cifrado de archivos de estado fuera de Linux (añadido desde la [039](../done/039-estado-seguimiento.md), su R4) | `state save {encrypt:true}`, `load` y `keyStatus`/`keyDelete` con el almacén de claves del sistema detrás del trait `StateKeyStore` (`crates/nautaz-import/src/state_key.rs`): Windows (DPAPI o Credential Manager) y macOS (Keychain), con un `keySource` propio en el sobre `nautaz.state/v2`; hoy responden `STATE_KEY_UNAVAILABLE`. E2E de guardar/cargar cifrado, clave ausente y borrado en cada máquina real |
 
 ## TDD
 
