@@ -43,7 +43,11 @@ FORM = """<!doctype html><html><head><meta charset="utf-8"><title>ExpectPage</ti
 <ul><li class="item">a</li><li class="item">b</li><li class="item">c</li></ul>
 <div id="hidden">Oculto</div>
 <div id="slot"></div>
+<div id="host"></div>
+<iframe id="frame" src="/inner" width="300" height="80"></iframe>
 <script>
+document.getElementById('host').attachShadow({mode: 'open'}).innerHTML =
+  '<button id="shadowed" disabled>Sombra</button>';
 setTimeout(() => {
   const el = document.createElement('p');
   el.id = 'late'; el.textContent = 'Llegó tarde';
@@ -57,6 +61,10 @@ BLOCKS = """<!doctype html><html><head><meta charset="utf-8"><title>Visual</titl
 #a{position:absolute;left:20px;top:20px;width:200px;height:120px;background:{a}}
 #b{position:absolute;left:260px;top:20px;width:200px;height:120px;background:#2a6}
 </style></head><body><div id="a" role="img" aria-label="Bloque A"></div><div id="b" role="img" aria-label="Bloque B"></div></body></html>"""
+
+
+INNER = """<!doctype html><meta charset="utf-8"><body>
+<label><input id="inner" type="checkbox" checked> Dentro</label></body>"""
 
 
 def page(color):
@@ -76,7 +84,7 @@ def ref_of(d, space, selector):
 
 
 def body(session, r):
-    fx = Fixture({"/form": FORM, "/v1": page("#c33"), "/v2": page("#33c")})
+    fx = Fixture({"/form": FORM, "/inner": INNER, "/v1": page("#c33"), "/v2": page("#33c")})
     headless = not os.environ.get("DISPLAY")
     d = Daemon(session, extra_args=("--headless",) if headless else ())
     assert d.ready(), d.stderr_path.read_text()
@@ -139,6 +147,13 @@ def body(session, r):
         focused = expect(d, space, {"kind": "state", "locator": {"selector": "#city"}, "state": "focused"})
         r.check("state focused after click", focused["passed"], focused)
 
+        shadow = expect(d, space, {"kind": "state", "locator": {"selector": "#shadowed"}, "state": "disabled"})
+        r.check("state disabled inside an open shadow root", shadow["passed"], shadow)
+        inner = expect(d, space, {"kind": "state", "locator": {"selector": "#inner"}, "state": "checked"})
+        r.check("state checked inside a same-origin iframe", inner["passed"], inner)
+        once = expect(d, space, {"kind": "text", "text": "nunca aparece"}, ok=False, timeoutMs=0)
+        r.check("timeoutMs:0 evaluates once (attempts 1)", once.get("attempts") == 1, once)
+
         value = expect(d, space, {"kind": "value", "locator": {"role": "textbox", "name": "Ciudad"},
                                   "value": "Madrid", "match": "equals"})
         r.check("value: role+name equals", value["passed"], value)
@@ -188,17 +203,22 @@ def body(session, r):
         def long_expect():
             replies["value"] = d.try_call("expect", {"space": space, "timeoutMs": 10000,
                                                      "assert": {"kind": "text", "text": "nunca"}})
+            replies["at"] = time.monotonic()
 
         worker = threading.Thread(target=long_expect)
         started = time.monotonic()
         worker.start()
         time.sleep(0.5)
+        cancelled_at = time.monotonic()
         d.call("cancel", {"space": space, "reason": "e2e"})
         worker.join(15)
         took = time.monotonic() - started
+        latency = replies.get("at", time.monotonic()) - cancelled_at
+        print(f"cancel latency: {latency:.3f}s", flush=True)
         ok_flag, error = replies.get("value", (True, {}))
         r.check("cancel: a long expect stops with CANCELLED well before its timeout",
                 not ok_flag and error.get("code") == "CANCELLED" and took < 5, (error, took))
+        r.check("cancel: CANCELLED arrives ≤ 0.2 s after `cancel` (R14)", latency <= 0.2, latency)
 
         # --- ambiguous / noMatch / invalid selector -------------------------------------------------
         amb = expect(d, space, {"kind": "state", "locator": {"role": "button", "name": "env", "exact": False},
@@ -250,6 +270,12 @@ def body(session, r):
                 and failed["error"].get("details", {}).get("reason") == "mismatch"
                 and "actual" in failed["error"]["details"], failed)
         r.check("plan: stopOnError stops after the failed assertion", len(steps) == 2, len(steps))
+        cont = d.call("plan", {"space": space, "stopOnError": False, "steps": [
+            {"op": "expect", "assert": {"kind": "text", "text": "nada de esto"}, "timeoutMs": 200},
+            {"op": "expect", "assert": {"kind": "title", "title": "${t}"}},
+        ], "variables": {"t": "ExpectPage"}})
+        r.check("plan: stopOnError:false continues after a failed expect; ${var} interpolated",
+                len(cont["steps"]) == 2 and cont["steps"][0]["ok"] is False and cont["steps"][1]["ok"] is True, cont)
         d.call("expect", {"space": space, "assert": {"kind": "value", "locator": {"selector": "#pw"}, "value": "otra"},
                           "timeoutMs": 200}, ok=False)
         exported = d.call("evidence", {"space": space, "action": "export"})
@@ -284,6 +310,16 @@ def body(session, r):
             r.check("mcp: run accepts an expect step", not is_error and result["steps"][0]["ok"], result)
         finally:
             mcp.close()
+
+        # --- ref identity vs strict (R7) -------------------------------------------------------------
+        snap = d.call("snapshot", {"space": space, "scope": "#send", "limit": 5})
+        old_ref, old_revision = snap["nodes"][0]["ref"], snap["revision"]
+        d.goto(space, fx.base + "/form")
+        gone = expect(d, space, {"kind": "state", "locator": {"ref": old_ref}, "state": "visible"}, ok=False)
+        r.check("ref without revision after navigation -> noMatch", gone.get("reason") == "noMatch", gone)
+        strict = expect(d, space, {"kind": "state", "locator": {"ref": old_ref, "revision": old_revision},
+                                   "state": "visible"}, ok=False)
+        r.check("ref with revision after navigation -> STALE_REFERENCE", strict["code"] == "STALE_REFERENCE", strict)
 
         # --- visual -------------------------------------------------------------------------------------
         vspace = d.create_space(500, 200)
@@ -353,6 +389,15 @@ def body(session, r):
         size = d.call("expect", {"space": vspace, "timeoutMs": 300, "assert": {"kind": "screenshot", "baseline": "block-b"}},
                       ok=False)
         r.check("visual: different size -> reason sizeMismatch", size.get("reason") == "sizeMismatch", size)
+
+        d.call("emulation", {"space": vspace, "dpr": 2.0})
+        time.sleep(0.5)
+        env = d.call("expect", {"space": vspace, "timeoutMs": 2000,
+                                "assert": {"kind": "screenshot", "baseline": "blocks"}}, ok=False)
+        r.check("visual: DPR 2 against a DPR 1 baseline -> environmentMismatch at once",
+                env.get("reason") == "environmentMismatch" and env.get("attempts") == 1, env)
+        d.call("emulation", {"space": vspace, "reset": True})
+        time.sleep(0.5)
 
         lease = d.call("space.claim", {"space": vspace, "owner": "e2e-expect", "ttlMs": 60000})["lease"]
         read = d.call("expect", {"space": vspace, "assert": {"kind": "title", "title": "Visual"}})

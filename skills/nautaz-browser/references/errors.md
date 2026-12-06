@@ -41,7 +41,10 @@ timed-out mutation as possibly applied (inspect the page).
 | --- | --- | --- |
 | `WAIT_TIMEOUT` ✓ | Condition not met in `timeoutMs` | Snapshot to see the real state; raise the timeout only with a reason |
 | `ACT_TIMEOUT` ✓ | `act` wait/frame not reached; `actionApplied:true` | The action was sent: inspect before repeating |
-| `CANCELLED` | `cancel` hit a running `wait`/`act` (`cancelledAt`, `effectsMayHaveApplied`, `actionCompleted`) | Inspect the page |
+| `CANCELLED` | `cancel` hit a running `wait`/`act`/`expect` (`cancelledAt`, `effectsMayHaveApplied`, `actionCompleted`) | Inspect the page |
+| `EXPECT_FAILED` | `expect` assertion not met in `timeoutMs`; details `reason` (`mismatch`/`noMatch`/`ambiguous`/`sizeMismatch`/`environmentMismatch`), `expected`, `actual` (sensitive values `[redacted]`), `attempts`, `candidates?`, `lastProbeError?`; visual failures add `actualPath`/`diffPath` | Read `actual` and `candidates`; `ambiguous` → tighten the locator; `noMatch` → pick a candidate; do not just raise the timeout |
+| `EXPECT_BASELINE_MISSING` | Visual `expect` without `<screenshots>/baselines/<baseline>.png` (`path` in details) | Create it once with `updateBaseline:true` (needs the lease if the space is claimed) |
+| `EXPECT_BASELINE_INVALID` | The baseline file is not a readable PNG | Recreate it with `updateBaseline:true` |
 | `PLAN_TIMEOUT` ✓ | Plan deadline exceeded (inside `planError`) | Read `steps`; resume from `stoppedAt` |
 | `PLAN_CANCELLED` | Plan cancelled (`cancelled`, `completedSteps`, `effectsMayHaveApplied`) | Inspect the page |
 | `PLAN_VARIABLE_MISSING` ✓ | `${name}` not defined | Add it to `variables` or produce it with `as` |

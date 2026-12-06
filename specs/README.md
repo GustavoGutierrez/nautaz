@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
 
-| 023 | [`expect`: aserciones deterministas con reintento y diferencia visual](023-expect-aserciones-deterministas.md) | in-progress (2026-12-06): comando `expect` (texto, URL, título, recuento, estado, valor, atributo, `not`, captura frente a referencia) por CLI, MCP y `plan`; base de la 025 |
+| 023 | [`expect`: aserciones deterministas con reintento y diferencia visual](023-expect-aserciones-deterministas.md) | in-progress (2026-12-06): implementado (texto, URL, título, recuento, estado, valor, atributo, `not`, captura frente a referencia con máscaras) por CLI, MCP `observe`/`run` y `plan`; `e2e_s3_expect.py` 77/0 headless, regresiones en verde; falta la verificación del usuario; base de la 025 |
 
 ## Done
 
@@ -78,4 +78,4 @@ DevTools MCP, agent-browser, browser-use) y la spec que las recoge:
 
 Las 023, 024, 026 y 027 proponen el mismo módulo `engine/devtools.rs` (sesión DevTools con
 respuesta, hoy en `engine/canopy.rs`) y crecen el catálogo MCP por encima del presupuesto de la
-spec 021 (≤ 13 000 B): el nuevo presupuesto se decide una vez, para todas.
+spec 021 (≤ 13 000 B): el nuevo presupuesto se decide una vez, para todas. Con la 023 mide 12 890 B.

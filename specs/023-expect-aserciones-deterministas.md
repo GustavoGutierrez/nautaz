@@ -1,6 +1,8 @@
 # 023 — `expect`: aserciones deterministas con reintento y diferencia visual
 
-> **Estado:** in-progress — 2026-12-06 — implementación iniciada en `develop`. Base para
+> **Estado:** in-progress — 2026-12-06 — implementado en `develop` (protocolo, motor, MCP,
+> plan, evidencia, visual) con la evidencia de abajo; pendiente de la verificación del usuario
+> para cerrarla. Base para
 > los pasos de verificación de la spec 025 (Gherkin); independiente de la 024. Incluye la
 > capacidad 8 (diferencia visual) del mapa de capacidades de `specs/README.md`.
 
@@ -77,7 +79,7 @@ Fuera:
 | Secretos por valor | `nautaz-protocol/src/observe.rs`, `SecretValues::scrub`/`scrub_value`; aplicado a la respuesta en `engine.rs` | `actual` pasa por el mismo borrado |
 | Evidencia | `nautaz-protocol/src/evidence.rs`, `record_command` (solo `code`), `derive_reexecution_plan` | las aserciones no se graban hoy con `expected`/`actual` |
 | Plan | `nautaz-protocol/src/plan.rs` (`PlanStep`), `engine.rs` `run_plan`, `plan_step_may_have_effects` | nuevo paso de solo lectura |
-| MCP | `nautaz-interfaces/src/mcp.rs` `map_observe`; `mcp/catalog.rs` | presupuesto del catálogo ≤ 13 000 B (test en `mcp.rs`); hoy ~12 631 B |
+| MCP | `nautaz-interfaces/src/mcp.rs` `map_observe`; `mcp/catalog.rs` | presupuesto del catálogo ≤ 13 000 B (test en `mcp.rs`); antes 12 631 B, con `expect` 12 890 B |
 
 ## Diseño
 
@@ -307,10 +309,11 @@ same-origin y uno cross-origin, más un botón cuyo color cambia y un reloj para
   crearse y compararse en el mismo modo (el *sidecar* guarda DPR y user agent; se valora añadir
   el modo headless/ventana). Sin garantía entre máquinas.
 
-- **Presupuesto del catálogo MCP.** El test de `mcp.rs` exige `tools/list` ≤ 13 000 B y hoy
-  mide ~12 631 B: añadir `assert`/`not` y el paso `expect` puede superarlo. Opciones: esquema
-  mínimo (`assert` como `{}` con una frase) o subir el umbral con la cifra medida. Decisión
-  abierta (P3).
+- **Presupuesto del catálogo MCP.** El test de `mcp.rs` exige `tools/list` ≤ 13 000 B; medía
+  12 631 B. Resuelto (P3): esquema compacto (`assert` como objeto con `kind` obligatorio y una
+  frase; `not`; `expect` en las acciones de `observe` y en las `op` de `run`) → 12 890 B. La
+  regla acordada era subir el límite a la cifra medida redondeada a los 500 B siguientes, que
+  da 13 000 B: el límite no cambia.
 - **Diferencia con `wait`.** `wait text` no distingue mayúsculas; `expect text` sí por defecto
   (`ignoreCase:false`). Documentarlo; la 025 debe elegir explícitamente.
 - **Coste del sondeo.** Cada intento ejecuta un probe (~ms). Con `pollMs` 100 y 30 s son ≤300
@@ -333,11 +336,60 @@ same-origin y uno cross-origin, más un botón cuyo color cambia y un reloj para
   no en v1; el plan ya compone.
 - P2. ¿`act` debería aceptar `expect` como postcondición además de `wait`? Útil para agentes;
   aplazado.
-- P3. Presupuesto del catálogo MCP (ver Riesgos).
+- P3. Presupuesto del catálogo MCP: resuelto, 12 890 B con el límite de 13 000 (ver Riesgos).
 - P4. ¿`regex` en `text` de página? Propuesta: no (coste sobre `innerText` completo); solo en
   URL, título, valor y atributo.
 - P5. ¿Exponer `expect` en la ventana (inspector)? Fuera de alcance salvo petición.
-- P6. ¿Algoritmo con detección de antialias (como *pixelmatch*) o SSIM en una v2?
+- P6. ¿Algoritmo con detección de antialias (como *pixelmatch*) o SSIM en una v2? v1: solo
+  distancia YIQ por píxel con `threshold`, sin antialias ni SSIM
+  (`capabilities.expect.visual.antialiasDetection:false`).
 - P7. ¿Carpeta propia `baselines` en `artifacts` (con flag/env como las demás) en vez de
   `<screenshots>/baselines`? Las referencias se versionan con el proyecto del usuario; una
   carpeta configurable por separado facilitaría guardarlas en su repositorio.
+
+## Decisiones de implementación
+
+- Una aserción por llamada (P1: no `all`; el `plan` compone).
+- `not` se rechaza en `screenshot` (`INVALID_ARGUMENT`); `maxDiffPixels` y `maxDiffRatio` son
+  excluyentes; `environmentMismatch` falla en el primer intento, sin reintentar.
+- Los localizadores que no son `ref` solo ven elementos visibles; un `ref` devuelve su elemento
+  aunque esté oculto. Un `ref` sin `revision` que ya no existe cuenta como sin coincidencia
+  (`noMatch`); con `revision`, `STALE_REFERENCE`.
+- `not` con `state` distinto de `hidden` sobre un localizador sin coincidencias da `noMatch`
+  (R5), también `not visible`: para «no se ve» se usa `state:"hidden"`.
+- El texto de página se lee hasta 500 000 caracteres (`pageTextTruncated`).
+- Máscaras en px CSS del viewport; `ref` en máscaras y `element` solo de nivel superior.
+- Referencias en `<screenshots>/baselines/<nombre>.png` + `.json` (tamaño, DPR, modo, user
+  agent, URL redactada) y fallos en `<screenshots>/diffs/<uuid>-{actual,diff}.png`, todo 0600.
+  La retención F47 no entra en esas subcarpetas (no recursiva): las referencias no se podan.
+- MCP: el fallo de `expect` (`EXPECT_*`) es `isError:true` y su texto conserva los `details`
+  (el daemon los aplana junto a `code`/`message`; el puente MCP los vuelve a agrupar).
+- `regex` 1 pasa a dependencia directa de `nautaz-protocol` (ya estaba en `Cargo.lock`).
+
+## Evidencia
+
+Linux x86_64, 2026-12-06, binario debug `--features cef-engine,recording`, headless.
+
+- `cargo test --locked`: 559 (106 raíz + 2 arquitectura + 3 contrato + 24 import + 37
+  interfaces + 233 protocolo + 109 runtime + 10 theme + 35 update), 30 `s023_*` en el
+  protocolo y 2 en `nautaz-interfaces`; `cargo test --locked -p nautaz-desktop`: 146.
+- `cargo fmt --check`, `cargo clippy` de los crates tocados y
+  `cargo check --locked --features cef-check,desktop` limpios.
+- `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_expect.py target/debug/nautaz`:
+  77/0/0 (cada clase pasa y falla, `not`, reintento con elemento tardío, `timeoutMs:0` con un
+  intento, `cancel` en 0,028 s, `ambiguous`/`noMatch` con candidatos, `INVALID_SELECTOR`,
+  estados en shadow abierto e iframe same-origin, `ref` de identidad frente a estricto,
+  redacción de una contraseña escrita, paso de plan con `details` y `stopOnError:false`,
+  evidencia, CLI, MCP `observe`/`run`, visual: referencia ausente, creación, pasa, falla con
+  PNG actual y de diferencia, `maxDiffRatio`, máscaras por rectángulo y por `ref`, modo
+  `element`, `sizeMismatch`, `environmentMismatch` con DPR 2, lease en `updateBaseline`).
+- Regresiones: `e2e_s2.py --headless` 171/171, `e2e_s2_plan.py` 12/12 y
+  `e2e_s2_evidence.py` 21/21 (estos dos con `DISPLAY=:1`, `--service`, sin ventana),
+  `e2e_s2_mcp.py --headless` 51/51.
+- `check_examples.py` con binario sin CEF: 324 ejemplos, 0 fallos.
+- Catálogo MCP `tools/list`: 12 890 B (límite 13 000).
+
+Sin cubrir aún: iframe cross-origin en los estados (R6 pide same-origin; el probe de `expect`
+no entra en OOPIF salvo con `ref` `f<n>:r<m>`), la máscara sobre un reloj animado (se cubrió
+con un bloque estático) y la ampliación de `e2e_s2_mcp.py` (R12 se comprobó en
+`e2e_s3_expect.py`).

@@ -80,6 +80,7 @@ More captures: [`docs/screenshots/`](docs/screenshots/).
 - **Precise input.** `click`, `type`, `fill`, `press`, `select`, `hover`, `drag`, scroll, full mouse (buttons, double click, modifiers, wheel) and real touch (`tap`, `longPress`, `swipe`, `pinch`).
 - **Stable refs.** `snapshot` returns a bounded, redacted DOM with refs bound to the element itself; they survive unrelated mutations and cross same-origin iframes, open shadow DOM and cross-origin frames (OOPIF).
 - **Composites.** `wait` (load, selector, text, role, URL, network quiet), `act` (action + wait + observation) and typed `plan` (1–64 steps, variables, deadline). Priority `cancel` from any process.
+- **Assertions.** `expect` checks one thing (text, URL, title, count, state, value, attribute or a screenshot against a baseline), retrying until `timeoutMs`; a failure is `EXPECT_FAILED` with `expected`, `actual` (sensitive values redacted) and up to 5 candidates when the locator is ambiguous or matches nothing. Visual diffs write the actual and diff PNGs. Also as a `plan`/`run` step and MCP `observe` `action:"expect"`. In progress (spec 023).
 - **Gherkin.** `nautaz gherkin` runs `.feature` files (ES/EN steps) over the socket, with secrets, tags, JSON/JUnit reports.
 - **Reuse your browser session (Linux).** `cookies import` copies the cookies of explicit domains from an installed Chrome, Brave, Chromium, Edge or Vivaldi profile (or any user data dir) into a space, so a site you are signed in to works without logging in again. Values never appear in any output; each import is tracked in `status.cookieSessions` and can be undone (`cookies clear`). The default source follows `--cookie-source`, `NAUTAZ_COOKIE_SOURCE`, `cookies setDefault` or your system browser. In progress (spec 017): verified with synthetic profiles; the real-profile check is pending. Sensitive sites (Google, Microsoft, Apple, social networks, email, identity providers, shops/payments, a few banks; a short curated list) are skipped unless the request opts in per category with `allowSensitive` (`warnings: SENSITIVE_SKIPPED`); listing the domain is not enough. Opted-in Google still warns `SOURCE_SIGNOUT_RISK` (Google signs the session out in the source browser once it sees it in Nautaz too). Cloudflare's device-bound `cf_clearance`/`__cf_bm` are never imported. In the desktop window (spec 018, in progress) each panel's «…» menu has a «Sesión» section (browser/profile picker, domains, sensitive categories as unticked checkboxes, explicit confirmation for all domains or a ticked category, Connect/Disconnect with a summary of what was left out), the panel header shows a session chip, and Preferences set the default profile.
 - **Page handling.** Dialog and popup policies, downloads and uploads with no system dialogs, explicit cookie consent, per-space emulation (DPR, UA, language, timezone, color scheme, touch).
@@ -155,6 +156,7 @@ nautaz cli navigate   '{"space":"'"$SP"'","url":"https://example.com"}'
 nautaz cli wait       '{"space":"'"$SP"'","condition":{"kind":"load"}}'
 nautaz cli screenshot '{"space":"'"$SP"'","mode":"fullPage"}'   # PNG under the artifacts directory
 nautaz cli pdf        '{"space":"'"$SP"'"}'                     # whole document, print CSS
+nautaz cli expect     '{"space":"'"$SP"'","assert":{"kind":"title","title":"Example Domain"}}'
 ```
 
 Without a window (servers, CI, containers):
@@ -216,7 +218,7 @@ cargo test --locked                # neutral suite: protocol, runtime, interface
 cargo test --workspace --locked    # also nautaz-cef and nautaz-desktop (heavy)
 ```
 
-End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_canopy.py`, `e2e_s3_cookies.py`, `e2e_s3_recording019.py` (headless), `e2e_s3_session_ui.py` (window) and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
+End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_expect.py` (headless), `e2e_s3_canopy.py`, `e2e_s3_cookies.py`, `e2e_s3_recording019.py` (headless), `e2e_s3_session_ui.py` (window) and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
 
 ## Documentation
 

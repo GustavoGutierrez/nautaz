@@ -134,6 +134,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `html` | `space`, `selector`, `ref`, `revision`, `all`, `index`, `mode` (`outer`/`inner`), `cursor`, `maxChars`, `pretty`, `strip`, `maxDepth`, `frames` | `html` |
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
 | `pdf` | `space`, `media`, `paper`, `paperWidth`, `paperHeight`, `landscape`, `preferCssPageSize`, `margins`, `scale`, `printBackground`, `pageRanges`, `headerFooter`, `tagged`, `outline`, `lease` | `pdf` |
+| `expect` | `space`, `assert` (required object, see `commands.md` § expect), `not`, `timeoutMs`, `pollMs`, `lease` (only `updateBaseline`) | `expect` |
 
 ### `act` (direct commands, not the F54 `act` command)
 
@@ -162,7 +163,10 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 ### `run`
 
 `space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
-only) → `plan`. Same step ops as `commands.md` § plan.
+only) → `plan`. Same step ops as `commands.md` § plan (including `expect`).
+
+A failed `expect` (`EXPECT_FAILED`, `EXPECT_BASELINE_*`) is `isError:true` and its text keeps
+the details: `{"error":{"code","message","details":{"reason","expected","actual","candidates"?…}}}`.
 
 ### `inspect`
 
@@ -225,6 +229,7 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"observe","arguments":{"action":"html","space":"SP","selector":"form","strip":["scripts","styles"]}}}
 {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"observe","arguments":{"action":"meta","space":"SP","sections":["basic","robots"]}}}
 {"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"observe","arguments":{"action":"pdf","space":"SP","paper":"Letter","margins":"none"}}}
+{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"observe","arguments":{"action":"expect","space":"SP","assert":{"kind":"text","text":"Pedido confirmado"},"timeoutMs":8000}}}
 {"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"close","space":"SP"}}}
 {"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"maximize","space":"SP"}}}
 {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"restore"}}}

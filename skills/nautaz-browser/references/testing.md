@@ -35,6 +35,13 @@ Never sleep blindly. Each check is a `wait` that either matches or fails with `W
 
 - `load` waits for the load event **and** the first painted frame; use it after every
   `navigate`.
+- To check an outcome (not just wait for it), use `expect` (`commands.md` § expect): it
+  retries like `wait` but fails with `EXPECT_FAILED` carrying `expected`, `actual` and
+  candidates, and works as a `plan` step:
+
+```json
+{"method":"plan","params":{"space":"SP","steps":[{"op":"click","ref":"r6"},{"op":"expect","assert":{"kind":"url","url":"/welcome"}},{"op":"expect","assert":{"kind":"text","text":"Welcome"}}]}}
+```
 - `networkQuiet` (`idleMs` 100–10000, default 500): no request started, answered or finished for
   that long, with at most `maxInflight` requests still waiting for headers. Use it after actions
   that trigger XHR/fetch with no stable DOM marker. Pages with long-poll, SSE or WebSockets

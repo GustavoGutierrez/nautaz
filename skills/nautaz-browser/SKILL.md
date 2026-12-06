@@ -55,6 +55,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Video of what the agent did | `record` (cursor and action marks on by default; `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg); typed secrets show as `•••` |
 | Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
 | A file is too big to `upload` (`UPLOAD_TOO_LARGE`) | `artifacts` `uploadLimits` (read; default 4 GiB per file, 8 GiB per upload); `setUploadLimits` only when the user asks |
+| Check that something is true (text, URL, title, count, state, value, attribute, pixels) | `expect` with one `assert` (retries until `timeoutMs`; `EXPECT_FAILED` with `expected`/`actual`/`candidates`); MCP `observe` `action:"expect"`; plan step `{"op":"expect"}`. Visual: `kind:"screenshot"` against a baseline (`updateBaseline:true` once) |
 | Acceptance tests in prose | `nautaz gherkin` (`references/gherkin.md`) |
 | Scripted tests | `scripts/nautaz_client.py` (`references/testing.md`) |
 | What happened in a space (commands answered, navigations, dialogs, popups, downloads) | `activity` (`space`, `limit`, `since`, `kinds`); MCP `inspect` `action:"activity"`. Same log the window's Actividad tab shows; never parameters |
@@ -77,7 +78,7 @@ Every question an agent asks while navigating has a structured, cheaper answer t
 | Is element X there, how many, is it visible? | `canopy` `find` (`selector`/`text`/`role`+`name`) → `total`, refs, `inViewport` / MCP `inspect` `action:"canopy"` |
 | What does the page say? | `text` (`scope`, `format:"markdown"`, `cursor` to page) / MCP `observe text` |
 | Exact markup of one block | `html` with `selector`/`ref` + `strip` |
-| Did my action work? | `wait` on `text`/`selector`/`role`/`url`/`networkQuiet`, then a filtered `snapshot` or `status` |
+| Did my action work? | `expect` the outcome (`text`, `url`, `value`, `state`…): one call that retries and says why it failed; or `wait` on `text`/`selector`/`role`/`url`/`networkQuiet`, then a filtered `snapshot` or `status` |
 | Why is it broken? | `console` (`level:"error"`), `resources` (`summaryOnly`), `status.dialog`, `frames` |
 | Several known steps | one `plan` (CLI) / `run` (MCP) with `wait` steps: one round trip |
 
@@ -126,6 +127,7 @@ do not screenshot. Nautaz has no arbitrary JavaScript `eval`: compose the comman
 | `TARGET_OBSCURED` | close the overlay/dialog, then retry |
 | `DIALOG_OPEN` | read `status.dialog`, answer with `dialog` |
 | `WAIT_TIMEOUT`, `ACT_TIMEOUT` | snapshot the real state; `act` may have applied |
+| `EXPECT_FAILED` | read `reason`/`actual`/`candidates`; `ambiguous` → tighter locator |
 | `LEASE_REQUIRED`/`LEASE_BUSY` | send your lease / use another space |
 | `SOCKET_CONNECT` | start `nautaz serve` (or open the Nautaz window) or fix `--socket` |
 | `SOCKET_IO` | call exceeded 20 s; shorten it |

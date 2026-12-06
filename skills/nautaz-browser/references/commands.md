@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 55 methods)
+# Command reference (protocol 1, 56 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -290,6 +290,64 @@ Result `{matched:true, kind, elapsedMs, navigationId, url, title}` (+ `network` 
 `networkQuiet` does not see body bytes after headers; long-poll/streaming pages need
 `maxInflight > 0`.
 
+### `expect` (no lease; `updateBaseline` needs the space lease) — deterministic assertions
+
+One assertion per call, retried until it passes or `timeoutMs` expires (several assertions:
+one `plan` with `expect` steps). Pass and fail are decided outside the page; `actual` is
+redacted for sensitive fields and typed secrets.
+
+`space`, `assert` (required), `not` (false), `timeoutMs` (0–30000, default 5000; 0 = one
+attempt), `pollMs` (10–1000, default 100; ≥ 250 for screenshots), `lease?` (only
+`updateBaseline`).
+
+| `assert.kind` | Fields | Passes when |
+| --- | --- | --- |
+| `text` | `text`, `match?` (`contains` default, `exact`/`equals`), `ignoreCase?`, `locator?` | the page's visible text (or the single located element's) matches; whitespace and NBSP collapsed |
+| `url` | `url`, `match?` (`contains`, `exact`/`equals`, `regex`) | the current URL matches |
+| `title` | `title`, `match?` | the document title matches |
+| `count` | `locator`, one or more of `equals`/`min`/`max` | the number of visible matches fits |
+| `state` | `locator`, `state` (`visible`, `hidden`, `enabled`, `disabled`, `checked`, `unchecked`, `focused`, `editable`) | the single match is in that state (`hidden` also passes with no match) |
+| `value` | `locator`, `value`, `match?` (default `exact`; `contains`, `regex`) | the single match's form value matches |
+| `attribute` | `locator`, `name`, `value?`, `match?` | the attribute is present (and matches `value`) |
+| `screenshot` | `baseline` (`[a-z0-9._-]`, ≤ 64), `mode?` (`viewport`/`element`/`clip`), `ref?`/`revision?`, `clip?`, `threshold?` (0–1, default 0.1), `maxDiffPixels?` (default 0) or `maxDiffRatio?`, `mask?` (≤ 16 of `{ref}` or `{x,y,width,height}` in viewport CSS px), `updateBaseline?` | the capture matches `<screenshots>/baselines/<baseline>.png` (YIQ distance per pixel) |
+
+`locator` (shared with future `find`/Gherkin): exactly one of `{ref, revision?}`,
+`{role, name?, exact?}` (`exact` default true; `false` = case-insensitive substring),
+`{text}` (innermost element containing the visible text) or `{selector}` (CSS, crosses open
+shadow roots and same-origin iframes). Non-ref locators only see visible elements; a ref
+without `revision` that is gone counts as no match.
+
+```json
+{"method":"expect","params":{"space":"SP","assert":{"kind":"text","text":"Pedido confirmado"}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"url","url":"/checkout/done","match":"contains"},"timeoutMs":10000}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"value","locator":{"role":"textbox","name":"Ciudad"},"value":"Madrid"}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"state","locator":{"selector":"#spinner"},"state":"visible"},"not":true}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"count","locator":{"selector":"li.item"},"equals":3}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"attribute","locator":{"ref":"r12"},"name":"aria-expanded","value":"true"}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"home-hero","updateBaseline":true}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"screenshot","baseline":"home-hero","maxDiffRatio":0.001,"mask":[{"x":0,"y":0,"width":300,"height":40}]}}}
+```
+
+```jsonc
+{"passed":true,"kind":"value","not":false,"expected":{...},"actual":{"value":"Madrid"},
+ "attempts":1,"elapsedMs":12,"navigationId":3}
+// failure: EXPECT_FAILED, details next to code/message
+{"code":"EXPECT_FAILED","message":"expected value of {role:textbox,name:Ciudad} to equal \"Madrid\"; actual \"Madri\"",
+ "kind":"value","not":false,"reason":"mismatch","expected":{...},"actual":{"value":"Madri"},
+ "attempts":42,"elapsedMs":5003,"navigationId":3}
+```
+
+`reason`: `mismatch`, `noMatch` (+ up to 5 `candidates` of the same role), `ambiguous` (+ up
+to 5 `candidates` `{ref, role, name}`: tighten the locator), `sizeMismatch`,
+`environmentMismatch` (baseline taken at another DPR; fails at once). `not` inverts, but never
+passes because the locator matches nothing (except `state:"hidden"` and `count`); `not` is
+rejected for `screenshot`. Visual: `updateBaseline:true` writes the PNG and a `.json` sidecar
+(size, dpr, mode, redacted URL) → `baselineCreated`/`baselineUpdated`; a missing baseline is
+`EXPECT_BASELINE_MISSING`; a failure writes `<screenshots>/diffs/<id>-actual.png` and
+`-diff.png` (red = different, blue = masked) and returns `actualPath`/`diffPath` in `actual`.
+Canopy overlays are hidden for the capture (`overlaysHidden:true`). A running `expect` stops on
+`cancel` (`CANCELLED`). Plan step: `{"op":"expect","assert":…}` (no `space`/`lease`).
+
 ### `screenshot` (no lease)
 
 | Param | Default | Notes |
@@ -490,6 +548,7 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `text` / `html` / `meta` | same params as the commands (no `space`); `scope`/`selector`/`ref` accept `${name}` |
 | `screenshot` | `mode`, `ref`, `revision`, `clip`, `cursor`, `format`, `minGeneration` |
 | `pdf` | same params as the command (no `space`/`lease`: the plan's are used) |
+| `expect` | `assert`, `not?`, `timeoutMs?` (capped by the remaining deadline), `pollMs?`; `${name}` in texts, URLs, locators; `updateBaseline` only with the plan lease |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
 names and select values/labels. No `act` step, no branches, loops or retries.
@@ -506,10 +565,13 @@ names and select values/labels. No `act` step, no branches, loops or retries.
 {"completed":false,"stoppedAt":0,"failedSteps":1,
  "planError":{"code":"PLAN_TIMEOUT","message":"...","step":0},
  "steps":[{"index":0,"op":"wait","ok":false,"durationMs":504,"error":{"code":"WAIT_TIMEOUT","message":"..."}}]}
+{"completed":false,"stoppedAt":1,"failedSteps":1,
+ "planError":{"code":"EXPECT_FAILED","message":"...","details":{"reason":"mismatch",...},"step":1},
+ "steps":[...,{"index":1,"op":"expect","ok":false,"error":{"code":"EXPECT_FAILED","message":"...","details":{"reason":"mismatch","expected":{...},"actual":{...}}}}]}
 ```
 
 `ok:true` on the response only means the plan ran: always read `completed`, `planError` and
-`steps[].ok`. Plan errors: `PLAN_TIMEOUT`, `PLAN_CANCELLED` (+ `cancelled`, `completedSteps`,
+`steps[].ok`. A failed step keeps its error `details` (already redacted). Plan errors: `PLAN_TIMEOUT`, `PLAN_CANCELLED` (+ `cancelled`, `completedSteps`,
 `effectsMayHaveApplied`), `PLAN_VARIABLE_MISSING`, `PLAN_VARIABLE_TOO_LARGE`, or the failing
 step's code. Input variables whose name looks secret (`password`, `token`, `secret*`, `pin`,
 `email`, …) are tracked for redaction and returned as `[redacted]`.
