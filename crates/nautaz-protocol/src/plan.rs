@@ -35,6 +35,9 @@ pub enum PlanStep {
         click_count: u32,
         #[serde(default)]
         modifiers: KeyModifiers,
+        /// Spec 041 R3: target by the shared locator instead of `ref`/`x`,`y`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locator: Option<Locator>,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
@@ -90,6 +93,9 @@ pub enum PlanStep {
         reference: Option<String>,
         #[serde(default)]
         revision: Option<u64>,
+        /// Spec 041 R3: target by the shared locator instead of `ref`/`x`,`y`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locator: Option<Locator>,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
@@ -118,6 +124,9 @@ pub enum PlanStep {
         edge: Option<ScrollEdge>,
         #[serde(default)]
         revision: Option<u64>,
+        /// Spec 041 R3: target by the shared locator instead of `ref`/`x`,`y`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locator: Option<Locator>,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
@@ -392,6 +401,7 @@ impl PlanStep {
                 click_count,
                 modifiers,
                 as_var,
+                locator,
             } => Self::Click {
                 x: *x,
                 y: *y,
@@ -401,6 +411,7 @@ impl PlanStep {
                 click_count: *click_count,
                 modifiers: *modifiers,
                 as_var: as_var.clone(),
+                locator: locator.as_ref().map(Locator::neutralized),
             },
             Self::Type {
                 text,
@@ -464,12 +475,14 @@ impl PlanStep {
                 reference: value,
                 revision,
                 as_var,
+                locator,
             } => Self::Hover {
                 x: *x,
                 y: *y,
                 reference: reference(value),
                 revision: *revision,
                 as_var: as_var.clone(),
+                locator: locator.as_ref().map(Locator::neutralized),
             },
             Self::Drag {
                 from,
@@ -507,6 +520,7 @@ impl PlanStep {
                 edge,
                 revision,
                 as_var,
+                locator,
             } => Self::ScrollTo {
                 x: *x,
                 y: *y,
@@ -514,6 +528,7 @@ impl PlanStep {
                 edge: *edge,
                 revision: *revision,
                 as_var: as_var.clone(),
+                locator: locator.as_ref().map(Locator::neutralized),
             },
             Self::ScrollBy { dx, dy, as_var } => Self::ScrollBy {
                 dx: *dx,
@@ -674,6 +689,7 @@ impl PlanStep {
                 button,
                 click_count,
                 modifiers,
+                locator,
                 ..
             } => Command::Click {
                 space: space.to_string(),
@@ -685,6 +701,7 @@ impl PlanStep {
                 click_count: *click_count,
                 modifiers: *modifiers,
                 lease: lease(),
+                locator: locator.clone(),
             },
             Self::Type {
                 text,
@@ -744,6 +761,7 @@ impl PlanStep {
                 y,
                 reference,
                 revision,
+                locator,
                 ..
             } => Command::Hover {
                 space: space.to_string(),
@@ -752,6 +770,7 @@ impl PlanStep {
                 reference: reference.clone(),
                 revision: *revision,
                 lease: lease(),
+                locator: locator.clone(),
             },
             Self::Drag {
                 from,
@@ -782,6 +801,7 @@ impl PlanStep {
                 reference,
                 edge,
                 revision,
+                locator,
                 ..
             } => Command::ScrollTo {
                 space: space.to_string(),
@@ -791,6 +811,7 @@ impl PlanStep {
                 edge: *edge,
                 revision: *revision,
                 lease: lease(),
+                locator: locator.clone(),
             },
             Self::ScrollBy { dx, dy, .. } => Command::ScrollBy {
                 space: space.to_string(),
@@ -928,6 +949,7 @@ impl PlanStep {
                 click_count,
                 modifiers,
                 as_var,
+                locator,
             } => Self::Click {
                 x: *x,
                 y: *y,
@@ -937,6 +959,10 @@ impl PlanStep {
                 click_count: *click_count,
                 modifiers: *modifiers,
                 as_var: as_var.clone(),
+                locator: locator
+                    .as_ref()
+                    .map(|locator| locator.interpolate(variables))
+                    .transpose()?,
             },
             Self::Type {
                 text: value,
@@ -992,12 +1018,17 @@ impl PlanStep {
                 reference,
                 revision,
                 as_var,
+                locator,
             } => Self::Hover {
                 x: *x,
                 y: *y,
                 reference: optional(reference)?,
                 revision: *revision,
                 as_var: as_var.clone(),
+                locator: locator
+                    .as_ref()
+                    .map(|locator| locator.interpolate(variables))
+                    .transpose()?,
             },
             Self::Drag {
                 from,
@@ -1027,6 +1058,7 @@ impl PlanStep {
                 edge,
                 revision,
                 as_var,
+                locator,
             } => Self::ScrollTo {
                 x: *x,
                 y: *y,
@@ -1034,6 +1066,10 @@ impl PlanStep {
                 edge: *edge,
                 revision: *revision,
                 as_var: as_var.clone(),
+                locator: locator
+                    .as_ref()
+                    .map(|locator| locator.interpolate(variables))
+                    .transpose()?,
             },
             Self::ScrollBy { dx, dy, as_var } => Self::ScrollBy {
                 dx: *dx,
@@ -1423,6 +1459,10 @@ fn neutralize_drag(point: &DragPoint) -> DragPoint {
                 value.clone()
             }
         }),
+        locator: point
+            .locator
+            .as_ref()
+            .map(|locator| Box::new(locator.neutralized())),
     }
 }
 fn interpolate_drag(
@@ -1436,6 +1476,11 @@ fn interpolate_drag(
             Some(reference) => Some(interpolate(reference, variables)?),
             None => None,
         },
+        locator: point
+            .locator
+            .as_ref()
+            .map(|locator| locator.interpolate(variables).map(Box::new))
+            .transpose()?,
     })
 }
 pub fn effective_wait_timeout(requested_ms: Option<u64>, remaining_ms: u64) -> Option<u64> {

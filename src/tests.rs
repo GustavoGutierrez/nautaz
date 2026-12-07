@@ -1212,6 +1212,7 @@ fn f54_act_click_accepts_ref_and_revision() {
                     y,
                     reference,
                     revision,
+                    ..
                 },
             ..
         } => {
@@ -1235,6 +1236,7 @@ fn f54_act_click_accepts_ref_and_revision() {
                     y,
                     reference,
                     revision,
+                    ..
                 },
             ..
         } => {
@@ -1371,6 +1373,7 @@ fn f22_click_type_fill_clear_accept_refs_and_validate_conflicts() {
             button: MouseButton::Left,
             click_count: 1,
             modifiers: KeyModifiers::default(),
+            locator: None,
             lease: None,
         },
         Command::Click {
@@ -1382,6 +1385,7 @@ fn f22_click_type_fill_clear_accept_refs_and_validate_conflicts() {
             button: MouseButton::Left,
             click_count: 1,
             modifiers: KeyModifiers::default(),
+            locator: None,
             lease: None,
         },
     ] {
@@ -1474,6 +1478,7 @@ fn f23_select_hover_drag_serde_and_validation() {
             y: Some(20),
             reference: Some("r1".into()),
             revision: None,
+            locator: None,
             lease: None,
         }
         .validate()
@@ -1502,12 +1507,14 @@ fn f23_select_hover_drag_serde_and_validation() {
             from: DragPoint {
                 x: None,
                 y: None,
-                reference: None
+                reference: None,
+                locator: None,
             },
             to: DragPoint {
                 x: Some(1),
                 y: Some(2),
-                reference: None
+                reference: None,
+                locator: None,
             },
             steps: 8,
             button: MouseButton::Left,
@@ -1558,6 +1565,7 @@ fn f51_scroll_commands_and_edge_validation() {
             reference: Some("r2".into()),
             edge: None,
             revision: None,
+            locator: None,
             lease: None,
         }
         .validate()
@@ -1573,6 +1581,7 @@ fn f51_scroll_commands_and_edge_validation() {
             reference: None,
             edge: None,
             revision: None,
+            locator: None,
             lease: None,
         }
         .validate()

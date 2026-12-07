@@ -77,6 +77,9 @@ pub enum Command {
         click_count: u32,
         #[serde(default)]
         modifiers: KeyModifiers,
+        /// Spec 041 R3: target by the shared locator instead of `ref`/`x`,`y`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locator: Option<Locator>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -130,6 +133,9 @@ pub enum Command {
         reference: Option<String>,
         #[serde(default)]
         revision: Option<u64>,
+        /// Spec 041 R3: target by the shared locator instead of `ref`/`x`,`y`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locator: Option<Locator>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -208,6 +214,9 @@ pub enum Command {
         edge: Option<ScrollEdge>,
         #[serde(default)]
         revision: Option<u64>,
+        /// Spec 041 R3: target by the shared locator instead of `ref`/`x`,`y`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locator: Option<Locator>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -673,9 +682,10 @@ impl Command {
                 reference,
                 revision,
                 click_count,
+                locator,
                 ..
             } => {
-                validate_point_or_ref(*x, *y, reference, *revision)?;
+                validate_pointer_target(*x, *y, reference, *revision, locator.as_ref())?;
                 if !(1..=3).contains(click_count) {
                     return Err(CommandError::invalid_argument("clickCount must be 1..=3"));
                 }
@@ -685,8 +695,9 @@ impl Command {
                 y,
                 reference,
                 revision,
+                locator,
                 ..
-            } => validate_point_or_ref(*x, *y, reference, *revision)?,
+            } => validate_pointer_target(*x, *y, reference, *revision, locator.as_ref())?,
             Self::MouseMove { x, y, .. } => validate_viewport_point(*x, *y)?,
             Self::Wheel {
                 x,
@@ -745,8 +756,22 @@ impl Command {
                 reference,
                 edge,
                 revision,
+                locator,
                 ..
             } => {
+                if let Some(locator) = locator {
+                    validate_target_locator(locator)?;
+                    if reference.is_some()
+                        || revision.is_some()
+                        || x.is_some()
+                        || y.is_some()
+                        || edge.is_some()
+                    {
+                        return Err(CommandError::invalid_argument(
+                            "scrollTo locator cannot be combined with ref/revision/x/y/edge",
+                        ));
+                    }
+                }
                 validate_optional_reference(reference, *revision)?;
                 if reference.is_some() && (x.is_some() || y.is_some() || edge.is_some()) {
                     return Err(CommandError::invalid_argument(
@@ -758,9 +783,14 @@ impl Command {
                         "scrollTo edge cannot be combined with x/y",
                     ));
                 }
-                if reference.is_none() && edge.is_none() && x.is_none() && y.is_none() {
+                if reference.is_none()
+                    && locator.is_none()
+                    && edge.is_none()
+                    && x.is_none()
+                    && y.is_none()
+                {
                     return Err(CommandError::invalid_argument(
-                        "scrollTo requires ref, edge, x or y",
+                        "scrollTo requires ref, locator, edge, x or y",
                     ));
                 }
                 for coordinate in [x, y].into_iter().flatten() {
@@ -1459,8 +1489,43 @@ pub(crate) fn validate_point_or_ref(
         _ => Err(CommandError::invalid_argument("x and y are required")),
     }
 }
+/// Spec 041 R3: a pointer target is exactly one of `ref` (+ `revision`), `x`/`y` or
+/// `locator` (the shared locator of `find`/`expect`, resolved host-side to one visible
+/// element; a `ref` goes in `ref`, not inside the locator).
+pub(crate) fn validate_pointer_target(
+    x: Option<i32>,
+    y: Option<i32>,
+    reference: &Option<String>,
+    revision: Option<u64>,
+    locator: Option<&Locator>,
+) -> Result<(), CommandError> {
+    let Some(locator) = locator else {
+        return validate_point_or_ref(x, y, reference, revision);
+    };
+    validate_target_locator(locator)?;
+    if reference.is_some() || revision.is_some() || x.is_some() || y.is_some() {
+        return Err(CommandError::invalid_argument(
+            "use exactly one of ref, x/y or locator",
+        ));
+    }
+    Ok(())
+}
+pub(crate) fn validate_target_locator(locator: &Locator) -> Result<(), CommandError> {
+    if locator.reference.is_some() || locator.revision.is_some() {
+        return Err(CommandError::invalid_argument(
+            "put a ref in `ref`, not inside `locator` (locator takes role/name, text or selector)",
+        ));
+    }
+    locator.validate()
+}
 fn validate_drag_point(point: &DragPoint) -> Result<(), CommandError> {
-    validate_point_or_ref(point.x, point.y, &point.reference, None)
+    validate_pointer_target(
+        point.x,
+        point.y,
+        &point.reference,
+        None,
+        point.locator.as_deref(),
+    )
 }
 fn validate_timeout(timeout_ms: u64) -> Result<(), CommandError> {
     if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {

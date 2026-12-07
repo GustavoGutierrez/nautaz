@@ -204,7 +204,7 @@ pub enum Assertion {
 pub struct ExpectQuery {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub space: String,
-    #[serde(rename = "assert")]
+    #[serde(rename = "assert", deserialize_with = "deserialize_assertion")]
     pub assertion: Assertion,
     #[serde(default)]
     pub not: bool,
@@ -1471,9 +1471,97 @@ pub fn visual_outcome(query: &ExpectQuery, check: &VisualCheck) -> ExpectOutcome
     }
 }
 
+/// Spec 041: an `assert` that does not parse says which fields its `kind` takes and the
+/// `match` modes, instead of serde's bare "unknown field".
+fn deserialize_assertion<'de, D>(deserializer: D) -> Result<Assertion, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    serde_json::from_value::<Assertion>(value.clone())
+        .map_err(|error| serde::de::Error::custom(assertion_error_hint(&value, &error.to_string())))
+}
+
+/// Fields of each assertion kind (besides `kind`).
+pub const EXPECT_KIND_FIELDS: [(&str, &str); 8] = [
+    ("text", "text, match, ignoreCase, locator"),
+    ("url", "url, match"),
+    ("title", "title, match"),
+    ("count", "locator, equals, min, max"),
+    ("state", "locator, state"),
+    ("value", "locator, value, match"),
+    ("attribute", "locator, name, value, match"),
+    (
+        "screenshot",
+        "baseline, mode, ref, revision, clip, threshold, maxDiffPixels, maxDiffRatio, mask, updateBaseline, ignoreAntialiasing",
+    ),
+];
+
+/// The serde message plus the valid fields of the assertion's `kind` (or the kinds).
+pub fn assertion_error_hint(value: &Value, error: &str) -> String {
+    let kind = value.get("kind").and_then(Value::as_str);
+    let Some((kind, fields)) = kind.and_then(|kind| {
+        EXPECT_KIND_FIELDS
+            .iter()
+            .find(|(name, _)| *name == kind)
+            .copied()
+    }) else {
+        let kinds: Vec<&str> = EXPECT_KIND_FIELDS.iter().map(|(name, _)| *name).collect();
+        return format!("assert: {error}; kind is one of {}", kinds.join(", "));
+    };
+    let example = match kind {
+        "url" => r#"; e.g. {"kind":"url","url":"/universes","match":"contains"}"#,
+        "title" => r#"; e.g. {"kind":"title","title":"Inicio","match":"contains"}"#,
+        "text" => r#"; e.g. {"kind":"text","text":"Guardado","match":"contains"}"#,
+        _ => "",
+    };
+    let modes = if fields.contains("match") {
+        "; match: contains, exact, equals, regex"
+    } else {
+        ""
+    };
+    format!("assert: {error}; {kind} takes {fields}{modes}{example}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s041_expect_unknown_field_lists_the_kind_fields_and_match_modes() {
+        let error = serde_json::from_value::<ExpectQuery>(
+            json!({"space":"s","assert":{"kind":"url","contains":"/universes"}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("contains"), "{error}");
+        assert!(error.contains("url takes url, match"), "{error}");
+        assert!(
+            error.contains("match: contains, exact, equals, regex"),
+            "{error}"
+        );
+        assert!(error.contains(r#"{"kind":"url","url":"#), "{error}");
+        let error = serde_json::from_value::<ExpectQuery>(
+            json!({"space":"s","assert":{"kind":"href","url":"x"}}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("text, url, title, count, state, value, attribute, screenshot"),
+            "{error}"
+        );
+        // Through the request envelope too (the daemon parses `Request`).
+        let error = serde_json::from_value::<Request>(json!({
+            "id":"1","method":"expect","params":{"space":"s","assert":{"kind":"title","contains":"x"}}
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("title takes title, match"), "{error}");
+        serde_json::from_value::<ExpectQuery>(
+            json!({"space":"s","assert":{"kind":"url","url":"/u","match":"contains"}}),
+        )
+        .expect("valid assertion still parses");
+    }
     use std::collections::BTreeMap;
 
     fn query(value: Value) -> Result<ExpectQuery, CommandError> {

@@ -110,12 +110,189 @@ pub fn build_find_result(
     })
 }
 
+/// Spec 041 R3: candidates listed by `ELEMENT_NOT_FOUND`/`AMBIGUOUS_ELEMENT` and by
+/// `find`'s `near` (same cap as the Gherkin runner).
+pub const MAX_LOCATOR_CANDIDATES: usize = 5;
+
+/// Spec 041 R3: the relaxed form of an exact-name locator (`role`+`name`, `name` alone or
+/// `text` with `exact:true`): same strategy, `exact:false` (case-insensitive substring of
+/// the normalized name). `None` when the locator already matches by substring or has no
+/// name/text. Used only to list near candidates; matching itself stays exact by default.
+pub fn near_locator(locator: &Locator) -> Option<Locator> {
+    match locator.strategy().ok()? {
+        LocatorStrategy::Role {
+            name: Some(_),
+            exact: true,
+            ..
+        }
+        | LocatorStrategy::Name { exact: true, .. }
+        | LocatorStrategy::Text { exact: true, .. } => Some(Locator {
+            exact: Some(false),
+            ..locator.clone()
+        }),
+        _ => None,
+    }
+}
+
+/// Spec 041 R3: candidate list (`ref`, `role`, `name`) of an error or of `find` `near`.
+pub fn locator_candidates(matches: &[FindMatch]) -> Value {
+    Value::Array(
+        matches
+            .iter()
+            .take(MAX_LOCATOR_CANDIDATES)
+            .map(|found| {
+                json!({
+                    "ref": found.reference,
+                    "role": found.role,
+                    "name": found.name.chars().take(FIND_NAME_CHARS).collect::<String>(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Spec 041 R3: the one element a pointer action targets through a locator. Hidden matches
+/// are ignored; none left → `ELEMENT_NOT_FOUND`, several → `AMBIGUOUS_ELEMENT` with the
+/// candidates (the same codes as the Gherkin element steps).
+pub fn choose_locator_target(
+    matches: Vec<FindMatch>,
+    locator: &Locator,
+) -> Result<FindMatch, CommandError> {
+    let mut visible: Vec<FindMatch> = matches.into_iter().filter(|found| found.visible).collect();
+    match visible.len() {
+        1 => Ok(visible.remove(0)),
+        0 => Err(CommandError::new(
+            "ELEMENT_NOT_FOUND",
+            format!("no visible element matches {}", locator.describe()),
+        )),
+        total => Err(CommandError::new(
+            "AMBIGUOUS_ELEMENT",
+            format!(
+                "{} matched {total} visible elements; narrow the locator or use a ref",
+                locator.describe()
+            ),
+        )
+        .with_details(json!({"candidates": locator_candidates(&visible), "total": total}))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn query(value: Value) -> Result<FindElementsQuery, String> {
         serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+
+    fn hit(reference: &str, role: &str, name: &str, visible: bool) -> FindMatch {
+        FindMatch {
+            reference: reference.into(),
+            role: role.into(),
+            name: name.into(),
+            rect: SnapshotRect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            visible,
+            in_viewport: visible,
+            states: None,
+            frame: None,
+        }
+    }
+
+    fn loc(value: Value) -> Locator {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn s041_r3_near_locator_relaxes_only_exact_names() {
+        let near = near_locator(&loc(json!({"role":"button","name":"Create new universe"})))
+            .expect("exact role+name relaxes");
+        assert_eq!(
+            near.strategy().unwrap(),
+            LocatorStrategy::Role {
+                role: "button",
+                name: Some("Create new universe"),
+                exact: false
+            }
+        );
+        let near = near_locator(&loc(json!({"name":"Guardar"}))).unwrap();
+        assert!(matches!(
+            near.strategy().unwrap(),
+            LocatorStrategy::Name { exact: false, .. }
+        ));
+        let near = near_locator(&loc(json!({"text":"Total","exact":true}))).unwrap();
+        assert!(matches!(
+            near.strategy().unwrap(),
+            LocatorStrategy::Text { exact: false, .. }
+        ));
+        for already in [
+            json!({"role":"button"}),
+            json!({"role":"button","name":"x","exact":false}),
+            json!({"text":"Total"}),
+            json!({"selector":"button"}),
+            json!({"ref":"r1"}),
+        ] {
+            assert!(near_locator(&loc(already.clone())).is_none(), "{already}");
+        }
+        // "add Create new universe": the mat-icon ligature is part of the accessible name.
+        assert!(name_matches(
+            "add Create new universe",
+            "Create new universe",
+            false
+        ));
+        assert!(!name_matches(
+            "add Create new universe",
+            "Create new universe",
+            true
+        ));
+    }
+
+    #[test]
+    fn s041_r3_pointer_locator_picks_one_visible_match() {
+        let locator = loc(json!({"role":"button","name":"Guardar"}));
+        let one = choose_locator_target(
+            vec![
+                hit("r1", "button", "Guardar", false),
+                hit("r2", "button", "Guardar", true),
+            ],
+            &locator,
+        )
+        .unwrap();
+        assert_eq!(one.reference, "r2", "hidden matches are ignored");
+        let none = choose_locator_target(vec![hit("r1", "button", "Guardar", false)], &locator)
+            .unwrap_err();
+        assert_eq!(none.code, "ELEMENT_NOT_FOUND");
+        assert!(
+            none.message.contains("{role:button,name:Guardar}"),
+            "{}",
+            none.message
+        );
+        let many = choose_locator_target(
+            (1..=7)
+                .map(|n| hit(&format!("r{n}"), "button", "Guardar", true))
+                .collect(),
+            &locator,
+        )
+        .unwrap_err();
+        assert_eq!(many.code, "AMBIGUOUS_ELEMENT");
+        assert!(many.message.contains("7"), "{}", many.message);
+        let details = many.details.unwrap();
+        assert_eq!(
+            details["candidates"].as_array().unwrap().len(),
+            MAX_LOCATOR_CANDIDATES
+        );
+        assert_eq!(details["candidates"][0]["ref"], "r1");
+        assert_eq!(details["candidates"][0]["role"], "button");
+        assert_eq!(details["candidates"][0]["name"], "Guardar");
+        assert_eq!(details["total"], 7);
+        let long = locator_candidates(&[hit("r9", "link", &"n".repeat(200), true)]);
+        assert_eq!(
+            long[0]["name"].as_str().unwrap().chars().count(),
+            FIND_NAME_CHARS
+        );
     }
 
     #[test]
@@ -314,5 +491,114 @@ mod s024_command_tests {
         }))
         .unwrap();
         assert_eq!(bad.validate().unwrap_err().code, "INVALID_ARGUMENT");
+    }
+}
+
+#[cfg(test)]
+mod s041_pointer_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn command(method: &str, params: Value) -> Result<Command, CommandError> {
+        let command: Command = serde_json::from_value(json!({"method": method, "params": params}))
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+        command.validate()?;
+        Ok(command)
+    }
+
+    #[test]
+    fn s041_r3_click_hover_scroll_to_and_drag_take_a_locator() {
+        command(
+            "hover",
+            json!({"space":"s","locator":{"selector":"button.new-item"}}),
+        )
+        .expect("hover by selector");
+        command(
+            "click",
+            json!({"space":"s","locator":{"role":"button","name":"Create new universe","exact":false}}),
+        )
+        .expect("click by role+name");
+        command("scrollTo", json!({"space":"s","locator":{"text":"Pie"}})).expect("scrollTo");
+        command(
+            "drag",
+            json!({"space":"s","from":{"locator":{"selector":"#a"}},"to":{"ref":"r2"}}),
+        )
+        .expect("drag endpoint by locator");
+        for (method, params, why) in [
+            (
+                "hover",
+                json!({"space":"s","locator":{"selector":"b"},"ref":"r1"}),
+                "ref too",
+            ),
+            (
+                "click",
+                json!({"space":"s","locator":{"selector":"b"},"x":1,"y":2}),
+                "x/y too",
+            ),
+            (
+                "click",
+                json!({"space":"s","locator":{"ref":"r1"}}),
+                "ref inside locator",
+            ),
+            (
+                "hover",
+                json!({"space":"s","locator":{"selector":"b"},"revision":3}),
+                "revision",
+            ),
+            ("hover", json!({"space":"s","locator":{}}), "empty locator"),
+            (
+                "scrollTo",
+                json!({"space":"s","locator":{"text":"x"},"edge":"top"}),
+                "edge",
+            ),
+            (
+                "drag",
+                json!({"space":"s","from":{"locator":{"text":"a"},"x":1,"y":1},"to":{"ref":"r2"}}),
+                "drag point with two targets",
+            ),
+        ] {
+            let error = command(method, params).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{why}: {}", error.message);
+        }
+        let swipe = command(
+            "touch",
+            json!({"space":"s","gesture":{"kind":"swipe","from":{"locator":{"text":"a"}},"to":{"x":1,"y":1}}}),
+        )
+        .unwrap_err();
+        assert!(swipe.message.contains("locator"), "{}", swipe.message);
+    }
+
+    #[test]
+    fn s041_r3_act_and_plan_steps_carry_the_locator() {
+        command(
+            "act",
+            json!({"space":"s","action":{"kind":"click","locator":{"role":"button","name":"OK"}}}),
+        )
+        .expect("act click by locator");
+        let step: PlanStep = serde_json::from_value(json!({
+            "op":"hover","locator":{"role":"button","name":"${label}"}
+        }))
+        .unwrap();
+        step.validate().expect("placeholders validate");
+        let variables = BTreeMap::from([("label".to_string(), "Nuevo".to_string())]);
+        let Command::Hover { locator, .. } = step
+            .interpolate(&variables)
+            .unwrap()
+            .to_command("s1", None, 1_000)
+            .unwrap()
+        else {
+            panic!("hover command")
+        };
+        assert_eq!(locator.unwrap().name.as_deref(), Some("Nuevo"));
+        for op in ["click", "scrollTo"] {
+            let step: PlanStep =
+                serde_json::from_value(json!({"op": op, "locator":{"selector":"#x"}})).unwrap();
+            step.validate().unwrap();
+        }
+        let drag: PlanStep = serde_json::from_value(json!({
+            "op":"drag","from":{"locator":{"text":"${a}"}},"to":{"x":5,"y":5}
+        }))
+        .unwrap();
+        drag.validate().unwrap();
     }
 }
