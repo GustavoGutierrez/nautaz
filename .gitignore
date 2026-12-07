@@ -67,3 +67,6 @@ service-account*.json
 website/.impeccable/questions/
 website/.impeccable/mocks/
 website/.impeccable/review/
+
+# LevelDB write-ahead logs of the web storage fixtures (spec 040) are data, not logs.
+!crates/nautaz-import/tests/fixtures/web-storage/**/*.log

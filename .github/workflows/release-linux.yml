@@ -296,8 +296,12 @@ jobs:
           restore-keys: release-windows-
       # The platform-neutral crates natively (was platforms.yml): protocol, runtime (named pipe
       # transport), interfaces, theme, import and update.
+      # Git Bash's coreutils `link` shadows MSVC's link.exe on PATH (same as build.sh).
       - name: cargo test (default members)
-        run: cargo test --locked
+        run: |
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64/link.exe"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
+          cargo test --locked
       - name: Build and package (nautaz.dll, installer, zip)
         run: packaging/windows/build.sh --features "$WINDOWS_FEATURES" --out-dir dist
       - name: Packaged files match the Cargo.toml version
