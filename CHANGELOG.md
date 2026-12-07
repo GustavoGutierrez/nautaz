@@ -11,6 +11,22 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-07
+
+Two fixes to the design QA tools of 0.6.0, found in a real QA of an Angular Material app
+(spec 041).
+
+### Fixed
+
+- `canopy style` with `state` read the first frame of a CSS transition (the normal color, or
+  an intermediate one) instead of the forced state's value. The transitions the forced state
+  starts are now finished before the read, and the ones back after it is cleared, so nothing is
+  left fading (`state.transitions:"finished"`).
+- `canopy font` `matching` could select an unloaded face of a family split by `unicode-range`
+  (Google Fonts declares one face per subset per weight). The face is now the one that covers
+  the element's text, as Chromium resolves it; each face reports `unicodeRange` and
+  `selectedFaces` lists every face the text uses.
+
 ## [0.6.0] - 2026-12-07
 
 Reuse a single-page app's browser session: `cookies import` also brings `localStorage` and

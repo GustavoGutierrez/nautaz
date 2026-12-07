@@ -11,6 +11,22 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-07
+
+Dos correcciones de las herramientas de QA de diseño de la 0.6.0, encontradas en una QA real
+de una aplicación Angular Material (spec 041).
+
+### Corregido
+
+- `canopy style` con `state` leía el primer fotograma de una transición CSS (el color normal o
+  uno intermedio) en lugar del valor del estado forzado. Ahora las transiciones que arranca el
+  estado forzado se terminan antes de leer, y las de vuelta después de quitarlo, así que nada
+  queda desvaneciéndose (`state.transitions:"finished"`).
+- `canopy font` `matching` podía elegir una cara sin cargar de una familia dividida por
+  `unicode-range` (Google Fonts declara una cara por subconjunto y peso). Ahora la cara es la
+  que cubre el texto del elemento, como la resuelve Chromium; cada cara informa `unicodeRange`
+  y `selectedFaces` lista todas las caras que usa el texto.
+
 ## [0.6.0] - 2026-12-07
 
 Reutilizar la sesión de una aplicación de una sola página: `cookies import` también trae
