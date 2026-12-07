@@ -64,6 +64,8 @@ export interface Copy {
     features: string;
     demo: string;
     download: string;
+    docs: string;
+    docsHref: string;
     github: string;
     language: string;
     toLight: string;
@@ -128,6 +130,8 @@ const en: Copy = {
     features: "Features",
     demo: "Demo",
     download: "Download",
+    docs: "Docs",
+    docsHref: "/docs",
     github: "GitHub",
     toLight: "Switch to light mode",
     toDark: "Switch to dark mode",
@@ -451,6 +455,8 @@ const es: Copy = {
     features: "Funciones",
     demo: "Demo",
     download: "Descargar",
+    docs: "Documentación",
+    docsHref: "/es/docs",
     github: "GitHub",
     toLight: "Cambiar a modo claro",
     toDark: "Cambiar a modo oscuro",

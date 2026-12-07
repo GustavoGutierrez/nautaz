@@ -1,9 +1,12 @@
-import { defineConfig, type HeadConfig } from "vitepress";
+import { type DefaultTheme, defineConfig, type HeadConfig } from "vitepress";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { isDocs } from "./theme/docs";
 
 /**
  * VitePress config for nautaz.dev: an English landing page at `/` and its Spanish twin at
- * `/es`. There is no documentation section yet; the theme renders the landing for pages with
- * `layout: landing` and leaves room for doc pages later (see theme/Layout.vue).
+ * `/es` (`layout: landing`), plus the documentation under `/docs` and `/es/docs`, which uses
+ * VitePress' default docs layout with a sidebar (see theme/Layout.vue).
  */
 
 const SITE = "https://nautaz.dev";
@@ -66,6 +69,61 @@ if(o&&h&&h.getHighEntropyValues)h.getHighEntropyValues(["platform","architecture
 var a=(v.architecture||"").toLowerCase();if(a==="arm"||a==="x86")d.dataset.arch=a;}).catch(function(){});
 }catch(e){}})()`.replace(/\n/g, "");
 
+/** Documentation pages in sidebar order: file name under docs/ and its label per locale. */
+const DOC_PAGES: { page: string; en: string; es: string }[] = [
+  { page: "", en: "Introduction", es: "Introducción" },
+  { page: "installation", en: "Installation", es: "Instalación" },
+  { page: "quick-start", en: "Quick start", es: "Primeros pasos" },
+  { page: "agents", en: "Agents: MCP and skill", es: "Agentes: MCP y skill" },
+  { page: "gherkin", en: "Gherkin tests", es: "Pruebas Gherkin" },
+  { page: "safety", en: "Safety and limits", es: "Seguridad y límites" },
+];
+
+function sidebar(locale: Locale): DefaultTheme.SidebarItem[] {
+  const root = locale === "en" ? "/docs" : "/es/docs";
+  return [
+    {
+      text: locale === "en" ? "Getting started" : "Primeros pasos",
+      items: DOC_PAGES.map((doc) => ({
+        text: doc[locale],
+        link: doc.page ? `${root}/${doc.page}` : `${root}/`,
+      })),
+    },
+  ];
+}
+
+function docsThemeConfig(locale: Locale): DefaultTheme.Config {
+  const en = locale === "en";
+  return {
+    nav: [
+      { text: en ? "Home" : "Inicio", link: localePath[locale] },
+      { text: en ? "Docs" : "Documentación", link: en ? "/docs" : "/es/docs", activeMatch: "/docs" },
+      { text: en ? "Download" : "Descargar", link: en ? "/#download" : "/es#download" },
+    ],
+    sidebar: sidebar(locale),
+    socialLinks: [{ icon: "github", link: REPO, ariaLabel: "GitHub" }],
+    docFooter: en ? { prev: "Previous page", next: "Next page" } : { prev: "Página anterior", next: "Página siguiente" },
+    outline: { level: [2, 3], label: en ? "On this page" : "En esta página" },
+    returnToTopLabel: en ? "Return to top" : "Volver arriba",
+    sidebarMenuLabel: en ? "Menu" : "Menú",
+    langMenuLabel: en ? "Change language" : "Cambiar idioma",
+    skipToContentLabel: en ? "Skip to content" : "Saltar al contenido",
+  };
+}
+
+/** Public path of a page (cleanUrls, no trailing slash): docs/index.md -> /docs. */
+function publicPath(relativePath: string): string {
+  const path = "/" + relativePath.replace(/(^|\/)index\.md$/, "").replace(/\.md$/, "");
+  return path.length > 1 ? path.replace(/\/$/, "") : path;
+}
+
+/** The same page in the other locale: /docs/x <-> /es/docs/x. */
+function twinPaths(path: string): Record<Locale, string> {
+  const en = path === "/es" ? "/" : path.replace(/^\/es(\/|$)/, "/");
+  const es = en === "/" ? "/es" : `/es${en}`;
+  return { en, es };
+}
+
 function localeOf(relativePath: string): Locale {
   return relativePath.startsWith("es/") ? "es" : "en";
 }
@@ -109,19 +167,32 @@ export default defineConfig({
   lang: "en",
   title: "Nautaz Browser",
   titleTemplate: false,
+  themeConfig: { siteTitle: false },
+  markdown: {
+    // Code blocks are always the dark terminal ground (styles/docs.css); this theme keeps every
+    // token at WCAG AA contrast on it.
+    theme: "github-dark-high-contrast",
+  },
   description: meta.en.description,
   cleanUrls: true,
   appearance: false,
-  // Copy only: no docs pages exist yet, so nothing else to exclude.
+  // Project notes for contributors, not pages.
   srcExclude: ["PRODUCT.md", "DESIGN.md", "README.md"],
   locales: {
-    root: { label: "English", lang: "en", title: meta.en.title, description: meta.en.description },
+    root: {
+      label: "English",
+      lang: "en",
+      title: meta.en.title,
+      description: meta.en.description,
+      themeConfig: docsThemeConfig("en"),
+    },
     es: {
       label: "Español",
       lang: "es",
       link: "/es",
       title: meta.es.title,
       description: meta.es.description,
+      themeConfig: docsThemeConfig("es"),
     },
   },
   head: [
@@ -157,18 +228,28 @@ export default defineConfig({
       "if(matchMedia('(prefers-reduced-motion: no-preference)').matches)document.documentElement.classList.add('motion')",
     ],
   ],
-  transformHead({ pageData }) {
+  // Doc pages: "<page title> · Nautaz docs" (the landing keeps its own full title).
+  transformPageData(pageData) {
+    if (isDocs(pageData.relativePath)) {
+      pageData.titleTemplate = localeOf(pageData.relativePath) === "es" ? ":title · Documentación de Nautaz" : ":title · Nautaz docs";
+    }
+  },
+  transformHead({ pageData, title: pageTitle, description: pageDescription }) {
     if (pageData.isNotFound) return [["meta", { name: "robots", content: "noindex" }]];
     const locale = localeOf(pageData.relativePath);
-    const { title, description, ogAlt } = meta[locale];
-    const canonical = SITE + localePath[locale];
+    const docs = isDocs(pageData.relativePath);
+    const title = docs ? pageTitle : meta[locale].title;
+    const description = docs ? pageDescription : meta[locale].description;
+    const ogAlt = meta[locale].ogAlt;
+    const twins = twinPaths(publicPath(pageData.relativePath));
+    const canonical = SITE + twins[locale];
     const image = `${SITE}/og-${locale}.png`;
     const head: HeadConfig[] = [
       ["link", { rel: "canonical", href: canonical }],
-      ["link", { rel: "alternate", hreflang: "en", href: SITE + localePath.en }],
-      ["link", { rel: "alternate", hreflang: "es", href: SITE + localePath.es }],
-      ["link", { rel: "alternate", hreflang: "x-default", href: SITE + localePath.en }],
-      ["meta", { property: "og:type", content: "website" }],
+      ["link", { rel: "alternate", hreflang: "en", href: SITE + twins.en }],
+      ["link", { rel: "alternate", hreflang: "es", href: SITE + twins.es }],
+      ["link", { rel: "alternate", hreflang: "x-default", href: SITE + twins.en }],
+      ["meta", { property: "og:type", content: docs ? "article" : "website" }],
       ["meta", { property: "og:site_name", content: "Nautaz Browser" }],
       ["meta", { property: "og:title", content: title }],
       ["meta", { property: "og:description", content: description }],
@@ -187,33 +268,51 @@ export default defineConfig({
       ["meta", { name: "twitter:description", content: description }],
       ["meta", { name: "twitter:image", content: image }],
       ["meta", { name: "twitter:image:alt", content: ogAlt }],
-      ["script", { type: "application/ld+json" }, jsonLd(locale)],
     ];
+    if (!docs) head.push(["script", { type: "application/ld+json" }, jsonLd(locale)]);
     return head;
   },
-  // VitePress always links an icon stylesheet for its default theme; this theme has no icons
-  // there, so drop the empty request.
-  transformHtml(code) {
+  // The default theme's icon stylesheet is only used by the docs layout (language menu, social
+  // links, sidebar chevrons); the landing has no such icons, so it skips the request.
+  transformHtml(code, _id, { pageData }) {
+    if (isDocs(pageData.relativePath)) return code;
     return code.replace(/\s*<link rel="preload stylesheet" href="\/vp-icons\.css" as="style">/, "");
+  },
+  // Docs pages link the docs layout's stylesheet up front: the layout is an async chunk whose
+  // CSS VitePress would otherwise only load after hydration (an unstyled first paint).
+  async buildEnd({ outDir }) {
+    const css = (await readdir(join(outDir, "assets"))).find((name) => /^DocsLayout\.[\w-]+\.css$/.test(name));
+    if (!css) throw new Error("docs layout stylesheet not found in the build");
+    const link = `<link rel="stylesheet" href="/assets/${css}">`;
+    for (const dir of ["docs", "es/docs"]) {
+      for (const name of await readdir(join(outDir, dir))) {
+        if (!name.endsWith(".html")) continue;
+        const file = join(outDir, dir, name);
+        await writeFile(file, (await readFile(file, "utf8")).replace("</head>", `${link}</head>`));
+      }
+    }
   },
   sitemap: {
     hostname: `${SITE}/`,
     transformItems(items) {
-      const alternates = [
-        { lang: "en", url: SITE + localePath.en },
-        { lang: "es", url: SITE + localePath.es },
-        { lang: "x-default", url: SITE + localePath.en },
-      ];
       return items
         .filter((item) => !item.url.includes("404"))
         .map((item) => {
           // Workers serves /es/index.html at /es (html_handling: drop-trailing-slash).
-          const url = item.url === "es/" ? "es" : item.url;
-          return { ...item, url, links: alternates };
+          const path = "/" + item.url.replace(/\/$/, "");
+          const twins = twinPaths(path === "/" ? "/" : path);
+          const links = [
+            { lang: "en", url: SITE + twins.en },
+            { lang: "es", url: SITE + twins.es },
+            { lang: "x-default", url: SITE + twins.en },
+          ];
+          return { ...item, url: path.slice(1), links };
         });
     },
   },
+  // CSS is split per chunk: the docs layout's chunk carries the default theme's CSS, so the
+  // landing loads only its own stylesheet.
   vite: {
-    build: { cssCodeSplit: false },
+    build: { cssCodeSplit: true },
   },
 });
