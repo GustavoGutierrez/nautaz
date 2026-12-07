@@ -1,8 +1,9 @@
 # 041 — QA de diseño: estilos calculados, estados, fuentes, alineación y puntero por localizador
 
 > **Estado:** in-progress — 2026-12-07 — implementada y verificada en Linux con CEF real
-> (`e2e_s3_design_qa.py` 47/0 headless sobre un fixture local, sin red). Se cierra cuando el
-> usuario la use en una QA de diseño real (Angular Material). Amplía Canopy
+> (`e2e_s3_design_qa.py` 57/0 headless sobre un fixture local, sin red). La primera QA real
+> (Angular Material, con la 0.6.0 instalada) encontró dos defectos, corregidos en la 0.6.1
+> (sección «Correcciones de la 0.6.1»). Se cierra cuando una QA real pase sin defectos. Amplía Canopy
 > ([015](done/015-herramientas-de-diseno-canopy.md)), el `find` del núcleo
 > ([024](done/024-snapshot-ax-find-y-delta.md), [030](done/030-snapshot-ax-seguimiento.md)) y
 > el localizador compartido de `expect` ([023](done/023-expect-aserciones-deterministas.md)).
@@ -109,11 +110,11 @@ miden los E2E): `style`/`align` en los dos enums de `canopy` y el campo `locator
 
 ## Verificación (Linux, 2026-12-07)
 
-- `cargo test --locked`: 755 pruebas (106 raíz + 2 arquitectura + 3 contrato + 38 import + 95 interfaces + 345 protocolo + 120 runtime + 11 theme + 35 update) y 149 de `nautaz-desktop`.
+- `cargo test --locked`: 757 pruebas (106 raíz + 2 arquitectura + 3 contrato + 38 import + 95 interfaces + 347 protocolo + 120 runtime + 11 theme + 35 update) y 149 de `nautaz-desktop`.
 - `cargo clippy --all-targets --locked -- -D warnings`, `cargo clippy -p nautaz-cef -p
   nautaz-desktop --all-targets --locked -- -D warnings` y `cargo fmt --all --check` limpios.
 - Build real `cargo build --locked --features desktop,recording`.
-- `examples/e2e_s3_design_qa.py` 47/0 headless (fixture local con caras Manrope del manual de
+- `examples/e2e_s3_design_qa.py` 57/0 headless (51/6 con la 0.6.0 instalada: los seis fallos son los dos defectos) (fixture local con caras Manrope del manual de
   marca, OFL, sin red): estilos y plegado, `::before`, límites y errores de la lista; `:hover` y
   `:focus` forzados, sin estado residual, sin `mouseenter`; 600 → 700 con `mismatch`, cursiva y
   negrita sintetizadas, fuente variable real (`Manrope.ttf`, `wght` 200–800) sin `mismatch`;
@@ -122,6 +123,38 @@ miden los E2E): `style`/`align` en los dos enums de `canopy` y el campo `locator
   `mouseenter` observado; `AMBIGUOUS_ELEMENT`; mensaje de `expect` `url`; MCP.
 - Regresiones: `e2e_s3_canopy.py` 60/0, `e2e_s2.py --headless` 171/171, `e2e_s2_mcp.py --headless` 73/73, `e2e_s3_expect.py` 117/0/0, `e2e_s3_snapshot_ax.py` 119/0/0, `e2e_s3_gherkin025.py` 23/23 (la comprobación del catálogo de `e2e_s2_mcp.py` y `e2e_s3_snapshot_ax.py` sube a 14 600 B con este cambio).
 - `skills/nautaz-browser/scripts/check_examples.py` con un binario sin CEF: 484 ejemplos, 0 fallos.
+
+## Correcciones de la 0.6.1
+
+La QA real de una aplicación Angular Material con la 0.6.0 instalada encontró dos defectos:
+
+1. **`state` leía el inicio de la transición.** Un botón con `transition: background-color
+   .12s` y `:hover{background-color:#FFCF89}` devolvía con `state:"hover"` el color normal
+   `rgb(249, 160, 29)` (y un enlace con `.2s`, un intermedio `rgba(75, 114, 137, 0.004)`):
+   forzar la pseudoclase arranca la transición y `getComputedStyle` da su primer fotograma.
+   Corrección: antes de leer, el runtime termina (`Animation.finish()`) las `CSSTransition` de
+   los elementos, sus pseudoelementos y descendientes (`getAnimations({subtree:true})`, que
+   recalcula el estilo antes); tras quitar el estado, termina también las transiciones de
+   vuelta, así que no queda nada desvaneciéndose ni una lectura posterior a medias. Se eligió
+   esto frente a una hoja de inspector con `transition:none!important` porque no necesita
+   selectores para cada nodo, llega a shadow DOM y no reinicia animaciones de la página. Las
+   animaciones con `@keyframes` no se paran: `state.runningAnimations` las cuenta. El resultado
+   dice `state.transitions:"finished"`, `transitionsFinished` y `transitionsFinishedAfter`.
+2. **`font` elegía una cara sin cargar con `unicode-range`.** Google Fonts declara una cara por
+   subconjunto y peso (cirílico, latín extendido, latín…); para «Universes» a 600 salía
+   `selected` = la cara 600 cirílica `unloaded`. Corrección en `font_match.rs` (TDD): el
+   algoritmo elige primero el grupo de caras con los mismos descriptores (el
+   `CSSSegmentedFontFace` de Blink) y dentro del grupo cada carácter del texto del elemento usa
+   la última cara declarada cuyo `unicode-range` lo cubre (puntos de código distintos sin
+   espacios, ≤ 512 de los primeros 2000 caracteres; no salen en el resultado). `selected` es la
+   cara de más caracteres (la cargada en empate) y `selectedFaces` lista todas; si ninguna cara
+   del grupo cubre el texto, `selected:null` con nota (lo pinta la siguiente familia). Cada cara
+   lleva `unicodeRange`; su `src` se empareja con la regla del mismo rango. Se leen hasta 96
+   caras por familia (antes 32).
+
+Fixtures en `e2e_s3_design_qa.py`: transiciones de 2 s en `:hover`/`:active` de un botón y en
+`:hover` de un enlace, y una familia con dos caras 600 de rangos disjuntos (cirílico declarado
+primero, latín después).
 
 ## Fuera de alcance
 

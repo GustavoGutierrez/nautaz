@@ -1430,7 +1430,7 @@ with `pointer-events:none`.
 | `ruler` | `verb` `add` (default): `from`/`to` points, `anchor?` (`document`\|`viewport`), `color?`, `label?`, `persist?`; `list`; `remove` `id`; `clear` | `{ruler:{id,from,to,length,dx,dy,angle,…}}` / `{rulers}` |
 | `pageRulers` | `on?` (true) | `{pageRulers}` |
 | `color` | target, `includeOverlays?` | `{color:{rendered:{hex,rgb,hsl},source,point,devicePixel,frameGeneration,overlaysHidden,element,css,cssColors,contrast}}` |
-| `font` | `ref` or `selector` | `{font:{declared,families,size,weight,style,stretch,variationSettings,synthesis,lineHeight,…,fontFaces:[{family,urls}],documentFonts,preloads,rendered:[{familyName,postScriptName,isCustomFont,glyphCount}],renderedNote,renderedFrom?,matching:{family,request,faces:[{weight,style,stretch,variable,src,status,selected}],selected,variable,synthesized:{bold,italic},mismatch,note}}}` |
+| `font` | `ref` or `selector` | `{font:{declared,families,size,weight,style,stretch,variationSettings,synthesis,lineHeight,…,fontFaces:[{family,urls}],documentFonts,preloads,rendered:[{familyName,postScriptName,isCustomFont,glyphCount}],renderedNote,renderedFrom?,matching:{family,request,faces:[{weight,style,stretch,unicodeRange,variable,src,status,selected}],selected,selectedFaces,variable,synthesized:{bold,italic},mismatch,note}}}` |
 | `xray` | `on?` (true), `maxElements?` (1500, ≤5000) | `{summary:{elements,totalElements,byTag,hidden,fixedOrSticky,zeroSizeWithChildren,overflowing,outsideDocumentWidth,documentOverflowX,truncated}}` |
 | `find` | one of `selector`/`text`/`role` (+`name`), `limit?` (50, ≤200), `highlight?`, `frames?` | `{matches:[{index,ref,tag,selector,name,rect,viewport,visible,inViewport}],total,truncated}`; matches with the core `find` (same roles and name rule; here `name`/`text` are case-insensitive substrings), Canopy adds numbering and the highlight (spec 030) |
 | `grid` | `on?`, `size?` (8; 2–512), `color?`, `columns?` (1–24), `gutter?`, `maxWidth?`, `margin?` | `{grid:{on,config}}` |
@@ -1441,7 +1441,7 @@ with `pointer-events:none`.
 | `draw` | `verb` `add` (default) + `shape` (below); `list`; `remove` `id`; `undo`; `clear` | `{shape}` / `{shapes,count}` / `{removed,count}` |
 | `highlight` | `ref` or `selector` (or `x`,`y`,`width`,`height`), `label?`, `step?` (1–999), `color?`, `persist?` | `{shape}` (kind `highlight`, follows its element) |
 | `laser` | `x`, `y`, `durationMs?` (1500, 100–10000) | transient pointer, not kept in state |
-| `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via}}` |
+| `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via,transitions,transitionsFinished,transitionsFinishedAfter,runningAnimations}}` |
 | `align` | `from`, `to` (each one of `ref`/`selector`/`text`/`role`+`name?`), `axis` (`x`\|`y`, required), `mode?` (`center` default, `start`, `end`), `tolerance?` (px, 0–1000), `limit?` (50, ≤200 pairs) | `{align:{axis,mode,pairing,pairs:[{from:{ref,coordinate},to:{ref,coordinate},delta}],total,truncated,summary:{pairs,maxAbsDelta,minDelta,maxDelta,meanDelta,tolerance?,withinTolerance?,allWithinTolerance?}}}` |
 
 Shapes for `draw add`: `rect`/`ellipse`/`highlight` take `x,y,width,height` or `ref`/`selector`;
@@ -1489,7 +1489,12 @@ cursor`. A shorthand whose sides are equal comes back once (`"border-radius":"4p
 per side. Chromium snaps a border thinner than one device pixel to one device pixel: `0.5px` is
 `1px` at DPR 1. `state` forces the pseudo-class with DevTools `CSS.forcePseudoState` only for the
 read and clears it afterwards on every path (`state.restored:true`); the mouse and the focus do
-not move and the page gets no events.
+not move and the page gets no events. The CSS transitions the forced state starts are finished
+before the read, so the values are the end state even with `transition: background-color 2s`
+(`state.transitions:"finished"`, `transitionsFinished`), and the transitions back are finished
+after the state is cleared (`transitionsFinishedAfter`): nothing is left fading. Keyframe
+animations are not stopped; `runningAnimations` counts them (their values are a moment of the
+animation).
 
 **`align` (spec 041).** Compares one coordinate of two element sets (`x` = horizontal:
 `start` left edge, `center`, `end` right edge; `y` = vertical). One `from` element is compared
@@ -1507,7 +1512,12 @@ font matching algorithm (CSS Fonts 4 §5.2: stretch, then style, then weight; Bl
 (`document.fonts` plus readable rules for `src`, sensitive query values redacted): `selected` is
 the face used, `variable:true` when its weight range covers the request, `synthesized.bold` when
 the face is below 600 and the request is ≥ 600, `synthesized.italic` when no italic/oblique face
-exists (Blink `CSSSegmentedFontFace`; `font-synthesis:none` disables both). `mismatch:true` +
+exists (Blink `CSSSegmentedFontFace`; `font-synthesis:none` disables both). A family split by
+`unicode-range` (Google Fonts: one face per subset per weight) is resolved like Blink: within the
+faces of the chosen weight/style/stretch, each character of the element's text uses the last
+declared face whose `unicodeRange` covers it; `selected` is the face of most characters (loaded
+preferred on a tie) and `selectedFaces` lists every face the text uses. No face of that weight
+covers the text → `selected:null` and a note (the next family renders it). `mismatch:true` +
 `note` say it plainly, e.g. `declared weight 600 has no face; the nearest available face is
 700`. A family without `@font-face` is a system font (`selected:null`).
 
