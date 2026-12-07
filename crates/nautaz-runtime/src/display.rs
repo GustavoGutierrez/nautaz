@@ -335,17 +335,21 @@ mod tests {
 
     #[test]
     fn f43_headless_switches_never_disable_the_sandbox() {
-        let switches = DisplayMode::Headless.chromium_switches();
+        let switches = DisplayMode::Headless.chromium_switches_on(Platform::Linux);
         assert!(switches.contains(&("ozone-platform", "headless")));
         assert!(
             switches
                 .iter()
                 .all(|(name, _)| !name.contains("sandbox") && *name != "single-process")
         );
-        assert!(DisplayMode::Display.chromium_switches().is_empty());
+        assert!(
+            DisplayMode::Display
+                .chromium_switches_on(Platform::Linux)
+                .is_empty()
+        );
         let json = resolve_display_mode(DisplayRequest::Auto, "auto", None, None, false)
             .unwrap()
-            .to_json();
+            .to_json_on(Platform::Linux);
         assert_eq!(json["mode"], "headless");
         assert_eq!(json["sandbox"], true);
         assert_eq!(json["xvfb"], false);
