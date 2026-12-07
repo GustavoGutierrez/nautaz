@@ -237,6 +237,7 @@ End-to-end scripts in [`examples/`](examples/) run against real Chromium with `-
 | [`docs/arquitectura/`](docs/arquitectura/) | Architecture diagnosis, target design and ADRs |
 | [`docs/benchmarks-s2.md`](docs/benchmarks-s2.md), [`docs/benchmarks-s3-perf.md`](docs/benchmarks-s3-perf.md), [`docs/benchmarks-desktop-render.md`](docs/benchmarks-desktop-render.md) | Token cost, latency/CPU/RSS and window rendering measurements |
 | [`docs/historial-readme.md`](docs/historial-readme.md) | Previous README with the per-slice verification log and protocol examples |
+| [`website/`](website/) | Landing page for nautaz.dev (VitePress, EN/ES, Cloudflare Workers); build and local deploy in [`.agents/skills/nautaz-website/SKILL.md`](.agents/skills/nautaz-website/SKILL.md) |
 
 Project documentation is written in Spanish; code and identifiers are in English.
 

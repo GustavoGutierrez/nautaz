@@ -1,0 +1,21 @@
+{
+  "motion": {
+    "loop": "12s",
+    "easeOut": "cubic-bezier(0.16, 1, 0.3, 1)",
+    "gate": "html.motion (prefers-reduced-motion: no-preference); offscreen scene paused via IntersectionObserver",
+    "scrollDriven": "parallax with animation-timeline: scroll(root) on the hero shores; loop-step entrances with view() above 60rem"
+  },
+  "breakpoints": { "stack": "60rem", "sceneMobile": "48rem", "headerCompact": "54rem" },
+  "shadows": {
+    "terminal": "0 1.5em 3em -1em rgb(0 0 0 / 0.45)",
+    "play": "0 0.75rem 2rem -0.5rem rgb(0 0 0 / 0.4)"
+  },
+  "narrative": {
+    "northStar": "Two shores and a channel: the agent's terminal, the live workspace, and the commands crossing between them.",
+    "rules": [
+      "Default styles are the resting state; motion is additive.",
+      "Flat surfaces, brand tokens only, Arena as accent only.",
+      "Every claim, number and screenshot comes from the repository."
+    ]
+  }
+}
