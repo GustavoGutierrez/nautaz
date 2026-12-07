@@ -90,13 +90,14 @@ def store_bytes(directory):
     return data
 
 
-def generate(tabs, user_data_dir, chrome="google-chrome", maps=(), timeout=60):
+def generate(tabs, user_data_dir, chrome="google-chrome", maps=(), timeout=60, serve_pages=True):
     """Start Chrome, open the tabs and wait until every key is on disk. Returns the
-    Chrome process (still running) and the HTTP servers."""
+    Chrome process (still running) and the HTTP servers (none with `serve_pages=False`:
+    the caller already serves `SET_PAGE` at `/set.html` on those ports)."""
     user_data_dir = pathlib.Path(user_data_dir)
     user_data_dir.mkdir(parents=True, exist_ok=True)
     ports = [urllib.parse.urlsplit(url).port for url in tabs]
-    servers = serve([port for port in ports if port])
+    servers = serve([port for port in ports if port]) if serve_pages else []
     args = [
         chrome,
         "--headless=new",
