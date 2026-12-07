@@ -523,3 +523,46 @@ The result has counts only: `localStorage:{origins, items, bytes, skipped}`. Che
 with `storage list` (sensitive ones show `sensitive:true`). On a used space →
 `STORAGE_SPACE_NOT_FRESH`: create a new one. `cookies clear` `session:ID` removes that import's
 cookies and keys (clear from a page of the app's origin). Ask before `allDomains:true`.
+
+## 25. Design QA: computed styles, states, fonts and alignment
+
+Compare a page with its design (Figma, a style guide) without `evaluate`. All reads, no lease.
+
+```json
+{"method":"canopy","params":{"space":"SP","action":"style","selector":"input","properties":["border-radius","border","padding","height"]}}
+{"method":"canopy","params":{"space":"SP","action":"style","role":"button","name":"Search","state":"hover","properties":["background-color","color","box-shadow"]}}
+{"method":"canopy","params":{"space":"SP","action":"style","role":"button","name":"Search","state":"focus-visible","properties":["outline","box-shadow"]}}
+{"method":"canopy","params":{"space":"SP","action":"font","selector":"h1"}}
+{"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":"h1"},"to":{"selector":"input"},"axis":"x","mode":"start","tolerance":1}}
+{"method":"hover","params":{"space":"SP","locator":{"role":"button","name":"Search"}}}
+```
+
+- `style` returns one `values` object per match; a shorthand whose sides agree comes back once
+  (`"border-radius":"4px"`). A border under one device pixel computes to one device pixel
+  (`0.5px` → `1px` at DPR 1): compare at the design's DPR (`emulation` `dpr`).
+- `state` forces `:hover`/`:focus`/… with DevTools only for that read (`state.restored:true`);
+  the page gets no `mouseenter` and keeps its focus. To see the real interaction (a
+  `mouseenter` handler, a tooltip), `hover` with a `locator` and then read without `state`.
+- `font.matching` says which `@font-face` the browser uses: `mismatch:true` + `note` when the
+  declared weight has no face (`600` with only `400`/`700` → `700`) or when bold/italic is
+  synthesized. `rendered[].familyName` is the name stored in the file (a variable font reports
+  its default instance, e.g. `ExtraLight`): do not read the weight from it.
+- `align` compares one coordinate: one `from` against every `to` (a column header label against
+  each cell), or pairs by index when the counts match. A constant `delta` in a scrolling table
+  is often the scrollbar gutter of the body that the header does not have.
+
+## 26. SPA deep links (router state kept in storage)
+
+Some single-page apps restore the last route or tab from `localStorage` (or keep it only in
+memory): navigating straight to `/app/settings/billing` can land elsewhere, or show the right
+URL with the wrong panel. Navigate to the root, then follow the app's own links:
+
+```json
+{"method":"navigate","params":{"space":"SP","url":"http://127.0.0.1:8765/"}}
+{"method":"click","params":{"space":"SP","locator":{"role":"link","name":"/search"}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"url","url":"/search","match":"contains"}}}
+```
+
+After any `navigate` to a deep link, check where you really are (`status.url`, or `expect`
+`kind:"url"`) before acting. `match` is `contains`, `exact`, `equals` or `regex`; a guessed
+field (`"contains":"/x"`) is rejected with the list of fields and modes.
