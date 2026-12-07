@@ -49,6 +49,8 @@ STYLE = """
 @font-face{font-family:'Fixture Sans';src:url('/bold.ttf') format('truetype');font-weight:700;font-style:normal}
 @font-face{font-family:'Fixture Light';src:url('/regular.ttf') format('truetype');font-weight:400}
 @font-face{font-family:'Fixture Var';src:url('/var.ttf') format('truetype');font-weight:200 800}
+@font-face{font-family:'Fixture Subset';src:url('/bold.ttf?subset=cyrillic') format('truetype');font-weight:600;unicode-range:U+0400-045F,U+0490-0491}
+@font-face{font-family:'Fixture Subset';src:url('/bold.ttf?subset=latin') format('truetype');font-weight:600;unicode-range:U+0000-00FF,U+0131,U+2000-206F}
 body{margin:0;font:16px/1.5 sans-serif;color:#172a30;background:#fff}
 .field{display:block;margin:8px 20px;width:220px;height:32px;border:0.5px solid #79747e;border-radius:4px;padding:0 12px}
 .new-item{position:absolute;left:300px;top:10px;width:220px;height:40px;border:0;outline:none;
@@ -67,6 +69,14 @@ body{margin:0;font:16px/1.5 sans-serif;color:#172a30;background:#fff}
 #drop{position:absolute;left:600px;top:120px;width:80px;height:80px;background:#e7eef0}
 #far{position:absolute;left:20px;top:2400px}
 #spacer{height:2600px}
+.slow{position:absolute;left:700px;top:10px;width:160px;height:36px;border:1px solid rgb(249, 160, 29);
+  background-color:rgb(249, 160, 29);color:rgb(0, 0, 0);
+  transition:background-color 2s, color 2s, border-color 2s}
+.slow:hover{background-color:#FFCF89;color:rgb(40, 40, 40)}
+.slow:active{background-color:rgb(10, 20, 30)}
+.slow-link{position:absolute;left:700px;top:60px;color:rgb(75, 114, 137);transition:color 2s}
+.slow-link:hover{color:rgb(200, 30, 60)}
+.subset{font-family:'Fixture Subset',sans-serif;font-weight:600;font-size:18px}
 """
 ROWS = "".join(f"<div class=row><span class=cell><span class=cl1>Ana {i}</span></span>"
                f"<span class=cell><span class=cl2>{i * 7}</span></span></div>" for i in range(1, 9))
@@ -78,6 +88,10 @@ BODY = f"""
 <p class=ital id=ital>Cursiva sin cara</p>
 <p class=heavy id=heavy>Negrita sintetizada</p>
 <p class=var id=var>Fuente variable</p>
+<p class=subset id=subset-latin>Universes</p>
+<p class=subset id=subset-cyr>Мир</p>
+<button class=slow id=slow>Transición lenta</button>
+<a class=slow-link id=slow-link href="#x">Enlace lento</a>
 <div id=drop>Soltar</div>
 <div id=grid>
   <div class=hrow id=head><span class=hcell><span class=hl1>Nombre</span></span><span class=hcell><span class=hl2>Total</span></span></div>
@@ -205,6 +219,31 @@ def run(app, base, r, work, binary, env):
     r.check("Q3 no match with a state: empty result, nothing forced",
             ok(reply) and result(reply)["total"] == 0 and result(reply)["state"]["nodes"] == 0, reply)
 
+    # Q3b forced states on transitioned properties (2 s): the end state, never the start
+    reply = style(app, space, selector="#slow", state="hover", properties=["background-color", "color"])
+    vals = (result(reply).get("matches") or [{}])[0].get("values", {})
+    r.check("Q3b :hover read is the end of a 2 s transition, not its start",
+            vals.get("background-color") == "rgb(255, 207, 137)" and vals.get("color") == "rgb(40, 40, 40)"
+            and result(reply)["state"].get("transitions") == "finished"
+            and result(reply)["state"].get("transitionsFinished", 0) >= 1, reply)
+    after = style(app, space, selector="#slow", properties=["background-color"])
+    r.check("Q3b right after: back to the normal color at once (no reverse transition left)",
+            background(after) == "rgb(249, 160, 29)", after)
+    time.sleep(0.4)
+    after = style(app, space, selector="#slow", properties=["background-color"])
+    r.check("Q3b 0.4 s later: still the normal color", background(after) == "rgb(249, 160, 29)", after)
+    reply = style(app, space, selector="#slow", state="active", properties=["background-color"])
+    r.check("Q3b :active read is the end of the transition", background(reply) == "rgb(10, 20, 30)", reply)
+    after = style(app, space, selector="#slow", properties=["background-color"])
+    r.check("Q3b :active not left forced nor animating", background(after) == "rgb(249, 160, 29)", after)
+    reply = style(app, space, selector="#slow-link", state="hover", properties=["color"])
+    color = ((result(reply).get("matches") or [{}])[0].get("values", {})).get("color")
+    r.check("Q3b link :hover with a transition: end color, not an intermediate rgba",
+            color == "rgb(200, 30, 60)", reply)
+    after = style(app, space, selector="#slow-link", properties=["color"])
+    r.check("Q3b link back to its color", (result(after)["matches"][0]["values"]).get("color") == "rgb(75, 114, 137)",
+            after)
+
     # Q4 fonts
     def font(selector):
         reply = app.canopy(space, action="font", selector=selector)
@@ -240,6 +279,23 @@ def run(app, base, r, work, binary, env):
     print("  rendered (variable 600):", json.dumps(var.get("rendered")))
     r.check("Q4 font: rendered platform name of the variable font is its default instance",
             any("Manrope" in (f.get("familyName") or "") for f in (var.get("rendered") or [])), var.get("rendered"))
+
+    reply, sub = font("#subset-latin")
+    m = sub.get("matching", {})
+    faces = m.get("faces", [])
+    r.check("Q4 unicode-range: Latin text at 600 selects the latin subset, loaded (not the cyrillic one)",
+            m.get("selected", {}).get("index") == 1 and m["selected"].get("status") == "loaded"
+            and m.get("selectedFaces") == [1] and m.get("mismatch") is False
+            and len(faces) == 2 and faces[0].get("selected") is False
+            and "U+400" in (faces[0].get("unicodeRange") or "").upper().replace("U+0400", "U+400")
+            and (m["selected"].get("src") or "").endswith("subset=latin"), m)
+    r.check("Q4 unicode-range: the text's code points are not in the result",
+            "textCodePoints" not in sub, list(sub))
+    reply, sub = font("#subset-cyr")
+    m = sub.get("matching", {})
+    r.check("Q4 unicode-range: Cyrillic text selects the cyrillic subset",
+            m.get("selected", {}).get("index") == 0 and m.get("selectedFaces") == [0]
+            and (m["selected"].get("src") or "").endswith("subset=cyrillic"), m)
 
     # Q5 align
     head = app.canopy(space, action="inspect", selector="#body")
