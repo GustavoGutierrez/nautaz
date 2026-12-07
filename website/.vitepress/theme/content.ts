@@ -60,6 +60,7 @@ export interface DownloadCopy {
 export interface Copy {
   lang: "en" | "es";
   skip: string;
+  backToTop: string;
   nav: {
     features: string;
     demo: string;
@@ -70,6 +71,9 @@ export interface Copy {
     language: string;
     toLight: string;
     toDark: string;
+    main: string;
+    openMenu: string;
+    closeMenu: string;
   };
   altLocale: { href: string; label: string; short: string };
   hero: {
@@ -134,6 +138,7 @@ export interface Copy {
 const en: Copy = {
   lang: "en",
   skip: "Skip to content",
+  backToTop: "Back to top",
   nav: {
     features: "Features",
     demo: "Demo",
@@ -143,6 +148,9 @@ const en: Copy = {
     github: "GitHub",
     toLight: "Switch to light mode",
     toDark: "Switch to dark mode",
+    main: "Main",
+    openMenu: "Open menu",
+    closeMenu: "Close menu",
     language: "Language",
   },
   altLocale: { href: "/es", label: "Leer en español", short: "ES" },
@@ -471,6 +479,7 @@ const en: Copy = {
 const es: Copy = {
   lang: "es",
   skip: "Saltar al contenido",
+  backToTop: "Volver arriba",
   nav: {
     features: "Funciones",
     demo: "Demo",
@@ -480,6 +489,9 @@ const es: Copy = {
     github: "GitHub",
     toLight: "Cambiar a modo claro",
     toDark: "Cambiar a modo oscuro",
+    main: "Principal",
+    openMenu: "Abrir menú",
+    closeMenu: "Cerrar menú",
     language: "Idioma",
   },
   altLocale: { href: "/", label: "Read in English", short: "EN" },

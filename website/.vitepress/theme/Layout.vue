@@ -2,6 +2,7 @@
 import { useData } from "vitepress";
 import { computed, defineAsyncComponent } from "vue";
 import LandingPage from "./components/LandingPage.vue";
+import BackToTop from "./components/BackToTop.vue";
 import NotFound from "./components/NotFound.vue";
 import SiteFooter from "./components/SiteFooter.vue";
 import SiteHeader from "./components/SiteHeader.vue";
@@ -25,5 +26,6 @@ const docs = computed(() => !page.value.isNotFound && isDocs(page.value.relative
     <LandingPage v-else-if="frontmatter.layout === 'landing'" :t="t" />
     <main v-else id="main" class="nz-prose"><Content /></main>
     <SiteFooter :t="t" />
+    <BackToTop :t="t" />
   </template>
 </template>
