@@ -16,7 +16,6 @@ use base64::engine::general_purpose::STANDARD;
 use nautaz_protocol::{
     CommandError, StateEnvelope, StateFile, StateKeyInfo, parse_state_file, state_file_invalid,
     state_key_delete_report, state_key_not_found, state_key_status_report, state_key_unavailable,
-    valid_state_key_id,
 };
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -206,6 +205,7 @@ pub fn default_store() -> (Box<dyn StateKeyStore>, &'static str) {
 #[cfg(debug_assertions)]
 pub mod test_keyring {
     use super::*;
+    use nautaz_protocol::valid_state_key_id;
     use std::path::PathBuf;
 
     pub struct FolderStateKeys {
