@@ -24,8 +24,8 @@
 #     cache target/xwin/cef so the Linux build is untouched; rcedit runs under wine; makensis.
 #   Never windows-gnu: CEF only supports MSVC on Windows.
 #
-# The browser engine still reports UNSUPPORTED_PLATFORM on Windows (gate in bootstrap.rs,
-# spec 034). Nothing here is signed.
+# Spec 034: the browser engine runs on Windows (window, serve, --service). Nothing here is
+# signed (deferred).
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -184,9 +184,10 @@ cp LICENSE "$stage/LICENSE.txt"
 cat >"$stage/LEEME.txt" <<EOF
 Nautaz Browser $version para Windows x86_64 (sin firmar).
 
-Estado: este paquete compila y se instala, pero el motor del navegador todavia no esta
-habilitado en Windows: la ventana y "nautaz-cli serve" responden UNSUPPORTED_PLATFORM hasta la
-spec 034 (ejecucion real, firma y notarizacion). Los clientes puros funcionan:
+Estado (spec 034, en validacion): el motor del navegador (Chromium) esta habilitado en Windows:
+la ventana (nautaz.exe), "nautaz-cli serve" y "nautaz-cli --service". Sin firmar: SmartScreen
+avisa en la primera ejecucion. Clientes:
+  nautaz-cli.exe serve
   nautaz-cli.exe cli <comando> --socket \\\\.\\pipe\\nautaz-<usuario>
   nautaz-cli.exe mcp
   nautaz-cli.exe gherkin <archivo.feature>

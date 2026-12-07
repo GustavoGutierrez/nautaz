@@ -11,6 +11,19 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+### Added
+
+- Windows x86_64: the browser engine (Chromium) is enabled: the desktop window, `serve` and
+  `--service` (spec 034, in validation). Packages are still unsigned.
+- macOS Apple Silicon: the browser engine runs as a service (`serve`, `--service`); the helper
+  apps start the macOS sandbox. The desktop window is not enabled on macOS yet.
+- The Windows and macOS release jobs smoke-test the packaged engine with real Chromium.
+- Manual pre-releases (`v<version>-rc.<n>`) from `develop` for testers, without `latest.json`.
+
+### Changed
+
+- Windows: settings in `%APPDATA%\nautaz` and artifacts in `%LOCALAPPDATA%\nautaz\artifacts`.
+
 ## [0.4.1] - 2026-12-07
 
 A fix for viewport changes under DPR emulation, found while testing nautaz.dev with Nautaz.

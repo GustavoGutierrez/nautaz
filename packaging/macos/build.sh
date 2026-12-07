@@ -12,8 +12,9 @@
 #   Nautaz.app/Contents/Frameworks/Nautaz Helper{, (GPU), (Renderer), (Plugin), (Alerts)}.app
 #   Nautaz.app/Contents/Resources/{Nautaz.icns, VERSION, LEEME.txt, LICENSE.txt, ATTRIBUTION.md,
 #                                  THIRD_PARTY_NOTICES.md}
-# The helpers carry the same binary until spec 034 gives them their own slim entry. The browser
-# engine still reports UNSUPPORTED_PLATFORM on macOS (gate in bootstrap.rs, spec 034).
+# The helpers carry the same binary (spec 034: they start the macOS sandbox, then load the
+# framework). The engine runs as a service (`serve`, `--service`); the desktop window is not
+# enabled on macOS yet.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -121,10 +122,10 @@ cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 cat >"$app/Contents/Resources/LEEME.txt" <<EOF
 Nautaz Browser $version para macOS Apple Silicon (firma ad hoc, sin notarizar).
 
-Estado: el paquete compila y se instala, pero el motor del navegador todavia no esta habilitado
-en macOS: la ventana y "serve" responden UNSUPPORTED_PLATFORM hasta la spec 034. Los clientes
-puros funcionan desde una terminal:
-  /Applications/Nautaz.app/Contents/MacOS/Nautaz cli <comando>
+Estado (spec 034, en validacion): el motor del navegador (Chromium) funciona como servicio desde
+una terminal; la ventana de escritorio todavia no esta habilitada en macOS.
+  /Applications/Nautaz.app/Contents/MacOS/Nautaz serve
+  /Applications/Nautaz.app/Contents/MacOS/Nautaz cli capabilities
   /Applications/Nautaz.app/Contents/MacOS/Nautaz mcp
 Gatekeeper bloquea la primera apertura (sin notarizar): clic derecho > Abrir, o
   xattr -dr com.apple.quarantine /Applications/Nautaz.app

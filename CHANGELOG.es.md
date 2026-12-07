@@ -11,6 +11,20 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+### Añadido
+
+- Windows x86_64: el motor del navegador (Chromium) está activado: la ventana, `serve` y
+  `--service` (spec 034, en validación). Los paquetes siguen sin firmar.
+- macOS Apple Silicon: el motor funciona como servicio (`serve`, `--service`); las apps auxiliares
+  inician el sandbox de macOS. La ventana todavía no está activada en macOS.
+- Los jobs de release de Windows y macOS prueban el motor empaquetado con Chromium real.
+- Versiones previas manuales (`v<versión>-rc.<n>`) desde `develop` para quien prueba, sin
+  `latest.json`.
+
+### Cambiado
+
+- Windows: preferencias en `%APPDATA%\nautaz` y artefactos en `%LOCALAPPDATA%\nautaz\artifacts`.
+
 ## [0.4.1] - 2026-12-07
 
 Una corrección al cambiar el viewport con el DPR emulado, encontrada al probar nautaz.dev con
