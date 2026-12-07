@@ -16,9 +16,9 @@ use nautaz_protocol::{
     AlignElement, CanopyEffect, CanopyElements, CanopyPalette, CanopyQuery, CanopyRect,
     CanopyRequest, CanopyRgba, CanopyState, CanopyTarget, CanopyTool, Command, FindElementsQuery,
     FontFaceInfo, PaletteSample, SnapshotMode, TechFingerprint, align_pairs, canopy_capability,
-    collapse_style, contrast_report, detect_technologies, font_match_report, font_request,
+    collapse_style, contrast_report, detect_technologies, font_match_report_for_text, font_request,
     frame_pixel, measure_rects, palette_summary, parse_face_stretch, parse_face_style,
-    parse_face_weight, redact_url, summarize_breakpoints,
+    parse_face_weight, parse_unicode_range, redact_url, summarize_breakpoints,
 };
 use nautaz_theme as theme;
 use serde_json::{Value, json};
@@ -211,16 +211,28 @@ fn font_matching(font: &Value) -> Value {
                         stretch: parse_face_stretch(face["stretch"].as_str().unwrap_or("normal"))?,
                         src: face["src"].as_str().map(font_src),
                         status: face["status"].as_str().map(str::to_string),
+                        unicode_range: face["unicodeRange"].as_str().and_then(parse_unicode_range),
                     })
                 })
                 .collect()
         })
         .unwrap_or_default();
     let allowed = |key: &str| font["synthesis"][key].as_str() != Some("none");
-    font_match_report(
+    let text: Vec<u32> = font["textCodePoints"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|cp| cp.as_u64().and_then(|cp| u32::try_from(cp).ok()))
+                .take(512)
+                .collect()
+        })
+        .unwrap_or_default();
+    font_match_report_for_text(
         font["matchFamily"].as_str(),
         request,
         &faces,
+        &text,
         allowed("weight"),
         allowed("style"),
     )
@@ -235,7 +247,8 @@ fn with_forced_state(
     count: usize,
     state: &str,
     read: impl FnOnce() -> Result<Value, CommandError>,
-) -> Result<(Value, usize), CommandError> {
+    settle: impl FnOnce() -> Option<Value>,
+) -> Result<(Value, usize, Option<Value>), CommandError> {
     let mut tools = DevTools::open_shared(&page.browser)
         .map_err(|error| CommandError::new("DEVTOOLS_UNAVAILABLE", error))?;
     let group = "nautaz-canopy-style";
@@ -282,10 +295,12 @@ fn with_forced_state(
             json!({"nodeId": node_id, "forcedPseudoClasses": []}),
         );
     }
+    // Then finish the transitions back to the normal style while nothing is forced.
+    let settled = if forced.is_empty() { None } else { settle() };
     let _ = tools.call("Runtime.releaseObjectGroup", json!({"objectGroup": group}));
     let _ = tools.call("CSS.disable", json!({}));
     let _ = tools.call("DOM.disable", json!({}));
-    result.map(|value| (value, forced.len()))
+    result.map(|value| (value, forced.len(), settled))
 }
 
 impl Engine {
@@ -677,6 +692,7 @@ impl Engine {
                 if let Some(object) = font.as_object_mut() {
                     object.remove("faceCandidates");
                     object.remove("matchFamily");
+                    object.remove("textCodePoints");
                 }
                 Ok(json!({"font": font}))
             }
@@ -799,17 +815,22 @@ impl Engine {
                 let count = prepared["count"].as_u64().unwrap_or(0) as usize;
                 let read_options = self.canopy_options(
                     space,
-                    json!({"op":"styleRead","properties":properties.longhands,"pseudo":pseudo}),
+                    json!({"op":"styleRead","properties":properties.longhands,"pseudo":pseudo,"settle":state.is_some()}),
                 );
+                let settle_options = self.canopy_options(space, json!({"op":"styleSettle"}));
                 let page = self.pages.get(space).ok_or("Unknown space")?;
                 let outcome = match state {
-                    Some(state) if count > 0 => with_forced_state(page, count, state, || {
-                        run_canopy_probe(page, read_options)
-                    }),
-                    _ => run_canopy_probe(page, read_options).map(|value| (value, 0)),
+                    Some(state) if count > 0 => with_forced_state(
+                        page,
+                        count,
+                        state,
+                        || run_canopy_probe(page, read_options),
+                        || run_canopy_probe(page, settle_options).ok(),
+                    ),
+                    _ => run_canopy_probe(page, read_options).map(|value| (value, 0, None)),
                 };
                 let _ = run_canopy_probe(page, json!({"op":"styleClear"}));
-                let (value, forced) = outcome?;
+                let (value, forced, settled_after) = outcome?;
                 let matches: Vec<Value> = value["matches"]
                     .as_array()
                     .cloned()
@@ -838,6 +859,15 @@ impl Engine {
                         "nodes": forced,
                         "restored": true,
                         "via": "DevTools CSS.forcePseudoState, cleared after the read",
+                        // End-state values: the transitions the forced state started are
+                        // finished before the read, and the ones back are finished after.
+                        "transitions": "finished",
+                        "transitionsFinished": value["settled"]["transitions"].as_u64().unwrap_or(0),
+                        "transitionsFinishedAfter": settled_after
+                            .as_ref()
+                            .and_then(|s| s["transitions"].as_u64())
+                            .unwrap_or(0),
+                        "runningAnimations": value["settled"]["animations"].as_u64().unwrap_or(0),
                     });
                 }
                 Ok(result)
