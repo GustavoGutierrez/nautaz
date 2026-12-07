@@ -9,7 +9,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "nautaz-website",
-  "compatibility_date": "2026-12-06",
+  "compatibility_date": "2026-11-17",
   "assets": {
     "directory": "./.vitepress/dist",
     // VitePress emits 404.html; cleanUrls pages are served without the .html extension.
