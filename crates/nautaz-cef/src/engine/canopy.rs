@@ -13,10 +13,12 @@ use super::{
 };
 use cef::{ImplBrowser, ImplBrowserHost};
 use nautaz_protocol::{
-    CanopyEffect, CanopyPalette, CanopyQuery, CanopyRect, CanopyRequest, CanopyRgba, CanopyState,
-    CanopyTarget, CanopyTool, Command, FindElementsQuery, PaletteSample, SnapshotMode,
-    TechFingerprint, canopy_capability, contrast_report, detect_technologies, frame_pixel,
-    measure_rects, palette_summary, summarize_breakpoints,
+    AlignElement, CanopyEffect, CanopyElements, CanopyPalette, CanopyQuery, CanopyRect,
+    CanopyRequest, CanopyRgba, CanopyState, CanopyTarget, CanopyTool, Command, FindElementsQuery,
+    FontFaceInfo, PaletteSample, SnapshotMode, TechFingerprint, align_pairs, canopy_capability,
+    collapse_style, contrast_report, detect_technologies, font_match_report, font_request,
+    frame_pixel, measure_rects, palette_summary, parse_face_stretch, parse_face_style,
+    parse_face_weight, redact_url, summarize_breakpoints,
 };
 use nautaz_theme as theme;
 use serde_json::{Value, json};
@@ -176,6 +178,114 @@ fn platform_fonts(page: &Page, first_id: i32) -> Result<Value, String> {
     let _ = tools.call("CSS.disable", json!({}));
     let _ = tools.call("DOM.disable", json!({}));
     result
+}
+
+/// Spec 041 R2: a font `src` for the report: sensitive query values redacted like other
+/// URLs; `data:` URLs reduced to their media type.
+fn font_src(value: &str) -> String {
+    if let Some(rest) = value.strip_prefix("data:") {
+        let media = rest.split([';', ',']).next().unwrap_or("");
+        return format!("data:{media},…");
+    }
+    let redacted = redact_url(value);
+    if redacted.chars().count() > 300 {
+        format!("{}…", redacted.chars().take(300).collect::<String>())
+    } else {
+        redacted
+    }
+}
+
+/// Spec 041 R2: `font.matching` from the runtime's face candidates and computed style.
+fn font_matching(font: &Value) -> Value {
+    let text = |key: &str| font[key].as_str().unwrap_or("").to_string();
+    let request = font_request(&text("weight"), &text("style"), &text("stretch"));
+    let faces: Vec<FontFaceInfo> = font["faceCandidates"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|face| {
+                    Some(FontFaceInfo {
+                        weight: parse_face_weight(face["weight"].as_str().unwrap_or("normal"))?,
+                        slope: parse_face_style(face["style"].as_str().unwrap_or("normal"))?,
+                        stretch: parse_face_stretch(face["stretch"].as_str().unwrap_or("normal"))?,
+                        src: face["src"].as_str().map(font_src),
+                        status: face["status"].as_str().map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let allowed = |key: &str| font["synthesis"][key].as_str() != Some("none");
+    font_match_report(
+        font["matchFamily"].as_str(),
+        request,
+        &faces,
+        allowed("weight"),
+        allowed("style"),
+    )
+}
+
+/// Spec 041 R1: force `state` on the runtime's style targets (`count` of them) with
+/// DevTools `CSS.forcePseudoState`, run `read`, and clear the forced state again on every
+/// path (success, read error, partial forcing). Returns the read and how many nodes were
+/// forced.
+fn with_forced_state(
+    page: &Page,
+    count: usize,
+    state: &str,
+    read: impl FnOnce() -> Result<Value, CommandError>,
+) -> Result<(Value, usize), CommandError> {
+    let mut tools = DevTools::open_shared(&page.browser)
+        .map_err(|error| CommandError::new("DEVTOOLS_UNAVAILABLE", error))?;
+    let group = "nautaz-canopy-style";
+    let mut forced: Vec<i64> = Vec::new();
+    let forcing = (|| -> Result<(), String> {
+        tools.call("DOM.getDocument", json!({"depth": 0}))?;
+        tools.call("CSS.enable", json!({}))?;
+        for index in 0..count {
+            let evaluated = tools.call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": format!("window.__nautazCanopy.styleTargets[{index}]"),
+                    "objectGroup": group,
+                    "returnByValue": false,
+                }),
+            )?;
+            let Some(object_id) = evaluated["result"]["objectId"].as_str() else {
+                continue;
+            };
+            let node = tools.call("DOM.requestNode", json!({"objectId": object_id}))?;
+            let Some(node_id) = node["nodeId"].as_i64().filter(|id| *id > 0) else {
+                continue;
+            };
+            tools.call(
+                "CSS.forcePseudoState",
+                json!({"nodeId": node_id, "forcedPseudoClasses": [state]}),
+            )?;
+            forced.push(node_id);
+        }
+        Ok(())
+    })();
+    let result = match forcing {
+        Ok(()) => read(),
+        Err(error) => Err(CommandError::new(
+            "DEVTOOLS_UNAVAILABLE",
+            format!("could not force :{state}: {error}"),
+        )),
+    };
+    // Never leave a forced state behind: clear every node that was forced, then disable
+    // the agents (disabling CSS also drops forced states in Chromium).
+    for node_id in &forced {
+        let _ = tools.call(
+            "CSS.forcePseudoState",
+            json!({"nodeId": node_id, "forcedPseudoClasses": []}),
+        );
+    }
+    let _ = tools.call("Runtime.releaseObjectGroup", json!({"objectGroup": group}));
+    let _ = tools.call("CSS.disable", json!({}));
+    let _ = tools.call("DOM.disable", json!({}));
+    result.map(|value| (value, forced.len()))
 }
 
 impl Engine {
@@ -407,6 +517,10 @@ impl Engine {
                     check_ref(page, reference, revision)?;
                 }
             }
+            for (reference, revision) in element_refs(&request) {
+                require_top_level_ref(reference, "canopy")?;
+                check_ref(page, reference, revision)?;
+            }
             if let CanopyRequest::DrawAdd(spec) = &request
                 && let Some(reference) = &spec.reference
             {
@@ -541,6 +655,29 @@ impl Engine {
                         font["renderedError"] = json!(error);
                     }
                 }
+                font["renderedNote"] = json!(
+                    "rendered = the platform font name from the font file; for a variable font it is the default instance name (e.g. Thin), not the weight in use: see matching"
+                );
+                font["matching"] = font_matching(&font);
+                // Font URLs are page data: sensitive query values redacted like other URLs.
+                if let Some(faces) = font["fontFaces"].as_array_mut() {
+                    for face in faces {
+                        if let Some(urls) = face["urls"].as_array_mut() {
+                            for url in urls {
+                                *url = json!(font_src(url.as_str().unwrap_or_default()));
+                            }
+                        }
+                    }
+                }
+                if let Some(urls) = font["preloads"].as_array_mut() {
+                    for url in urls {
+                        *url = json!(font_src(url.as_str().unwrap_or_default()));
+                    }
+                }
+                if let Some(object) = font.as_object_mut() {
+                    object.remove("faceCandidates");
+                    object.remove("matchFamily");
+                }
                 Ok(json!({"font": font}))
             }
             CanopyRequest::CssGrid { target } => {
@@ -645,11 +782,150 @@ impl Engine {
                 space,
                 json!({"op":"laser","x":x,"y":y,"durationMs":duration_ms}),
             ),
+            CanopyRequest::Style {
+                elements,
+                properties,
+                pseudo,
+                state,
+                limit,
+            } => {
+                let (targets, total, scan_truncated) =
+                    self.canopy_element_targets(space, elements, true)?;
+                let strict = matches!(elements, CanopyElements::Ref { .. });
+                let prepared = self.canopy_probe(
+                    space,
+                    json!({"op":"styleTargets","targets":targets,"limit":limit,"strict":strict}),
+                )?;
+                let count = prepared["count"].as_u64().unwrap_or(0) as usize;
+                let read_options = self.canopy_options(
+                    space,
+                    json!({"op":"styleRead","properties":properties.longhands,"pseudo":pseudo}),
+                );
+                let page = self.pages.get(space).ok_or("Unknown space")?;
+                let outcome = match state {
+                    Some(state) if count > 0 => with_forced_state(page, count, state, || {
+                        run_canopy_probe(page, read_options)
+                    }),
+                    _ => run_canopy_probe(page, read_options).map(|value| (value, 0)),
+                };
+                let _ = run_canopy_probe(page, json!({"op":"styleClear"}));
+                let (value, forced) = outcome?;
+                let matches: Vec<Value> = value["matches"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|mut found| {
+                        let values: serde_json::Map<String, Value> =
+                            serde_json::from_value(found["values"].clone()).unwrap_or_default();
+                        found["values"] =
+                            Value::Object(collapse_style(&properties.requested, &values));
+                        found
+                    })
+                    .collect();
+                let mut result = json!({
+                    "matches": matches,
+                    "total": total,
+                    "truncated": total > matches.len() || scan_truncated,
+                    "limit": limit,
+                    "properties": properties.requested,
+                    "pseudo": pseudo,
+                    "coordinates": "rect: document",
+                });
+                if let Some(state) = state {
+                    result["state"] = json!({
+                        "forced": state,
+                        "nodes": forced,
+                        "restored": true,
+                        "via": "DevTools CSS.forcePseudoState, cleared after the read",
+                    });
+                }
+                Ok(result)
+            }
+            CanopyRequest::Align {
+                from,
+                to,
+                axis,
+                mode,
+                tolerance,
+                limit,
+            } => {
+                let mut sides = Vec::new();
+                for elements in [from, to] {
+                    let (targets, _, _) = self.canopy_element_targets(space, elements, false)?;
+                    let value = if targets.is_empty() {
+                        json!({"rects": []})
+                    } else {
+                        self.canopy_probe(space, json!({"op":"rectsOf","targets":targets}))?
+                    };
+                    let side: Vec<AlignElement> = value["rects"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|item| AlignElement {
+                            reference: item["ref"].as_str().map(str::to_string),
+                            rect: rect(&item["rect"]),
+                        })
+                        .collect();
+                    sides.push(side);
+                }
+                let align = align_pairs(
+                    &sides[0],
+                    &sides[1],
+                    *axis,
+                    *mode,
+                    *tolerance,
+                    *limit as usize,
+                )?;
+                Ok(json!({"align": align}))
+            }
             CanopyRequest::Xray { .. } => unreachable!("xray off is state-only"),
             other => Err(CommandError::new(
                 "UNSUPPORTED_ACTION",
                 format!("canopy request {other:?} has no page step"),
             )),
+        }
+    }
+
+    /// Spec 041: the `{ref, revision}` targets of an element set. A query runs the core
+    /// `find` probe (shadow roots and same-origin iframes included, Canopy's substring name
+    /// rule); `include_hidden:false` keeps visible elements only. Returns the targets, the
+    /// total and whether the scan stopped at its cap.
+    fn canopy_element_targets(
+        &mut self,
+        space: &str,
+        elements: &CanopyElements,
+        include_hidden: bool,
+    ) -> Result<(Vec<Value>, usize, bool), CommandError> {
+        match elements {
+            CanopyElements::Ref {
+                reference,
+                revision,
+            } => Ok((
+                vec![json!({"ref": reference, "revision": revision})],
+                1,
+                false,
+            )),
+            CanopyElements::Query(query) => {
+                let page = self.pages.get(space).ok_or("Unknown space")?;
+                let core = FindElementsQuery {
+                    space: space.to_string(),
+                    locator: query.core_locator(),
+                    mode: SnapshotMode::Dom,
+                    limit: 1,
+                    include_hidden: true,
+                    as_var: None,
+                };
+                let (matches, truncated, _) = scan_dom(page, &core, true)?;
+                let targets: Vec<Value> = matches
+                    .into_iter()
+                    .filter(|found| include_hidden || found.visible)
+                    .map(|found| json!({"ref": found.reference}))
+                    .collect();
+                let total = targets.len();
+                Ok((targets, total, truncated))
+            }
         }
     }
 
@@ -766,6 +1042,17 @@ fn request_targets(request: &CanopyRequest) -> Vec<&CanopyTarget> {
         | CanopyRequest::Font { target }
         | CanopyRequest::CssGrid { target } => vec![target],
         CanopyRequest::Measure { from, to, .. } => vec![from, to],
+        _ => Vec::new(),
+    }
+}
+
+/// Spec 041: refs named directly by `style`/`align` (checked like other Canopy refs).
+fn element_refs(request: &CanopyRequest) -> Vec<(&str, Option<u64>)> {
+    match request {
+        CanopyRequest::Style { elements, .. } => elements.reference().into_iter().collect(),
+        CanopyRequest::Align { from, to, .. } => {
+            from.reference().into_iter().chain(to.reference()).collect()
+        }
         _ => Vec::new(),
     }
 }

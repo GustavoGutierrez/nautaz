@@ -22,7 +22,7 @@
     host: null, root: null, base: null, doc: null, view: null,
     docSvg: null, viewSvg: null, groups: {}, grid: null, rulersCanvas: null, xrayCanvas: null,
     bpLayer: null, scene: null, palette: null, items: [], marks: [], xray: null,
-    listening: false, raf: 0, hidden: false, fontTarget: null, laser: []
+    listening: false, raf: 0, hidden: false, fontTarget: null, laser: [], styleTargets: []
   };
   const api = { v: VERSION, h: null };
 
@@ -856,7 +856,7 @@
             const src = rule.style.getPropertyValue('src') || '';
             const urls = [];
             src.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (_, __, u) => { try { urls.push(new URL(u, rule.parentStyleSheet && rule.parentStyleSheet.href || document.baseURI).href); } catch (_) {} return ''; });
-            faces.push({ family, weight: rule.style.getPropertyValue('font-weight') || null, style: rule.style.getPropertyValue('font-style') || null, display: rule.style.getPropertyValue('font-display') || null, urls: urls.slice(0, 6) });
+            faces.push({ family, weight: rule.style.getPropertyValue('font-weight') || null, style: rule.style.getPropertyValue('font-style') || null, stretch: rule.style.getPropertyValue('font-stretch') || null, display: rule.style.getPropertyValue('font-display') || null, urls: urls.slice(0, 6) });
           }
         }
         if (rule.styleSheet) { try { walk(rule.styleSheet.cssRules, depth + 1); } catch (_) { unreadable += 1; } }
@@ -867,6 +867,29 @@
     const loaded = [];
     try { document.fonts.forEach((face) => { if (loaded.length < 24 && lower.includes(face.family.replace(/^["']|["']$/g, '').toLowerCase())) loaded.push({ family: face.family.replace(/^["']|["']$/g, ''), weight: face.weight, style: face.style, status: face.status }); }); } catch (_) {}
     const preloads = Array.from(document.querySelectorAll('link[rel~="preload"][as="font"]')).slice(0, 12).map((l) => l.href);
+    // Spec 041 R2: the @font-face candidates of the first family that has any (the host
+    // runs the CSS font matching on them). document.fonts lists every face, readable
+    // stylesheet or not; the CSSOM rule (when readable) adds its first src URL.
+    const generic = ['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong', '-apple-system'];
+    const norm = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    let matchFamily = null;
+    const candidates = [];
+    for (const family of families) {
+      const lowerFamily = family.toLowerCase();
+      if (generic.includes(lowerFamily)) continue;
+      const fromDocument = [];
+      try { document.fonts.forEach((face) => { if (fromDocument.length < 32 && face.family.replace(/^["']|["']$/g, '').toLowerCase() === lowerFamily) fromDocument.push(face); }); } catch (_) {}
+      const rules = faces.filter((f) => f.family.toLowerCase() === lowerFamily);
+      if (!fromDocument.length && !rules.length) continue;
+      matchFamily = family;
+      const srcOf = (w, s, t) => {
+        const rule = rules.find((r) => norm(r.weight || 'normal') === norm(w) && norm(r.style || 'normal') === norm(s) && norm(r.stretch || 'normal') === norm(t));
+        return rule && rule.urls.length ? rule.urls[0] : null;
+      };
+      for (const face of fromDocument) candidates.push({ weight: face.weight, style: face.style, stretch: face.stretch, status: face.status, src: srcOf(face.weight, face.style, face.stretch), unicodeRange: face.unicodeRange === 'U+0-10FFFF' ? undefined : face.unicodeRange });
+      if (!fromDocument.length) for (const r of rules.slice(0, 32)) candidates.push({ weight: r.weight || 'normal', style: r.style || 'normal', stretch: r.stretch || 'normal', status: null, src: r.urls[0] || null });
+      break;
+    }
     // Chromium reports the fonts of a node's OWN text runs: use the first descendant with
     // visible text when the element has none (e.g. `body`), and say which one it was.
     let textNode = null;
@@ -886,6 +909,9 @@
       size: style.fontSize, weight: style.fontWeight, style: style.fontStyle, lineHeight: style.lineHeight,
       letterSpacing: style.letterSpacing, variant: style.fontVariant, stretch: style.fontStretch,
       color: style.color, colorRgba: toRgba(style.color),
+      variationSettings: style.fontVariationSettings,
+      synthesis: { weight: style.fontSynthesisWeight || null, style: style.fontSynthesisStyle || null },
+      matchFamily, faceCandidates: candidates,
       fontFaces: faces, documentFonts: loaded, preloads, unreadableStylesheets: unreadable,
       textSample: (el.innerText || el.textContent || '').trim().slice(0, 60)
     });
@@ -959,6 +985,40 @@
         return { point: { x: round(point.x), y: round(point.y) }, cssViewport: { width: window.innerWidth, height: window.innerHeight }, element: { tag: data.tag, ref: data.ref, selector: data.selector }, css: data.css, colors: data.colors, backgroundUncertain: data.backgroundUncertain, fontPx: data.fontPx, fontWeight: data.fontWeight, overlaysShown: !!(st.base && !st.hidden && st.host && st.host.isConnected) };
       }
       case 'font': return { font: fontInfo(resolve(o.target).el) };
+      // Spec 041 R1: elements for `style`/`align` (refs resolved by the host's core find).
+      case 'styleTargets': {
+        const els = [];
+        let stale = 0;
+        for (const t of o.targets) {
+          if (els.length >= o.limit) break;
+          let el = null;
+          try { el = H().resolveRef(t.ref, t.revision === undefined ? null : t.revision); } catch (e) { if (o.strict) throw e; stale += 1; }
+          if (el && !isHost(el)) els.push(el);
+        }
+        st.styleTargets = els;
+        return { count: els.length, stale };
+      }
+      case 'styleRead': {
+        const out = [];
+        for (const el of st.styleTargets || []) {
+          if (!el.isConnected) continue;
+          const cs = el.ownerDocument.defaultView.getComputedStyle(el, o.pseudo || null);
+          const values = {};
+          for (const name of o.properties) values[name] = cs.getPropertyValue(name);
+          const vr = viewRect(el);
+          out.push(Object.assign(describe(el), { index: out.length + 1, name: H().nameOf(el).slice(0, 80), rect: rectJson(toDoc(vr)), visible: H().isVisible(el), values }));
+        }
+        return { matches: out };
+      }
+      case 'styleClear': st.styleTargets = []; return { cleared: true };
+      case 'rectsOf': {
+        const out = [];
+        for (const t of o.targets) {
+          const el = H().resolveRef(t.ref, t.revision === undefined ? null : t.revision);
+          out.push({ ref: t.ref, tag: el.localName, rect: rectJson(toDoc(viewRect(el))) });
+        }
+        return { rects: out };
+      }
       case 'cssGrid': return { cssGrid: cssGrid(resolve(o.target).el) };
       case 'find': {
         const { out, total } = findAll(o);
@@ -984,6 +1044,7 @@
     if (st.host && st.host.parentNode) st.host.parentNode.removeChild(st.host);
   };
   Object.defineProperty(api, 'fontTarget', { get: () => st.fontTarget });
+  Object.defineProperty(api, 'styleTargets', { get: () => st.styleTargets });
   Object.defineProperty(api, 'host', { get: () => st.host });
   try {
     Object.defineProperty(window, '__nautazCanopy', { value: api, configurable: true, enumerable: false, writable: false });

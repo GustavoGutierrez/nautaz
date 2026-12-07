@@ -9,8 +9,9 @@ use super::devtools::DevTools;
 use super::{CommandError, Page, probe_error, run_probe};
 use cef::ImplBrowser;
 use nautaz_protocol::{
-    AxFilter, FindElementsQuery, FindMatch, LocatorStrategy, SnapshotMode, build_find_result,
-    collect_ax_candidates, name_matches,
+    ActAction, AxFilter, Command, DragPoint, FindElementsQuery, FindMatch, Locator,
+    LocatorStrategy, SnapshotMode, build_find_result, choose_locator_target, collect_ax_candidates,
+    locator_candidates, name_matches, near_locator,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -86,19 +87,141 @@ send({ matches, scanTruncated, revision: ensureRegistry().revision });
 
 pub(super) fn take_find(page: &Page, query: &FindElementsQuery) -> Result<Value, CommandError> {
     query.validate()?;
-    let (matches, scan_truncated, revision) = match query.effective_mode() {
-        SnapshotMode::Dom => find_dom(page, query)?,
+    let (matches, scan_truncated, revision) = run_find(page, query)?;
+    let mut result = build_find_result(matches, query, scan_truncated);
+    result["revision"] = json!(revision);
+    result["navigationId"] = json!(page.shared.lock().unwrap().state.navigation_id);
+    // Spec 041 R3: an exact name that matches nothing lists the elements whose name
+    // contains it (case-insensitive), e.g. "add Create new universe" (an icon ligature in
+    // the accessible name) for "Create new universe". Matching itself stays exact.
+    if result["total"] == json!(0)
+        && let Some(near) = near_locator(&query.locator)
+    {
+        let relaxed = FindElementsQuery {
+            locator: near,
+            ..query.clone()
+        };
+        if let Ok((found, _, _)) = run_find(page, &relaxed) {
+            let kept: Vec<FindMatch> = found
+                .into_iter()
+                .filter(|found| query.include_hidden || found.visible)
+                .collect();
+            if !kept.is_empty() {
+                result["near"] = locator_candidates(&kept);
+                result["nearRule"] = json!(
+                    "name contains the text, case-insensitive; pass exact:false to match them"
+                );
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn run_find(page: &Page, query: &FindElementsQuery) -> Result<Found, CommandError> {
+    match query.effective_mode() {
+        SnapshotMode::Dom => find_dom(page, query),
         SnapshotMode::Ax => {
             let mut tools = open_session(page)?;
             let result = find_ax(page, &mut tools, query);
             release(&mut tools);
-            result?
+            result
         }
+    }
+}
+
+/// Spec 041 R3: the ref of the one visible element `locator` matches (DOM probe, shadow
+/// roots and same-origin iframes included). No match → `ELEMENT_NOT_FOUND` with `near`
+/// candidates when the name was exact; several → `AMBIGUOUS_ELEMENT`.
+pub(super) fn locate_target(page: &Page, locator: &Locator) -> Result<String, CommandError> {
+    let query = |locator: &Locator| FindElementsQuery {
+        space: String::new(),
+        locator: locator.clone(),
+        mode: SnapshotMode::Dom,
+        limit: 1,
+        include_hidden: true,
+        as_var: None,
     };
-    let mut result = build_find_result(matches, query, scan_truncated);
-    result["revision"] = json!(revision);
-    result["navigationId"] = json!(page.shared.lock().unwrap().state.navigation_id);
-    Ok(result)
+    let (matches, _, _) = scan_dom(page, &query(locator), true)?;
+    match choose_locator_target(matches, locator) {
+        Ok(found) => Ok(found.reference),
+        Err(error) if error.code == "ELEMENT_NOT_FOUND" => {
+            let near = near_locator(locator)
+                .and_then(|near| scan_dom(page, &query(&near), true).ok())
+                .map(|(found, _, _)| {
+                    found
+                        .into_iter()
+                        .filter(|found| found.visible)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if near.is_empty() {
+                Err(error)
+            } else {
+                Err(error.with_details(json!({
+                    "near": locator_candidates(&near),
+                    "nearRule": "name contains the text, case-insensitive; pass exact:false to match them",
+                })))
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn locate_into(
+    page: &Page,
+    locator: &mut Option<Locator>,
+    reference: &mut Option<String>,
+) -> Result<(), CommandError> {
+    if let Some(found) = locator.take() {
+        *reference = Some(locate_target(page, &found)?);
+    }
+    Ok(())
+}
+
+/// Spec 041 R3: rewrite the `locator` of a pointer command (click, hover, scrollTo, drag
+/// endpoints) into the `ref` it resolves to, so the command then runs the usual ref path
+/// (scroll into view, hit-test, `TARGET_OBSCURED`, the `target` in the result).
+pub(super) fn resolve_pointer_locators(
+    page: &Page,
+    mut command: Command,
+) -> Result<Command, CommandError> {
+    match &mut command {
+        Command::Click {
+            locator, reference, ..
+        }
+        | Command::Hover {
+            locator, reference, ..
+        }
+        | Command::ScrollTo {
+            locator, reference, ..
+        } => locate_into(page, locator, reference)?,
+        Command::Drag { from, to, .. } => {
+            for point in [from, to] {
+                let DragPoint {
+                    locator, reference, ..
+                } = point;
+                if let Some(found) = locator.take() {
+                    *reference = Some(locate_target(page, &found)?);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(command)
+}
+
+/// Spec 041 R3: the same for the `click` action of `act`.
+pub(super) fn resolve_act_locator(
+    page: &Page,
+    mut action: ActAction,
+) -> Result<ActAction, CommandError> {
+    if let ActAction::Click {
+        locator, reference, ..
+    } = &mut action
+    {
+        locate_into(page, locator, reference)?;
+    }
+    Ok(action)
 }
 
 type Found = (Vec<FindMatch>, bool, u64);
