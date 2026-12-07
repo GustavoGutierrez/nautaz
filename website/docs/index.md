@@ -43,10 +43,10 @@ TCP listener.
 | Platform | Status |
 | --- | --- |
 | Linux x86_64 | Supported. Verified with real Chromium: window, headless and packages. Built for Ubuntu 20.04 and newer. |
-| Windows x86_64 | Preview, not usable yet. The installer and zip install, but the browser engine does not start (`UNSUPPORTED_PLATFORM`): no window, spaces or pages. `cli`, `mcp` and `gherkin` are clients of a Nautaz running on the same machine, so on their own they have nothing to connect to. |
-| macOS Apple Silicon | Preview, not usable yet. The `.dmg` installs, but the browser engine does not start (`UNSUPPORTED_PLATFORM`). |
+| Windows x86_64 | Supported since 0.5.0: window, `serve`, `--service`, `cli` and `mcp` with real Chromium. Unsigned installer and zip. |
+| macOS Apple Silicon | Preview: the engine runs as a service (`serve`, `--service`) for `cli` and `mcp`; the desktop window is not enabled yet. Ad hoc signature, not notarized. |
 
-The real runtime, signing and notarization for Windows and macOS are planned work (spec 034).
+The macOS window, code signing and notarization are planned work (spec 034).
 
 ## Next steps
 

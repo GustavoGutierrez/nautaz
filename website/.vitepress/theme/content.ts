@@ -39,7 +39,7 @@ export interface DownloadCopy {
   allTitle: string;
   yourSystem: string;
   stable: string;
-  /** Badge of Windows and macOS while the engine answers UNSUPPORTED_PLATFORM (spec 034). */
+  /** Badge of a preview system: macOS, where the engine runs as a service only (spec 034). */
   preview: string;
   previewText: string;
   get: string;
@@ -159,7 +159,7 @@ const en: Copy = {
     lead: "Real Chromium for coding agents. They drive isolated spaces from the CLI, a local socket or MCP; you watch every page, request and command live in one desktop workspace.",
     primary: "Download for Linux",
     secondary: "View on GitHub",
-    note: "Linux x86_64: .deb, tar.gz and AppImage. Windows and macOS: preview packages that install but cannot run the browser yet.",
+    note: "Linux x86_64: .deb, tar.gz and AppImage. Windows x86_64: installer and zip. macOS Apple Silicon: preview, as a service.",
     figureLabel: "Illustration: an agent drives a space over the CLI while the workspace shows it live",
     figureCaption: "Illustration. Real screenshots below.",
     tiles: [
@@ -421,7 +421,7 @@ const en: Copy = {
   },
   download: {
     title: "Download Nautaz Browser",
-    lead: "One package per system, each with its SHA-256 checksum. Linux is the supported platform; the Windows and macOS packages are a preview that cannot be used yet.",
+    lead: "One package per system, each with its SHA-256 checksum. Linux and Windows run the full browser; on macOS it runs as a service, without the window yet.",
     version: "Version",
     published: "Published",
     notes: "Release notes",
@@ -431,8 +431,8 @@ const en: Copy = {
     allTitle: "All downloads",
     yourSystem: "Your system",
     stable: "Available",
-    preview: "Preview — not usable yet",
-    previewText: "It installs, but Nautaz cannot be used on this system yet: the browser engine does not start (it answers UNSUPPORTED_PLATFORM), so there are no spaces or pages to drive. To use Nautaz, use Linux.",
+    preview: "Preview — service only",
+    previewText: "The browser engine runs as a service (Nautaz.app/Contents/MacOS/Nautaz serve) that the CLI and MCP drive; the desktop window is not enabled yet. Ad hoc signature, not notarized.",
     get: "Download",
     size: "Size",
     sha: "SHA-256",
@@ -447,7 +447,7 @@ const en: Copy = {
       },
       windows: {
         name: "Windows x86_64",
-        text: "Per-user installer and portable zip, unsigned.",
+        text: "Window, serve and MCP with real Chromium. Per-user installer and portable zip, unsigned: SmartScreen warns on first run.",
       },
       macos: {
         name: "macOS Apple Silicon",
@@ -500,7 +500,7 @@ const es: Copy = {
     lead: "Chromium real para agentes de programación. Manejan espacios aislados desde la CLI, un socket local o MCP; tú observas cada página, petición y orden en directo en un único espacio de trabajo.",
     primary: "Descargar para Linux",
     secondary: "Ver en GitHub",
-    note: "Linux x86_64: .deb, tar.gz y AppImage. Windows y macOS: paquetes de vista previa que se instalan, pero aún no pueden ejecutar el navegador.",
+    note: "Linux x86_64: .deb, tar.gz y AppImage. Windows x86_64: instalador y zip. macOS Apple Silicon: vista previa, como servicio.",
     figureLabel: "Ilustración: un agente maneja un espacio por la CLI mientras el espacio de trabajo lo muestra en directo",
     figureCaption: "Ilustración. Capturas reales más abajo.",
     tiles: [
@@ -764,7 +764,7 @@ Escenario: Teclado y espera
   },
   download: {
     title: "Descarga Nautaz Browser",
-    lead: "Un paquete por sistema, cada uno con su suma SHA-256. Linux es la plataforma compatible; los de Windows y macOS son una vista previa que todavía no se puede usar.",
+    lead: "Un paquete por sistema, cada uno con su suma SHA-256. Linux y Windows ejecutan el navegador completo; en macOS funciona como servicio, todavía sin la ventana.",
     version: "Versión",
     published: "Publicada",
     notes: "Notas de la versión",
@@ -774,8 +774,8 @@ Escenario: Teclado y espera
     allTitle: "Todas las descargas",
     yourSystem: "Tu sistema",
     stable: "Disponible",
-    preview: "Vista previa — aún no se puede usar",
-    previewText: "Se instala, pero Nautaz todavía no se puede usar en este sistema: el motor del navegador no arranca (responde UNSUPPORTED_PLATFORM), así que no hay espacios ni páginas que manejar. Para usar Nautaz, usa Linux.",
+    preview: "Vista previa — solo como servicio",
+    previewText: "El motor del navegador funciona como servicio (Nautaz.app/Contents/MacOS/Nautaz serve), que manejan la CLI y MCP; la ventana todavía no está activada. Firma ad hoc, sin notarizar.",
     get: "Descargar",
     size: "Tamaño",
     sha: "SHA-256",
@@ -790,7 +790,7 @@ Escenario: Teclado y espera
       },
       windows: {
         name: "Windows x86_64",
-        text: "Instalador por usuario y zip portátil, sin firmar.",
+        text: "Ventana, serve y MCP con Chromium real. Instalador por usuario y zip portátil, sin firmar: SmartScreen avisa la primera vez.",
       },
       macos: {
         name: "macOS Apple Silicon",

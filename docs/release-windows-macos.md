@@ -2,7 +2,7 @@
 
 Guía operativa de la [spec 028](../specs/done/028-windows-y-macos.md): Nautaz **compila y se empaqueta** para Windows x86_64 (MSVC) y macOS Apple Silicon en el workflow de release. Es documentación, no spec. La ejecución real, la firma y la notarización están en la [spec 034](../specs/backlog/034-windows-y-macos-ejecucion-y-firma.md); el flujo de ramas, versiones y el release Linux, en [`release-linux.md`](release-linux.md).
 
-> **Estado de los paquetes:** vista previa **sin firmar**. El motor del navegador sigue respondiendo `UNSUPPORTED_PLATFORM` en Windows y macOS (gates de `crates/nautaz-cef/src/bootstrap.rs`, que nunca se saltan con `--no-sandbox`). Lo que sí funciona: los clientes puros `cli`, `mcp`, `gherkin` y `update verify` contra un daemon accesible.
+> **Estado (0.5.0, spec 034):** sin firmar. Windows ejecuta el motor completo (ventana, `serve`, `--service`); macOS lo ejecuta como servicio y la ventana responde `UNSUPPORTED_PLATFORM`. Los jobs `windows` y `macos` ejecutan `examples/smoke.py` contra el paquete; prueba manual en [`probar-windows-macos.md`](probar-windows-macos.md).
 
 ## Resumen
 
@@ -73,4 +73,4 @@ Mismos disparadores que el release Linux: solo el PR `develop`→`main`, su fusi
 
 ## Pendiente (spec 034)
 
-Ejecución real con los gates quitados (sandbox con `sandbox_info`, `ExitProcess` tras `CefShutdown`, `LibraryLoader` y helpers propios en macOS), firma (Windows: exe y DLL con el mismo certificado) y notarización, actualización F46 sin symlinks, grabación en Windows, SBOM e informe de licencias por plataforma, DLL de reenvío y workflow `platforms`.
+Hecho en la 0.5.0: ejecución real sin las barreras (sandbox con `sandbox_info` y `ExitProcess` en Windows; `LibraryLoader`, sandbox de los helpers y `CrAppControlProtocol` en macOS, `crates/nautaz-cef/src/mac.rs`). Falta: la ventana en macOS (winit y CEF comparten la `NSApplication`), firma y notarización (aplazadas), actualización F46 sin symlinks, grabación en Windows, SBOM e informe de licencias por plataforma, DLL de reenvío y workflow `platforms`.

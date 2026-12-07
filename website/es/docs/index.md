@@ -45,10 +45,10 @@ ningún puerto TCP.
 | Plataforma | Estado |
 | --- | --- |
 | Linux x86_64 | Compatible. Verificado con Chromium real: ventana, modo sin pantalla y paquetes. Compilado para Ubuntu 20.04 o posterior. |
-| Windows x86_64 | Vista previa, aún no se puede usar. El instalador y el zip se instalan, pero el motor del navegador no arranca (`UNSUPPORTED_PLATFORM`): no hay ventana, espacios ni páginas. `cli`, `mcp` y `gherkin` son clientes de un Nautaz que corra en el mismo equipo, así que por sí solos no tienen a qué conectarse. |
-| macOS Apple Silicon | Vista previa, aún no se puede usar. El `.dmg` se instala, pero el motor del navegador no arranca (`UNSUPPORTED_PLATFORM`). |
+| Windows x86_64 | Compatible desde la 0.5.0: ventana, `serve`, `--service`, `cli` y `mcp` con Chromium real. Instalador y zip sin firmar. |
+| macOS Apple Silicon | Vista previa: el motor funciona como servicio (`serve`, `--service`) para `cli` y `mcp`; la ventana todavía no está activada. Firma ad hoc, sin notarizar. |
 
-El motor real, la firma y la notarización en Windows y macOS son trabajo planificado (spec 034).
+La ventana en macOS, la firma de código y la notarización son trabajo planificado (spec 034).
 
 ## Siguientes pasos
 
