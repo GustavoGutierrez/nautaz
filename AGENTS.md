@@ -23,6 +23,7 @@ Versiones (0.x): funciones o cambios visibles suben el número del medio, correc
 - `.agents/skills/nautaz-brand/SKILL.md`: reglas de marca para agentes (naming, color, tipografía, logo, UI).
 - `.agents/skills/nautaz-specs/SKILL.md`: ciclo de vida de specs, numeración de tres dígitos y TDD para lógica crítica.
 - `.agents/skills/nautaz-versioning/SKILL.md`: qué número de versión subir (SemVer; en 0.x funciones o cambios visibles → número del medio, correcciones → último), formatos `/vN`, `minCompatibleVersion` y commit `chore(release)`.
+- `website/`: landing de nautaz.dev (VitePress 1.6, tema propio sin `DefaultTheme`, inglés en `/` y español en `/es`; textos en `.vitepress/theme/content.ts`, SEO/hreflang/JSON-LD/sitemap en `.vitepress/config.ts`) servida por Cloudflare Workers (`wrangler.jsonc`, worker `nautaz-website`, dominio `nautaz.dev`). Paquete pnpm aparte del workspace de Cargo. Despliegue solo local y bajo petición, credenciales en `website/.env` (sin commitear). Skill `.agents/skills/nautaz-website/SKILL.md`; sistema visual en `website/DESIGN.md`.
 - `examples/smoke.py`: cliente persistente para smoke real. `examples/agent-instructions.md`: contexto operativo para agentes que usen el protocolo.
 - `specs/`: specs activas (en progreso o ejecución estable). `specs/done/`: cerradas y verificadas. `specs/backlog/`: pendientes de decisión, ideas o no iniciadas. Índice en `specs/README.md`; reglas y TDD en `.agents/skills/nautaz-specs/SKILL.md`.
 - `examples/session_driver.py` + `examples/send.sh`: control con proceso persistente cuando no se puede mantener stdin abierto.
@@ -43,6 +44,9 @@ APPIMAGETOOL=... APPIMAGE_RUNTIME=... scripts/package-linux.sh   # + dist/nautaz
 scripts/package-linux-container.sh --out-dir dist             # release: build en ubuntu:20.04 (glibc 2.31, Ubuntu 20.04+); caché en target/ubuntu2004
 scripts/check-glibc.sh dist/*.tar.gz dist/*.deb dist/*.AppImage  # ningún ELF por encima de GLIBC_2.31
 scripts/audit.sh                                         # cargo deny (deny.toml) + metadatos de licencia
+# Web nautaz.dev (website/, pnpm; skill nautaz-website): nunca desplegar sin petición
+(cd website && pnpm install && pnpm build)                  # .vitepress/dist; pnpm dev = servidor local
+(cd website && pnpm run deploy:dry-run)                     # valida sin credenciales; pnpm run deploy publica (CLOUDFLARE_ACCOUNT_ID en website/.env)
 ./target/debug/nautaz update verify <firmado.json> <artefacto> --pubkey <clave.pub.json>   # F46, sin red
 # Windows x86_64 (spec 028, docs/release-windows-macos.md): cruzado desde Linux con cargo-xwin + LLVM 20 + wine (rcedit) + makensis;
 # target/xwin y caché CEF target/xwin/cef aparte del build Linux. Nunca windows-gnu para CEF. No escribir en dist/ para pruebas.

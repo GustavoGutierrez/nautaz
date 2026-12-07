@@ -226,6 +226,7 @@ Los scripts E2E de [`examples/`](examples/) se ejecutan contra Chromium real con
 | [`docs/arquitectura/`](docs/arquitectura/) | Diagnóstico de arquitectura, diseño objetivo y ADR |
 | [`docs/benchmarks-s2.md`](docs/benchmarks-s2.md), [`docs/benchmarks-s3-perf.md`](docs/benchmarks-s3-perf.md), [`docs/benchmarks-desktop-render.md`](docs/benchmarks-desktop-render.md) | Coste en tokens, latencia/CPU/RSS y medidas de pintado de la ventana |
 | [`docs/historial-readme.md`](docs/historial-readme.md) | README anterior con el registro de verificación por slice y ejemplos del protocolo |
+| [`website/`](website/) | Landing de nautaz.dev (VitePress, EN/ES, Cloudflare Workers); build y despliegue local en [`.agents/skills/nautaz-website/SKILL.md`](.agents/skills/nautaz-website/SKILL.md) |
 
 La documentación del proyecto está en español; el código y los identificadores, en inglés.
 
