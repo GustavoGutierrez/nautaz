@@ -1,0 +1,232 @@
+/* Base: reset, type, controls and browser surfaces themed from the brand roles. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+  scrollbar-color: var(--nz-border) var(--nz-bg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--nz-bg);
+  color: var(--nz-text);
+  font: 400 1.0625rem/1.65 var(--nz-font);
+  font-feature-settings: "kern", "liga", "calt";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ol,
+ul,
+dl,
+dd,
+figure,
+pre {
+  margin: 0;
+}
+
+ol,
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+img,
+svg,
+iframe {
+  display: block;
+  max-width: 100%;
+}
+
+img {
+  height: auto;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+code,
+pre {
+  font-family: var(--nz-mono);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background: var(--nz-action);
+  color: var(--nz-on-action);
+}
+
+:focus-visible {
+  outline: 2px solid var(--nz-focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.nz-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.nz-skip {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 100;
+  padding: 0.5rem 0.875rem;
+  border-radius: var(--nz-radius-control);
+  background: var(--nz-deep-action);
+  color: var(--nz-deep-on-action);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.nz-skip:focus {
+  transform: none;
+}
+
+.nz-wrap {
+  width: 100%;
+  max-width: calc(var(--nz-max) + 2 * var(--nz-gutter));
+  margin-inline: auto;
+  padding-inline: var(--nz-gutter);
+}
+
+/* Type scale: display 5.25rem max, section 3.25rem, title 1.25rem, body 1.0625rem. */
+.nz-h2 {
+  font-size: clamp(2rem, 1.35rem + 2.2vw, 3.25rem);
+  line-height: 1.08;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.nz-h3 {
+  font-size: 1.25rem;
+  line-height: 1.35;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.nz-lead {
+  max-width: 62ch;
+  color: var(--nz-text-muted);
+  font-size: clamp(1.0625rem, 1rem + 0.25vw, 1.1875rem);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+/* Buttons: one primary per region, 40-48 px targets, 120-160 ms state transitions. */
+.nz-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3rem;
+  padding: 0.75rem 1.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--nz-radius-control);
+  background: var(--nz-action);
+  color: var(--nz-on-action);
+  font-weight: 600;
+  font-size: 1rem;
+  line-height: 1.25;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease,
+    transform 140ms var(--nz-ease-out);
+}
+
+.nz-button:hover {
+  background: color-mix(in srgb, var(--nz-action) 86%, var(--nz-text));
+}
+
+.nz-button:active {
+  transform: translateY(1px);
+}
+
+.nz-button--small {
+  min-height: 2.5rem;
+  padding: 0.5rem 0.875rem;
+  font-size: 0.9375rem;
+}
+
+.nz-button--deep {
+  background: var(--nz-deep-action);
+  color: var(--nz-deep-on-action);
+}
+
+.nz-button--deep:hover {
+  background: color-mix(in srgb, var(--nz-deep-action) 84%, var(--nz-deep-text));
+}
+
+.nz-button--ghost {
+  background: transparent;
+  border-color: var(--nz-deep-border);
+  color: var(--nz-deep-text);
+}
+
+.nz-button--ghost:hover {
+  background: color-mix(in srgb, var(--nz-deep-text) 8%, transparent);
+  border-color: var(--nz-deep-muted);
+}
+
+.nz-button--quiet {
+  background: transparent;
+  border-color: var(--nz-border);
+  color: var(--nz-text);
+}
+
+.nz-button--quiet:hover {
+  background: var(--nz-surface-muted);
+}
+
+.nz-header :focus-visible,
+.nz-hero :focus-visible,
+.nz-section--deep :focus-visible {
+  outline-color: var(--nz-deep-action);
+}
+
+.nz-prose {
+  max-width: 72ch;
+  margin: 4rem auto;
+  padding-inline: var(--nz-gutter);
+}

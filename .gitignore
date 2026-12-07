@@ -34,3 +34,16 @@ __pycache__/
 *.swp
 .idea/
 .vscode/
+
+# Website (website/, VitePress + Cloudflare Workers)
+website/node_modules/
+website/.vitepress/dist/
+website/.vitepress/cache/
+website/.env
+.wrangler/
+.dev.vars*
+!website/.env.example
+# Impeccable runtime state (questions, mocks, review captures)
+website/.impeccable/questions/
+website/.impeccable/mocks/
+website/.impeccable/review/
