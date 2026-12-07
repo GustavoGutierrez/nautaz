@@ -1,6 +1,6 @@
 {
  "label": "phaseB-inspector-a4",
- "binary": "/home/meridian/Documentos/Proyectos/Personal/nautaz/target/release/nautaz",
+ "binary": "./target/release/nautaz",
  "pages": [
   "/anim",
   "/canvas",

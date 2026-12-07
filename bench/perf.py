@@ -48,6 +48,16 @@ CLK = os.sysconf("SC_CLK_TCK")
 PAGE_SIZE_KB = os.sysconf("SC_PAGE_SIZE") // 1024
 
 
+
+def checkout_relative(path):
+    """Checkout-relative path, so published results carry no local home directory."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    resolved = pathlib.Path(path).resolve()
+    try:
+        return "./" + str(resolved.relative_to(root))
+    except ValueError:
+        return resolved.name
+
 def tree(root):
     children = {}
     for entry in pathlib.Path("/proc").iterdir():
@@ -361,7 +371,7 @@ def main():
         server.close()
     sha, dirty = git_commit()
     meta = {
-        "date": datetime.date.today().isoformat(), "commit": sha, "dirty": dirty, "binary": str(BINARY),
+        "date": datetime.date.today().isoformat(), "commit": sha, "dirty": dirty, "binary": checkout_relative(BINARY),
         "os": f"{platform.system()} {platform.release()} {platform.machine()}", "cpus": os.cpu_count(),
         "python": platform.python_version(), "pages": PAGES, "viewport": "1280x800", "runs": args.runs,
         "sequence": ["navigate", "wait(load)", "snapshot", "screenshot", "click", "scrollBy", "status"],
