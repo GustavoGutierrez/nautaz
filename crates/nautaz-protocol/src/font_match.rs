@@ -10,6 +10,12 @@
 //! selected face's maximum weight is below `kBoldThreshold` (600) and the request is at
 //! least 600; synthetic italic when the face's maximum slope is below `kItalicSlopeValue`
 //! (14) and the request is at least 14; both only if `font-synthesis` allows them.
+//!
+//! `unicode-range` (Google Fonts declares one rule per subset per weight): Blink groups the
+//! faces with the same weight/style/stretch descriptors into one `CSSSegmentedFontFace`,
+//! picks the group with the algorithm above, and inside the group uses, for each
+//! character, the last declared face whose range covers it; a character no face of the
+//! group covers falls back to the next family of the stack.
 
 use serde_json::{Value, json};
 
@@ -28,6 +34,70 @@ pub struct FontFaceInfo {
     pub src: Option<String>,
     /// `document.fonts` status: `unloaded`, `loading`, `loaded` or `error`.
     pub status: Option<String>,
+    /// `unicode-range` as inclusive code point ranges; `None` = every code point.
+    pub unicode_range: Option<Vec<(u32, u32)>>,
+}
+
+/// Highest code point of `unicode-range`.
+const MAX_CODE_POINT: u32 = 0x10FFFF;
+
+/// `unicode-range` descriptor: comma-separated `U+XXXX`, `U+XXXX-YYYY` or `U+4??`.
+pub fn parse_unicode_range(value: &str) -> Option<Vec<(u32, u32)>> {
+    let hex = |digits: &str| -> Option<u32> {
+        (!digits.is_empty() && digits.len() <= 6)
+            .then(|| u32::from_str_radix(digits, 16).ok())
+            .flatten()
+            .filter(|cp| *cp <= MAX_CODE_POINT)
+    };
+    let mut ranges = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        let body = part
+            .strip_prefix("U+")
+            .or_else(|| part.strip_prefix("u+"))?;
+        let range = if let Some((from, to)) = body.split_once('-') {
+            (hex(from)?, hex(to)?)
+        } else if body.contains('?') {
+            let digits = body.trim_end_matches('?');
+            if digits.contains('?') || body.len() > 6 {
+                return None;
+            }
+            let wild = (body.len() - digits.len()) as u32;
+            let base = if digits.is_empty() { 0 } else { hex(digits)? };
+            let lo = base << (4 * wild);
+            (lo, (lo | ((1u32 << (4 * wild)) - 1)).min(MAX_CODE_POINT))
+        } else {
+            let cp = hex(body)?;
+            (cp, cp)
+        };
+        if range.0 > range.1 {
+            return None;
+        }
+        ranges.push(range);
+    }
+    (!ranges.is_empty()).then_some(ranges)
+}
+
+fn covers(face: &FontFaceInfo, code_point: u32) -> bool {
+    face.unicode_range.as_ref().is_none_or(|ranges| {
+        ranges
+            .iter()
+            .any(|(lo, hi)| (*lo..=*hi).contains(&code_point))
+    })
+}
+
+fn unicode_range_text(ranges: &[(u32, u32)]) -> String {
+    ranges
+        .iter()
+        .map(|(lo, hi)| {
+            if lo == hi {
+                format!("U+{lo:04X}")
+            } else {
+                format!("U+{lo:04X}-{hi:04X}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The computed font request of the element.
@@ -267,7 +337,46 @@ fn face_json(face: &FontFaceInfo) -> Value {
         "variable": face.weight.0 < face.weight.1,
         "src": face.src,
         "status": face.status,
+        "unicodeRange": face.unicode_range.as_deref().map(unicode_range_text),
     })
+}
+
+fn same_descriptors(a: &FontFaceInfo, b: &FontFaceInfo) -> bool {
+    a.weight == b.weight && a.slope == b.slope && a.stretch == b.stretch
+}
+
+fn is_loaded(face: &FontFaceInfo) -> bool {
+    face.status.as_deref() == Some("loaded")
+}
+
+/// The face Blink uses for most of `text` inside the descriptor group of `best`, and every
+/// face of the group the text uses (declaration order). With no text, the best loaded face
+/// of the group (or `best`).
+fn faces_for_text(
+    faces: &[FontFaceInfo],
+    best: usize,
+    text: &[u32],
+) -> (Option<usize>, Vec<usize>) {
+    let group: Vec<usize> = (0..faces.len())
+        .filter(|&i| same_descriptors(&faces[i], &faces[best]))
+        .collect();
+    if text.is_empty() {
+        let loaded = group.iter().rev().copied().find(|&i| is_loaded(&faces[i]));
+        return (Some(loaded.unwrap_or(best)), Vec::new());
+    }
+    let mut uses = vec![0usize; faces.len()];
+    for &cp in text {
+        // The last declared face that covers the character renders it.
+        if let Some(&i) = group.iter().rev().find(|&&i| covers(&faces[i], cp)) {
+            uses[i] += 1;
+        }
+    }
+    let used: Vec<usize> = group.iter().copied().filter(|&i| uses[i] > 0).collect();
+    let selected = used
+        .iter()
+        .copied()
+        .max_by_key(|&i| (uses[i], is_loaded(&faces[i]), i));
+    (selected, used)
 }
 
 /// Report of `canopy font` `matching`: faces, the selected one, `variable`,
@@ -279,12 +388,26 @@ pub fn font_match_report(
     allow_bold: bool,
     allow_italic: bool,
 ) -> Value {
+    font_match_report_for_text(family, request, faces, &[], allow_bold, allow_italic)
+}
+
+/// [`font_match_report`] for the code points of the element's text (bounded by the
+/// caller): `unicode-range` decides which face of the chosen descriptor group renders it.
+/// Adds `selectedFaces` (every face the text uses) when `text` is not empty.
+pub fn font_match_report_for_text(
+    family: Option<&str>,
+    request: FontRequest,
+    faces: &[FontFaceInfo],
+    text: &[u32],
+    allow_bold: bool,
+    allow_italic: bool,
+) -> Value {
     let request_json = json!({
         "weight": request.weight,
         "style": style_text((request.slope, request.slope)),
         "stretch": format!("{}%", number(request.stretch)),
     });
-    let Some(index) = select_font_face(request, faces) else {
+    let Some(best) = select_font_face(request, faces) else {
         return json!({
             "family": family,
             "request": request_json,
@@ -295,6 +418,35 @@ pub fn font_match_report(
             "mismatch": false,
             "note": format!(
                 "no @font-face for {}: a system font (the platform picks the face and may synthesize)",
+                family.unwrap_or("the family")
+            ),
+        });
+    };
+    let (selected_index, used) = faces_for_text(faces, best, text);
+    let faces_json = |selected: Option<usize>| -> Vec<Value> {
+        faces
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let mut value = face_json(f);
+                value["selected"] = json!(Some(i) == selected);
+                value
+            })
+            .collect()
+    };
+    let Some(index) = selected_index else {
+        return json!({
+            "family": family,
+            "request": request_json,
+            "faces": faces_json(None),
+            "selected": null,
+            "selectedFaces": [],
+            "variable": false,
+            "synthesized": {"bold": false, "italic": false},
+            "mismatch": true,
+            "note": format!(
+                "no {} face of {} covers the text (unicode-range): the next family of the stack renders it",
+                range_text(faces[best].weight, ""),
                 family.unwrap_or("the family")
             ),
         });
@@ -341,20 +493,33 @@ pub fn font_match_report(
     }
     let mut selected = face_json(face);
     selected["index"] = json!(index);
-    json!({
+    let uncovered = text
+        .iter()
+        .filter(|&&cp| {
+            !faces
+                .iter()
+                .any(|f| same_descriptors(f, face) && covers(f, cp))
+        })
+        .count();
+    if uncovered > 0 {
+        notes.push(format!(
+            "{uncovered} character(s) outside every unicode-range of this face fall back to the next family"
+        ));
+    }
+    let mut report = json!({
         "family": family,
         "request": request_json,
-        "faces": faces.iter().enumerate().map(|(i, f)| {
-            let mut value = face_json(f);
-            value["selected"] = json!(i == index);
-            value
-        }).collect::<Vec<_>>(),
+        "faces": faces_json(Some(index)),
         "selected": selected,
         "variable": variable,
         "synthesized": {"bold": bold, "italic": italic},
         "mismatch": mismatch,
         "note": notes.join("; "),
-    })
+    });
+    if !text.is_empty() {
+        report["selectedFaces"] = json!(used);
+    }
+    report
 }
 
 #[cfg(test)]
@@ -368,7 +533,123 @@ mod tests {
             stretch: (100.0, 100.0),
             src: Some(format!("https://example.test/f-{weight}.woff2")),
             status: Some("loaded".into()),
+            unicode_range: None,
         }
+    }
+
+    fn subset(weight: &str, range: &str, status: &str) -> FontFaceInfo {
+        FontFaceInfo {
+            unicode_range: Some(parse_unicode_range(range).unwrap()),
+            status: Some(status.into()),
+            ..face(weight, "normal")
+        }
+    }
+
+    fn code_points(text: &str) -> Vec<u32> {
+        text.chars().map(u32::from).collect()
+    }
+
+    #[test]
+    fn s041_unicode_range_parses_ranges_singles_and_wildcards() {
+        assert_eq!(
+            parse_unicode_range("U+0000-00FF, U+0131, U+4??"),
+            Some(vec![(0x0, 0xFF), (0x131, 0x131), (0x400, 0x4FF)])
+        );
+        assert_eq!(
+            parse_unicode_range("u+0400-045f"),
+            Some(vec![(0x400, 0x45F)])
+        );
+        assert_eq!(parse_unicode_range("U+0-10FFFF"), Some(vec![(0, 0x10FFFF)]));
+        assert_eq!(parse_unicode_range("latin"), None);
+        assert_eq!(parse_unicode_range("U+00FF-0000"), None);
+        assert_eq!(parse_unicode_range(""), None);
+    }
+
+    #[test]
+    fn s041_unicode_range_subsets_select_the_face_that_covers_the_text() {
+        // Google Fonts: one rule per subset per weight, declared cyrillic first.
+        const CYRILLIC: &str = "U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116";
+        const LATIN: &str = "U+0000-00FF, U+0131, U+0152-0153, U+2000-206F";
+        let faces = [
+            subset("400", CYRILLIC, "unloaded"),
+            subset("400", LATIN, "loaded"),
+            subset("600", CYRILLIC, "unloaded"),
+            subset("600", LATIN, "loaded"),
+        ];
+        let report = font_match_report_for_text(
+            Some("Manrope"),
+            request(600.0, "normal"),
+            &faces,
+            &code_points("Universes"),
+            true,
+            true,
+        );
+        assert_eq!(report["selected"]["index"], 3, "{report}");
+        assert_eq!(report["selected"]["status"], "loaded");
+        assert_eq!(report["selectedFaces"], json!([3]));
+        assert_eq!(report["mismatch"], false);
+        assert_eq!(report["faces"][2]["selected"], false);
+        assert_eq!(report["faces"][3]["selected"], true);
+        assert!(
+            report["faces"][3]["unicodeRange"]
+                .as_str()
+                .unwrap()
+                .contains("U+0000-00FF")
+        );
+
+        // Mixed text uses both subsets; the selection is the face of most characters.
+        let mixed = font_match_report_for_text(
+            Some("Manrope"),
+            request(600.0, "normal"),
+            &faces,
+            &code_points("Мир ab"),
+            true,
+            true,
+        );
+        assert_eq!(mixed["selectedFaces"], json!([2, 3]), "{mixed}");
+        assert_eq!(mixed["selected"]["index"], 3);
+
+        // No face of the chosen weight covers the text: nothing is selected from the family.
+        let greek = font_match_report_for_text(
+            Some("Manrope"),
+            request(600.0, "normal"),
+            &faces,
+            &code_points("αβγ"),
+            true,
+            true,
+        );
+        assert_eq!(greek["selected"], Value::Null, "{greek}");
+        assert_eq!(greek["selectedFaces"], json!([]));
+        assert!(
+            greek["note"].as_str().unwrap().contains("unicode-range"),
+            "{greek}"
+        );
+
+        // Without text, an unloaded subset is never preferred over a loaded one.
+        let no_text = font_match_report_for_text(
+            Some("Manrope"),
+            request(600.0, "normal"),
+            &faces,
+            &[],
+            true,
+            true,
+        );
+        assert_eq!(no_text["selected"]["index"], 3, "{no_text}");
+
+        // Weight still decides first: 600 is never served by a 400 face that covers the text.
+        let only_cyrillic_600 = [
+            subset("400", LATIN, "loaded"),
+            subset("600", CYRILLIC, "unloaded"),
+        ];
+        let fallback = font_match_report_for_text(
+            Some("Manrope"),
+            request(600.0, "normal"),
+            &only_cyrillic_600,
+            &code_points("Universes"),
+            true,
+            true,
+        );
+        assert_eq!(fallback["selected"], Value::Null, "{fallback}");
     }
 
     fn request(weight: f64, style: &str) -> FontRequest {
