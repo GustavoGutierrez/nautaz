@@ -82,6 +82,21 @@ pub(super) fn write_entry(
         .map_err(storage_error)
 }
 
+pub(super) fn remove_entry(
+    devtools: &mut DevTools,
+    origin: &str,
+    area: StorageArea,
+    key: &str,
+) -> Result<(), CommandError> {
+    devtools
+        .call(
+            "DOMStorage.removeDOMStorageItem",
+            json!({"storageId": storage_id(origin, area), "key": key}),
+        )
+        .map(|_| ())
+        .map_err(storage_error)
+}
+
 fn indexed_db(devtools: &mut DevTools, origin: &str) -> Result<Value, CommandError> {
     devtools
         .call("IndexedDB.enable", json!({}))
@@ -227,12 +242,7 @@ impl Engine {
                     if entries.iter().any(|(name, _)| name == key) {
                         removed += 1;
                     }
-                    devtools
-                        .call(
-                            "DOMStorage.removeDOMStorageItem",
-                            json!({"storageId": storage_id(&origin, area), "key": key}),
-                        )
-                        .map_err(storage_error)?;
+                    remove_entry(&mut devtools, &origin, area, key)?;
                 }
                 Ok(json!({"origin": origin, "area": area.as_str(), "removed": removed}))
             }

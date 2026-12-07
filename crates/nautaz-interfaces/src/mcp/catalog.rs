@@ -431,7 +431,7 @@ fn act() -> Value {
     properties.insert(
         "cookies".into(),
         cookies_schema(
-            "import {from?, domains | allDomains, includeSession, allowSensitive (only on the user's explicit request)}, clear {session | domains | allDomains}, setDefault {from | reset}. Values never returned.",
+            "import {from?, domains | allDomains, include (+localStorage/sessionStorage), origins, includeSession, allowSensitive (only on the user's explicit request)}, clear {session | domains | allDomains}, setDefault {from | reset}. Values never returned.",
             &["import", "clear", "setDefault"],
         ),
     );

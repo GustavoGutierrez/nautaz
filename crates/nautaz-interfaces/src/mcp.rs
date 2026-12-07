@@ -1719,6 +1719,19 @@ mod tests {
         assert_eq!(import.params.as_ref().unwrap()["space"], "s");
         assert_eq!(import.params.as_ref().unwrap()["lease"], "t");
         assert!(map_tool_call("inspect", &json!({"action":"cookies","space":"s","cookies":{"action":"import","allDomains":true}})).is_err());
+        // Spec 040: include/origins travel with the import (validated like the daemon's).
+        let storage = map_tool_call(
+            "act",
+            &json!({"action":"cookies","space":"s","cookies":{"action":"import",
+            "domains":["localhost"],"include":["cookies","localStorage","sessionStorage"],
+            "origins":["http://localhost:4200"]}}),
+        )
+        .unwrap();
+        assert_eq!(
+            storage.params.as_ref().unwrap()["origins"],
+            json!(["http://localhost:4200"])
+        );
+        assert!(map_tool_call("act", &json!({"action":"cookies","space":"s","cookies":{"action":"import","domains":["localhost"],"include":["indexedDb"]}})).is_err());
         assert!(
             map_tool_call(
                 "act",
@@ -2550,7 +2563,8 @@ mod tests {
         // and evaluate in act/inspect) adds 322: 13 911 bytes, still under the cap. Spec 032
         // (workspace claim/release, act consent, run route/emulation steps) adds 447 over the
         // 13 919 measured before it: 14 366 bytes, so the cap rises to 14 500. Spec 033 (state
-        // save/load by name in act) adds 71: 14 437 bytes, still under the cap.
+        // save/load by name in act) adds 71: 14 437 bytes, still under the cap. Spec 040
+        // (cookies import include/origins) adds 49: 14 486 bytes, still under the cap.
         assert!(legacy <= 14_500, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()

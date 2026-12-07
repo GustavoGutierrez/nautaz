@@ -287,6 +287,26 @@ pub fn select_web_storage(
     }
 }
 
+/// Spec 040: add `include` and the `localStorage`/`sessionStorage` blocks of the included
+/// areas to a `cookies import` response. Only called when the request carried `include`,
+/// so the spec 017 response stays exactly as it was for every other caller.
+pub fn extend_import_response(
+    response: &mut serde_json::Value,
+    stores: &[ImportStore],
+    local: Option<&WebStorageReport>,
+    session: Option<&WebStorageReport>,
+) {
+    response["include"] = serde_json::json!(stores);
+    for (store, report) in [
+        (ImportStore::LocalStorage, local),
+        (ImportStore::SessionStorage, session),
+    ] {
+        if stores.contains(&store) {
+            response[store.as_str()] = serde_json::json!(report.cloned().unwrap_or_default());
+        }
+    }
+}
+
 /// One imported web storage key of a session (what `clear session` removes).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct StorageItemKey {
@@ -570,6 +590,38 @@ mod tests {
         );
         assert!(text.contains("token"));
         assert!(!text.contains("SECRET-VALUE"));
+    }
+
+    #[test]
+    fn s040_r11_import_response_gains_only_the_included_blocks() {
+        let base = serde_json::json!({"imported": 2, "skipped": {}, "values": "never-returned"});
+        let mut response = base.clone();
+        let local = WebStorageReport {
+            origins: vec!["http://localhost:4200".into()],
+            items: 3,
+            bytes: 40,
+            skipped: BTreeMap::from([(SKIP_FILTERED.to_string(), 1)]),
+            source_present: true,
+        };
+        extend_import_response(
+            &mut response,
+            &[ImportStore::Cookies, ImportStore::LocalStorage],
+            Some(&local),
+            None,
+        );
+        for (key, value) in base.as_object().unwrap() {
+            assert_eq!(&response[key], value, "{key} unchanged");
+        }
+        assert_eq!(
+            response["include"],
+            serde_json::json!(["cookies", "localStorage"])
+        );
+        assert_eq!(
+            response["localStorage"],
+            serde_json::json!({"origins":["http://localhost:4200"],"items":3,"bytes":40,
+                "skipped":{"filtered":1},"sourcePresent":true})
+        );
+        assert!(response.get("sessionStorage").is_none());
     }
 
     #[test]

@@ -2230,6 +2230,15 @@ pub struct Surface {
     /// Spec 027: `state load` is writing `localStorage`: only the seed document is served
     /// (by Nautaz) and every other request is aborted.
     pub state_seed: bool,
+    /// Spec 040: every navigation up to this id was a seed (`state load`, web storage
+    /// import): the space is still fresh for another seed.
+    pub seed_navigations_through: u64,
+}
+impl Surface {
+    /// Spec 027/040: no navigation yet other than Nautaz's own seeds.
+    pub fn is_fresh(&self) -> bool {
+        self.state.navigation_id == 0 || self.state.navigation_id == self.seed_navigations_through
+    }
 }
 
 /// F24: where a cross-origin frame is hosted: the probe root that owns its `<iframe>`
@@ -6688,6 +6697,7 @@ impl Engine {
             security: None,
             permission_origins: Default::default(),
             state_seed: false,
+            seed_navigations_through: 0,
         }));
         let mut client = PageClient::new(
             PaintHandler::new(shared.clone()),
