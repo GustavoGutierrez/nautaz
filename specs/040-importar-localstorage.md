@@ -31,7 +31,7 @@ almacenamiento sin pedir al usuario que vuelva a iniciar sesión dentro de Nauta
 | R10 | Vida del espacio; `cookies clear session:ID` quita solo las cookies y claves de esa sesión; `status.cookieSessions` con recuentos; lease | E2E: dos sesiones, una clave propia de la página sobrevive | Hecho |
 | R11 | `capabilities` anuncia `include`; MCP expone `include`/`origins` bajo el tope del catálogo | Catálogo ≤ 14 500 B | Hecho (14 486 B) |
 | R12 | `sessionStorage` con las mismas reglas; varios *namespaces* (pestañas) por origen: unión de claves, conflictos omitidos (`conflicting`) | TDD con varios *namespaces* y conflicto; E2E: una página que lee el token de `sessionStorage` muestra «signed in» y `storage list` lo enseña | Hecho |
-| R13 | Prueba manual con un perfil real y una SPA real | El usuario la confirma | Pendiente |
+| R13 | Prueba manual con un perfil real y una SPA real | El usuario la confirma | Comprobada 2026-12-07 con la ventana: perfil real de Chrome (`Profile 2`) y una SPA Angular en `http://localhost:4200` (`include` los tres, `origins` ese origen): 7 claves de `localStorage` (9 816 B), 1 cookie; `navigate /admin` entra en la página interna sin pasar por el login; `storage list` muestra las 7 claves sin valores. Falta la confirmación del usuario |
 
 ## Decisiones
 
