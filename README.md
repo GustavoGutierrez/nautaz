@@ -109,6 +109,7 @@ Native port of [Canopy Ruler](https://chromewebstore.google.com/detail/dgohjbfgf
 - **Inspect and measure.** Box model, computed styles, unique selector, colors and WCAG contrast of any element; gaps, edges and centers between two elements or points; rulers and page rulers.
 - **What was really rendered.** `color` reads the pixel Chromium painted (overlays hidden for it); `font` reports the declared stack and the font actually used (DevTools), with the webfont file.
 - **Layout bugs.** X-Ray summary (overflowing elements, elements wider than the page), `find` by selector, text or role, CSS grid tracks, active breakpoint, viewport, technologies and color palette.
+- **Design QA (spec 041, in progress).** `style` reads the computed CSS of every match from an allowlist (shorthands folded, `::before`/`::placeholder`, and `:hover`/`:focus`/… forced with DevTools only for the read: no mouse move, nothing left forced); `font` says which `@font-face` the browser selects, whether bold or italic is synthesized and when the declared weight has no face; `align` compares a header with every cell of its column. Pointer commands (`click`, `hover`, `scrollTo`, `drag`) also take a `locator` (role and name, text or selector), and `find` suggests `near` names when an exact one misses.
 - **Annotate.** Rectangles, arrows, notes, markers, numbered highlights and a laser pointer, kept per space and optionally across navigation; ideal with `record` for guided walkthroughs.
 - **Safe overlays.** One closed shadow root with `pointer-events: none`: visible in screenshots, recordings and evidence, absent from `snapshot`/`text`/`html`/`wait`/refs, never intercepting a click, and working under strict CSP and Trusted Types. `screenshot` `hideOverlays` captures without them.
 
@@ -232,7 +233,7 @@ cargo test --locked                # neutral suite: protocol, runtime, interface
 cargo test --workspace --locked    # also nautaz-cef and nautaz-desktop (heavy)
 ```
 
-End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_expect.py` (headless), `e2e_s3_gherkin025.py` and `e2e_s3_gherkin031.py` (headless), `e2e_s3_canopy.py`, `e2e_s3_cookies.py`, `e2e_s3_storage_import.py` (headless), `e2e_s3_recording019.py` (headless), `e2e_s3_network.py` (headless), `e2e_s3_session_ui.py` (window) and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
+End-to-end scripts in [`examples/`](examples/) run against real Chromium with `--service` (no window), for example `smoke.py`, `e2e_s1.py`, `e2e_s2.py`, `e2e_s3_linux.py` (headless), `e2e_s3_pdf.py`, `e2e_s3_expect.py` (headless), `e2e_s3_gherkin025.py` and `e2e_s3_gherkin031.py` (headless), `e2e_s3_canopy.py`, `e2e_s3_design_qa.py` (headless), `e2e_s3_cookies.py`, `e2e_s3_storage_import.py` (headless), `e2e_s3_recording019.py` (headless), `e2e_s3_network.py` (headless), `e2e_s3_session_ui.py` (window) and `e2e_s3_redesign.py`. The full list, required features and latest results are in [`AGENTS.md`](AGENTS.md).
 
 ## Documentation
 

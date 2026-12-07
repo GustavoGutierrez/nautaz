@@ -14,7 +14,9 @@ los cambios visibles suben el número del medio y las correcciones el último
 ## [0.6.0] - 2026-12-07
 
 Reutilizar la sesión de una aplicación de una sola página: `cookies import` también trae
-`localStorage` y `sessionStorage` (spec 040, Linux).
+`localStorage` y `sessionStorage` (spec 040, Linux). QA de diseño sin JavaScript: estilos calculados con
+estados forzados, selección de la cara de una fuente, comprobación de alineación y órdenes de
+puntero por localizador (spec 041).
 
 ### Añadido
 
@@ -41,6 +43,38 @@ Reutilizar la sesión de una aplicación de una sola página: `cookies import` t
 - `capabilities.cookies` anuncia `include` y las reglas del almacenamiento web. MCP `act` cookies
   acepta `include` y `origins`. La skill tiene una receta para sesiones de aplicaciones de una
   sola página.
+- `canopy style` (spec 041): CSS calculado, de solo lectura, de cada elemento que encaja con un
+  `ref`, `selector`, `text` o `role`+`name`, de una lista cerrada de propiedades de maquetación y
+  aspecto (un conjunto por defecto si se omite; los atajos con lados iguales se pliegan, p. ej.
+  `"border-radius":"4px"`), con `pseudo` (`::before`, `::placeholder`…) y `state` (`hover`,
+  `focus`, `active`, `focus-visible`, `focus-within`, `visited`). El estado se fuerza con
+  DevTools solo durante la lectura y siempre se quita; el ratón y el foco no se mueven. Sin
+  lease; `content` y las propiedades con URL nunca se leen.
+- `canopy font` informa `matching`: las caras `@font-face` de la familia (`src` redactado), la
+  cara que elige el algoritmo de selección de CSS, `variable`, `synthesized:{bold,italic}`
+  (reglas de Chromium) y un `mismatch`/`note` como «declared weight 600 has no face; the nearest
+  available face is 700». También devuelve el `stretch` declarado, `variationSettings` y
+  `font-synthesis`; `rendered` queda documentado como el nombre de la fuente en la plataforma
+  (una fuente variable da el de su instancia por defecto).
+- `canopy align`: compara una coordenada (`x`/`y`, `start`/`center`/`end`) de dos conjuntos de
+  elementos, uno contra muchos o por parejas, con `delta` por pareja y un resumen (`tolerance`).
+- `click`, `hover`, `scrollTo`, los extremos de `drag`, el clic de `act` y los pasos de plan
+  aceptan `locator` (`role`+`name`, `name`, `text`, `selector`), resuelto al único elemento
+  visible (si no, `ELEMENT_NOT_FOUND`/`AMBIGUOUS_ELEMENT`). También MCP `act`.
+- `find` con un nombre exacto sin coincidencias devuelve candidatos `near` (nombres que lo
+  contienen), p. ej. un botón llamado `add Create new universe` por la ligadura de un icono. La
+  coincidencia exacta sigue por defecto.
+- La skill tiene una puerta de decisión de QA de diseño y recetas de QA de diseño y de enlaces
+  profundos en aplicaciones de una sola página.
+
+### Cambiado
+
+- `expect` `url` con un campo desconocido (`"contains":"/x"`) lista los campos de esa aserción y
+  los modos de `match`.
+
+### Corregido
+
+- Los botones «Copiar» del panel Detalles del inspector ya no se superponen.
 
 ## [0.5.0] - 2026-12-07
 
