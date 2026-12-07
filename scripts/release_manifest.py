@@ -47,8 +47,8 @@ PAGE = "https://nautaz.dev/#download"
 VERSION_RE = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
-# Engine status per system. Windows and macOS packages are built and published,
-# but the browser engine answers UNSUPPORTED_PLATFORM there until spec 034.
+# Engine status per system. Spec 034 (0.5.0): the browser engine runs on Windows (window,
+# serve, --service); on macOS it runs as a service only, the desktop window is not enabled yet.
 STABLE = "stable"
 PREVIEW = "preview"
 
@@ -93,7 +93,7 @@ PACKAGES = [
         "kind": "setup",
         "pattern": r"Nautaz-(?P<v>{V})-Setup-x64\.exe",
         "recommended": True,
-        "status": PREVIEW,
+        "status": STABLE,
         "required": True,
     },
     {
@@ -103,7 +103,7 @@ PACKAGES = [
         "kind": "zip",
         "pattern": r"nautaz-(?P<v>{V})-windows-x64\.zip",
         "recommended": False,
-        "status": PREVIEW,
+        "status": STABLE,
         "required": True,
     },
     {
@@ -127,8 +127,8 @@ EXTRAS = [
 
 PLATFORMS = {
     "linux": {"status": STABLE, "engine": "supported"},
-    "windows": {"status": PREVIEW, "engine": "unsupported", "reason": "UNSUPPORTED_PLATFORM"},
-    "macos": {"status": PREVIEW, "engine": "unsupported", "reason": "UNSUPPORTED_PLATFORM"},
+    "windows": {"status": STABLE, "engine": "supported"},
+    "macos": {"status": PREVIEW, "engine": "service", "reason": "desktop window not enabled yet"},
 }
 
 

@@ -67,11 +67,13 @@ class ManifestTests(unittest.TestCase):
         )
         self.assertEqual([e["id"] for e in manifest["extras"]], ["sbom", "licenses"])
 
-    def test_windows_and_macos_are_previews_linux_is_stable(self):
+    def test_windows_is_stable_macos_is_a_service_only_preview(self):
+        # Spec 034 (0.5.0): the engine runs on Windows; macOS runs it as a service only.
         manifest = self.build(release())
         status = {f["os"]: f["status"] for f in manifest["files"]}
-        self.assertEqual(status, {"linux": "stable", "windows": "preview", "macos": "preview"})
-        self.assertEqual(manifest["platforms"]["windows"]["reason"], "UNSUPPORTED_PLATFORM")
+        self.assertEqual(status, {"linux": "stable", "windows": "stable", "macos": "preview"})
+        self.assertEqual(manifest["platforms"]["windows"]["engine"], "supported")
+        self.assertEqual(manifest["platforms"]["macos"]["engine"], "service")
         self.assertEqual(manifest["platforms"]["linux"]["engine"], "supported")
 
     def test_release_without_macos_is_still_valid(self):
@@ -135,6 +137,10 @@ CHANGELOG = """# Changelog
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+Engine on Windows.
+
 ## [0.2.0] - 2026-12-06
 
 Two features,
@@ -188,6 +194,14 @@ class NotesTests(unittest.TestCase):
         self.assertIn("`0123456789ab`", english)
         self.assertIn("UNSUPPORTED_PLATFORM", english)
         self.assertIn("latest.json", english)
+
+    def test_from_0_5_0_windows_runs_the_engine_and_macos_as_a_service(self):
+        text = self.notes("0.5.0", latest=True)
+        english, spanish = text.split("\n---\n")
+        self.assertNotIn("UNSUPPORTED_PLATFORM", english)
+        self.assertIn("Windows x86_64", english)
+        self.assertIn("serve", english)
+        self.assertIn("ventana", spanish)
 
     def test_releases_before_0_2_0_mention_no_windows_or_macos(self):
         text = self.notes("0.1.5")

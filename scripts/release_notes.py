@@ -38,7 +38,13 @@ DOWNLOADS = {
 {preview}- Cada paquete lleva su `.sha256` (`sha256sum -c`); se adjuntan el SBOM (CycloneDX) y el informe de licencias.{latest}""",
 }
 
-# Windows and macOS packages exist since 0.2.0 (spec 028).
+# Spec 034 (0.5.0 on): the engine runs on Windows; on macOS as a service only.
+PLATFORMS_0_5 = {
+    "en": "- **Windows x86_64**: per-user installer (`Nautaz-{v}-Setup-x64.exe`, recommended) and portable zip. The browser engine runs: window (`nautaz.exe`), `nautaz-cli serve` and `--service`. Unsigned: SmartScreen warns on first run.\n- **macOS Apple Silicon** (preview): `.dmg` with an ad hoc signature, not notarized. The engine runs as a service (`Nautaz.app/Contents/MacOS/Nautaz serve`); the desktop window is not enabled yet.\n",
+    "es": "- **Windows x86_64**: instalador por usuario (`Nautaz-{v}-Setup-x64.exe`, recomendado) y zip portátil. El motor del navegador funciona: ventana (`nautaz.exe`), `nautaz-cli serve` y `--service`. Sin firmar: SmartScreen avisa la primera vez.\n- **macOS Apple Silicon** (vista previa): `.dmg` con firma ad hoc, sin notarizar. El motor funciona como servicio (`Nautaz.app/Contents/MacOS/Nautaz serve`); la ventana todavía no está activada.\n",
+}
+
+# Windows and macOS packages exist since 0.2.0 (spec 028); 0.2.0-0.4.x had no engine there.
 PREVIEW = {
     "en": "- **Windows x86_64** and **macOS Apple Silicon**: unsigned **preview** packages. The browser engine is not enabled there yet and answers `UNSUPPORTED_PLATFORM` (spec 034); the `cli`, `mcp`, `gherkin` and `update verify` clients do work.\n",
     "es": "- **Windows x86_64** y **macOS Apple Silicon**: paquetes de **vista previa** sin firmar. El motor del navegador todavía no está activado ahí y responde `UNSUPPORTED_PLATFORM` (spec 034); los clientes `cli`, `mcp`, `gherkin` y `update verify` sí funcionan.\n",
@@ -99,6 +105,13 @@ def _numbers(version: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.match(r"(\d+)\.(\d+)\.(\d+)", version).groups())
 
 
+def _platforms(lang: str, version: str) -> str:
+    numbers = _numbers(version)
+    if numbers >= (0, 5, 0):
+        return PLATFORMS_0_5[lang].format(v=version)
+    return PREVIEW[lang] if numbers >= (0, 2, 0) else ""
+
+
 def notes(
     version: str,
     repo: str | None,
@@ -120,7 +133,7 @@ def notes(
             raise NotesError(f"{file}: {error}") from None
         downloads = DOWNLOADS[lang].format(
             v=version,
-            preview=PREVIEW[lang] if _numbers(version) >= (0, 2, 0) else "",
+            preview=_platforms(lang, version),
             latest=LATEST[lang] if latest_json else "",
         )
         section = [unwrap(body), "", downloads]
