@@ -4,6 +4,8 @@ description: "Trigger: web de Nautaz, landing, nautaz.dev, website/, publicar/de
 license: PolyForm-Strict-1.0.0
 metadata:
   author: Nautaz
+  # Project-internal: hidden from `npx skills add` (skills.sh).
+  internal: true
   version: "1.0"
 ---
 

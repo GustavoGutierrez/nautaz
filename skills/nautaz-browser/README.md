@@ -9,6 +9,14 @@ symlink to it.
 
 ## Install
 
+From [skills.sh](https://skills.sh/GustavoGutierrez/nautaz) (Claude Code, Codex, Cursor, Gemini CLI and more):
+
+```bash
+npx skills add GustavoGutierrez/nautaz --skill nautaz-browser
+```
+
+Manually, from a checkout of the repository:
+
 Claude Code (personal, all projects):
 
 ```bash

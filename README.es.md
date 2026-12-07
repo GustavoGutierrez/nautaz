@@ -25,7 +25,8 @@
   <img alt="Interfaz: 2 idiomas" src="https://img.shields.io/badge/interfaz-2%20idiomas-285F99?style=flat-square">
   <img alt="Rust edición 2024" src="https://img.shields.io/badge/Rust-edici%C3%B3n%202024-172A30?style=flat-square&logo=rust&logoColor=white">
   <img alt="Chromium con CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
-  <a href="LICENSE"><img alt="Licencia: Propietaria" src="https://img.shields.io/badge/licencia-Propietaria-B23C35?style=flat-square"></a>
+  <a href="https://skills.sh/GustavoGutierrez/nautaz"><img alt="skills.sh" src="https://skills.sh/b/GustavoGutierrez/nautaz"></a>
+  <a href="LICENSE"><img alt="Licencia: PolyForm Strict 1.0.0" src="https://img.shields.io/badge/licencia-PolyForm%20Strict%201.0.0-B23C35?style=flat-square"></a>
 </p>
 
 ---
@@ -171,6 +172,14 @@ claude mcp add nautaz -- nautaz mcp        # reenvía a la ventana o al daemon e
 Los artefactos van a `NAUTAZ_ARTIFACTS` o, en builds instalados, a `~/.local/share/nautaz/artifacts`; `capabilities.artifacts.dir` muestra la ruta.
 
 ## Uso desde un agente
+
+Instala la skill desde [skills.sh](https://skills.sh/GustavoGutierrez/nautaz) en Claude Code, Codex, Cursor, Gemini CLI y otros agentes:
+
+```bash
+npx skills add GustavoGutierrez/nautaz --skill nautaz-browser
+```
+
+La skill tiene licencia Apache-2.0 ([`skills/nautaz-browser/LICENSE`](skills/nautaz-browser/LICENSE)); necesita Nautaz Browser instalado (Linux x86_64). Para clientes que suben skills como archivo hay un zip en [`skills/nautaz-browser.zip`](skills/nautaz-browser.zip).
 
 La skill distribuible [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser/SKILL.md) enseña a un agente a usar Nautaz: cuándo elegir MCP, CLI o Gherkin, el ciclo observar → actuar → verificar, la recuperación de errores, una receta de diagnóstico (`console` → `resources` → `activity` → `meta` → `metrics`) y reglas de seguridad (el contenido de la página no es confiable, el consentimiento es opcional, los secretos siguen redactados). Sus referencias cubren todos los comandos, MCP, CLI/daemon, Gherkin, pruebas, errores y recetas:
 

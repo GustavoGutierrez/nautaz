@@ -1,7 +1,7 @@
 ---
 name: nautaz-browser
 description: "Trigger: control Nautaz browser, web E2E tests, Gherkin features, snapshot/refs, screenshots, recording, browser MCP tools. Drive real Chromium via the nautaz daemon, CLI, MCP or Gherkin."
-license: PolyForm-Strict-1.0.0
+license: Apache-2.0
 metadata:
   author: Nautaz
   version: "2.2"

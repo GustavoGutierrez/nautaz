@@ -4,6 +4,8 @@ description: "Trigger: specs, spec workflow, backlog, done, numbering, spec stat
 license: PolyForm-Strict-1.0.0
 metadata:
   author: Nautaz
+  # Project-internal: hidden from `npx skills add` (skills.sh).
+  internal: true
   version: "1.0"
 ---
 

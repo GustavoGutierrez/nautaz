@@ -13,6 +13,10 @@ Commercial use requires a separate commercial license from the licensor. To
 request one, open an issue at https://github.com/GustavoGutierrez/nautaz or
 contact the licensor through that repository.
 
+Exception: the agent skill in skills/nautaz-browser/ is licensed separately under
+the Apache License 2.0 (see skills/nautaz-browser/LICENSE), so it can be
+installed and shared. That license does not extend to Nautaz Browser itself.
+
 The names "Nautaz" and "Nautaz Browser", the Paso symbol, the logos and the
 other brand assets are not licensed under these terms; no trademark rights are
 granted.

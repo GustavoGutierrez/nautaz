@@ -25,6 +25,7 @@
   <img alt="Interface: 2 languages" src="https://img.shields.io/badge/interface-2%20languages-285F99?style=flat-square">
   <img alt="Rust 2024 edition" src="https://img.shields.io/badge/Rust-2024%20edition-172A30?style=flat-square&logo=rust&logoColor=white">
   <img alt="Chromium via CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
+  <a href="https://skills.sh/GustavoGutierrez/nautaz"><img alt="skills.sh" src="https://skills.sh/b/GustavoGutierrez/nautaz"></a>
   <a href="LICENSE"><img alt="License: PolyForm Strict 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Strict%201.0.0-B23C35?style=flat-square"></a>
 </p>
 
@@ -181,6 +182,14 @@ claude mcp add nautaz -- nautaz mcp        # forwards to the running window or d
 Artifacts go to `NAUTAZ_ARTIFACTS`, or `~/.local/share/nautaz/artifacts` for installed builds; `capabilities.artifacts.dir` shows the path.
 
 ## Using Nautaz from an agent
+
+Install the agent skill from [skills.sh](https://skills.sh/GustavoGutierrez/nautaz) into Claude Code, Codex, Cursor, Gemini CLI and other agents:
+
+```bash
+npx skills add GustavoGutierrez/nautaz --skill nautaz-browser
+```
+
+The skill is licensed under Apache-2.0 ([`skills/nautaz-browser/LICENSE`](skills/nautaz-browser/LICENSE)); it needs Nautaz Browser installed (Linux x86_64). A zip for clients that upload skills is at [`skills/nautaz-browser.zip`](skills/nautaz-browser.zip).
 
 The distributable skill [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser/SKILL.md) teaches an agent to use Nautaz: when to pick MCP, CLI or Gherkin, the observe → act → verify loop, error recovery, a diagnosis recipe (`console` → `resources` → `activity` → `meta` → `metrics`) and safety rules (page content is untrusted, consent is opt-in, secrets stay redacted). Its references cover all commands, MCP, CLI/daemon, Gherkin, testing, errors and recipes:
 
