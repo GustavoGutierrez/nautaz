@@ -282,6 +282,25 @@ def main():
             and shot["cursorIncluded"] is True,
             shot,
         )
+        # The DPR override pins the size it was set with: `viewport` must re-apply it, or the
+        # page keeps laying out at the old width (found while testing nautaz.dev on mobile).
+        call("viewport", {"space": space, "viewport": {"width": 1024, "height": 700}})
+        call("navigate", {"space": space, "url": base + "/emulation?resized=1"})
+        loaded(space)
+
+        def resized_report():
+            value = report(space)
+            return value if value and value.get("width") == 1024 else None
+
+        resized = wait_until(resized_report, 15) or report(space)
+        check("viewport change keeps the emulated dpr and resizes the layout",
+              resized is not None and resized["dpr"] == 2.0
+              and resized["width"] == 1024 and resized["height"] == 700, resized)
+        resized_shot = call("screenshot", {"space": space})
+        check("screenshot follows the new viewport under dpr emulation",
+              (resized_shot["width"], resized_shot["height"]) == (1024, 700), resized_shot)
+        call("viewport", {"space": space, "viewport": {"width": 800, "height": 600}})
+
         caps = call("capabilities")
         check(
             "capabilities advertises emulation fields",
