@@ -10,7 +10,9 @@
 # - pull_request to main (only from develop): full validation, packages uploaded as workflow
 #   artifacts, nothing published.
 # - push to main (a merged develop -> main PR): validate and package again, then publish the
-#   GitHub Release v<version>, with <version> read from Cargo.toml (package `nautaz`).
+#   GitHub Release v<version>, with <version> read from Cargo.toml (package `nautaz`), its notes
+#   from CHANGELOG.md + CHANGELOG.es.md (scripts/release_notes.py) and a latest.json download
+#   index (scripts/release_manifest.py).
 # - Spec 028: the same runs also build the Windows x86_64 (windows-2022, MSVC) and macOS Apple
 #   Silicon (macos-15) packages. They are unsigned and the browser engine still reports
 #   UNSUPPORTED_PLATFORM there (spec 034); publish attaches them next to the Linux packages.
@@ -100,6 +102,22 @@ jobs:
               ;;
             *) echo "::error::git ls-remote failed with status $status"; exit 1 ;;
           esac
+      - name: Release scripts (latest.json and notes) pass their tests
+        run: python3 -B -m unittest discover -s scripts -p 'test_release_tools.py'
+      # The GitHub release body is the v<version> entry of CHANGELOG.md (English) and
+      # CHANGELOG.es.md (Spanish); a release PR without both fails here, before the merge.
+      - name: Release notes EN and ES for v<version>
+        env:
+          VERSION: ${{ steps.read.outputs.version }}
+        run: |
+          if ! python3 -B scripts/release_notes.py "$VERSION" --check; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::warning::CHANGELOG.md/CHANGELOG.es.md have no [$VERSION] entry yet (required before the release PR)"
+            else
+              echo "::error::write the [$VERSION] entry in CHANGELOG.md and CHANGELOG.es.md (docs/release-linux.md)"
+              exit 1
+            fi
+          fi
 
   package:
     needs: version
@@ -388,13 +406,18 @@ jobs:
           else
             echo "::warning::no macOS package in this release (the macos job did not succeed)"
           fi
-          header="Nautaz $VERSION para Linux x86_64 (commit ${GITHUB_SHA:0:12}, features \`$RELEASE_FEATURES\`).
-          Compatible con Ubuntu 20.04 o posterior (glibc 2.31+). Paquetes: .deb, tar.gz y AppImage; cada uno con su .sha256 (\`sha256sum -c\`). SBOM CycloneDX e informe de licencias adjuntos.
-          Instalar: \`sudo apt install ./nautaz_${VERSION}_amd64.deb\`. AppImage: \`chmod +x\` y ejecutar (necesita FUSE y user namespaces; en Ubuntu 24.04+ mejor el .deb).
-          Windows x86_64 (instalador por usuario y zip portable) y macOS Apple Silicon (.dmg): vista previa **sin firmar**; el motor del navegador todavía no está habilitado en esas plataformas y responde \`UNSUPPORTED_PLATFORM\` (ejecución real y firma: spec 034). Los clientes \`cli\`, \`mcp\`, \`gherkin\` y \`update verify\` sí funcionan."
+          # latest.json: the public download index (scripts/release_manifest.py). Unsigned; the
+          # signed update manifest is nautaz.update/v1 (F46). Its URLs are the ones this release
+          # gets, so it is written before the release exists and uploaded with it; the newest one
+          # answers at releases/latest/download/latest.json.
+          python3 -B scripts/release_manifest.py build --version "$VERSION" --dir dist \
+            --repo "$GITHUB_REPOSITORY" --published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out dist/latest.json
+          assets+=("dist/latest.json")
+          # Body: the v<version> entry of CHANGELOG.md, then CHANGELOG.es.md, plus downloads.
+          python3 -B scripts/release_notes.py "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" --features "$RELEASE_FEATURES" --latest-json --out notes.md
           gh release create "v$VERSION" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Nautaz $VERSION" \
-            --notes "$header" \
-            --generate-notes
+            --notes-file notes.md

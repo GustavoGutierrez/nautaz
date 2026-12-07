@@ -5,7 +5,9 @@
  */
 
 export const REPO = "https://github.com/GustavoGutierrez/nautaz";
-export const DOWNLOAD = `${REPO}/releases/latest`;
+/** In-page anchor of the download section, which picks the package for the visitor's system. */
+export const DOWNLOAD = "#download";
+export const RELEASES = `${REPO}/releases`;
 export const VIDEO_ID = "PEbXiorAS6w";
 
 export interface Row {
@@ -21,11 +23,38 @@ export interface Group {
   rows: Row[];
 }
 
-export interface Platform {
-  name: string;
-  status: "available" | "preview";
-  badge: string;
-  text: string;
+type SystemId = "linux" | "windows" | "macos";
+type Kind = "deb" | "appimage" | "tar.gz" | "setup" | "zip" | "dmg";
+
+export interface DownloadCopy {
+  title: string;
+  lead: string;
+  version: string;
+  published: string;
+  notes: string;
+  allReleases: string;
+  index: string;
+  /** Heading above the package picked for the visitor's system. */
+  recommended: string;
+  allTitle: string;
+  yourSystem: string;
+  stable: string;
+  /** Badge of Windows and macOS while the engine answers UNSUPPORTED_PLATFORM (spec 034). */
+  preview: string;
+  previewText: string;
+  get: string;
+  size: string;
+  sha: string;
+  copy: string;
+  copied: string;
+  copyFailed: string;
+  verify: string;
+  systems: Record<SystemId, { name: string; text: string }>;
+  kinds: Record<Kind, { label: string; text: string; button: string }>;
+  linuxArm: string;
+  linuxOther: string;
+  macArm: string;
+  macIntel: string;
 }
 
 export interface Copy {
@@ -35,6 +64,8 @@ export interface Copy {
     features: string;
     demo: string;
     download: string;
+    docs: string;
+    docsHref: string;
     github: string;
     language: string;
     toLight: string;
@@ -88,14 +119,7 @@ export interface Copy {
     gherkin: { title: string; text: string; feature: string; command: string; foot: string };
   };
   safety: { title: string; lead: string; items: { title: string; text: string }[] };
-  download: {
-    title: string;
-    lead: string;
-    platforms: Platform[];
-    primary: string;
-    secondary: string;
-    formats: string;
-  };
+  download: DownloadCopy;
   footer: { tagline: string; license: string; font: string; repo: string; releases: string };
 }
 
@@ -106,6 +130,8 @@ const en: Copy = {
     features: "Features",
     demo: "Demo",
     download: "Download",
+    docs: "Docs",
+    docsHref: "/docs",
     github: "GitHub",
     toLight: "Switch to light mode",
     toDark: "Switch to dark mode",
@@ -367,30 +393,51 @@ const en: Copy = {
   },
   download: {
     title: "Download Nautaz Browser",
-    lead: "Packages are published with each GitHub release, each with a SHA-256 checksum.",
-    platforms: [
-      {
+    lead: "One package per system, each with its SHA-256 checksum. Linux is the supported platform; the Windows and macOS packages are an early preview.",
+    version: "Version",
+    published: "Published",
+    notes: "Release notes",
+    allReleases: "All releases on GitHub",
+    index: "latest.json",
+    recommended: "Recommended for your system",
+    allTitle: "All downloads",
+    yourSystem: "Your system",
+    stable: "Available",
+    preview: "Preview — engine not yet supported",
+    previewText: "The package installs, but the browser engine is not enabled on this system yet and answers UNSUPPORTED_PLATFORM. Use Linux to drive real pages.",
+    get: "Download",
+    size: "Size",
+    sha: "SHA-256",
+    copy: "Copy SHA-256",
+    copied: "SHA-256 copied",
+    copyFailed: "Could not copy; select the checksum instead",
+    verify: "Check a download with sha256sum -c and the .sha256 file published next to it.",
+    systems: {
+      linux: {
         name: "Linux x86_64",
-        status: "available",
-        badge: "Available",
         text: "Verified with real Chromium: window, headless and packages. Built for Ubuntu 20.04 and newer.",
       },
-      {
+      windows: {
         name: "Windows x86_64",
-        status: "preview",
-        badge: "Preview",
-        text: "Installer and portable zip are built, unsigned. The browser engine is not enabled yet: coming soon.",
+        text: "Per-user installer and portable zip, unsigned.",
       },
-      {
+      macos: {
         name: "macOS Apple Silicon",
-        status: "preview",
-        badge: "Preview",
-        text: "A .dmg is built with an ad hoc signature, not notarized. The browser engine is not enabled yet: coming soon.",
+        text: "A .dmg with an ad hoc signature, not notarized.",
       },
-    ],
-    primary: "Get the latest release",
-    secondary: "Read the README",
-    formats: ".deb · tar.gz · AppImage",
+    },
+    kinds: {
+      deb: { label: ".deb package", text: "Debian and Ubuntu 20.04+, installed with apt", button: "Download the .deb package" },
+      appimage: { label: "AppImage", text: "Any distribution, one file to make executable", button: "Download the AppImage" },
+      "tar.gz": { label: "tar.gz bundle", text: "Unpack anywhere, no root needed", button: "Download the tar.gz bundle" },
+      setup: { label: "Installer (.exe)", text: "Per-user setup, unsigned", button: "Download the installer (.exe)" },
+      zip: { label: "Portable zip", text: "Unpack and run, no install", button: "Download the portable zip" },
+      dmg: { label: "Disk image (.dmg)", text: "Apple Silicon, not notarized", button: "Download the disk image (.dmg)" },
+    },
+    linuxArm: "This looks like an ARM computer: the packages are built for x86_64 only.",
+    linuxOther: "On distributions without apt, the AppImage is the simplest option.",
+    macArm: "Requires a Mac with Apple Silicon (M1 or later).",
+    macIntel: "This Mac seems to have an Intel processor: the .dmg is for Apple Silicon only.",
   },
   footer: {
     tagline: "Navigate with purpose.",
@@ -408,6 +455,8 @@ const es: Copy = {
     features: "Funciones",
     demo: "Demo",
     download: "Descargar",
+    docs: "Documentación",
+    docsHref: "/es/docs",
     github: "GitHub",
     toLight: "Cambiar a modo claro",
     toDark: "Cambiar a modo oscuro",
@@ -671,30 +720,51 @@ Escenario: Teclado y espera
   },
   download: {
     title: "Descarga Nautaz Browser",
-    lead: "Los paquetes se publican con cada versión en GitHub, cada uno con su suma SHA-256.",
-    platforms: [
-      {
+    lead: "Un paquete por sistema, cada uno con su suma SHA-256. Linux es la plataforma compatible; los paquetes de Windows y macOS son una vista previa.",
+    version: "Versión",
+    published: "Publicada",
+    notes: "Notas de la versión",
+    allReleases: "Todas las versiones en GitHub",
+    index: "latest.json",
+    recommended: "Recomendado para tu sistema",
+    allTitle: "Todas las descargas",
+    yourSystem: "Tu sistema",
+    stable: "Disponible",
+    preview: "Vista previa — el motor aún no funciona",
+    previewText: "El paquete se instala, pero el motor del navegador todavía no está activado en este sistema y responde UNSUPPORTED_PLATFORM. Para manejar páginas reales, usa Linux.",
+    get: "Descargar",
+    size: "Tamaño",
+    sha: "SHA-256",
+    copy: "Copiar SHA-256",
+    copied: "SHA-256 copiado",
+    copyFailed: "No se pudo copiar; selecciona la suma",
+    verify: "Comprueba una descarga con sha256sum -c y el archivo .sha256 publicado junto a ella.",
+    systems: {
+      linux: {
         name: "Linux x86_64",
-        status: "available",
-        badge: "Disponible",
         text: "Verificado con Chromium real: ventana, modo sin pantalla y paquetes. Compilado para Ubuntu 20.04 o posterior.",
       },
-      {
+      windows: {
         name: "Windows x86_64",
-        status: "preview",
-        badge: "Vista previa",
-        text: "Instalador y zip portátil compilados, sin firmar. El motor del navegador aún no está activado: llegará pronto.",
+        text: "Instalador por usuario y zip portátil, sin firmar.",
       },
-      {
+      macos: {
         name: "macOS Apple Silicon",
-        status: "preview",
-        badge: "Vista previa",
-        text: "Un .dmg compilado con firma ad hoc, sin notarizar. El motor del navegador aún no está activado: llegará pronto.",
+        text: "Un .dmg con firma ad hoc, sin notarizar.",
       },
-    ],
-    primary: "Obtener la última versión",
-    secondary: "Leer el README",
-    formats: ".deb · tar.gz · AppImage",
+    },
+    kinds: {
+      deb: { label: "Paquete .deb", text: "Debian y Ubuntu 20.04+, se instala con apt", button: "Descargar el paquete .deb" },
+      appimage: { label: "AppImage", text: "Cualquier distribución, un solo archivo ejecutable", button: "Descargar el AppImage" },
+      "tar.gz": { label: "Paquete tar.gz", text: "Se descomprime donde quieras, sin root", button: "Descargar el paquete tar.gz" },
+      setup: { label: "Instalador (.exe)", text: "Instalación por usuario, sin firmar", button: "Descargar el instalador (.exe)" },
+      zip: { label: "Zip portátil", text: "Se descomprime y se ejecuta, sin instalar", button: "Descargar el zip portátil" },
+      dmg: { label: "Imagen de disco (.dmg)", text: "Apple Silicon, sin notarizar", button: "Descargar la imagen de disco (.dmg)" },
+    },
+    linuxArm: "Parece un equipo ARM: los paquetes solo están compilados para x86_64.",
+    linuxOther: "En distribuciones sin apt, el AppImage es la opción más sencilla.",
+    macArm: "Necesita un Mac con Apple Silicon (M1 o posterior).",
+    macIntel: "Este Mac parece tener un procesador Intel: el .dmg es solo para Apple Silicon.",
   },
   footer: {
     tagline: "Navega con propósito.",

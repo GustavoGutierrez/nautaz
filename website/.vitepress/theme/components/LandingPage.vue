@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { type Copy, DOWNLOAD, REPO } from "../content";
+import type { Copy } from "../content";
 import ChannelHero from "./ChannelHero.vue";
-import NzIcon from "./NzIcon.vue";
+import DownloadSection from "./DownloadSection.vue";
 import VideoFacade from "./VideoFacade.vue";
 
 defineProps<{ t: Copy }>();
@@ -127,41 +127,6 @@ const media = (file: string, lang: string, width: number) => `/media/${file}-${l
       </div>
     </section>
 
-    <section id="download" class="nz-download nz-section" aria-labelledby="download-title">
-      <div class="nz-wrap">
-        <header class="nz-section__head">
-          <h2 id="download-title" class="nz-h2">{{ t.download.title }}</h2>
-          <p class="nz-lead">{{ t.download.lead }}</p>
-        </header>
-        <ul class="nz-platforms">
-          <li
-            v-for="p in t.download.platforms"
-            :key="p.name"
-            class="nz-platform"
-            :class="`nz-platform--${p.status}`"
-          >
-            <h3 class="nz-platform__name">{{ p.name }}</h3>
-            <span class="nz-badge" :class="`nz-badge--${p.status}`">
-              <NzIcon :name="p.status === 'available' ? 'check' : 'clock'" />
-              {{ p.badge }}
-            </span>
-            <p class="nz-platform__text">{{ p.text }}</p>
-            <p v-if="p.status === 'available'" class="nz-platform__formats">
-              <code>{{ t.download.formats }}</code>
-            </p>
-          </li>
-        </ul>
-        <div class="nz-download__actions">
-          <a class="nz-button" :href="DOWNLOAD">
-            <NzIcon name="download" />
-            <span>{{ t.download.primary }}</span>
-          </a>
-          <a class="nz-button nz-button--quiet" :href="`${REPO}#readme`">
-            <span>{{ t.download.secondary }}</span>
-            <NzIcon name="arrow" />
-          </a>
-        </div>
-      </div>
-    </section>
+    <DownloadSection :t="t" />
   </main>
 </template>

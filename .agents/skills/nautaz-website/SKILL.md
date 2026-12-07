@@ -47,13 +47,28 @@ Cargo). Se construye con VitePress y la sirven los *static assets* de Cloudflare
 | `website/.vitepress/theme/components/` | Cabecera, héroe «el canal», vídeo, pie, 404 |
 | `website/.vitepress/theme/styles/` | `tokens.css` (roles de marca), `base.css`, `landing.css` |
 | `website/.vitepress/config.ts` | SEO por idioma: canonical, hreflang, OG/Twitter, JSON-LD, sitemap |
+| `website/.vitepress/theme/release.data.ts` | Datos de descarga: el `latest.json` del último release, leído al compilar; sin red, con el repo privado o sin el asset, usa `website/data/latest.fallback.json` |
+| `website/.vitepress/theme/components/DownloadSection.vue` | Sección de descarga: todos los paquetes en el HTML; el sistema del visitante (`data-os`/`data-arch`/`data-distro` en `<html>`, script en `config.ts` antes del primer pintado) solo decide el recomendado, con CSS |
+| `website/docs/`, `website/es/docs/` | Documentación (`/docs`, `/es/docs`): las mismas páginas en EN y ES, con `title` y `description` en el frontmatter |
 | `website/public/` | Favicons, manifest, `robots.txt`, `og-{en,es}.png`, marca, fuente, capturas |
 | `website/og/` | Fuente de las imágenes OG (`build-og.py` → SVG → PNG con Inkscape) |
 | `website/wrangler.jsonc` | Worker `nautaz-website`, dominio propio `nautaz.dev` |
 | `website/PRODUCT.md`, `website/DESIGN.md` | Contexto de producto y sistema visual de la web |
 
-Para añadir documentación más adelante: páginas Markdown sin `layout: landing` ya se renderizan
-con `Layout.vue`; se puede extender `DefaultTheme` (ver el comentario de `theme/index.ts`).
+### Documentación
+
+- Usa el layout de documentación de VitePress (barra lateral, índice de la página,
+  anterior/siguiente) en `components/DocsLayout.vue`, cargado de forma asíncrona: el CSS del tema
+  por defecto (con sus *resets* globales) va en su propio *chunk* y nunca llega a la landing. Un
+  `buildEnd` de `config.ts` enlaza ese CSS en el `<head>` de cada página de `docs/`.
+- Barra lateral y orden: `DOC_PAGES` en `config.ts`. Página nueva = archivo en `docs/` y en
+  `es/docs/` con el mismo nombre + entrada en `DOC_PAGES`.
+- Colores: `styles/docs.css` mapea las variables `--vp-*` a los roles `--nz-*`, así que siguen al
+  sistema y al botón claro/oscuro (`:root[data-theme]`). Bloques de código siempre sobre el fondo
+  oscuro de terminal (`github-dark-high-contrast`, contraste AA).
+- Contenido verdadero: sacado de `README.md`, `AGENTS.md` y la skill `nautaz-browser`. Las órdenes
+  `nautaz cli` deben ser válidas para el protocolo, y los ejemplos de «Primeros pasos» y Gherkin se
+  ejecutaron de verdad contra un daemon sin pantalla.
 
 ## Comandos (`website/package.json`)
 
@@ -70,6 +85,20 @@ Usar `pnpm run deploy`: `pnpm deploy` a secas es un comando propio de pnpm.
 
 Imágenes OG tras cambiar el titular: `python3 -B og/build-og.py` y
 `inkscape og/og-en.svg -o public/og-en.png` (igual con `es`; necesita Manrope instalada).
+
+## Tras cada release
+
+La sección de descarga se rellena al compilar con el `latest.json` del último release (un
+navegador no puede pedirlo en la visita: la redirección de GitHub no lleva cabecera CORS). Tras
+publicar una versión, actualizar la copia de respaldo y volver a desplegar:
+
+```sh
+python3 scripts/release_manifest.py github --tag vX.Y.Z --notes-ref main \
+  --repo GustavoGutierrez/nautaz --out website/data/latest.fallback.json
+```
+
+`NAUTAZ_OFFLINE=1 pnpm build` compila solo con la copia. Windows y macOS siempre con la etiqueta
+«Vista previa — el motor aún no funciona» mientras `latest.json` los marque `preview`.
 
 ## Primera vez en una máquina
 

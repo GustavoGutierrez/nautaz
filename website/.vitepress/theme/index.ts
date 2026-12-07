@@ -5,10 +5,11 @@ import "./styles/base.css";
 import "./styles/landing.css";
 
 /**
- * Custom theme for nautaz.dev. It does not extend the VitePress default theme: the site is a
- * single landing page per locale, and skipping the default theme keeps the page light. When a
- * documentation section is added, extend `vitepress/theme-without-fonts` here and render
- * `DefaultTheme.Layout` for doc pages in Layout.vue (the landing keeps `layout: landing`).
+ * Theme for nautaz.dev. The landing (`layout: landing`, at `/` and `/es`) is this theme's own
+ * markup. The documentation under `/docs` and `/es/docs` renders VitePress' default docs layout
+ * (components/DocsLayout.vue), restyled with the brand tokens in styles/docs.css; it is loaded
+ * asynchronously so the default theme's CSS stays out of the landing. Manrope is self-hosted
+ * (tokens.css), so the default theme's bundled Inter is skipped.
  */
 export default {
   Layout,

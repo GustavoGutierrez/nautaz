@@ -1,0 +1,155 @@
+/*
+ * Documentation pages: VitePress' default docs layout mapped onto the brand roles of tokens.css.
+ * The --nz roles already follow the system scheme and the header toggle (:root[data-theme]), so
+ * every --vp variable below follows them too; the default theme's own `.dark` class is never
+ * set (appearance is off in config.ts). Code blocks are always the dark "terminal" ground, like
+ * the landing's terminals, with a high-contrast Shiki theme (config.ts).
+ */
+
+:root {
+  --vp-font-family-base: var(--nz-font);
+  --vp-font-family-mono: var(--nz-mono);
+
+  --vp-c-bg: var(--nz-bg);
+  --vp-c-bg-alt: var(--nz-surface-muted);
+  --vp-c-bg-elv: var(--nz-surface);
+  --vp-c-bg-soft: var(--nz-surface-muted);
+  --vp-c-text-1: var(--nz-text);
+  --vp-c-text-2: var(--nz-text-muted);
+  --vp-c-text-3: var(--nz-text-muted);
+  --vp-c-border: var(--nz-border);
+  --vp-c-divider: var(--nz-border);
+  --vp-c-gutter: var(--nz-border);
+
+  --vp-c-brand-1: var(--nz-action);
+  --vp-c-brand-2: var(--nz-action);
+  --vp-c-brand-3: var(--nz-action);
+  --vp-c-brand-soft: color-mix(in srgb, var(--nz-action) 14%, transparent);
+
+  --vp-c-default-1: var(--nz-text-muted);
+  --vp-c-default-2: var(--nz-border);
+  --vp-c-default-3: var(--nz-border);
+  --vp-c-default-soft: color-mix(in srgb, var(--nz-text-muted) 12%, transparent);
+
+  --vp-c-tip-1: var(--nz-action);
+  --vp-c-tip-2: var(--nz-action);
+  --vp-c-tip-soft: color-mix(in srgb, var(--nz-action) 12%, transparent);
+  --vp-c-note-1: var(--nz-info);
+  --vp-c-note-soft: color-mix(in srgb, var(--nz-info) 12%, transparent);
+  --vp-c-important-1: var(--nz-info);
+  --vp-c-important-soft: color-mix(in srgb, var(--nz-info) 12%, transparent);
+  --vp-c-warning-1: var(--nz-warning);
+  --vp-c-warning-2: var(--nz-warning);
+  --vp-c-warning-soft: color-mix(in srgb, var(--nz-warning) 14%, transparent);
+  --vp-c-danger-1: var(--nz-warning);
+  --vp-c-danger-soft: color-mix(in srgb, var(--nz-warning) 14%, transparent);
+  --vp-custom-block-info-bg: var(--nz-surface-muted);
+  --vp-custom-block-info-text: var(--nz-text);
+
+  --vp-nav-bg-color: var(--nz-bg);
+  --vp-local-nav-bg-color: var(--nz-bg);
+  --vp-sidebar-bg-color: var(--nz-surface-muted);
+  --vp-layout-max-width: 88rem;
+
+  --vp-code-font-size: 0.875em;
+  --vp-code-color: var(--nz-text);
+  --vp-code-bg: color-mix(in srgb, var(--nz-text-muted) 12%, transparent);
+  --vp-code-link-color: var(--nz-action);
+  --vp-code-block-bg: var(--nz-term);
+  --vp-code-block-color: var(--nz-term-text);
+  --vp-code-block-divider-color: var(--nz-deep-border);
+  --vp-code-lang-color: var(--nz-term-muted);
+  --vp-code-line-number-color: var(--nz-term-muted);
+  --vp-code-copy-code-bg: var(--nz-deep-raised);
+  --vp-code-copy-code-hover-bg: var(--nz-deep);
+  --vp-code-copy-code-border-color: var(--nz-deep-border);
+  --vp-code-copy-code-hover-border-color: var(--nz-deep-border);
+  --vp-code-copy-code-active-text: var(--nz-term-text);
+  --vp-code-copy-copied-text-content: "Copied";
+}
+
+:root[lang="es"] {
+  --vp-code-copy-copied-text-content: "Copiado";
+}
+
+/* Brand signature in the docs nav (Layout.vue, nav-bar-title-before). */
+.VPNavBarTitle .nz-signature {
+  height: 1.75rem;
+  width: auto;
+  color: var(--nz-text);
+}
+
+/* The landing's light/dark switch, placed after the docs nav links. */
+.VPNavBar .nz-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-left: 0.5rem;
+  padding: 0;
+  border-radius: var(--nz-radius-control);
+  background: transparent;
+  color: var(--nz-text-muted);
+}
+
+.VPNavBar .nz-theme-toggle:hover {
+  color: var(--nz-text);
+  background: var(--vp-c-default-soft);
+}
+
+.VPNavBar .nz-theme-toggle:focus-visible,
+.VPDoc a:focus-visible,
+.VPSidebar a:focus-visible,
+.VPNav a:focus-visible,
+.VPNav button:focus-visible {
+  outline: 2px solid var(--nz-focus);
+  outline-offset: 2px;
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  letter-spacing: -0.01em;
+}
+
+.vp-doc a {
+  text-underline-offset: 0.2em;
+}
+
+/* Long commands scroll inside their block; keyboard users can reach it (config.ts adds tabindex). */
+.vp-doc div[class*="language-"] pre:focus-visible {
+  outline: 2px solid var(--nz-focus);
+  outline-offset: -2px;
+}
+
+.nz-docs-notice {
+  margin: 0 0 1.5rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--nz-border);
+  border-left: 3px solid var(--nz-accent);
+  border-radius: var(--nz-radius-control);
+  background: var(--nz-surface);
+  color: var(--nz-text-muted);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.nz-docs-notice strong {
+  color: var(--nz-text);
+}
+
+.nz-docs-notice a {
+  color: var(--nz-action);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .VPDoc *,
+  .VPSidebar *,
+  .VPNav * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

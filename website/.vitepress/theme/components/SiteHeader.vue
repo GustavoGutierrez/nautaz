@@ -15,6 +15,7 @@ defineProps<{ t: Copy }>();
         <a href="#demo">{{ t.nav.demo }}</a>
         <a href="#features">{{ t.nav.features }}</a>
         <a href="#download">{{ t.nav.download }}</a>
+        <a :href="t.nav.docsHref">{{ t.nav.docs }}</a>
       </nav>
       <div class="nz-header__tools">
         <a

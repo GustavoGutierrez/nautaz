@@ -17,6 +17,8 @@ Guía operativa de la Parte B de la [spec 004](../specs/004-plataformas-rendimie
 | Licencias | `python3 scripts/third_party.py licenses ... --out THIRD_PARTY_LICENSES.md` | Informe con todos los textos de licencia |
 | CVE / licencias / fuentes | `scripts/audit.sh` (`--offline` con la base en caché) | `cargo deny` con `deny.toml` |
 | Actualización | `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status` | Sin red; ver [Actualización firmada](#actualización-firmada-f46) |
+| Notas de versión EN/ES | `python3 scripts/release_notes.py <V> [--check]` | Cuerpo bilingüe del release desde `CHANGELOG.md` + `CHANGELOG.es.md` ([notas](#notas-de-versión-en-y-es)) |
+| Índice de descargas | `python3 scripts/release_manifest.py build\|github\|check ...` | `latest.json` (`nautaz.latest/v1`), público y sin firmar ([latest.json](#latestjson-índice-público-de-descargas)) |
 | E2E de actualización | `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_update.py <tar.gz>` | verify/apply/rollback con bundles reales y claves desechables |
 
 ## Build
@@ -180,16 +182,44 @@ nautaz update status --root ~/.local/opt/nautaz
 **Push a `develop` no ejecuta nada; abrir PR `develop`→`main` ejecuta toda la validación y empaquetado; al fusionarlo se publica el release.**
 
 1. El desarrollo diario va a `develop` (directo o con ramas de trabajo que se fusionan en `develop`). Ningún workflow se dispara con push a `develop` ni con PR hacia `develop`.
-2. Antes de abrir el PR, subir la versión y probar el paquete en local (abajo).
+2. Antes de abrir el PR, subir la versión, escribir las notas de la versión en inglés y en español ([Notas de versión](#notas-de-versión-en-y-es)) y probar el paquete en local (abajo).
    - **El PR a `main` es solo para publicar un release.** Para validar en el CI sin publicar (por ejemplo, un arreglo de Windows o macOS), lanzar los workflows a mano sobre `develop`: `gh workflow run release-linux.yml --ref develop` (compila `package`, `windows` y `macos`; `publish` nunca corre fuera de un push a `main`), y `ci.yml`, `platforms.yml` o `supply-chain.yml` igual. Resultado con `gh run list --workflow release-linux.yml -L 1`.
 3. Abrir el PR `develop`→`main`. Se ejecutan todos los workflows (tabla de CI). `release-linux` falla si la rama de origen no es `develop` o si el tag `v<versión>` ya existe (versión sin subir). Los `.deb`/`.tar.gz`/`.AppImage` quedan como artefactos del workflow (14 días) para revisarlos; no se publica nada.
-4. Al fusionar el PR, el push a `main` vuelve a compilar y empaquetar, y el job `publish` crea el GitHub Release `v<versión>` con el `.deb`, el `.tar.gz`, el `.AppImage`, sus `.sha256`, el SBOM (`nautaz-<V>-sbom.cdx.json`), el informe de licencias (`nautaz-<V>-THIRD_PARTY_LICENSES.md`) y, desde la spec 028, el instalador y el zip de Windows (obligatorios) y el `.dmg` de macOS (si su job terminó bien), sin firmar ([guía](release-windows-macos.md)). Las notas son una cabecera corta más las generadas por GitHub (`gh release create --generate-notes`). Si el tag ya existe, falla sin publicar.
+4. Al fusionar el PR, el push a `main` vuelve a compilar y empaquetar, y el job `publish` crea el GitHub Release `v<versión>` con el `.deb`, el `.tar.gz`, el `.AppImage`, sus `.sha256`, el SBOM (`nautaz-<V>-sbom.cdx.json`), el informe de licencias (`nautaz-<V>-THIRD_PARTY_LICENSES.md`) y, desde la spec 028, el instalador y el zip de Windows (obligatorios) y el `.dmg` de macOS (si su job terminó bien), sin firmar ([guía](release-windows-macos.md)). También sube `latest.json`, el índice público de descargas ([abajo](#latestjson-índice-público-de-descargas)). Las notas del release son la entrada de la versión en `CHANGELOG.md` (inglés) seguida de la de `CHANGELOG.es.md` (español), más un bloque de descargas, generadas con `scripts/release_notes.py`. Si el tag ya existe, falla sin publicar.
 
 ### Subir la versión
 
 - **Qué número subir (convención mientras Nautaz sea 0.x, decidida el 2026-12-06):** funciones nuevas o cambios de comportamiento visibles → número del medio (`0.1.6` → `0.2.0`); solo correcciones → último número (`0.2.0` → `0.2.1`). El paso a `1.0.0` se decide aparte. El commit es `chore(release): bump version to X.Y.Z`. Reglas completas (tabla de decisión, formatos `/vN`, `minCompatibleVersion`, pre-releases): skill `.agents/skills/nautaz-versioning/SKILL.md`.
 - La versión del release es la de `[package] version` del crate `nautaz` en el `Cargo.toml` raíz; el workflow la lee con `cargo metadata`, no está escrita en ningún workflow. Los crates de `crates/*` tienen su propia versión interna (`0.1.0`) y no cuentan.
 - Tras editar `Cargo.toml`, actualizar `Cargo.lock` (`cargo check` o `cargo update -p nautaz --offline`) y commitear los dos: todo el CI usa `--locked`.
+
+### Notas de versión (EN y ES)
+
+Cada versión lleva notas escritas a mano en dos archivos con el formato [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), las mismas entradas en el mismo orden:
+
+- `CHANGELOG.md`: inglés. `CHANGELOG.es.md`: español.
+- Cabecera `## [X.Y.Z] - AAAA-MM-DD`, un párrafo de resumen y secciones `### Added`/`Changed`/`Fixed`/`Removed`/`Notes` (en español `### Añadido`/`Cambiado`/`Corregido`/`Eliminado`/`Notas`). Lo que se va fusionando en `develop` se apunta en `## [Unreleased]`; al subir la versión, esa sección pasa a `## [X.Y.Z] - fecha` y se deja otra `[Unreleased]` vacía.
+- Solo lo que está implementado y verificado (specs cerradas, `README.md`, `AGENTS.md`); citar la spec. Windows y macOS siguen como vista previa mientras el motor responda `UNSUPPORTED_PLATFORM` (spec 034).
+- Comprobar antes del PR: `python3 scripts/release_notes.py X.Y.Z --check`; vista previa del cuerpo del release: `python3 scripts/release_notes.py X.Y.Z --repo GustavoGutierrez/nautaz --latest-json`.
+
+Es obligatorio: el job `version` de `release-linux` falla en el PR a `main` si falta la entrada `[X.Y.Z]` en cualquiera de los dos archivos (en `workflow_dispatch` solo avisa), y `publish` usa su salida como cuerpo del release (inglés primero, luego `## Español`). Para corregir las notas de un release ya publicado: `python3 scripts/release_notes.py X.Y.Z --repo GustavoGutierrez/nautaz --out /tmp/notes.md` y `gh release edit vX.Y.Z --notes-file /tmp/notes.md`.
+
+### `latest.json`: índice público de descargas
+
+Cada release lleva un asset `latest.json` (esquema `nautaz.latest/v1`), así que `https://github.com/GustavoGutierrez/nautaz/releases/latest/download/latest.json` siempre describe la última versión publicada. Lo escribe `scripts/release_manifest.py build` en el job `publish` a partir de los archivos de `dist/` (tamaño y SHA-256 calculados y contrastados con cada `.sha256`). Es la misma idea que el `latest.json` de Gafira, adaptada a los paquetes de Nautaz:
+
+| Campo | Contenido |
+| --- | --- |
+| `schema`, `product`, `version`, `tag`, `published` | `nautaz.latest/v1`, `nautaz`, `0.3.0`, `v0.3.0`, fecha UTC ISO 8601 |
+| `notes` | `release` (página del release, bilingüe), `en`/`es` (entrada de la versión en `CHANGELOG.md`/`CHANGELOG.es.md`) |
+| `page` | `https://nautaz.dev/#download` |
+| `platforms` | por sistema: `status` (`stable` en Linux, `preview` en Windows/macOS), `engine` y, en vista previa, `reason: UNSUPPORTED_PLATFORM` |
+| `files[]` | `id` (`linux-deb-x86_64`, `linux-appimage-x86_64`, `linux-tar-x86_64`, `windows-setup-x64`, `windows-zip-x64`, `macos-dmg-arm64`), `os`, `arch`, `kind`, `name`, `url`, `size`, `sha256`, `recommended` (uno por sistema: `.deb`, instalador `.exe`, `.dmg`) y `status` |
+| `extras[]` | SBOM y licencias, con la misma forma |
+
+Relación con F46: **`latest.json` no está firmado y nada se instala a partir de él.** Sirve a la sección de descargas de nautaz.dev y a quien quiera automatizar una descarga (que debe comprobar el SHA-256). Gafira firma su `latest.json` porque su app se actualiza con él; en Nautaz ese papel lo cumple el manifiesto firmado `nautaz.update/v1` ([Actualización firmada](#actualización-firmada-f46)), que no cambia. El macOS es opcional (si su job falla, el `.dmg` no aparece); Linux y Windows son obligatorios.
+
+Para un release ya publicado (la copia de respaldo de la web, `website/data/latest.fallback.json`): `python3 scripts/release_manifest.py github --tag vX.Y.Z --notes-ref main --repo GustavoGutierrez/nautaz --out website/data/latest.fallback.json` (lee los assets con `gh api`, incluido su `digest`). `python3 scripts/release_manifest.py check <archivo>` valida un `latest.json`. Pruebas: `python3 -B -m unittest discover -s scripts -p 'test_release_tools.py'` (las ejecuta el job `version`).
 
 ### Build local para probar antes del PR
 
@@ -258,6 +288,7 @@ Que el PR venga de `develop` lo comprueba el check requerido `version`; la prote
 ## Pendiente
 
 - **F39**: smoke en una máquina Ubuntu limpia real (aquí: contenedores Docker sobre el kernel 6.8 de un host 22.04, que no reproducen la restricción AppArmor de 24.04), sesión de escritorio X11 y Wayland, y el perfil AppArmor cargado de verdad (en los contenedores no hay AppArmor, así que el `postinst` no lo instaló).
+- **Releases anteriores a `latest.json`**: la v0.1.5, la v0.2.0 y la v0.3.0 no tienen el asset `latest.json` (se añadió después); `releases/latest/download/latest.json` responde 404 hasta el siguiente release, y la web usa mientras tanto `website/data/latest.fallback.json`.
 - **F46**: canal de publicación (servidor/URL, firma con una clave real guardada fuera del repo, rotación), caducidad o “freeze” de manifiestos (hoy un manifiesto válido no caduca; la regla anti-downgrade cubre la repetición de versiones viejas), migración de perfil entre versiones y equivalentes en Windows/macOS (instalador firmado, sin symlinks).
 - **Reproducibilidad** del binario entre máquinas (`--remap-path-prefix`) y del `.deb` con otra versión de `dpkg-deb`.
 - **CI**: ninguna ejecución todavía; Windows/macOS, `source-build` de libvpx y el job de release solo tendrán evidencia tras el primer PR `develop`→`main` (y `publish`, tras su fusión).
