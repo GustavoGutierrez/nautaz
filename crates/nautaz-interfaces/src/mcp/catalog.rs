@@ -419,6 +419,7 @@ fn act() -> Value {
     );
     properties.insert("edge".into(), strings(&["top", "bottom", "left", "right"]));
     properties.insert("gesture".into(), gesture_schema());
+    properties.insert("locator".into(), json!({"type": "object"}));
     properties.insert("dialogAction".into(), strings(&["accept", "dismiss"]));
     properties.insert(
         "files".into(),

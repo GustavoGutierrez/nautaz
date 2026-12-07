@@ -1021,6 +1021,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "promptText",
         "files",
         "gesture",
+        "locator",
     ];
     ensure_allowed(args, ALL)?;
     let action = action(args)?;
@@ -1036,6 +1037,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             "button",
             "clickCount",
             "modifiers",
+            "locator",
         ],
         "type" | "fill" => &["action", "space", "lease", "text", "ref", "revision"],
         "clear" => &["action", "space", "lease", "ref", "revision"],
@@ -1043,7 +1045,9 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "select" => &[
             "action", "space", "lease", "ref", "revision", "value", "label",
         ],
-        "hover" => &["action", "space", "lease", "x", "y", "ref", "revision"],
+        "hover" => &[
+            "action", "space", "lease", "x", "y", "ref", "revision", "locator",
+        ],
         "drag" => &[
             "action",
             "space",
@@ -1068,7 +1072,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         ],
         "scroll" => &["action", "space", "lease", "deltaY"],
         "scrollTo" => &[
-            "action", "space", "lease", "x", "y", "ref", "edge", "revision",
+            "action", "space", "lease", "x", "y", "ref", "edge", "revision", "locator",
         ],
         "scrollBy" => &["action", "space", "lease", "dx", "dy"],
         "navigate" => &["action", "space", "lease", "url"],
@@ -1095,6 +1099,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "button",
                     "clickCount",
                     "modifiers",
+                    "locator",
                     "lease",
                 ],
             );
@@ -1129,7 +1134,11 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             "select"
         }
         "hover" => {
-            copy(args, &mut params, &["x", "y", "ref", "revision", "lease"]);
+            copy(
+                args,
+                &mut params,
+                &["x", "y", "ref", "revision", "locator", "lease"],
+            );
             "hover"
         }
         "drag" => {
@@ -1179,7 +1188,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             copy(
                 args,
                 &mut params,
-                &["x", "y", "ref", "edge", "revision", "lease"],
+                &["x", "y", "ref", "edge", "revision", "locator", "lease"],
             );
             "scrollTo"
         }
@@ -1889,6 +1898,42 @@ mod tests {
     }
 
     #[test]
+    fn s041_style_align_reads_and_pointer_locators() {
+        for read in [
+            json!({"action":"canopy","space":"s","canopy":{"action":"style","selector":"input","properties":["border-radius"],"state":"hover"}}),
+            json!({"action":"canopy","space":"s","canopy":{"action":"align","from":{"selector":"th span"},"to":{"role":"cell"},"axis":"x"}}),
+        ] {
+            let call = map_tool_call("inspect", &read).unwrap();
+            assert_eq!(call.method, "canopy");
+        }
+        let hover = map_tool_call(
+            "act",
+            &json!({"action":"hover","space":"s","locator":{"selector":"button.new-item"}}),
+        )
+        .unwrap();
+        assert_eq!(hover.method, "hover");
+        assert_eq!(
+            hover.params.unwrap()["locator"],
+            json!({"selector":"button.new-item"})
+        );
+        for action in ["click", "scrollTo"] {
+            map_tool_call(
+                "act",
+                &json!({"action":action,"space":"s","locator":{"role":"button","name":"OK"}}),
+            )
+            .unwrap();
+        }
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"type","space":"s","text":"x","locator":{"text":"a"}})
+            )
+            .is_err(),
+            "type keeps ref"
+        );
+    }
+
+    #[test]
     fn s015_canopy_reads_go_through_inspect_and_changes_through_act() {
         let read = map_tool_call(
             "inspect",
@@ -2564,8 +2609,10 @@ mod tests {
         // (workspace claim/release, act consent, run route/emulation steps) adds 447 over the
         // 13 919 measured before it: 14 366 bytes, so the cap rises to 14 500. Spec 033 (state
         // save/load by name in act) adds 71: 14 437 bytes, still under the cap. Spec 040
-        // (cookies import include/origins) adds 49: 14 486 bytes, still under the cap.
-        assert!(legacy <= 14_500, "tools/list is {legacy} bytes");
+        // (cookies import include/origins) adds 49: 14 486 bytes, still under the cap. Spec 041
+        // (canopy style/align in the two canopy action enums, act `locator` for
+        // click/hover/scrollTo) adds 60: 14 546 bytes, so the cap rises to 14 600.
+        assert!(legacy <= 14_600, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
