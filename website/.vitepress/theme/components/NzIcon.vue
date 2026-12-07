@@ -3,7 +3,7 @@
  * Small authored icon set: 24 px grid, 1.75 stroke, round joins. Decorative by default
  * (aria-hidden); every icon sits next to a text label.
  */
-defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow" | "lock" | "globe" | "sun" | "moon" | "copy" | "alert" }>();
+defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow" | "lock" | "globe" | "sun" | "moon" | "copy" | "alert" | "menu" | "close" | "arrowUp" }>();
 </script>
 
 <template>
@@ -60,6 +60,12 @@ defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow"
       <template v-else-if="name === 'copy'">
         <rect x="8.5" y="8.5" width="11" height="11" rx="2" />
         <path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2" />
+      </template>
+      <path v-else-if="name === 'menu'" d="M4 7h16M4 12h16M4 17h16" />
+      <path v-else-if="name === 'close'" d="M6 6l12 12M18 6 6 18" />
+      <template v-else-if="name === 'arrowUp'">
+        <path d="M12 19V6" />
+        <path d="m7 11 5-5 5 5" />
       </template>
       <template v-else-if="name === 'alert'">
         <path d="M10.3 4.6 3.2 17a2 2 0 0 0 1.7 3h14.2a2 2 0 0 0 1.7-3L13.7 4.6a2 2 0 0 0-3.4 0Z" />

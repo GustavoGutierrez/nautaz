@@ -4721,6 +4721,25 @@ fn set_metrics(host: &BrowserHost, viewport: Viewport, dpr: f64) -> Result<(), C
     devtools_execute(host, "Emulation.setDeviceMetricsOverride", Some(params))
 }
 
+/// Resizes a space's view. An emulated DPR is a DevTools device-metrics override that pins the
+/// width and height it was set with, so it is re-applied with the new size; otherwise the page
+/// would keep laying out at the old viewport.
+fn resize_page(page: &Page, viewport: Viewport) -> Result<(), CommandError> {
+    let dpr = {
+        let mut shared = page.shared.lock().unwrap();
+        shared.state.viewport = viewport.clone();
+        shared.state.emulation.dpr
+    };
+    let Some(host) = page.browser.host() else {
+        return Ok(());
+    };
+    if let Some(dpr) = dpr {
+        set_metrics(&host, viewport, dpr)?;
+    }
+    host.was_resized();
+    Ok(())
+}
+
 fn apply_emulation(
     host: &BrowserHost,
     state: &EmulationState,
@@ -7495,8 +7514,7 @@ impl Engine {
                         Ok(json!({"accepted":true}))
                     }
                     Command::Resize { viewport, .. } => {
-                        p.shared.lock().unwrap().state.viewport = viewport;
-                        host.was_resized();
+                        resize_page(p, viewport)?;
                         Ok(json!({"accepted":true}))
                     }
                     Command::Emulation {

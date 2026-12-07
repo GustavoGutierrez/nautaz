@@ -5,7 +5,6 @@
 //! JS, recording, waits and plans. Only `fitViewport:true` touches a page (its viewport).
 
 use super::Engine;
-use cef::{ImplBrowser, ImplBrowserHost};
 use nautaz_protocol::{
     Command, CommandError, LayoutAction, LayoutSource, LayoutState, Viewport, layout_capabilities,
     layout_no_desktop, layout_result, parse_layout_request, unix_time_ms,
@@ -72,10 +71,7 @@ impl Engine {
             let Some(page) = self.pages.get(&change.space) else {
                 continue;
             };
-            page.shared.lock().unwrap().state.viewport = change.viewport.clone();
-            if let Some(host) = page.browser.host() {
-                host.was_resized();
-            }
+            super::resize_page(page, change.viewport.clone())?;
         }
         let mut result = layout_result(&state, &outcome);
         result["by"] = json!(source);

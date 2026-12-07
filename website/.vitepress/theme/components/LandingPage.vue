@@ -120,7 +120,7 @@ const media = (file: string, lang: string, width: number) => `/media/${file}-${l
           <div class="nz-skill__install">
             <pre class="nz-code nz-code--line"><code><span class="nz-code__p">$ </span>{{ t.integrate.skill.command }}</code></pre>
             <p class="nz-shore__foot">{{ t.integrate.skill.foot }}</p>
-            <a class="nz-skill__link" href="https://skills.sh/GustavoGutierrez/nautaz">{{ t.integrate.skill.link }}</a>
+            <a class="nz-skill__link" href="https://skills.sh/gustavogutierrez/nautaz/nautaz-browser">{{ t.integrate.skill.link }}</a>
           </div>
         </article>
       </div>

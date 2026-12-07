@@ -11,6 +11,20 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-07
+
+A fix for viewport changes under DPR emulation, found while testing nautaz.dev with Nautaz.
+
+### Fixed
+
+- `viewport` (and `layout maximize fitViewport`) on a space with an emulated `dpr` now resizes the
+  page: the DPR override used to pin the old width and height, so the page kept its previous layout.
+- Release builds no longer warn about an unused import in the state-key code.
+
+### Added
+
+- nautaz.dev: navigation menu on phones and a "Back to top" button.
+
 ## [0.4.0] - 2026-12-07
 
 Nautaz goes public: a new license, a website with documentation, an agent skill on skills.sh and a
