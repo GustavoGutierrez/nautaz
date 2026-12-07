@@ -3,7 +3,7 @@
  * Small authored icon set: 24 px grid, 1.75 stroke, round joins. Decorative by default
  * (aria-hidden); every icon sits next to a text label.
  */
-defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow" | "lock" | "globe" }>();
+defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow" | "lock" | "globe" | "sun" | "moon" }>();
 </script>
 
 <template>
@@ -35,6 +35,11 @@ defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow"
       </template>
       <path v-else-if="name === 'play'" d="M8 5.5v13l10.5-6.5Z" fill="currentColor" />
       <path v-else-if="name === 'check'" d="m5 12.5 4.5 4.5L19 7.5" />
+      <template v-else-if="name === 'sun'">
+        <circle cx="12" cy="12" r="3.75" />
+        <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" />
+      </template>
+      <path v-else-if="name === 'moon'" d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10Z" />
       <template v-else-if="name === 'clock'">
         <circle cx="12" cy="12" r="8" />
         <path d="M12 7.5V12l3 2" />

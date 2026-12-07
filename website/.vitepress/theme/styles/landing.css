@@ -67,6 +67,16 @@
   padding-inline: 0.625rem;
 }
 
+.nz-theme-toggle {
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.nz-theme-toggle:not(:hover) {
+  background: transparent;
+}
+
 .nz-header__tools {
   display: flex;
   align-items: center;

@@ -31,7 +31,15 @@ export interface Platform {
 export interface Copy {
   lang: "en" | "es";
   skip: string;
-  nav: { features: string; demo: string; download: string; github: string; language: string };
+  nav: {
+    features: string;
+    demo: string;
+    download: string;
+    github: string;
+    language: string;
+    toLight: string;
+    toDark: string;
+  };
   altLocale: { href: string; label: string; short: string };
   hero: {
     title: string;
@@ -99,6 +107,8 @@ const en: Copy = {
     demo: "Demo",
     download: "Download",
     github: "GitHub",
+    toLight: "Switch to light mode",
+    toDark: "Switch to dark mode",
     language: "Language",
   },
   altLocale: { href: "/es", label: "Leer en español", short: "ES" },
@@ -399,6 +409,8 @@ const es: Copy = {
     demo: "Demo",
     download: "Descargar",
     github: "GitHub",
+    toLight: "Cambiar a modo claro",
+    toDark: "Cambiar a modo oscuro",
     language: "Idioma",
   },
   altLocale: { href: "/", label: "Read in English", short: "EN" },

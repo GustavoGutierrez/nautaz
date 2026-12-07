@@ -68,7 +68,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --nz-bg: #101f25;
     --nz-surface: #192f37;
     --nz-surface-muted: #24434d;
@@ -86,4 +86,29 @@
     --nz-deep: #101f25;
     --nz-term: #192f37;
   }
+}
+
+/* An explicit choice from the header toggle (stored in localStorage) wins over the system. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --nz-bg: #101f25;
+  --nz-surface: #192f37;
+  --nz-surface-muted: #24434d;
+  --nz-text: #f6f8f7;
+  --nz-text-muted: #b9cdd3;
+  --nz-action: #91cfd7;
+  --nz-on-action: #101f25;
+  --nz-border: #537782;
+  --nz-focus: #91cfd7;
+  --nz-warning: #d6ae60;
+  --nz-ok: #91cfd7;
+  --nz-band: #192f37;
+  --nz-info: #a8c8f0;
+
+  --nz-deep: #101f25;
+  --nz-term: #192f37;
 }

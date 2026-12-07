@@ -110,6 +110,12 @@ export default defineConfig({
     ["meta", { name: "theme-color", content: "#101F25", media: "(prefers-color-scheme: dark)" }],
     ["meta", { name: "color-scheme", content: "light dark" }],
     [
+      "script",
+      {},
+      // Apply the stored light/dark choice before the first paint (no flash).
+      "try{var t=localStorage.getItem('nz-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}",
+    ],
+    [
       "link",
       {
         rel: "preload",

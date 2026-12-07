@@ -2,6 +2,7 @@
 import { type Copy, DOWNLOAD, REPO } from "../content";
 import NzIcon from "./NzIcon.vue";
 import NzSignature from "./NzSignature.vue";
+import ThemeToggle from "./ThemeToggle.vue";
 
 defineProps<{ t: Copy }>();
 </script>
@@ -27,6 +28,7 @@ defineProps<{ t: Copy }>();
           <span>{{ t.altLocale.short }}</span>
           <span class="nz-sr">: {{ t.altLocale.label }}</span>
         </a>
+        <ThemeToggle :t="t" />
         <a class="nz-header__icon" :href="REPO" :aria-label="t.nav.github">
           <NzIcon name="github" />
         </a>
