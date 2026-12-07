@@ -1,0 +1,155 @@
+# Registro de cambios
+
+Aquí se documentan los cambios relevantes de Nautaz Browser. La versión en inglés es
+[CHANGELOG.md](CHANGELOG.md); las dos tienen las mismas entradas en el mismo orden.
+
+El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto usa
+[Versionado Semántico](https://semver.org/lang/es/). Mientras Nautaz sea 0.x, las funciones nuevas o
+los cambios visibles suben el número del medio y las correcciones el último
+(`.agents/skills/nautaz-versioning/SKILL.md`). Cada entrada es el cuerpo de su release de GitHub
+(`scripts/release_notes.py`).
+
+## [Unreleased]
+
+### Añadido
+
+- `latest.json` en cada release: un índice público y sin firmar de los paquetes de la versión
+  (sistema, arquitectura, formato, URL, tamaño, SHA-256, paquete recomendado y si es vista previa),
+  en `releases/latest/download/latest.json`. Las actualizaciones de una copia instalada siguen
+  pasando por el manifiesto firmado `nautaz.update/v1`.
+- Notas de versión en inglés y en español para cada versión (`CHANGELOG.md` y este archivo), que son
+  el cuerpo del release de GitHub.
+- Página nautaz.dev (inglés y español) con una sección de descarga que sugiere el paquete del
+  sistema de quien la visita.
+
+## [0.3.0] - 2026-12-06
+
+Seguimiento de las herramientas de pruebas para agentes de la 0.2.0: las aserciones y el snapshot
+de accesibilidad llegan a los iframes cross-origin, Gherkin admite alias del proyecto y espacios
+compartidos, las reglas de red funcionan en planes, MCP y *service workers*, y los archivos de
+estado se pueden cifrar, nombrar y gestionar desde la ventana.
+
+### Añadido
+
+- **`expect`** (spec 029): `crossOriginFrames:true` resuelve localizadores y el texto de la página
+  dentro de iframes cross-origin, con refs accionables `f<n>:r<m>` y `frameId` en `actual` y
+  `candidates`. La diferencia visual detecta los píxeles con antialias por defecto
+  (`ignoreAntialiasing:false` la apaga; `actual.antialiasedPixels`). La carpeta de referencias es
+  configurable (`--baselines-dir`, `NAUTAZ_BASELINES_DIR`, `artifacts setDirs`) y la retención poda
+  `diffs/` pero nunca las referencias.
+- **Snapshot de accesibilidad** (specs 030 y 036): `snapshot mode:"ax"` es un 25–35 % más rápido y
+  mapea los nodos en una sola evaluación; los iframes cross-origin, también los anidados, tienen su
+  árbol AX real por sesiones DevTools por objetivo con las mismas refs que `dom`, y `scopeRef`
+  funciona dentro de ellos. Los snapshots `interactiveOnly` son filas de acción compactas por MCP
+  (20–45 % del snapshot DOM compacto). Las líneas base de los deltas se guardan por conjunto de
+  parámetros (hasta cuatro por espacio). `AX_UNAVAILABLE` se informa ante un fallo real de DevTools.
+  `dom` sigue siendo el modo por defecto.
+- **Gherkin** (spec 031): alias declarativos del proyecto con `--steps FILE` (`nautaz.steps/v1`),
+  `@shared-space` en una `Rule` (un espacio y un `Background` para sus escenarios),
+  `--step-timeout` de 1000 a 60000 ms, `${secret_NAME}` dentro de los DocStrings de `plan.run`
+  (redactado en todas las salidas), `suggest` rellena los parámetros tipados con el paso
+  desconocido y los elementos `contenteditable` son `textbox`.
+- **Red y entorno** (spec 032): pasos de plan `route` y `emulation`; MCP `workspace`
+  `claim`/`release` y `consent` solo para rechazar; `fulfill.bodyFile` servido desde la carpeta de
+  subidas (≤ 1 MiB); carpetas de artefactos `har` y `traces` con cuotas y
+  `artifacts prune --category`; también se enrutan las peticiones `fetch` de los *service workers*;
+  icono propio para el distintivo «Red simulada».
+- **Archivos de estado** (specs 033 y 039): `state save {encrypt:true}` escribe `nautaz.state/v2`
+  (AES-256-GCM con una clave por usuario en el Secret Service); `state` por `name` en una carpeta
+  `state` (`--state-dir`, `NAUTAZ_STATE_DIR`, nunca se poda), también por MCP `act`;
+  `state keyStatus` y `keyDelete` (nunca por MCP); chip y fila en «Sesión del navegador» de la
+  ventana para un archivo de estado cargado; carpetas de estado, HAR y trazas en la sección
+  «Grabaciones y capturas» de Preferencias.
+- **`evaluate`** (spec 033): `world:"main"` ejecuta en el mundo principal de la página tras una
+  tercera llave (`--allow-evaluate-main-world` más `policy evaluate:"main"`); `route`
+  `continue:{}` deja pasar una petición para la receta «evaluate sin terceros».
+
+### Corregido
+
+- `state load` ya no deja la URL de siembra en el espacio, en sus eventos de navegación ni en el
+  historial (`canGoBack:false`).
+- Los pasos de plan que registra la evidencia ya no se duplican en el plan de reejecución.
+- La detección de `ffmpeg` reintenta mientras el ejecutable sigue ocupado (`ETXTBSY`).
+
+### Notas
+
+- El cifrado de archivos de estado en Windows y macOS pasa a la spec 034, con el resto de esas
+  plataformas.
+
+## [0.2.0] - 2026-12-06
+
+Herramientas para escribir y ejecutar pruebas deterministas con agentes: aserciones con diferencia
+visual, un snapshot de accesibilidad con `find` y deltas, Gherkin con Cucumber Expressions,
+interceptación y emulación de red, almacenamiento y estado de sesión portátil, además de importar
+cookies de un navegador y grabaciones que muestran lo que hizo el agente. Primeros paquetes de
+Windows y macOS, como vista previa sin firmar.
+
+### Añadido
+
+- **Cookies de un navegador instalado** (specs 017 y 018): `cookies` (`sources`, `default`,
+  `setDefault`, `import`, `list`, `clear`) copia las cookies de dominios explícitos de un perfil de
+  Chrome, Brave, Chromium, Edge o Vivaldi en Linux a un espacio. Los valores nunca aparecen en
+  ninguna salida; los sitios sensibles se omiten salvo `allowSensitive` y las cookies ligadas al
+  dispositivo (`cf_clearance`, `__cf_bm`) nunca se importan. La ventana tiene un menú «Sesión del
+  navegador» por panel, un chip de sesión y un perfil por defecto en Preferencias.
+- **Grabaciones** (spec 019): el cursor del agente y las marcas de sus acciones (clics, arrastres,
+  rueda, táctil, rótulos de teclas y escritura con el texto sensible como `•••`) se dibujan en el
+  vídeo por defecto; `format:"mp4"` (VP9 nativo) y `codec:"h264"` (`ffmpeg` del sistema); sesiones
+  de hasta 2 h con las pausas recortadas; comando `artifacts` con carpetas de salida por tipo y
+  formato de grabación por defecto; sección «Grabaciones y capturas» en Preferencias.
+- **Límites de subida**: configurables por archivo y en total (por defecto 4 y 8 GiB), con su
+  sección en Preferencias.
+- **MCP 2026-07-28** (spec 021): `nautaz mcp` sirve 2025-11-25 y 2026-07-28 a la vez, con
+  resultados compactos de `snapshot` y `status` por defecto (`detail:"full"` para el JSON
+  completo), un catálogo de herramientas un 42 % más pequeño y capturas como imágenes MCP con
+  `inline:true`.
+- **`expect`** (spec 023): una aserción determinista por llamada (texto, URL, título, recuento,
+  estado, valor, atributo, captura, `not`), con reintento hasta `timeoutMs`, detalles y candidatos
+  en `EXPECT_FAILED`; comparación visual con referencias con nombre y máscaras; pasos de plan y MCP.
+- **Snapshot de accesibilidad** (spec 024): `snapshot mode:"ax"` con las mismas refs que `dom`,
+  `interactiveOnly`, `scopeRef`, snapshots `delta`/`since` y el comando de solo lectura `find`.
+- **Gherkin con Cucumber Expressions** (spec 025): registro estático de 65 pasos en inglés y
+  español con parámetros tipados, DataTables y DocStrings, `--dry-run`, `--list-steps`, `suggest` y
+  salida Cucumber Messages NDJSON.
+- **Red y entorno** (spec 026): `route` opcional (abort, fulfill, continue), emulación de red, CPU,
+  geolocalización y permisos por espacio, `har` y `trace`, todo accesible por MCP; distintivo «Red
+  simulada» en la ventana.
+- **Almacenamiento, estado y `evaluate`** (spec 027): `storage` para localStorage, sessionStorage e
+  IndexedDB de los orígenes cargados; archivos de estado portátiles `nautaz.state/v1`; `evaluate`
+  en un mundo aislado tras dos llaves, ninguna accesible por MCP.
+- **Paquetes de Windows x86_64 y macOS Apple Silicon** (spec 028): instalador NSIS por usuario y zip
+  portátil para Windows, `.dmg` para macOS, compilados en el CI de release. Vista previa sin firmar:
+  el motor del navegador responde `UNSUPPORTED_PLATFORM` en ambos hasta la spec 034.
+
+### Corregido
+
+- `serverInfo.version` de MCP informa la versión del producto.
+- El clic sobre una ref espera al frame desplazado antes de enviar el clic.
+- La detección de `ffmpeg` se reintenta tras agotar el tiempo de la prueba.
+- Las carpetas de artefactos rechazan los alias `/private` de macOS de carpetas del sistema.
+- `serve` responde `UNSUPPORTED_PLATFORM` fuera de Linux, igual que la ventana.
+- Dependencias actualizadas por avisos de RustSec (`curve25519-dalek`, `url`, `pin-project-lite`).
+
+## [0.1.5] - 2026-11-20
+
+Primera versión publicada: Nautaz Browser para Linux x86_64.
+
+### Añadido
+
+- Chromium real (CEF 154) en espacios aislados, controlado por agentes desde la CLI `nautaz`, un
+  daemon por socket local (`serve`), MCP por stdio y un runner Gherkin nativo; `plan` para scripts
+  de varios pasos y `cancel` prioritario.
+- Control y observación: refs ligadas a la identidad del elemento, snapshots del DOM, `wait`,
+  `act`, clics, escritura, gestos táctiles, desplazamiento, diálogos y popups, descargas y subidas,
+  iframes cross-origin, `text`/`html`/`meta`, capturas, exportar a PDF, grabaciones WebM, líneas de
+  tiempo de evidencia, consola, recursos, métricas, CrUX, emulación y gestión explícita del
+  consentimiento.
+- Modo sin pantalla nativo en Linux (sin `DISPLAY` ni Xvfb), modo servicio, aislamiento de fallos
+  por espacio y cuotas y retención de artefactos.
+- Ventana de escritorio: un espacio de trabajo en mosaico que sirve el mismo socket, con inspector
+  (consola, red, actividad, SEO y rendimiento), herramientas de diseño Canopy, memoria por espacio,
+  elección de monitor, temas claro y oscuro e inglés y español; las órdenes de los agentes ya no
+  bloquean la ventana.
+- Paquetes para Ubuntu 20.04 o posterior: `.deb`, `tar.gz` y AppImage con sus archivos SHA-256, un
+  SBOM CycloneDX y un informe de licencias; actualizaciones firmadas sin red con instalación lado a
+  lado y rollback (`nautaz update`, F46).
