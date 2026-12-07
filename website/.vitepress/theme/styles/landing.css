@@ -1458,6 +1458,55 @@ html.motion .nz-page--mobile {
   font-size: 0.875rem;
 }
 
+/* Agent skill (skills.sh): full width under the two shores */
+.nz-skill {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(1.5rem, 4vw, 4rem);
+  margin-top: clamp(3rem, 2rem + 3vw, 5rem);
+  padding-top: clamp(2.5rem, 2rem + 2vw, 4rem);
+  border-top: 1px dashed var(--nz-border);
+}
+
+.nz-skill__intro,
+.nz-skill__install {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.nz-skill__intro > p {
+  color: var(--nz-text-muted);
+}
+
+.nz-skill__points {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.nz-skill__points li {
+  list-style: square;
+}
+
+.nz-skill__points li::marker {
+  color: var(--nz-action);
+}
+
+.nz-skill__link {
+  justify-self: start;
+  color: var(--nz-action);
+  font-weight: 600;
+}
+
+@media (max-width: 60rem) {
+  .nz-skill {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 60rem) {
   .nz-shores {
     grid-template-columns: 1fr;

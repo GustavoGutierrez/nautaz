@@ -109,6 +109,20 @@ const media = (file: string, lang: string, width: number) => `/media/${file}-${l
             <p class="nz-shore__foot">{{ t.integrate.gherkin.foot }}</p>
           </article>
         </div>
+        <article id="skill" class="nz-skill" aria-labelledby="skill-title">
+          <div class="nz-skill__intro">
+            <h3 id="skill-title" class="nz-h3">{{ t.integrate.skill.title }}</h3>
+            <p>{{ t.integrate.skill.text }}</p>
+            <ul class="nz-skill__points">
+              <li v-for="point in t.integrate.skill.points" :key="point">{{ point }}</li>
+            </ul>
+          </div>
+          <div class="nz-skill__install">
+            <pre class="nz-code nz-code--line"><code><span class="nz-code__p">$ </span>{{ t.integrate.skill.command }}</code></pre>
+            <p class="nz-shore__foot">{{ t.integrate.skill.foot }}</p>
+            <a class="nz-skill__link" href="https://skills.sh/GustavoGutierrez/nautaz">{{ t.integrate.skill.link }}</a>
+          </div>
+        </article>
       </div>
     </section>
 

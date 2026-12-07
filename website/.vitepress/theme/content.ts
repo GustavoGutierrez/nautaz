@@ -117,6 +117,14 @@ export interface Copy {
     lead: string;
     mcp: { title: string; text: string; command: string; tools: string; foot: string };
     gherkin: { title: string; text: string; feature: string; command: string; foot: string };
+    skill: {
+      title: string;
+      text: string;
+      points: string[];
+      command: string;
+      foot: string;
+      link: string;
+    };
   };
   safety: { title: string; lead: string; items: { title: string; text: string }[] };
   download: DownloadCopy;
@@ -363,6 +371,18 @@ const en: Copy = {
   Then I see "Snapshot and refs"`,
       command: "nautaz gherkin search.feature --dry-run",
       foot: "Secrets passed with --secret stay redacted in every report.",
+    },
+    skill: {
+      title: "Agent skill on skills.sh",
+      text: "Teaches your coding agent how to use Nautaz well: when to pick MCP, the CLI or Gherkin, the observe, act and verify loop, how to recover from errors and the safety rules.",
+      points: [
+        "Works with Claude Code, Codex, Cursor, Gemini CLI and other agents that read skills",
+        "Every command, MCP tool and recipe, checked against the real protocol",
+        "Apache-2.0; needs Nautaz Browser installed",
+      ],
+      command: "npx skills add GustavoGutierrez/nautaz --skill nautaz-browser",
+      foot: "Installs only the nautaz-browser skill into your agent's skills folder.",
+      link: "View on skills.sh",
     },
   },
   safety: {
@@ -690,6 +710,18 @@ Escenario: Teclado y espera
   Entonces aparece "Gherkin runner"`,
       command: "nautaz gherkin busqueda.feature --dry-run",
       foot: "Los secretos pasados con --secret quedan redactados en todos los informes.",
+    },
+    skill: {
+      title: "Skill para agentes en skills.sh",
+      text: "Enseña a tu agente de código a usar bien Nautaz: cuándo elegir MCP, la CLI o Gherkin, el ciclo observar, actuar y verificar, cómo recuperarse de errores y las reglas de seguridad.",
+      points: [
+        "Funciona con Claude Code, Codex, Cursor, Gemini CLI y otros agentes que leen skills",
+        "Todas las órdenes, herramientas MCP y recetas, comprobadas contra el protocolo real",
+        "Licencia Apache-2.0; necesita Nautaz Browser instalado",
+      ],
+      command: "npx skills add GustavoGutierrez/nautaz --skill nautaz-browser",
+      foot: "Instala solo la skill nautaz-browser en la carpeta de skills de tu agente.",
+      link: "Ver en skills.sh",
     },
   },
   safety: {
