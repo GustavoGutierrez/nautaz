@@ -47,8 +47,11 @@ onBeforeUnmount(() => observer?.disconnect());
       <figure class="nz-stage">
         <div ref="scene" class="nz-scene" aria-hidden="true">
           <svg class="nz-channel" viewBox="0 0 1240 540" preserveAspectRatio="none">
-            <line x1="300" y1="540" x2="548" y2="0" />
-            <line x1="344" y1="540" x2="592" y2="0" />
+            <!-- Banks of the channel the command chips cross: from the terminal's
+                 right edge (x 372) to the workspace's left edge (x 496), parallel to
+                 the chip path (372,432) -> (496,162). -->
+            <line x1="372" y1="402" x2="496" y2="132" />
+            <line x1="372" y1="462" x2="496" y2="192" />
           </svg>
           <span class="nz-chip nz-chip--1">snapshot</span>
           <span class="nz-chip nz-chip--2">fill r2</span>
