@@ -137,7 +137,7 @@ function jsonLd(locale: Locale): string {
       name: "Nautaz Browser",
       alternateName: "nautaz",
       applicationCategory: "DeveloperApplication",
-      operatingSystem: "Linux (x86_64); Windows and macOS preview packages",
+      operatingSystem: "Linux (x86_64)",
       description: meta[locale].description,
       url,
       image: `${SITE}/og-${locale}.png`,

@@ -43,8 +43,8 @@ TCP listener.
 | Platform | Status |
 | --- | --- |
 | Linux x86_64 | Supported. Verified with real Chromium: window, headless and packages. Built for Ubuntu 20.04 and newer. |
-| Windows x86_64 | Preview. The installer and zip build and install, but the browser engine is not enabled yet and answers `UNSUPPORTED_PLATFORM`; `cli`, `mcp` and `gherkin` run. |
-| macOS Apple Silicon | Preview. The `.dmg` builds, but the browser engine is not enabled yet and answers `UNSUPPORTED_PLATFORM`. |
+| Windows x86_64 | Preview, not usable yet. The installer and zip install, but the browser engine does not start (`UNSUPPORTED_PLATFORM`): no window, spaces or pages. `cli`, `mcp` and `gherkin` are clients of a Nautaz running on the same machine, so on their own they have nothing to connect to. |
+| macOS Apple Silicon | Preview, not usable yet. The `.dmg` installs, but the browser engine does not start (`UNSUPPORTED_PLATFORM`). |
 
 The real runtime, signing and notarization for Windows and macOS are planned work (spec 034).
 

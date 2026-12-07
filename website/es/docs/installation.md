@@ -93,6 +93,8 @@ Las capturas, los PDF y las grabaciones van a `~/.local/share/nautaz/artifacts` 
 
 ## Windows y macOS
 
-El instalador y el zip de Windows y el `.dmg` de macOS son una vista previa: se instalan, pero el
-motor del navegador aún no está activado y responde `UNSUPPORTED_PLATFORM`. Para manejar páginas
-reales, usa Linux.
+El instalador y el zip de Windows y el `.dmg` de macOS son una vista previa y todavía no se pueden
+usar: se instalan, pero el motor del navegador no arranca y responde `UNSUPPORTED_PLATFORM`, así
+que no hay ventana, espacios ni páginas que manejar. Tampoco están firmados: Windows SmartScreen
+avisa al instalar y Gatekeeper de macOS bloquea la primera apertura. Para usar Nautaz hoy, usa
+Linux.

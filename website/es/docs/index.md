@@ -45,8 +45,8 @@ ningún puerto TCP.
 | Plataforma | Estado |
 | --- | --- |
 | Linux x86_64 | Compatible. Verificado con Chromium real: ventana, modo sin pantalla y paquetes. Compilado para Ubuntu 20.04 o posterior. |
-| Windows x86_64 | Vista previa. El instalador y el zip se compilan e instalan, pero el motor del navegador aún no está activado y responde `UNSUPPORTED_PLATFORM`; `cli`, `mcp` y `gherkin` funcionan. |
-| macOS Apple Silicon | Vista previa. El `.dmg` se compila, pero el motor del navegador aún no está activado y responde `UNSUPPORTED_PLATFORM`. |
+| Windows x86_64 | Vista previa, aún no se puede usar. El instalador y el zip se instalan, pero el motor del navegador no arranca (`UNSUPPORTED_PLATFORM`): no hay ventana, espacios ni páginas. `cli`, `mcp` y `gherkin` son clientes de un Nautaz que corra en el mismo equipo, así que por sí solos no tienen a qué conectarse. |
+| macOS Apple Silicon | Vista previa, aún no se puede usar. El `.dmg` se instala, pero el motor del navegador no arranca (`UNSUPPORTED_PLATFORM`). |
 
 El motor real, la firma y la notarización en Windows y macOS son trabajo planificado (spec 034).
 

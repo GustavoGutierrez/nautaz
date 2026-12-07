@@ -59,8 +59,8 @@ necesita user namespaces sin privilegios.
 
 ## Aún no admitido
 
-- **Windows y macOS**: los paquetes se instalan, pero el motor del navegador responde
-  `UNSUPPORTED_PLATFORM`. Hoy la única plataforma compatible es Linux x86_64.
+- **Windows y macOS**: los paquetes se instalan, pero Nautaz no se puede usar: el motor del
+  navegador no arranca y responde `UNSUPPORTED_PLATFORM`. Hoy la única plataforma compatible es Linux x86_64.
 - **Linux en ARM**: los paquetes solo se compilan para x86_64.
 - **Las rutas** (`route`) no interceptan el inicio de las conexiones WebSocket.
 - **MCP** atiende una llamada cada vez, con un límite de 20 segundos; cancela con
