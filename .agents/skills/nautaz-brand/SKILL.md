@@ -1,9 +1,11 @@
 ---
 name: nautaz-brand
 description: "Trigger: Nautaz UI, brand identity, logo, icon, palette, colors, typography, naming, manual de marca, visual redesign. Apply the Nautaz brand rules to product UI, docs, assets and code."
-license: Proprietary
+license: PolyForm-Strict-1.0.0
 metadata:
   author: Nautaz
+  # Project-internal: hidden from `npx skills add` (skills.sh).
+  internal: true
   version: "2.1"
 ---
 

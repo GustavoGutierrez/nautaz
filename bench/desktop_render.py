@@ -36,7 +36,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bench"))
-from perf import CLK, tree  # noqa: E402
+from perf import CLK, checkout_relative, tree  # noqa: E402
 
 ANIM = """<!doctype html><meta charset="utf-8"><title>anim</title>
 <style>body{margin:0;height:100vh;overflow:hidden;background:linear-gradient(120deg,#0d2b33,#236f7a);font:24px sans-serif;color:#fff}
@@ -203,7 +203,7 @@ def main():
     log = open(work / "window.err", "wb")
     process = subprocess.Popen([binary, "--socket", str(sock)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                stderr=log, env=env)
-    result = {"label": options.label, "binary": binary, "pages": pages, "env": options.env,
+    result = {"label": options.label, "binary": checkout_relative(binary), "pages": pages, "env": options.env,
               "canopy": options.canopy}
     try:
         end = time.monotonic() + 30

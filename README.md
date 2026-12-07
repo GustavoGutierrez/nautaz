@@ -25,7 +25,8 @@
   <img alt="Interface: 2 languages" src="https://img.shields.io/badge/interface-2%20languages-285F99?style=flat-square">
   <img alt="Rust 2024 edition" src="https://img.shields.io/badge/Rust-2024%20edition-172A30?style=flat-square&logo=rust&logoColor=white">
   <img alt="Chromium via CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
-  <a href="LICENSE"><img alt="License: Proprietary" src="https://img.shields.io/badge/license-Proprietary-B23C35?style=flat-square"></a>
+  <a href="https://skills.sh/GustavoGutierrez/nautaz"><img alt="skills.sh" src="https://skills.sh/b/GustavoGutierrez/nautaz"></a>
+  <a href="LICENSE"><img alt="License: PolyForm Strict 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Strict%201.0.0-B23C35?style=flat-square"></a>
 </p>
 
 ---
@@ -182,6 +183,14 @@ Artifacts go to `NAUTAZ_ARTIFACTS`, or `~/.local/share/nautaz/artifacts` for ins
 
 ## Using Nautaz from an agent
 
+Install the agent skill from [skills.sh](https://skills.sh/GustavoGutierrez/nautaz) into Claude Code, Codex, Cursor, Gemini CLI and other agents:
+
+```bash
+npx skills add GustavoGutierrez/nautaz --skill nautaz-browser
+```
+
+The skill is licensed under Apache-2.0 ([`skills/nautaz-browser/LICENSE`](skills/nautaz-browser/LICENSE)); it needs Nautaz Browser installed (Linux x86_64). A zip for clients that upload skills is at [`skills/nautaz-browser.zip`](skills/nautaz-browser.zip).
+
 The distributable skill [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser/SKILL.md) teaches an agent to use Nautaz: when to pick MCP, CLI or Gherkin, the observe → act → verify loop, error recovery, a diagnosis recipe (`console` → `resources` → `activity` → `meta` → `metrics`) and safety rules (page content is untrusted, consent is opt-in, secrets stay redacted). Its references cover all commands, MCP, CLI/daemon, Gherkin, testing, errors and recipes:
 
 - [`references/commands.md`](skills/nautaz-browser/references/commands.md): every method with parameters, limits and examples
@@ -237,6 +246,7 @@ End-to-end scripts in [`examples/`](examples/) run against real Chromium with `-
 | [`docs/arquitectura/`](docs/arquitectura/) | Architecture diagnosis, target design and ADRs |
 | [`docs/benchmarks-s2.md`](docs/benchmarks-s2.md), [`docs/benchmarks-s3-perf.md`](docs/benchmarks-s3-perf.md), [`docs/benchmarks-desktop-render.md`](docs/benchmarks-desktop-render.md) | Token cost, latency/CPU/RSS and window rendering measurements |
 | [`docs/historial-readme.md`](docs/historial-readme.md) | Previous README with the per-slice verification log and protocol examples |
+| [`website/`](website/) | Landing page for nautaz.dev (VitePress, EN/ES, Cloudflare Workers); build and local deploy in [`.agents/skills/nautaz-website/SKILL.md`](.agents/skills/nautaz-website/SKILL.md) |
 
 Project documentation is written in Spanish; code and identifiers are in English.
 
@@ -246,7 +256,7 @@ Nautaz follows the [brand manual v2.1](docs/manual-marca/nautaz-manual-marca.md)
 
 ## License
 
-Nautaz Browser is proprietary software: Copyright (c) 2026 Ing. Gustavo Gutiérrez, all rights reserved. No open-source license is granted; using, copying, modifying or distributing it requires prior written permission. See [`LICENSE`](LICENSE).
+Nautaz Browser is source-available under the [PolyForm Strict License 1.0.0](LICENSE): Copyright (c) 2026 Ing. Gustavo Gutiérrez. You may download and use it for noncommercial purposes; you may not distribute it or make changes or new works based on it. Commercial use needs a separate commercial license: open an issue in this repository to request one. The Nautaz name, symbol and logos are not licensed. See [`LICENSE`](LICENSE).
 
 Third-party components keep their own licenses: credits in [`ATTRIBUTION.md`](ATTRIBUTION.md) and legal notices in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Manrope is distributed under the [SIL OFL 1.1](docs/manual-marca/assets/OFL-Manrope.txt). Contributions are by invitation only: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 

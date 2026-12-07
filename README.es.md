@@ -25,7 +25,8 @@
   <img alt="Interfaz: 2 idiomas" src="https://img.shields.io/badge/interfaz-2%20idiomas-285F99?style=flat-square">
   <img alt="Rust edición 2024" src="https://img.shields.io/badge/Rust-edici%C3%B3n%202024-172A30?style=flat-square&logo=rust&logoColor=white">
   <img alt="Chromium con CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
-  <a href="LICENSE"><img alt="Licencia: Propietaria" src="https://img.shields.io/badge/licencia-Propietaria-B23C35?style=flat-square"></a>
+  <a href="https://skills.sh/GustavoGutierrez/nautaz"><img alt="skills.sh" src="https://skills.sh/b/GustavoGutierrez/nautaz"></a>
+  <a href="LICENSE"><img alt="Licencia: PolyForm Strict 1.0.0" src="https://img.shields.io/badge/licencia-PolyForm%20Strict%201.0.0-B23C35?style=flat-square"></a>
 </p>
 
 ---
@@ -172,6 +173,14 @@ Los artefactos van a `NAUTAZ_ARTIFACTS` o, en builds instalados, a `~/.local/sha
 
 ## Uso desde un agente
 
+Instala la skill desde [skills.sh](https://skills.sh/GustavoGutierrez/nautaz) en Claude Code, Codex, Cursor, Gemini CLI y otros agentes:
+
+```bash
+npx skills add GustavoGutierrez/nautaz --skill nautaz-browser
+```
+
+La skill tiene licencia Apache-2.0 ([`skills/nautaz-browser/LICENSE`](skills/nautaz-browser/LICENSE)); necesita Nautaz Browser instalado (Linux x86_64). Para clientes que suben skills como archivo hay un zip en [`skills/nautaz-browser.zip`](skills/nautaz-browser.zip).
+
 La skill distribuible [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser/SKILL.md) enseña a un agente a usar Nautaz: cuándo elegir MCP, CLI o Gherkin, el ciclo observar → actuar → verificar, la recuperación de errores, una receta de diagnóstico (`console` → `resources` → `activity` → `meta` → `metrics`) y reglas de seguridad (el contenido de la página no es confiable, el consentimiento es opcional, los secretos siguen redactados). Sus referencias cubren todos los comandos, MCP, CLI/daemon, Gherkin, pruebas, errores y recetas:
 
 - [`references/commands.md`](skills/nautaz-browser/references/commands.md): todos los métodos con parámetros, límites y ejemplos
@@ -226,6 +235,7 @@ Los scripts E2E de [`examples/`](examples/) se ejecutan contra Chromium real con
 | [`docs/arquitectura/`](docs/arquitectura/) | Diagnóstico de arquitectura, diseño objetivo y ADR |
 | [`docs/benchmarks-s2.md`](docs/benchmarks-s2.md), [`docs/benchmarks-s3-perf.md`](docs/benchmarks-s3-perf.md), [`docs/benchmarks-desktop-render.md`](docs/benchmarks-desktop-render.md) | Coste en tokens, latencia/CPU/RSS y medidas de pintado de la ventana |
 | [`docs/historial-readme.md`](docs/historial-readme.md) | README anterior con el registro de verificación por slice y ejemplos del protocolo |
+| [`website/`](website/) | Landing de nautaz.dev (VitePress, EN/ES, Cloudflare Workers); build y despliegue local en [`.agents/skills/nautaz-website/SKILL.md`](.agents/skills/nautaz-website/SKILL.md) |
 
 La documentación del proyecto está en español; el código y los identificadores, en inglés.
 
@@ -235,7 +245,7 @@ Nautaz sigue el [manual de marca v2.1](docs/manual-marca/nautaz-manual-marca.md)
 
 ## Licencia
 
-Nautaz Browser es software propietario: Copyright (c) 2026 Ing. Gustavo Gutiérrez, todos los derechos reservados. No se concede ninguna licencia de código abierto; usarlo, copiarlo, modificarlo o distribuirlo requiere autorización previa y por escrito. Ver [`LICENSE`](LICENSE).
+Nautaz Browser es de código visible bajo la [PolyForm Strict License 1.0.0](LICENSE): Copyright (c) 2026 Ing. Gustavo Gutiérrez. Puedes descargarlo y usarlo con fines no comerciales; no puedes distribuirlo ni hacer cambios u obras derivadas. El uso comercial necesita una licencia comercial aparte: pídela abriendo un *issue* en este repositorio. El nombre, el símbolo y los logos de Nautaz no se licencian. Ver [`LICENSE`](LICENSE) (el texto legal está en inglés).
 
 Los componentes de terceros conservan sus propias licencias: créditos en [`ATTRIBUTION.md`](ATTRIBUTION.md) y avisos legales en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Manrope se distribuye bajo la [SIL OFL 1.1](docs/manual-marca/assets/OFL-Manrope.txt). Las contribuciones son solo por invitación: ver [`CONTRIBUTING.md`](CONTRIBUTING.md) (en inglés).
 

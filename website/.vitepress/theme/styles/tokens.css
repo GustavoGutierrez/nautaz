@@ -1,0 +1,114 @@
+/*
+ * Nautaz brand tokens for the website (brand manual v2.1, docs/manual-marca/nautaz-tokens.css).
+ * Components consume these semantic roles only; raw HEX lives here and nowhere else.
+ * The "deep" roles paint the Abisal header and hero, which stay deep in both color schemes,
+ * like the product window's header bar.
+ */
+
+@font-face {
+  font-family: "Manrope";
+  src: url("/fonts/manrope-latin.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* Light roles */
+  --nz-bg: #f6f8f7; /* Sal */
+  --nz-surface: #ffffff;
+  --nz-surface-muted: #e7eef0; /* Bruma */
+  --nz-text: #172a30; /* Tinta */
+  --nz-text-muted: #49636c;
+  --nz-action: #236f7a; /* Canal */
+  --nz-on-action: #f6f8f7;
+  --nz-border: #cbd7db; /* Borde */
+  --nz-focus: #236f7a;
+  --nz-accent: #d6ae60; /* Arena: decorative accent only */
+  --nz-warning: #855a16; /* Aviso */
+  --nz-ok: #236f7a;
+  --nz-band: #e7eef0; /* alternating section ground */
+  --nz-info: #285f99;
+
+  /* Deep roles (header, hero, terminals) */
+  --nz-deep: #103e48; /* Abisal */
+  --nz-deep-raised: #192f37;
+  --nz-deep-text: #f6f8f7;
+  --nz-deep-muted: #b9cdd3;
+  --nz-deep-border: #537782;
+  --nz-deep-action: #91cfd7;
+  --nz-deep-on-action: #101f25;
+  --nz-term: #172a30; /* Tinta */
+  --nz-term-text: #f6f8f7;
+  --nz-term-muted: #b9cdd3;
+  --nz-term-string: #d6ae60;
+  --nz-term-prompt: #91cfd7;
+
+  /* Page content inside depicted tiles keeps a neutral "visited page" look. */
+  --nz-page: #ffffff;
+  --nz-page-text: #172a30;
+  --nz-page-muted: #49636c;
+  --nz-page-line: #cbd7db;
+  --nz-page-link: #285f99; /* depicted pages stay light in both schemes */
+  /* Ground of the demo video's own title card (sampled from the poster), so the frame
+     around a 14:9 poster reads as part of the video. */
+  --nz-video-ground: #124246;
+
+  --nz-font: "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --nz-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+  --nz-radius-control: 6px;
+  --nz-radius-panel: 10px;
+  --nz-max: 77.5rem;
+  --nz-gutter: clamp(1.25rem, 4vw, 2.5rem);
+  --nz-section: clamp(5rem, 4rem + 6vw, 9rem);
+  --nz-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --nz-bg: #101f25;
+    --nz-surface: #192f37;
+    --nz-surface-muted: #24434d;
+    --nz-text: #f6f8f7;
+    --nz-text-muted: #b9cdd3;
+    --nz-action: #91cfd7;
+    --nz-on-action: #101f25;
+    --nz-border: #537782;
+    --nz-focus: #91cfd7;
+    --nz-warning: #d6ae60;
+    --nz-ok: #91cfd7;
+    --nz-band: #192f37;
+    --nz-info: #a8c8f0;
+
+    --nz-deep: #101f25;
+    --nz-term: #192f37;
+  }
+}
+
+/* An explicit choice from the header toggle (stored in localStorage) wins over the system. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --nz-bg: #101f25;
+  --nz-surface: #192f37;
+  --nz-surface-muted: #24434d;
+  --nz-text: #f6f8f7;
+  --nz-text-muted: #b9cdd3;
+  --nz-action: #91cfd7;
+  --nz-on-action: #101f25;
+  --nz-border: #537782;
+  --nz-focus: #91cfd7;
+  --nz-warning: #d6ae60;
+  --nz-ok: #91cfd7;
+  --nz-band: #192f37;
+  --nz-info: #a8c8f0;
+
+  --nz-deep: #101f25;
+  --nz-term: #192f37;
+}

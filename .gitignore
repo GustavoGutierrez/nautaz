@@ -34,3 +34,36 @@ __pycache__/
 *.swp
 .idea/
 .vscode/
+
+# Website (website/, VitePress + Cloudflare Workers)
+website/node_modules/
+website/.vitepress/dist/
+website/.vitepress/cache/
+website/.env
+!website/.env.example
+# Cloudflare: local Wrangler state, local secrets and credentials (account IDs and
+# API tokens live only in the untracked website/.env or the shell environment)
+.wrangler/
+**/.wrangler/
+.dev.vars*
+!.dev.vars.example
+.cloudflared/
+cloudflare*.json
+!website/wrangler.jsonc
+# Package-manager auth (can hold registry tokens)
+.npmrc
+.yarnrc.yml
+# Browser test output (screenshots and reports can carry local paths)
+.playwright-mcp/
+playwright-report/
+test-results/
+# Generic secret stores
+secrets.*
+*.secret
+*.secrets
+credentials*.json
+service-account*.json
+# Impeccable runtime state (questions, mocks, review captures)
+website/.impeccable/questions/
+website/.impeccable/mocks/
+website/.impeccable/review/

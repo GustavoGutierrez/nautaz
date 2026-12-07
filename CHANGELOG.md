@@ -1,0 +1,164 @@
+# Changelog
+
+All notable changes to Nautaz Browser are documented in this file. The Spanish version is
+[CHANGELOG.es.md](CHANGELOG.es.md); both keep the same entries in the same order.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). While Nautaz is 0.x, new features or
+visible changes raise the middle number and fixes raise the last one
+(`.agents/skills/nautaz-versioning/SKILL.md`). Each entry is the body of its GitHub release
+(`scripts/release_notes.py`).
+
+## [Unreleased]
+
+## [0.4.0] - 2026-12-07
+
+Nautaz goes public: a new license, a website with documentation, an agent skill on skills.sh and a
+download index published with every release. The browser itself is unchanged since 0.3.0.
+
+### Changed
+
+- **License:** Nautaz Browser is now licensed under the PolyForm Strict License 1.0.0: free to
+  download and use for noncommercial purposes, no redistribution or derivative works; commercial use
+  needs a separate license from the author. The agent skill in `skills/nautaz-browser/` is licensed
+  under Apache-2.0 so it can be installed and shared.
+
+### Added
+
+- **Agent skill on skills.sh:** `npx skills add GustavoGutierrez/nautaz --skill nautaz-browser`
+  installs the `nautaz-browser` skill into Claude Code, Codex, Cursor, Gemini CLI and other agents.
+  Project-internal skills are hidden from the installer, and `skills/nautaz-browser.zip` is provided
+  for clients that upload skills as a file.
+- Early documentation at nautaz.dev/docs (English and Spanish): introduction, installation, quick
+  start, MCP and the skill, Gherkin, and safety and limits.
+- `latest.json` on every release: a public, unsigned index of the packages of the version (system,
+  architecture, format, URL, size, SHA-256, recommended package and preview status), at
+  `releases/latest/download/latest.json`. Updates of an installed copy still go through the
+  signed `nautaz.update/v1` manifest.
+- Release notes in English and Spanish for every version (this file and `CHANGELOG.es.md`), used as
+  the body of the GitHub release.
+- nautaz.dev landing page (English and Spanish) with a download section that suggests the package
+  for the visitor's system, light and dark modes and the demo video.
+
+## [0.3.0] - 2026-12-06
+
+Follow-ups to the agent testing tools of 0.2.0: assertions and accessibility snapshots reach
+cross-origin iframes, Gherkin gets project aliases and shared spaces, network rules work in plans,
+MCP and service workers, and state files can be encrypted, named and managed from the window.
+
+### Added
+
+- **`expect`** (spec 029): `crossOriginFrames:true` resolves locators and page text inside
+  cross-origin iframes, with actionable `f<n>:r<m>` refs and `frameId` in `actual` and
+  `candidates`. The visual diff detects antialiased pixels by default (`ignoreAntialiasing:false`
+  turns it off; `actual.antialiasedPixels`). The baselines folder is configurable
+  (`--baselines-dir`, `NAUTAZ_BASELINES_DIR`, `artifacts setDirs`), and retention prunes `diffs/`
+  but never the baselines.
+- **Accessibility snapshot** (specs 030 and 036): `snapshot mode:"ax"` is 25–35 % faster and maps
+  the nodes in one evaluation; cross-origin iframes, nested ones included, get their real AX tree
+  through per-target DevTools sessions with the same refs as `dom`, and `scopeRef` works inside
+  them. `interactiveOnly` snapshots are compact action rows over MCP (20–45 % of the compact DOM
+  snapshot). Delta baselines are kept per parameter set (up to four per space). `AX_UNAVAILABLE` is
+  reported on a real DevTools failure. `dom` stays the default mode.
+- **Gherkin** (spec 031): declarative project step aliases with `--steps FILE`
+  (`nautaz.steps/v1`), `@shared-space` on a `Rule` (one space and one `Background` for its
+  scenarios), `--step-timeout` from 1000 to 60000 ms, `${secret_NAME}` inside `plan.run`
+  DocStrings (redacted everywhere), `suggest` fills the typed parameters from the unknown step, and
+  `contenteditable` hosts are textboxes.
+- **Network and environment** (spec 032): `route` and `emulation` plan steps; MCP `workspace`
+  `claim`/`release` and reject-only `consent`; `fulfill.bodyFile` served from the uploads folder
+  (≤ 1 MiB); `har` and `traces` artifact folders with quotas and `artifacts prune --category`;
+  service worker `fetch` requests are routed too; own icon for the "Simulated network" badge.
+- **State files** (specs 033 and 039): `state save {encrypt:true}` writes `nautaz.state/v2`
+  (AES-256-GCM with a per-user key in the Secret Service); `state` by `name` in a `state` folder
+  (`--state-dir`, `NAUTAZ_STATE_DIR`, never pruned), also over MCP `act`; `state keyStatus` and
+  `keyDelete` (never over MCP); a window chip and "Browser session" row for a loaded state file; state,
+  HAR and traces folders in the "Recordings and screenshots" preferences.
+- **`evaluate`** (spec 033): `world:"main"` runs in the page's main world behind a third switch
+  (`--allow-evaluate-main-world` plus `policy evaluate:"main"`); `route` `continue:{}` passes a
+  request through for the "evaluate without third parties" recipe.
+
+### Fixed
+
+- `state load` no longer leaves the seed URL in the space, its navigation events or the back
+  history (`canGoBack:false`).
+- The plan steps recorded by evidence are no longer duplicated in the re-execution plan.
+- The `ffmpeg` probe retries while the executable is still busy (`ETXTBSY`).
+
+### Notes
+
+- Encrypting state files on Windows and macOS moves to spec 034, with the rest of those platforms.
+
+## [0.2.0] - 2026-12-06
+
+Tools to write and run deterministic tests with agents: assertions with visual diff, an
+accessibility snapshot with `find` and deltas, Gherkin with Cucumber Expressions, network
+interception and emulation, storage and portable session state, plus browser cookie import and
+recordings that show what the agent did. First Windows and macOS packages, as an unsigned preview.
+
+### Added
+
+- **Cookies from an installed browser** (specs 017 and 018): `cookies` (`sources`, `default`,
+  `setDefault`, `import`, `list`, `clear`) copies the cookies of explicit domains from a Chrome,
+  Brave, Chromium, Edge or Vivaldi profile on Linux into one space. Values never appear in any
+  output; sensitive sites are skipped unless `allowSensitive`, and device-bound cookies
+  (`cf_clearance`, `__cf_bm`) are never imported. The window gets a "Browser session" menu per panel, a
+  session chip and a default profile in Preferences.
+- **Recordings** (spec 019): the agent's cursor and action marks (clicks, drags, wheel, touch, key
+  and typing captions with sensitive text as `•••`) are drawn into the video by default;
+  `format:"mp4"` (native VP9) and `codec:"h264"` (system `ffmpeg`); sessions of up to 2 h with idle
+  pauses trimmed; `artifacts` command with per-kind output folders and a default recording format;
+  "Recordings and screenshots" section in Preferences.
+- **Upload limits**: configurable per file and in total (defaults 4 and 8 GiB), with a Preferences
+  section.
+- **MCP 2026-07-28** (spec 021): `nautaz mcp` serves 2025-11-25 and 2026-07-28 side by side, with
+  compact `snapshot` and `status` results by default (`detail:"full"` for the full JSON), a 42 %
+  smaller tool catalog and screenshots as MCP images with `inline:true`.
+- **`expect`** (spec 023): one deterministic assertion per call (text, URL, title, count, state,
+  value, attribute, screenshot, `not`), retried until `timeoutMs`, with `EXPECT_FAILED` details and
+  candidates; visual comparison against named baselines with masks; plan steps and MCP.
+- **Accessibility snapshot** (spec 024): `snapshot mode:"ax"` with the same refs as `dom`,
+  `interactiveOnly`, `scopeRef`, `delta`/`since` snapshots and the read-only `find` command.
+- **Gherkin with Cucumber Expressions** (spec 025): a static registry of 65 English and Spanish
+  steps with typed parameters, DataTables and DocStrings, `--dry-run`, `--list-steps`, `suggest`
+  and Cucumber Messages NDJSON output.
+- **Network and environment** (spec 026): opt-in `route` (abort, fulfill, continue), network, CPU,
+  geolocation and permission emulation per space, `har` and `trace`, all reachable over MCP; a
+  "Simulated network" badge in the window.
+- **Storage, state and `evaluate`** (spec 027): `storage` for localStorage, sessionStorage and
+  IndexedDB of the loaded origins; portable `nautaz.state/v1` state files; `evaluate` in an
+  isolated world behind two switches, neither reachable over MCP.
+- **Windows x86_64 and macOS Apple Silicon packages** (spec 028): per-user NSIS installer and
+  portable zip for Windows, `.dmg` for macOS, built in the release CI. Unsigned preview: the browser
+  engine answers `UNSUPPORTED_PLATFORM` on both until spec 034.
+
+### Fixed
+
+- MCP `serverInfo.version` reports the product version.
+- Clicking a ref waits for the scrolled frame before sending the click.
+- `ffmpeg` detection is retried after a probe timeout.
+- Artifact folders refuse the macOS `/private` aliases of system folders.
+- `serve` reports `UNSUPPORTED_PLATFORM` outside Linux, like the window.
+- Dependencies updated for RustSec advisories (`curve25519-dalek`, `url`, `pin-project-lite`).
+
+## [0.1.5] - 2026-11-20
+
+First published release: Nautaz Browser for Linux x86_64.
+
+### Added
+
+- Real Chromium (CEF 154) in isolated spaces, driven by agents through the `nautaz` CLI, a local
+  socket daemon (`serve`), MCP over stdio and a native Gherkin runner; `plan` for multi-step
+  scripts and priority `cancel`.
+- Control and observation: refs bound to element identity, DOM snapshots, `wait`, `act`, clicks,
+  typing, touch gestures, scrolling, dialogs and popups, downloads and uploads, cross-origin
+  iframes, `text`/`html`/`meta`, screenshots, PDF export, WebM recordings, evidence timelines,
+  console, resources, metrics, CrUX, emulation and explicit consent handling.
+- Native headless mode on Linux (no `DISPLAY` or Xvfb), service mode, crash isolation per space and
+  artifact quotas and retention.
+- Desktop window: a tiled workspace that serves the same socket, with an inspector (console,
+  network, activity, SEO and performance), Canopy design tools, per-space memory, monitor choice,
+  light and dark themes and English and Spanish; agent commands no longer block the window.
+- Packages for Ubuntu 20.04 and newer: `.deb`, `tar.gz` and AppImage with SHA-256 files, a
+  CycloneDX SBOM and a license report; signed offline updates with side-by-side install and
+  rollback (`nautaz update`, F46).

@@ -1,9 +1,11 @@
 ---
 name: nautaz-specs
 description: "Trigger: specs, spec workflow, backlog, done, numbering, spec status, plan de ejecución, TDD, test-first, mover specs. Organize Nautaz specs with three-digit IDs, status folders and TDD for critical logic."
-license: Proprietary
+license: PolyForm-Strict-1.0.0
 metadata:
   author: Nautaz
+  # Project-internal: hidden from `npx skills add` (skills.sh).
+  internal: true
   version: "1.0"
 ---
 

@@ -194,7 +194,7 @@ spec 034 (ejecucion real, firma y notarizacion). Los clientes puros funcionan:
 
 nautaz.exe     ventana (subsistema GUI)
 nautaz-cli.exe terminal (subsistema consola)
-Software propietario (LICENSE.txt). CEF: $cef_version.
+PolyForm Strict License 1.0.0, uso no comercial (LICENSE.txt). CEF: $cef_version.
 Avisos y licencias de terceros: ATTRIBUTION.md, THIRD_PARTY_NOTICES.md y CREDITS.html (Chromium).
 EOF
 

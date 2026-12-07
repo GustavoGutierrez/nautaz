@@ -46,7 +46,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bench"))
 from desktop_render import raw_request, unmaximize, tree_ticks  # noqa: E402
-from perf import CLK  # noqa: E402
+from perf import CLK, checkout_relative  # noqa: E402
 
 ANIM = """<!doctype html><meta charset="utf-8"><title>anim</title><style>
 body{margin:0;height:100vh;overflow:hidden;background:#0d2b33;color:#fff;font:600 28px sans-serif}
@@ -193,7 +193,7 @@ def main():
     process = subprocess.Popen([binary, "--socket", str(sock)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                stderr=log, env=env, start_new_session=True)
     client = Client(sock)
-    result = {"label": options.label, "binary": binary, "env": options.env, "rounds": options.rounds}
+    result = {"label": options.label, "binary": checkout_relative(binary), "env": options.env, "rounds": options.rounds}
     rec = None
     try:
         end = time.monotonic() + 40

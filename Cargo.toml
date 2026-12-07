@@ -24,10 +24,10 @@ resolver = "2"
 
 [package]
 name = "nautaz"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "PolyForm-Strict-1.0.0"
 description = "Nautaz Browser: Rust agent workspace with embedded Chromium via CEF"
 
 [features]

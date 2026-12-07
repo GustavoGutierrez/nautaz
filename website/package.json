@@ -1,0 +1,23 @@
+{
+  "name": "@nautaz/website",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Nautaz Browser landing page (VitePress), deployed to Cloudflare Workers static assets.",
+  "type": "module",
+  "packageManager": "pnpm@12.14.0",
+  "scripts": {
+    "dev": "vitepress dev .",
+    "build": "vitepress build .",
+    "preview": "pnpm build && wrangler dev",
+    "deploy": "pnpm build && wrangler deploy",
+    "deploy:dry-run": "pnpm build && wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4",
+    "vue": "3.5.43",
+    "wrangler": "4.161.0"
+  },
+  "engines": {
+    "node": ">=22.16"
+  }
+}
