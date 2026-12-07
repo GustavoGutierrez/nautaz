@@ -50,7 +50,7 @@ pub fn category(kind: ArtifactKind) -> Option<Category> {
 }
 
 /// `<config>/artifacts.json`: `$NAUTAZ_CONFIG_DIR`, `$XDG_CONFIG_HOME/nautaz` (absolute
-/// only), `~/.config/nautaz`; `None` without any of them.
+/// only), `~/.config/nautaz`, `%APPDATA%\nautaz` (Windows); `None` without any of them.
 pub fn config_path(get: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let non_empty = |name: &str| get(name).filter(|value| !value.is_empty());
     if let Some(dir) = non_empty(ENV_CONFIG_DIR) {
@@ -61,7 +61,10 @@ pub fn config_path(get: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     {
         return Some(xdg.join("nautaz").join(CONFIG_FILE));
     }
-    non_empty("HOME").map(|home| PathBuf::from(home).join(".config/nautaz").join(CONFIG_FILE))
+    if let Some(home) = non_empty("HOME") {
+        return Some(PathBuf::from(home).join(".config/nautaz").join(CONFIG_FILE));
+    }
+    non_empty("APPDATA").map(|dir| PathBuf::from(dir).join("nautaz").join(CONFIG_FILE))
 }
 
 /// The saved file. Unknown kinds and invalid values are dropped on load.
@@ -781,6 +784,15 @@ mod tests {
         );
         assert_eq!(
             config_path(&get(&[("XDG_CONFIG_HOME", "rel"), ("HOME", "/h")])),
+            Some(PathBuf::from("/h/.config/nautaz/artifacts.json"))
+        );
+        // Spec 034: Windows has no HOME; the settings go to %APPDATA%\nautaz, as desktop.json.
+        assert_eq!(
+            config_path(&get(&[("APPDATA", "/ad")])),
+            Some(PathBuf::from("/ad/nautaz/artifacts.json"))
+        );
+        assert_eq!(
+            config_path(&get(&[("HOME", "/h"), ("APPDATA", "/ad")])),
             Some(PathBuf::from("/h/.config/nautaz/artifacts.json"))
         );
         assert_eq!(config_path(&get(&[])), None);

@@ -168,6 +168,8 @@ pub fn decrypt_state(
 }
 
 /// A new key id: 32 random hex digits.
+// Used by the Linux Secret Service store and the debug-only test keyring.
+#[cfg(any(target_os = "linux", debug_assertions, test))]
 fn new_key_id() -> Result<String, CommandError> {
     let mut bytes = [0u8; 16];
     SystemRandom::new()
@@ -176,6 +178,8 @@ fn new_key_id() -> Result<String, CommandError> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+// Used by the Linux Secret Service store and the debug-only test keyring.
+#[cfg(any(target_os = "linux", debug_assertions, test))]
 fn key_from_bytes(bytes: &[u8]) -> Option<StateKey> {
     let key: [u8; 32] = bytes.try_into().ok()?;
     Some(Zeroizing::new(key))
