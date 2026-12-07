@@ -28,7 +28,12 @@ Cargo). Se construye con VitePress y la sirven los *static assets* de Cloudflare
    `skills/nautaz-browser/SKILL.md` o `specs/README.md`. Windows y macOS se presentan como «vista
    previa» mientras el motor responda `UNSUPPORTED_PLATFORM` (spec 034). Sin testimonios, logos ni
    cifras inventadas. Sin `offers`/precio en JSON-LD: la licencia (PolyForm Strict 1.0.0) solo permite el uso no comercial.
-5. **Marca.** `docs/manual-marca/nautaz-manual-marca.md`, la skill `nautaz-brand` y
+5. **Solo el plan gratuito de Cloudflare, sin costes.** La web es solo de archivos estáticos: sus
+   peticiones son gratis e ilimitadas y no invocan ningún Worker (límites del plan Free: 20 000
+   archivos por versión, 25 MiB por archivo). No añadir `main`, `run_worker_first`, Workers Caching,
+   `observability` (apagado), KV/D1/R2 ni nada que requiera Workers Paid; si una función nueva lo
+   necesita, se consulta antes al usuario.
+6. **Marca.** `docs/manual-marca/nautaz-manual-marca.md`, la skill `nautaz-brand` y
    `website/DESIGN.md`. El logo nunca es botón ni indicador de estado.
 
 ## Estructura

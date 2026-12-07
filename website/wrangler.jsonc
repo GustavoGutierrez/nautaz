@@ -19,5 +19,8 @@
   "routes": [{ "pattern": "nautaz.dev", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
-  "observability": { "enabled": true }
+  // Free plan only, no paid features: static asset requests are free and unlimited and never
+  // invoke a Worker (no "main" script, no run_worker_first, no Workers Caching). Logs are off
+  // because an assets-only site produces no invocation logs to read.
+  "observability": { "enabled": false }
 }
