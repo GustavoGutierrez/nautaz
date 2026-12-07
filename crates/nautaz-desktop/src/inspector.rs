@@ -1349,11 +1349,14 @@ impl Viewer {
                 let columns = ((width / 520.0).floor() as usize).clamp(1, 3);
                 let column_w = (width - 16.0 * (columns - 1) as f32) / columns as f32;
                 let label_w = 150.0_f32.min(column_w * 0.4);
+                // Rows are tall enough for the compact copy button: the theme's 32 px
+                // interact size would otherwise overflow a row and stack the buttons.
+                const ROW_H: f32 = 28.0;
                 for chunk in rows.chunks(columns) {
-                    let (line, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+                    let (line, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
                     for (c, (key, value, copy)) in chunk.iter().enumerate() {
                         let x = line.left() + c as f32 * (column_w + 16.0);
-                        let cell = Rect::from_min_size(pos2(x, line.top()), vec2(column_w, 22.0));
+                        let cell = Rect::from_min_size(pos2(x, line.top()), vec2(column_w, ROW_H));
                         let label = elided(
                             ui,
                             tr(locale, *key),
@@ -1408,14 +1411,17 @@ impl Viewer {
                         response.on_hover_text(value.as_str());
                         if *copy {
                             let button = Rect::from_min_max(
-                                pos2(cell.right() - copy_w + 4.0, cell.top() + 1.0),
-                                pos2(cell.right(), cell.bottom() - 1.0),
+                                pos2(cell.right() - copy_w + 4.0, cell.top() + 2.0),
+                                pos2(cell.right(), cell.bottom() - 2.0),
                             );
                             let mut child = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(button)
                                     .id_salt(("copy", *key as u32)),
                             );
+                            // Keep the button inside its row (see ROW_H).
+                            child.spacing_mut().interact_size.y = button.height();
+                            child.spacing_mut().button_padding = vec2(8.0, 2.0);
                             let name = tr_n(locale, Key::CopyValue, tr(locale, *key));
                             if child
                                 .add_sized(

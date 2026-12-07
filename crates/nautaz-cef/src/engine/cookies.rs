@@ -18,7 +18,8 @@ use nautaz_import::{ImportedCookie, Priority, SameSite, SecretService, SystemCat
 use nautaz_protocol::{
     BrowserKind, COOKIE_COMMAND_TIMEOUT_MS, CookieKey, CookieSession, CookiesAction, CookiesQuery,
     ImportSource, MAX_COOKIE_DOMAINS, MAX_COOKIE_SESSIONS, MAX_IMPORT_COOKIES, MAX_IMPORTED_NAMES,
-    cookie_matches_any, import_warnings, policy_capabilities,
+    StorageArea, StorageItemKey, WebStorageSelection, cookie_matches_any, extend_import_response,
+    import_warnings, origin_host, policy_capabilities,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -304,6 +305,24 @@ impl Engine {
             "platforms": nautaz_import::PLATFORMS,
             "browsers": BrowserKind::ALL,
             "stores": ["cookies"],
+            // Spec 040: `include` of `import`, and how web storage is imported.
+            "include": nautaz_protocol::ImportStore::ALL,
+            "webStorage": {
+                "areas": ["localStorage", "sessionStorage"],
+                "origins": "exact scheme://host[:port] under domains",
+                "areaQuotaBytes": nautaz_protocol::STORAGE_AREA_QUOTA_BYTES,
+                "maxStorageBytes": {
+                    "default": nautaz_protocol::DEFAULT_MAX_STORAGE_BYTES,
+                    "min": nautaz_protocol::MIN_MAX_STORAGE_BYTES,
+                    "max": nautaz_protocol::MAX_MAX_STORAGE_BYTES,
+                },
+                "maxItems": nautaz_protocol::MAX_IMPORT_STORAGE_ITEMS,
+                "loadInto": "fresh-space",
+                "partitioned": "skipped",
+                "sessionStorageConflicts": "skipped",
+                "clearBySession": true,
+                "values": "never-returned",
+            },
             "values": "never-returned",
             "lifetime": "space",
             "domainsRequired": true,
@@ -342,6 +361,9 @@ impl Engine {
             CookiesAction::Import => {
                 let space = query.space.clone().expect("validated");
                 self.cookies_check_lease(&space, &query)?;
+                if query.imports_web_storage() {
+                    self.storage_import_check_fresh(&space)?;
+                }
                 let prepared = nautaz_runtime::cooperative::offload(|| {
                     nautaz_import::prepare_import(
                         &query,
@@ -439,6 +461,33 @@ impl Engine {
             }
         }
         let imported = keys.len() as u32;
+        // Spec 040: the web storage this import writes (and the keys of the session it
+        // replaces, removed in the same seed).
+        let selections: Vec<&WebStorageSelection> =
+            [&prepared.local_storage, &prepared.session_storage]
+                .into_iter()
+                .flatten()
+                .collect();
+        let storage_keys: Vec<StorageItemKey> = [
+            (StorageArea::Local, &prepared.local_storage),
+            (StorageArea::Session, &prepared.session_storage),
+        ]
+        .into_iter()
+        .filter_map(|(area, selection)| selection.as_ref().map(|s| (area, s)))
+        .flat_map(|(area, selection)| {
+            selection.origins.iter().flat_map(move |origin| {
+                origin.items.iter().map(move |item| StorageItemKey {
+                    area,
+                    origin: origin.origin.clone(),
+                    key: item.key.clone(),
+                })
+            })
+        })
+        .collect();
+        let old_storage_keys: Vec<StorageItemKey> = replaced
+            .as_ref()
+            .map(|old| old.storage_keys.clone())
+            .unwrap_or_default();
         let session = CookieSession {
             id: uuid::Uuid::new_v4().to_string(),
             source: None,
@@ -453,12 +502,15 @@ impl Engine {
             cookies: imported,
             resolved_from: prepared.resolved.clone(),
             keys,
+            local_storage: None,
+            session_storage: None,
+            storage_keys: storage_keys.clone(),
         };
         let registered = {
             let page = self.pages.get(space).ok_or("Unknown space")?;
             let mut surface = page.shared.lock().unwrap();
             let sessions = &mut surface.state.cookie_sessions;
-            if imported > 0 {
+            if session.owns_anything() {
                 sessions.upsert(session.clone())?;
                 Some(session)
             } else {
@@ -477,13 +529,45 @@ impl Engine {
             });
             return Err(error.with_details(details));
         }
+        if !selections.is_empty() || !old_storage_keys.is_empty() {
+            let page = self.pages.get(space).ok_or("Unknown space")?;
+            let seeds = storage_seeds(&prepared, &old_storage_keys);
+            if let Err(error) = super::state::seed_storage(page, &seeds, storage_import_failed) {
+                // The session tracks every key it meant to write: clear session removes them.
+                return Err(error.with_details(json!({
+                    "effectsMayHaveApplied": true,
+                    "session": registered.as_ref().map(|s| s.id.clone()),
+                    "imported": imported,
+                })));
+            }
+        }
+        let registered = registered.map(|session| {
+            // The counts as stored (recount happened in upsert).
+            let page = self.pages.get(space);
+            page.and_then(|page| {
+                page.shared
+                    .lock()
+                    .unwrap()
+                    .state
+                    .cookie_sessions
+                    .get(&session.id)
+                    .cloned()
+            })
+            .unwrap_or(session)
+        });
         // Non-blocking: agents and the window decide (spec 017 risks, spec 018 UI).
+        let storage_hosts: Vec<String> = selections
+            .iter()
+            .flat_map(|selection| &selection.report.origins)
+            .map(|origin| origin_host(origin))
+            .collect();
         let warnings = import_warnings(
             cookies
                 .iter()
                 .zip(&results)
                 .filter(|(_, result)| **result == Some(true))
-                .map(|(cookie, _)| cookie.host()),
+                .map(|(cookie, _)| cookie.host())
+                .chain(storage_hosts.iter().map(String::as_str)),
             &prepared.report.policy,
         );
         let allowed = query.sensitive_allowance().unwrap_or_default().categories();
@@ -491,7 +575,7 @@ impl Engine {
         if failed > 0 {
             skipped.insert("setFailed".into(), failed);
         }
-        Ok(json!({
+        let mut response = json!({
             "space": space,
             "session": registered,
             "replaced": replaced.as_ref().map(|old| json!({"id": old.id, "deleted": replaced_deleted})),
@@ -511,7 +595,17 @@ impl Engine {
             "warnings": warnings,
             "lifetime": "space",
             "values": "never-returned",
-        }))
+        });
+        // Spec 040: without `include` the response is exactly the spec 017 one.
+        if query.include.is_some() {
+            extend_import_response(
+                &mut response,
+                &query.import_stores()?,
+                prepared.local_storage.as_ref().map(|s| &s.report),
+                prepared.session_storage.as_ref().map(|s| &s.report),
+            );
+        }
+        Ok(response)
     }
 
     fn cookies_list(&mut self, space: &str, query: &CookiesQuery) -> Result<Value, CommandError> {
@@ -582,13 +676,31 @@ impl Engine {
                     )
                 })?;
             let deleted = delete_keys(&manager, &session.keys, &cancel)?;
+            let (storage, pending) = self.remove_storage_keys(space, &session.storage_keys)?;
             let page = self.pages.get(space).ok_or("Unknown space")?;
-            page.shared.lock().unwrap().state.cookie_sessions.remove(id);
-            return Ok(json!({
+            let removed = {
+                let mut surface = page.shared.lock().unwrap();
+                let sessions = &mut surface.state.cookie_sessions;
+                let removed = sessions.remove(id);
+                // Spec 040: keys DevTools could not reach (origin without a frame in a
+                // navigated space) stay with the session for a later clear.
+                if let Some(mut left) = removed.clone().filter(|_| !pending.is_empty()) {
+                    left.keys.clear();
+                    left.storage_keys = pending.clone();
+                    left.recount();
+                    let _ = sessions.upsert(left);
+                }
+                removed.is_some() && pending.is_empty()
+            };
+            let mut response = json!({
                 "space": space,
                 "deleted": deleted,
-                "sessionsRemoved": session_ids(vec![id.clone()]),
-            }));
+                "sessionsRemoved": session_ids(if removed { vec![id.clone()] } else { Vec::new() }),
+            });
+            if !session.storage_keys.is_empty() {
+                response["storageRemoved"] = storage;
+            }
+            return Ok(response);
         }
         let (predicate, filters): (DeletePredicate, Option<Vec<String>>) = if query.all_domains() {
             (Arc::new(|_: &CookieKey| true), None)
@@ -613,6 +725,140 @@ impl Engine {
             "deleted": deleted,
             "sessionsRemoved": session_ids(removed),
         }))
+    }
+}
+
+// ---- Spec 040: web storage of a cookies import ----
+
+fn storage_import_failed(message: String) -> CommandError {
+    CommandError::new("STORAGE_IMPORT_FAILED", message)
+}
+
+fn seed_slot<'a>(seeds: &mut Vec<super::state::SeedOrigin<'a>>, origin: &'a str) -> usize {
+    if let Some(index) = seeds.iter().position(|seed| seed.origin == origin) {
+        return index;
+    }
+    seeds.push(super::state::SeedOrigin {
+        origin,
+        writes: Vec::new(),
+        removes: Vec::new(),
+    });
+    seeds.len() - 1
+}
+
+/// The seed of an import: per origin, the old session's keys to remove and the new items.
+fn storage_seeds<'a>(
+    prepared: &'a nautaz_import::PreparedImport,
+    removes: &'a [StorageItemKey],
+) -> Vec<super::state::SeedOrigin<'a>> {
+    let mut seeds = Vec::new();
+    for key in removes {
+        let index = seed_slot(&mut seeds, &key.origin);
+        seeds[index].removes.push((key.area, key.key.as_str()));
+    }
+    for (area, selection) in [
+        (StorageArea::Local, &prepared.local_storage),
+        (StorageArea::Session, &prepared.session_storage),
+    ] {
+        for origin in selection.iter().flat_map(|selection| &selection.origins) {
+            let index = seed_slot(&mut seeds, &origin.origin);
+            for item in &origin.items {
+                seeds[index]
+                    .writes
+                    .push((area, item.key.as_str(), item.value.as_str()));
+            }
+        }
+    }
+    seeds
+}
+
+impl Engine {
+    /// Spec 040 (D3): web storage goes only into a fresh space (no navigation yet), like
+    /// `state load`, so the items are in place before any page script of the origin runs.
+    fn storage_import_check_fresh(&self, space: &str) -> Result<(), CommandError> {
+        let page = self.pages.get(space).ok_or("Unknown space")?;
+        let surface = page.shared.lock().unwrap();
+        if !surface.is_fresh() {
+            return Err(CommandError::new(
+                "STORAGE_SPACE_NOT_FRESH",
+                "importing localStorage/sessionStorage needs a fresh space (no navigation yet): create a new space and import before navigating",
+            ));
+        }
+        if let Some(error) = surface.state.renderer_crashed() {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Spec 040: remove the web storage keys of one import session. Origins with a live
+    /// frame are reached directly over DevTools; in a fresh space the others go through
+    /// the seed document. In a navigated space DevTools cannot reach an origin without a
+    /// frame (CEF 154): those keys are returned as pending, with their origins in
+    /// `pendingOrigins`, so a clear from a page of that origin finishes the job.
+    fn remove_storage_keys(
+        &mut self,
+        space: &str,
+        keys: &[StorageItemKey],
+    ) -> Result<(Value, Vec<StorageItemKey>), CommandError> {
+        if keys.is_empty() {
+            return Ok((
+                json!({"localStorage": 0, "sessionStorage": 0, "failed": 0}),
+                Vec::new(),
+            ));
+        }
+        let page = self.pages.get(space).ok_or("Unknown space")?;
+        let fresh = page.shared.lock().unwrap().is_fresh();
+        let live = super::storage::space_origins(page);
+        let count = |area: StorageArea, keys: &[&StorageItemKey]| {
+            keys.iter().filter(|key| key.area == area).count()
+        };
+        let (direct, seeded): (Vec<&StorageItemKey>, Vec<&StorageItemKey>) = keys
+            .iter()
+            .partition(|key| live.contains(&key.origin) || !fresh);
+        let mut removed: Vec<&StorageItemKey> = Vec::new();
+        let mut pending: Vec<StorageItemKey> = Vec::new();
+        if !direct.is_empty() {
+            let mut devtools = super::devtools::DevTools::open_shared(&page.browser)
+                .map_err(CommandError::from)?;
+            let _ = devtools.call("DOMStorage.enable", json!({}));
+            for key in direct {
+                let reachable = live.contains(&key.origin);
+                match reachable.then(|| {
+                    super::storage::remove_entry(&mut devtools, &key.origin, key.area, &key.key)
+                }) {
+                    Some(Ok(())) => removed.push(key),
+                    _ => pending.push(key.clone()),
+                }
+            }
+        }
+        if !seeded.is_empty() {
+            let mut seeds: Vec<super::state::SeedOrigin<'_>> = Vec::new();
+            for key in &seeded {
+                match seeds.iter_mut().find(|seed| seed.origin == key.origin) {
+                    Some(seed) => seed.removes.push((key.area, &key.key)),
+                    None => seeds.push(super::state::SeedOrigin {
+                        origin: &key.origin,
+                        writes: Vec::new(),
+                        removes: vec![(key.area, &key.key)],
+                    }),
+                }
+            }
+            super::state::seed_storage(page, &seeds, storage_import_failed)?;
+            removed.extend(seeded);
+        }
+        let mut pending_origins: Vec<&str> =
+            pending.iter().map(|key| key.origin.as_str()).collect();
+        pending_origins.sort_unstable();
+        pending_origins.dedup();
+        let mut report = json!({
+            "localStorage": count(StorageArea::Local, &removed),
+            "sessionStorage": count(StorageArea::Session, &removed),
+            "failed": pending.len(),
+        });
+        if !pending.is_empty() {
+            report["pendingOrigins"] = json!(pending_origins);
+        }
+        Ok((report, pending))
     }
 }
 

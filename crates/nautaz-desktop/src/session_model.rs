@@ -440,6 +440,9 @@ pub fn action_query(action: CookiesAction) -> CookiesQuery {
         all_domains: None,
         include_session: None,
         allow_sensitive: None,
+        include: None,
+        origins: None,
+        max_storage_bytes: None,
         session: None,
         reset: None,
         limit: None,
@@ -598,7 +601,10 @@ mod tests {
                 profile: "tienda.json".into(),
                 via: SourceVia::StateFile,
             },
+            local_storage: None,
+            session_storage: None,
             keys: Vec::new(),
+            storage_keys: Vec::new(),
         };
         let picker = picker(&sources());
         assert_eq!(
@@ -657,7 +663,10 @@ mod tests {
                 profile: profile.into(),
                 via: SourceVia::Explicit,
             },
+            local_storage: None,
+            session_storage: None,
             keys: Vec::new(),
+            storage_keys: Vec::new(),
         }
     }
 

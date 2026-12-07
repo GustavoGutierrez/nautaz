@@ -11,6 +11,82 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-07
+
+Two fixes to the design QA tools of 0.6.0, found in a real QA of an Angular Material app
+(spec 041).
+
+### Fixed
+
+- `canopy style` with `state` read the first frame of a CSS transition (the normal color, or
+  an intermediate one) instead of the forced state's value. The transitions the forced state
+  starts are now finished before the read, and the ones back after it is cleared, so nothing is
+  left fading (`state.transitions:"finished"`).
+- `canopy font` `matching` could select an unloaded face of a family split by `unicode-range`
+  (Google Fonts declares one face per subset per weight). The face is now the one that covers
+  the element's text, as Chromium resolves it; each face reports `unicodeRange` and
+  `selectedFaces` lists every face the text uses.
+
+## [0.6.0] - 2026-12-07
+
+Reuse a single-page app's browser session: `cookies import` also brings `localStorage` and
+`sessionStorage` (spec 040, Linux). Design QA without JavaScript: computed styles with forced
+states, font face matching, alignment checks and pointer commands by locator (spec 041).
+
+### Added
+
+- `cookies import` takes `include` (`cookies`, `localStorage`, `sessionStorage`; default
+  `["cookies"]`). Many single-page apps keep the login in `localStorage`, so with cookies alone
+  they land on the login page. The stores are read from a private copy of the profile's
+  LevelDB (the source browser may stay open and is never modified) and written into a new space
+  before any page of the origin runs.
+- `origins` narrows web storage to exact origins (`http://localhost:4200`), always under the
+  mandatory `domains`. `maxStorageBytes` caps one import (default 50 MiB). An origin over
+  Chromium's 10 MiB per area, or past the cap, is skipped whole, never truncated.
+- Results carry counts only (`localStorage:{origins, items, bytes, skipped}`). Values never
+  appear in results, `status`, errors, activity, evidence, HAR or logs, and `storage get` keeps
+  redacting sensitive keys. Sensitive sites follow the cookie rules (`SENSITIVE_SKIPPED`,
+  `allowSensitive`).
+- sessionStorage merges the keys of every tab of an origin in the source. A key whose tabs
+  disagree is skipped as `conflicting`.
+- `cookies clear` `session:ID` also removes the storage keys that import wrote
+  (`storageRemoved`), and `status.cookieSessions` shows the storage counts.
+- New errors: `STORAGE_SPACE_NOT_FRESH`, `STORAGE_SOURCE_UNREADABLE` (a corrupt store; nothing
+  is imported, cookies included) and `STORAGE_IMPORT_FAILED`.
+- `capabilities.cookies` advertises `include` and the web storage rules. MCP `act` cookies
+  accepts `include` and `origins`. The skill has a recipe for single-page app sessions.
+- `canopy style` (spec 041): read-only computed CSS of every element a `ref`, `selector`, `text`
+  or `role`+`name` matches, from an allowlist of layout and visual properties (default set when
+  omitted; shorthands with equal sides folded, e.g. `"border-radius":"4px"`), with `pseudo`
+  (`::before`, `::placeholder`…) and `state` (`hover`, `focus`, `active`, `focus-visible`,
+  `focus-within`, `visited`). The state is forced with DevTools only for the read and always
+  cleared; the mouse and focus do not move. No lease; `content` and URL-bearing properties are
+  never read.
+- `canopy font` reports `matching`: the `@font-face` faces of the family (`src` redacted), the
+  face CSS font matching selects, `variable`, `synthesized:{bold,italic}` (Chromium's rules) and
+  a `mismatch`/`note` such as "declared weight 600 has no face; the nearest available face is
+  700". It also returns the declared stretch, `variationSettings` and `font-synthesis`;
+  `rendered` is documented as the platform font name (a variable font reports its default
+  instance).
+- `canopy align`: compares one coordinate (`x`/`y`, `start`/`center`/`end`) of two element
+  sets, one against many or pairwise, with `delta` per pair and a summary (`tolerance`).
+- `click`, `hover`, `scrollTo`, `drag` endpoints, `act` click and the plan steps accept a
+  `locator` (`role`+`name`, `name`, `text`, `selector`), resolved to the single visible match
+  (`ELEMENT_NOT_FOUND`/`AMBIGUOUS_ELEMENT` otherwise). MCP `act` too.
+- `find` with an exact name that matches nothing returns `near` candidates (names that contain
+  it), e.g. a button named `add Create new universe` because of an icon ligature. Exact
+  matching stays the default.
+- The skill has a design QA decision gate and recipes for design QA and SPA deep links.
+
+### Changed
+
+- `expect` `url` with an unknown field (`"contains":"/x"`) lists the fields of that assertion
+  and the `match` modes.
+
+### Fixed
+
+- The «Copy» buttons of the inspector's Details panel no longer overlap.
+
 ## [0.5.0] - 2026-12-07
 
 The browser engine runs on Windows, and on macOS as a service (spec 034).

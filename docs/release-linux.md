@@ -183,7 +183,7 @@ nautaz update status --root ~/.local/opt/nautaz
 
 1. El desarrollo diario va a `develop` (directo o con ramas de trabajo que se fusionan en `develop`). Ningún workflow se dispara con push a `develop` ni con PR hacia `develop`.
 2. Antes de abrir el PR, subir la versión, escribir las notas de la versión en inglés y en español ([Notas de versión](#notas-de-versión-en-y-es)) y probar el paquete en local (abajo).
-   - **El PR a `main` es solo para publicar un release.** Para validar en el CI sin publicar (por ejemplo, un arreglo de Windows o macOS), lanzar los workflows a mano sobre `develop`: `gh workflow run release-linux.yml --ref develop` (compila `package`, `windows` y `macos`; `publish` nunca corre fuera de un push a `main`), y `ci.yml`, `platforms.yml` o `supply-chain.yml` igual. Resultado con `gh run list --workflow release-linux.yml -L 1`.
+   - **El PR a `main` es solo para publicar un release.** Para validar en el CI sin publicar (por ejemplo, un arreglo de Windows o macOS), lanzar los workflows a mano sobre `develop`: `gh workflow run release-linux.yml --ref develop` (compila `package`, `windows` y `macos`; `publish` nunca corre fuera de un push a `main`), y `ci.yml` o `supply-chain.yml` igual. Resultado con `gh run list --workflow release-linux.yml -L 1`.
 3. Abrir el PR `develop`→`main`. Se ejecutan todos los workflows (tabla de CI). `release-linux` falla si la rama de origen no es `develop` o si el tag `v<versión>` ya existe (versión sin subir). Los `.deb`/`.tar.gz`/`.AppImage` quedan como artefactos del workflow (14 días) para revisarlos; no se publica nada.
 4. Al fusionar el PR, el push a `main` vuelve a compilar y empaquetar, y el job `publish` crea el GitHub Release `v<versión>` con el `.deb`, el `.tar.gz`, el `.AppImage`, sus `.sha256`, el SBOM (`nautaz-<V>-sbom.cdx.json`), el informe de licencias (`nautaz-<V>-THIRD_PARTY_LICENSES.md`) y, desde la spec 028, el instalador y el zip de Windows (obligatorios) y el `.dmg` de macOS (si su job terminó bien), sin firmar ([guía](release-windows-macos.md)). También sube `latest.json`, el índice público de descargas ([abajo](#latestjson-índice-público-de-descargas)). Las notas del release son la entrada de la versión en `CHANGELOG.md` (inglés) seguida de la de `CHANGELOG.es.md` (español), más un bloque de descargas, generadas con `scripts/release_notes.py`. Si el tag ya existe, falla sin publicar.
 
@@ -234,14 +234,15 @@ Es un envoltorio de `scripts/package-linux.sh`; acepta `--features` y pasa el re
 
 | Workflow | Disparadores | Jobs (checks) |
 | --- | --- | --- |
-| `ci.yml` | PR a `main`, manual | `quality`, `core (ubuntu-24.04)`, `core (windows-latest)`, `cef-api-check` |
-| `platforms.yml` | PR a `main`, manual | `neutral (windows-latest)`, `neutral (macos-latest)`, `neutral (ubuntu-22.04)` |
+| `ci.yml` | PR a `main`, manual | `checks` (fmt, clippy, pureza de crates, `cargo test`, `cef-check` + clippy de CEF/desktop, en un solo runner) |
 | `supply-chain.yml` | PR a `main`, manual | `audit` (`cargo deny` + SBOM) |
 | `libvpx-source-build.yml` | PR a `main` que toca `Cargo.lock`, `crates/nautaz-cef/**` o el propio workflow; manual | `source-build` (~11 min) |
-| `release-linux.yml` | PR a `main`, push a `main` (fusión), manual | `version`, `package`, `windows`, `macos` (spec 028, [guía](release-windows-macos.md)); `publish` solo en push a `main` |
+| `release-linux.yml` | PR a `main`, push a `main` (fusión), manual | PR y manual: `version`, `package`, `windows`, `macos` (con `cargo test` nativo y smoke del motor; spec 028/034, [guía](release-windows-macos.md)). Push a `main`: solo `version` y `publish` |
 
 - Ya no hay ejecuciones programadas: el escaneo semanal de avisos RustSec (`supply-chain`) y el build semanal de libvpx desde fuente **no se ejecutan solos**. Para ver avisos nuevos sin cambiar código, lanzarlos a mano (`gh workflow run supply-chain.yml --ref main`, o desde la pestaña Actions).
-- `workflow_dispatch` de `release-linux` solo valida y empaqueta; nunca publica.
+- **Cada release compila una sola vez.** Al fusionar, `publish` no recompila: busca el run `pull_request` de `release-linux` de la cabeza del PR, comprueba que `main` tiene exactamente ese árbol, espera a que termine si sigue en marcha (hasta ~170 min) y publica sus artefactos (retención 14 días). Exige `package` y `windows` en verde; **no cancelar el run de release del PR**: si se cancela o falla, relanzarlo y luego relanzar `publish`. Si `main` difiere de la cabeza del PR, falla sin publicar.
+- Ya no existe `platforms.yml`: `cargo test` de Windows y macOS corre en los jobs `windows`/`macos` del release, y el de Linux en `checks`.
+- `workflow_dispatch` de `release-linux` valida y empaqueta; solo publica con `prerelease: true` desde `develop` (pre-release `v<versión>-rc.<run>`, sin `latest.json`).
 - Concurrencia: un push nuevo al mismo PR/rama cancela la ejecución anterior. El job `publish` tiene su propio grupo (`release-linux-publish`) sin cancelación: nunca se corta a mitad de publicar.
 - Sin bucles: no hay disparador por tags; el tag lo crea `gh release create` con `GITHUB_TOKEN`, cuyos eventos no lanzan workflows. `contents: write` solo lo tiene el job `publish`.
 - Features del bundle publicado: `RELEASE_FEATURES` en `release-linux.yml` (`desktop,recording`, igual que el build local).
@@ -251,7 +252,7 @@ Es un envoltorio de `scripts/package-linux.sh`; acepta `--features` y pasa el re
 
 ### Protección de `main` (pendiente de aplicar; no la cambia ningún script)
 
-Exige PR, los checks de arriba en verde y ninguna fusión ni push directo, también para administradores. `libvpx-source-build` no se incluye porque tiene filtro de rutas (si no se dispara, el check quedaría pendiente para siempre); `neutral (macos-latest)` puede quitarse si los runners de macOS no se asignan; el job `macos` del release no es obligatorio por el mismo motivo (`publish` no lo exige).
+Exige PR, los checks de arriba en verde y ninguna fusión ni push directo, también para administradores. `libvpx-source-build` no se incluye porque tiene filtro de rutas (si no se dispara, el check quedaría pendiente para siempre); el job `macos` del release no es obligatorio por el mismo motivo (`publish` no lo exige).
 
 ```bash
 gh api -X PUT repos/GustavoGutierrez/nautaz/branches/main/protection \
@@ -260,13 +261,7 @@ gh api -X PUT repos/GustavoGutierrez/nautaz/branches/main/protection \
   "required_status_checks": {
     "strict": true,
     "checks": [
-      {"context": "quality"},
-      {"context": "core (ubuntu-24.04)"},
-      {"context": "core (windows-latest)"},
-      {"context": "cef-api-check"},
-      {"context": "neutral (windows-latest)"},
-      {"context": "neutral (macos-latest)"},
-      {"context": "neutral (ubuntu-22.04)"},
+      {"context": "checks"},
       {"context": "audit"},
       {"context": "version"},
       {"context": "package"},

@@ -419,6 +419,7 @@ fn act() -> Value {
     );
     properties.insert("edge".into(), strings(&["top", "bottom", "left", "right"]));
     properties.insert("gesture".into(), gesture_schema());
+    properties.insert("locator".into(), json!({"type": "object"}));
     properties.insert("dialogAction".into(), strings(&["accept", "dismiss"]));
     properties.insert(
         "files".into(),
@@ -431,7 +432,7 @@ fn act() -> Value {
     properties.insert(
         "cookies".into(),
         cookies_schema(
-            "import {from?, domains | allDomains, includeSession, allowSensitive (only on the user's explicit request)}, clear {session | domains | allDomains}, setDefault {from | reset}. Values never returned.",
+            "import {from?, domains | allDomains, include (+localStorage/sessionStorage), origins, includeSession, allowSensitive (only on the user's explicit request)}, clear {session | domains | allDomains}, setDefault {from | reset}. Values never returned.",
             &["import", "clear", "setDefault"],
         ),
     );

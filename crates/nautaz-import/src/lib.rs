@@ -6,6 +6,7 @@
 //! - [`crypto`] + [`keyring`]: Chromium `os_crypt` (`v10`/`v11`) and the Secret Service.
 //! - [`cookies`]: the cookie store reader (the only store implemented today).
 //! - [`state_key`] (spec 033): encrypted state files with a key in the Secret Service.
+//! - [`web_storage`] (spec 040): `localStorage`/`sessionStorage` (LevelDB) of a profile.
 //!
 //! No CEF here. No value of any cookie or key reaches `Debug`, errors or logs.
 
@@ -15,13 +16,17 @@ pub mod defaults;
 pub mod keyring;
 pub mod source;
 pub mod state_key;
+pub mod web_storage;
 
 pub use cookies::{ImportOptions, ImportReport, ImportedCookie, Priority, SameSite};
 pub use defaults::{ConfiguredDefault, DefaultInputs, ResolvedSource};
 pub use keyring::{Keyring, SecretService};
 pub use source::{Catalog, SystemCatalog};
 
-use nautaz_protocol::{BrowserKind, CommandError, CookiesQuery, ImportSource, ResolvedFrom};
+use nautaz_protocol::{
+    BrowserKind, CommandError, CookiesQuery, ImportSource, ImportStore, ResolvedFrom, StorageArea,
+    StorageBudget, WebStorageRules, WebStorageSelection, select_web_storage,
+};
 use serde_json::{Value, json};
 
 /// Platforms where profiles are read (`capabilities.cookies.platforms`).
@@ -52,12 +57,17 @@ pub fn inputs(flag: Option<&ImportSource>, get: &dyn Fn(&str) -> Option<String>)
     }
 }
 
-/// Cookies of the resolved profile, ready to set (values only inside `cookies`).
+/// Cookies (and, spec 040, web storage) of the resolved profile, ready to set (values only
+/// inside `cookies` and the storage items).
 #[derive(Debug)]
 pub struct PreparedImport {
     pub cookies: Vec<ImportedCookie>,
     pub report: ImportReport,
     pub resolved: ResolvedFrom,
+    /// Spec 040: selected `localStorage`, when `include` has it.
+    pub local_storage: Option<WebStorageSelection>,
+    /// Spec 040: selected `sessionStorage`, when `include` has it.
+    pub session_storage: Option<WebStorageSelection>,
 }
 
 /// Resolve the source of `query` (an `import`) and read its cookies.
@@ -81,12 +91,46 @@ pub fn prepare_import(
         browser: resolved.installation.browser,
         allowance: query.sensitive_allowance()?,
     };
-    let (cookies, report) =
-        cookies::read_profile_cookies(&resolved.profile_dir(), &options, keyring)?;
+    let stores = query.import_stores()?;
+    let profile_dir = resolved.profile_dir();
+    // Spec 040: everything is read before anything is applied, so a store that cannot be
+    // read fails the whole import with nothing changed in the space.
+    let (cookies, mut report) = if stores.contains(&ImportStore::Cookies) {
+        cookies::read_profile_cookies(&profile_dir, &options, keyring)?
+    } else {
+        (Vec::new(), ImportReport::default())
+    };
+    let wanted_origins = query.import_origins()?;
+    let mut budget = StorageBudget::new(query.storage_budget_bytes());
+    let mut select = |area: StorageArea| -> Result<Option<WebStorageSelection>, CommandError> {
+        let store = match area {
+            StorageArea::Local => ImportStore::LocalStorage,
+            StorageArea::Session => ImportStore::SessionStorage,
+        };
+        if !stores.contains(&store) {
+            return Ok(None);
+        }
+        let decoded = web_storage::read_area(&profile_dir, area)?;
+        let rules = WebStorageRules {
+            domains: options.domains.as_deref(),
+            origins: wanted_origins.as_deref(),
+            allowance: &options.allowance,
+        };
+        Ok(Some(select_web_storage(
+            decoded,
+            &rules,
+            &mut budget,
+            &mut report.policy,
+        )))
+    };
+    let local_storage = select(StorageArea::Local)?;
+    let session_storage = select(StorageArea::Session)?;
     Ok(PreparedImport {
         cookies,
         report,
         resolved: resolved.from,
+        local_storage,
+        session_storage,
     })
 }
 
@@ -237,4 +281,69 @@ pub fn set_default(
     .map(|(_, via)| via);
     report["overriddenBy"] = json!(overridden);
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoKeyring;
+    impl Keyring for NoKeyring {
+        fn password(
+            &self,
+            _browser: BrowserKind,
+        ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, CommandError> {
+            panic!("a web-storage-only import never asks the keyring")
+        }
+    }
+
+    fn query(params: Value) -> CookiesQuery {
+        let query: CookiesQuery = serde_json::from_value(params).unwrap();
+        query.validate().unwrap();
+        query
+    }
+
+    fn fixture_root() -> String {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/web-storage")
+            .display()
+            .to_string()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn s040_r10_prepare_reads_web_storage_without_cookies_or_keyring() {
+        let catalog = SystemCatalog::from_env(&|_| None);
+        let prepared = prepare_import(
+            &query(
+                json!({"action":"import","space":"s","domains":["localhost"],
+                "include":["localStorage","sessionStorage"],
+                "origins":["http://localhost:47801"],
+                "from":{"userDataDir": fixture_root(), "profile":"Default"}}),
+            ),
+            &DefaultInputs::default(),
+            &catalog,
+            &NoKeyring,
+        )
+        .unwrap();
+        assert!(prepared.cookies.is_empty());
+        let local = prepared.local_storage.unwrap();
+        assert_eq!(local.report.origins, vec!["http://localhost:47801"]);
+        assert_eq!(local.report.items, 3);
+        assert_eq!(local.report.skipped.get("filtered"), Some(&1));
+        let session = prepared.session_storage.unwrap();
+        assert_eq!(session.report.items, 2);
+        // The import budget is shared by both areas.
+        let small = prepare_import(
+            &query(json!({"action":"import","space":"s","allDomains":true,
+                "include":["localStorage"],"maxStorageBytes":1048576,
+                "from":{"userDataDir": fixture_root(), "profile":"Default"}})),
+            &DefaultInputs::default(),
+            &catalog,
+            &NoKeyring,
+        )
+        .unwrap();
+        assert!(small.session_storage.is_none());
+        assert_eq!(small.local_storage.unwrap().report.origins.len(), 2);
+    }
 }

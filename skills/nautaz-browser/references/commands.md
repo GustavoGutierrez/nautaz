@@ -228,6 +228,17 @@ change. Searches the document, same-origin iframes and open shadow roots (`ax` a
 
 No match is `total:0`, not an error; several matches are all listed (the agent chooses).
 
+**Name matching (spec 041).** `role`+`name` and `name` alone stay **exact** by default
+(whitespace-normalized, case-sensitive). When an exact name matches nothing, the result adds
+`near` — up to 5 `{ref, role, name}` whose name *contains* the text (case-insensitive) — and
+`nearRule`. Typical case: an icon ligature in the accessible name (`<mat-icon>add</mat-icon>
+Create new universe` is named `add Create new universe`). Use one of the `near` refs, or ask
+again with `"exact":false`:
+
+```json
+{"method":"find","params":{"space":"SP","locator":{"role":"button","name":"Create new universe","exact":false}}}
+```
+
 ### `text` (no lease) — full visible text, paged
 
 Reads the whole visible text of a scope (no 200-char name cut). One structural walk with
@@ -516,17 +527,17 @@ held, `false` when sent at the bound.
 
 | Method | Params (defaults) | Result |
 | --- | --- | --- |
-| `click` | `ref` (+`revision?`) **or** `x`+`y`; `button` `left`/`right`/`middle` (left); `clickCount` 1–3 (1); `modifiers` {shift,control,alt,meta} | `{accepted, point, button, clickCount, target, focus:{before,after}}` |
+| `click` | `ref` (+`revision?`) **or** `x`+`y` **or** `locator`; `button` `left`/`right`/`middle` (left); `clickCount` 1–3 (1); `modifiers` {shift,control,alt,meta} | `{accepted, point, button, clickCount, target, focus:{before,after}}` |
 | `type` | `text`; `ref?`+`revision?` (else the focused field) | `{accepted, target, focus}`; inserts at the caret, does not clear |
 | `fill` | `text`; `ref?`+`revision?` | replaces the whole value |
 | `clear` | `ref?`+`revision?` | empties the field |
 | `press` | `key`: `Enter`/`Return`, `Tab`, `Escape`/`Esc`, `Backspace`, `Delete`/`Del`, `ArrowLeft/Up/Right/Down` (or `Left`…), `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Space`, `F1`–`F12`, one ASCII letter/digit; modifiers `Shift`, `Ctrl`/`Control`, `Alt`, `Meta`/`Cmd`/`Command` joined with `+` | `{accepted, focus}`; works without focus |
 | `select` | `ref` (+`revision?`), exactly one of `value` or `label` (≤ 1000 bytes) | `{accepted, selectedValue, selectedLabel, revision, target, focus}`; DOM `input`/`change`, no native popup; unknown → `OPTION_NOT_FOUND` |
-| `hover` | `ref`(+`revision?`) or `x`+`y` | `{accepted, point, target}` |
-| `drag` | `from`, `to` (each `{ref}` or `{x,y}`), `steps` 1–64 (8), `button`, `modifiers`, `revision?` (needs a ref) | `{accepted, from, to, steps}` |
+| `hover` | `ref`(+`revision?`), `x`+`y` or `locator` | `{accepted, point, target}` |
+| `drag` | `from`, `to` (each `{ref}`, `{x,y}` or `{locator}`), `steps` 1–64 (8), `button`, `modifiers`, `revision?` (needs a ref) | `{accepted, from, to, steps}` |
 | `mouseMove` | `x`, `y`, `modifiers` | `{accepted, point}` |
 | `wheel` | `x`, `y`, `deltaX` (0), `deltaY` (0), `modifiers` | `{accepted, point, deltaX, deltaY, positiveDeltaY:"up"}` |
-| `scrollTo` | exactly one of `ref`(+`revision?`), `edge` (`top`/`bottom`/`left`/`right`) or `x`/`y` (≥ 0) | `{accepted, scrollX, scrollY, scrollWidth, scrollHeight, clientWidth, clientHeight, revision, target}` |
+| `scrollTo` | exactly one of `ref`(+`revision?`), `locator`, `edge` (`top`/`bottom`/`left`/`right`) or `x`/`y` (≥ 0) | `{accepted, scrollX, scrollY, scrollWidth, scrollHeight, clientWidth, clientHeight, revision, target}` |
 | `scrollBy` | `dx` (0), `dy` (0), aliases `deltaX`/`deltaY` (same sign); positive `dy` = down; ≤ 10000 | same as `scrollTo` + `scroller` (`window`, or `element` with `container` when only an inner `overflow:auto` box can scroll) |
 | `scroll` | `delta_y` (snake case; positive = **up**, wheel semantics) | `{accepted, positiveDelta:"up"}`; legacy, prefer `scrollBy` |
 | `touch` | `gesture` (below) | `{accepted, gesture, pointerType:"touch", delivery, events, touchIds, target, durationMs, …}` |
@@ -543,6 +554,10 @@ held, `false` when sent at the bound.
 {"method":"select","params":{"space":"SP","ref":"r18","label":"Mexico"}}
 {"method":"select","params":{"space":"SP","ref":"r18","value":"mx"}}
 {"method":"hover","params":{"space":"SP","ref":"r6"}}
+{"method":"hover","params":{"space":"SP","locator":{"selector":"button.new-item"}}}
+{"method":"click","params":{"space":"SP","locator":{"role":"button","name":"Guardar"}}}
+{"method":"scrollTo","params":{"space":"SP","locator":{"text":"Pie de página"}}}
+{"method":"drag","params":{"space":"SP","from":{"locator":{"selector":"#card-1"}},"to":{"locator":{"selector":"#done"}}}}
 {"method":"drag","params":{"space":"SP","from":{"ref":"r4"},"to":{"x":400,"y":300},"steps":12}}
 {"method":"mouseMove","params":{"space":"SP","x":10,"y":10}}
 {"method":"wheel","params":{"space":"SP","x":640,"y":400,"deltaY":-240}}
@@ -551,6 +566,15 @@ held, `false` when sent at the bound.
 {"method":"scrollBy","params":{"space":"SP","dy":600}}
 {"method":"scroll","params":{"space":"SP","delta_y":120}}
 ```
+
+**`locator` targets (spec 041).** `click`, `hover`, `scrollTo`, `drag` endpoints, the `click`
+action of `act` and the matching plan steps accept `locator`, the same object as `find`/`expect`
+(`{role, name?, exact?}`, `{name, exact?}`, `{text, exact?}`, `{selector}`; a ref goes in `ref`,
+not inside it). It is resolved to the one **visible** match (document, open shadow roots,
+same-origin iframes), then the command runs the normal ref path (scroll into view, hit-test,
+`TARGET_OBSCURED`, `target` in the result). None → `ELEMENT_NOT_FOUND` (with `near` candidates
+when the name was exact); several → `AMBIGUOUS_ELEMENT` with `candidates` and `total`. A
+top-level `selector` is not a field: use `locator:{selector}`. `touch` keeps `ref`/`x,y`.
 
 Failures before any input is sent: `NO_TARGET` (point hits nothing actionable), `NO_FOCUS`
 (`type`/`fill`/`clear` without an editable focus), `STALE_REFERENCE`, `TARGET_OBSCURED`,
@@ -587,7 +611,7 @@ feature detection (`ontouchstart`, `maxTouchPoints`).
 
 | `action.kind` | Fields |
 | --- | --- |
-| `click` | `ref`(+`revision?`) or `x`+`y` |
+| `click` | `ref`(+`revision?`), `x`+`y` or `locator` |
 | `type` / `fill` | `text` (focused field; no ref) |
 | `press` | `key` |
 | `clear` | (focused field) |
@@ -925,7 +949,8 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 
 Copy the user's logged-in session from an installed Chromium-based browser (Chrome, Brave,
 Chromium, Edge, Vivaldi, or any user data dir in that format) into a space, so the site is
-already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies only.
+already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies by default;
+`include` adds the profile's `localStorage`/`sessionStorage` (spec 040, below).
 
 - **Values never leave the engine**: not in results, `list`, `status`, errors or evidence.
   Results carry names, domains, flags and counts.
@@ -974,12 +999,48 @@ already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies
 
 | `action` | Params | Result |
 | --- | --- | --- |
+- **Web storage (spec 040)**: many SPAs keep the session in `localStorage` (e.g. Angular with
+  ngrx-store-localstorage), so cookies alone land on the login page. `include` is a set of
+  `"cookies"` (default), `"localStorage"`, `"sessionStorage"`; without `include` the request
+  and its result are exactly the cookie import above. `indexedDb` is not importable
+  (`INVALID_ARGUMENT`). Same `from`, same mandatory `domains`/`allDomains`, same sensitive-site
+  policy (applied to the origin's host; `skipped.sensitive` counts items and feeds
+  `SENSITIVE_SKIPPED`), same lease, same session and `clear`.
+  - Web storage is per origin (`scheme://host[:port]`): `domains:["localhost"]` takes
+    `http://localhost:4200` and `http://localhost:3000`; `origins:["http://localhost:4200"]`
+    (exact, normalized: lowercase host, default port dropped; each must be under `domains`)
+    narrows it to one. `origins` and `maxStorageBytes` need web storage in `include`.
+  - **Fresh space only**: storage is written before any page of the origin runs (Nautaz serves
+    `<origin>/__nautaz_state__` itself and aborts every other request, like `state load`), so
+    import into a new space before navigating; otherwise `STORAGE_SPACE_NOT_FRESH`. Several
+    imports into the same fresh space are fine. The space stays on `about:blank` with no history.
+  - Limits: an origin over Chromium's 10 MiB per storage area (counted like Blink: 2 bytes per
+    UTF-16 unit of keys and values) is skipped whole as `overQuota`; `maxStorageBytes`
+    (1 MiB–256 MiB, default 50 MiB, both areas together, ≤ 10 000 items) skips whole origins
+    past the budget as `limit`. Never truncated.
+  - Skipped (counted in items): `filtered` (outside `domains`/`origins`), `sensitive`,
+    `partitioned` (third-party/nonce storage keys), `unsupportedOrigin` (not http/https),
+    `invalid`, `conflicting` (sessionStorage only: the profile keeps one namespace per tab; keys
+    of all tabs of an origin are merged and a key whose tabs disagree is skipped, never picked).
+    sessionStorage on disk follows the open tabs and may lag the live tab by a few seconds.
+  - Everything is read (from a private copy; the source may be running) before anything is
+    applied: an unreadable or corrupt store → `STORAGE_SOURCE_UNREADABLE` (with the profile
+    path) and nothing is imported, cookies included.
+  - Values are never returned (results, `status`, errors, activity, evidence, HAR, logs);
+    `storage get` keeps redacting sensitive-looking keys (`authToken` → `[redacted]`).
+  - `clear` `session:ID` also removes the web storage keys that import wrote (only those; other
+    keys of the origin and other sessions stay): `storageRemoved:{localStorage, sessionStorage,
+    failed, pendingOrigins?}`. In a navigated space DevTools only reaches origins with a frame:
+    keys of other origins stay **pending** with the session (`sessionsRemoved:[]`); clear again
+    from a page of that origin. A later import of the same source replaces the whole session
+    (cookies and storage), so import everything in one call.
+
 | `sources` | — | `{platform, browsers:[{browser,name,installed,lastUsed,default,profiles:[{dir,name,default}]}], systemDefaultBrowser, default, defaultError?}` |
 | `default` | — | `{effective, configured:{source,via}\|null, saved, auto, precedence, error?}` |
 | `setDefault` | `from` \| `reset:true` | `default` result + `saved`, `reset`, `overriddenBy` (`flag`/`env`/null) |
-| `import` | `space`, `from?`, `domains` \| `allDomains:true`, `includeSession` (true), `allowSensitive?` (`true` \| categories), `lease?` | `{session, replaced:{id,deleted}\|null, resolvedFrom, found, candidates, imported, failed, skipped:{filtered,deviceBound,sensitive,partitioned,session,expired,decryptFailed,hashMismatch,invalid,limit,setFailed}, sensitiveSkipped:{category:n}, allowSensitive:[..], perDomain, cookies:[{name,domain,path,session,secure,httpOnly}] (≤200), cookiesTruncated, dbVersion, schemes, warnings:[{code,categories?,domains,count?,message}]}` |
+| `import` | `space`, `from?`, `domains` \| `allDomains:true`, `includeSession` (true), `allowSensitive?` (`true` \| categories), `include?` (`cookies`/`localStorage`/`sessionStorage`), `origins?`, `maxStorageBytes?`, `lease?` | `{session, replaced:{id,deleted}\|null, resolvedFrom, found, candidates, imported, failed, skipped:{filtered,deviceBound,sensitive,partitioned,session,expired,decryptFailed,hashMismatch,invalid,limit,setFailed}, sensitiveSkipped:{category:n}, allowSensitive:[..], perDomain, cookies:[{name,domain,path,session,secure,httpOnly}] (≤200), cookiesTruncated, dbVersion, schemes, warnings:[{code,categories?,domains,count?,message}]}`; with `include`: + `include`, `localStorage`/`sessionStorage`:`{origins, items, bytes, skipped, sourcePresent}` |
 | `list` | `space`, `domains?`, `limit` 1–1000 (200) | `{total, matched, cookies:[{name,domain,path,hostOnly,secure,httpOnly,sameSite,session,expires,importedBy}], truncated}` |
-| `clear` | `space`, exactly one of `session` / `domains` / `allDomains:true`, `lease?` | `{deleted, sessionsRemoved}` |
+| `clear` | `space`, exactly one of `session` / `domains` / `allDomains:true`, `lease?` | `{deleted, sessionsRemoved, storageRemoved?}` (`domains`/`allDomains` clear cookies only) |
 
 ```json
 {"method":"cookies","params":{"action":"sources"}}
@@ -988,6 +1049,8 @@ already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies
 {"method":"cookies","params":{"action":"import","space":"SP","from":{"browser":"chrome","profile":"Profile 1"},"domains":["gumroad.com"]}}
 {"method":"cookies","params":{"action":"import","space":"SP","from":{"browser":"brave"},"domains":["github.com"],"includeSession":false,"lease":"TOKEN"}}
 {"method":"cookies","params":{"action":"import","space":"SP","domains":["mail.google.com"],"allowSensitive":["google"]}}
+{"method":"cookies","params":{"action":"import","space":"SP","from":{"browser":"chrome","profile":"Profile 2"},"domains":["localhost"],"include":["cookies","localStorage"],"origins":["http://localhost:4200"]}}
+{"method":"cookies","params":{"action":"import","space":"SP","domains":["app.example.com"],"include":["localStorage","sessionStorage"],"maxStorageBytes":10485760}}
 {"method":"cookies","params":{"action":"list","space":"SP","domains":["gumroad.com"]}}
 {"method":"cookies","params":{"action":"clear","space":"SP","session":"6f1c2d8e-0000-4000-8000-000000000000"}}
 {"method":"cookies","params":{"action":"clear","space":"SP","domains":["github.com"]}}
@@ -999,7 +1062,9 @@ Errors: `INVALID_ARGUMENT`, `COOKIE_NO_SOURCE` (`detected` lists what was found)
 `COOKIE_SOURCE_NOT_FOUND`, `COOKIE_PROFILE_NOT_FOUND` (`profiles`), `COOKIE_KEYRING_UNAVAILABLE`
 (no Secret Service, locked, or no entry), `COOKIE_DB_UNREADABLE`, `COOKIE_SET_FAILED`,
 `COOKIE_TIMEOUT`, `COOKIE_SESSION_NOT_FOUND`, `COOKIE_SESSION_LIMIT`,
-`COOKIE_CONFIG_UNWRITABLE`, `COOKIE_UNSUPPORTED_PLATFORM`. MCP: `inspect` `action:"cookies"`
+`COOKIE_CONFIG_UNWRITABLE`, `COOKIE_UNSUPPORTED_PLATFORM`; spec 040: `STORAGE_SPACE_NOT_FRESH`,
+`STORAGE_SOURCE_UNREADABLE`, `STORAGE_IMPORT_FAILED` (seeding failed; `effectsMayHaveApplied`,
+`session` to clear). MCP: `inspect` `action:"cookies"`
 (`sources`/`default`/`list`) and `act` `action:"cookies"` (`import`/`clear`/`setDefault`), the
 parameters in a `cookies` object and `space`/`lease` at the top level. Never part of a `plan`.
 
@@ -1011,6 +1076,8 @@ parameters in a `cookies` object and `space`/`lease` at the top level. Never par
 tab) of one origin, and the IndexedDB listing. `origin` defaults to the main document's; only
 origins with a document in the space (main frame or iframes, see `frames`) are reachable,
 others → `STORAGE_ORIGIN_NOT_LOADED` with `loaded` origins. Spaces never share storage.
+To bring the user's `localStorage`/`sessionStorage` from their browser, use `cookies import`
+with `include` (spec 040) on a fresh space; imported entries follow the same redaction rules.
 
 - **Sensitive entries**: a key that names a credential (`token`, `auth`, `session`, `jwt`,
   `password`, `secret`, `api_key`, `cookie`, `card`, `pin`, `otp`…), a JWT-shaped or
@@ -1345,7 +1412,8 @@ with `pointer-events:none`.
   cannot persist: anchor with `selector`). Transient marks (inspect/find/measure highlights) die
   with the document.
 - Targets: `ref` (+`revision`), `selector` (also searches open shadow roots and same-origin
-  iframes) or `x`/`y` (CSS px, viewport). Cross-origin frame refs `f<n>:r<m>` → `UNSUPPORTED_FRAME`.
+  iframes) or `x`/`y` (CSS px, viewport). `style` and `align` take element sets instead: one
+  `ref`, or every match of `selector`, `text` or `role` (+`name`), matched like `find` below. Cross-origin frame refs `f<n>:r<m>` → `UNSUPPORTED_FRAME`.
 - Result coordinates: `rect` / `document` = document CSS px (scroll-independent); `viewport` =
   viewport CSS px. Every result carries `action` and `active` (layers drawing now).
 - Errors: `INVALID_ARGUMENT` (unknown field or out-of-range value), `INVALID_SELECTOR`,
@@ -1362,7 +1430,7 @@ with `pointer-events:none`.
 | `ruler` | `verb` `add` (default): `from`/`to` points, `anchor?` (`document`\|`viewport`), `color?`, `label?`, `persist?`; `list`; `remove` `id`; `clear` | `{ruler:{id,from,to,length,dx,dy,angle,…}}` / `{rulers}` |
 | `pageRulers` | `on?` (true) | `{pageRulers}` |
 | `color` | target, `includeOverlays?` | `{color:{rendered:{hex,rgb,hsl},source,point,devicePixel,frameGeneration,overlaysHidden,element,css,cssColors,contrast}}` |
-| `font` | `ref` or `selector` | `{font:{declared,families,size,weight,style,lineHeight,…,fontFaces:[{family,urls}],documentFonts,preloads,rendered:[{familyName,postScriptName,isCustomFont,glyphCount}],renderedFrom?}}` |
+| `font` | `ref` or `selector` | `{font:{declared,families,size,weight,style,stretch,variationSettings,synthesis,lineHeight,…,fontFaces:[{family,urls}],documentFonts,preloads,rendered:[{familyName,postScriptName,isCustomFont,glyphCount}],renderedNote,renderedFrom?,matching:{family,request,faces:[{weight,style,stretch,unicodeRange,variable,src,status,selected}],selected,selectedFaces,variable,synthesized:{bold,italic},mismatch,note}}}` |
 | `xray` | `on?` (true), `maxElements?` (1500, ≤5000) | `{summary:{elements,totalElements,byTag,hidden,fixedOrSticky,zeroSizeWithChildren,overflowing,outsideDocumentWidth,documentOverflowX,truncated}}` |
 | `find` | one of `selector`/`text`/`role` (+`name`), `limit?` (50, ≤200), `highlight?`, `frames?` | `{matches:[{index,ref,tag,selector,name,rect,viewport,visible,inViewport}],total,truncated}`; matches with the core `find` (same roles and name rule; here `name`/`text` are case-insensitive substrings), Canopy adds numbering and the highlight (spec 030) |
 | `grid` | `on?`, `size?` (8; 2–512), `color?`, `columns?` (1–24), `gutter?`, `maxWidth?`, `margin?` | `{grid:{on,config}}` |
@@ -1373,6 +1441,8 @@ with `pointer-events:none`.
 | `draw` | `verb` `add` (default) + `shape` (below); `list`; `remove` `id`; `undo`; `clear` | `{shape}` / `{shapes,count}` / `{removed,count}` |
 | `highlight` | `ref` or `selector` (or `x`,`y`,`width`,`height`), `label?`, `step?` (1–999), `color?`, `persist?` | `{shape}` (kind `highlight`, follows its element) |
 | `laser` | `x`, `y`, `durationMs?` (1500, 100–10000) | transient pointer, not kept in state |
+| `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via,transitions,transitionsFinished,transitionsFinishedAfter,runningAnimations}}` |
+| `align` | `from`, `to` (each one of `ref`/`selector`/`text`/`role`+`name?`), `axis` (`x`\|`y`, required), `mode?` (`center` default, `start`, `end`), `tolerance?` (px, 0–1000), `limit?` (50, ≤200 pairs) | `{align:{axis,mode,pairing,pairs:[{from:{ref,coordinate},to:{ref,coordinate},delta}],total,truncated,summary:{pairs,maxAbsDelta,minDelta,maxDelta,meanDelta,tolerance?,withinTolerance?,allWithinTolerance?}}}` |
 
 Shapes for `draw add`: `rect`/`ellipse`/`highlight` take `x,y,width,height` or `ref`/`selector`;
 `line`/`arrow` take `from`/`to` points; `text` takes `x,y,text` (≤500 chars, `\n` for lines);
@@ -1395,7 +1465,61 @@ lines/markers), `opacity` (0.05–1), `label`, `step`; `anchor` `document` (foll
 {"method":"canopy","params":{"space":"SP","action":"draw","verb":"undo"}}
 {"method":"canopy","params":{"space":"SP","action":"disable","tools":["grid"]}}
 {"method":"canopy","params":{"space":"SP","action":"reset"}}
+{"method":"canopy","params":{"space":"SP","action":"style","selector":"input.mat-mdc-input-element","properties":["border-radius","border","padding"]}}
+{"method":"canopy","params":{"space":"SP","action":"style","role":"button","name":"Guardar","state":"hover","properties":["background-color","color","box-shadow"]}}
+{"method":"canopy","params":{"space":"SP","action":"style","selector":".chip","pseudo":"::before","properties":["border-radius","width"]}}
+{"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":"th.mat-column-name span"},"to":{"selector":"td.mat-column-name"},"axis":"x","tolerance":1}}
+{"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":".label"},"to":{"selector":".value"},"axis":"y","mode":"start"}}
 ```
+
+**`style` (spec 041).** Read-only computed CSS (`getComputedStyle`, resolved values) of each
+match, no lease, no JavaScript of yours. `properties` is an allowlist of layout/visual
+properties: the shorthands `margin`, `padding`, `inset`, `border`, `border-width|style|color`,
+`border-top|right|bottom|left`, `border-radius`, `outline`, `gap`, `flex`, `overflow`,
+`background` (only its color), `text-decoration`, `transition`, `font`, `grid-column`, `grid-row`
+(each read as its longhands), plus longhands such as `box-shadow`, `opacity`, `color`,
+`background-color`, `font-*`, `line-height`, `letter-spacing`, `text-align`, `text-transform`,
+`cursor`, `display`, `flex-*`/`align-*`/`justify-*`/`row-gap`/`column-gap`, `width`/`height` and
+`min-`/`max-`, `position`, `z-index`, `transform` (full list: `capabilities.canopy.style`). An
+unknown or excluded name → `INVALID_ARGUMENT` with the list; `content`, `background-image` and
+other URL-bearing properties and custom properties (`--x`) are never read. Default when omitted:
+`display, position, box-sizing, width, height, margin, padding, border, border-radius,
+box-shadow, outline, color, background-color, opacity, font, letter-spacing, text-align,
+cursor`. A shorthand whose sides are equal comes back once (`"border-radius":"4px"`), otherwise
+per side. Chromium snaps a border thinner than one device pixel to one device pixel: `0.5px` is
+`1px` at DPR 1. `state` forces the pseudo-class with DevTools `CSS.forcePseudoState` only for the
+read and clears it afterwards on every path (`state.restored:true`); the mouse and the focus do
+not move and the page gets no events. The CSS transitions the forced state starts are finished
+before the read, so the values are the end state even with `transition: background-color 2s`
+(`state.transitions:"finished"`, `transitionsFinished`), and the transitions back are finished
+after the state is cleared (`transitionsFinishedAfter`): nothing is left fading. Keyframe
+animations are not stopped; `runningAnimations` counts them (their values are a moment of the
+animation).
+
+**`align` (spec 041).** Compares one coordinate of two element sets (`x` = horizontal:
+`start` left edge, `center`, `end` right edge; `y` = vertical). One `from` element is compared
+with every `to` element (`pairing:"oneToMany"`, e.g. a header label against every cell of its
+column); equal counts pair by index (`byIndex`); anything else → `INVALID_ARGUMENT` with both
+counts. Only visible matches count; an empty side → `NO_MATCH`. `delta = to − from` in document
+CSS px; the summary covers every pair even past `limit`.
+
+**`font` matching (spec 041).** `rendered` is the platform font name stored in the font file
+(`renderedNote`): for a variable font it is the name of its default instance (a variable
+Montserrat or Manrope renders 600 and still reports `Thin`/`ExtraLight`), and static files of
+one family can carry the same name, so never read the weight from it. `matching` runs the CSS
+font matching algorithm (CSS Fonts 4 §5.2: stretch, then style, then weight; Blink
+`FontSelectionAlgorithm`) over the `@font-face` faces of the first family that has any
+(`document.fonts` plus readable rules for `src`, sensitive query values redacted): `selected` is
+the face used, `variable:true` when its weight range covers the request, `synthesized.bold` when
+the face is below 600 and the request is ≥ 600, `synthesized.italic` when no italic/oblique face
+exists (Blink `CSSSegmentedFontFace`; `font-synthesis:none` disables both). A family split by
+`unicode-range` (Google Fonts: one face per subset per weight) is resolved like Blink: within the
+faces of the chosen weight/style/stretch, each character of the element's text uses the last
+declared face whose `unicodeRange` covers it; `selected` is the face of most characters (loaded
+preferred on a tie) and `selectedFaces` lists every face the text uses. No face of that weight
+covers the text → `selected:null` and a note (the next family renders it). `mismatch:true` +
+`note` say it plainly, e.g. `declared weight 600 has no face; the nearest available face is
+700`. A family without `@font-face` is a system font (`selected:null`).
 
 Notes: `color` samples the pixel Chromium actually painted in the OSR frame (device pixels, DPR
 aware) and hides the overlays for that frame; `css`/`cssColors` are the declared values and

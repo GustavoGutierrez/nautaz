@@ -132,6 +132,11 @@ impl TouchGesture {
                 steps,
                 revision,
             } => {
+                if from.locator.is_some() || to.locator.is_some() {
+                    return Err(CommandError::invalid_argument(
+                        "swipe points take ref or x/y, not locator (find the ref first)",
+                    ));
+                }
                 validate_point_or_ref(from.x, from.y, &from.reference, None)?;
                 validate_point_or_ref(to.x, to.y, &to.reference, None)?;
                 if revision.is_some() && from.reference.is_none() && to.reference.is_none() {
@@ -547,12 +552,14 @@ mod tests {
                 from: DragPoint {
                     x: Some(1),
                     y: Some(1),
-                    reference: None
+                    reference: None,
+                    locator: None,
                 },
                 to: DragPoint {
                     x: Some(2),
                     y: Some(2),
-                    reference: None
+                    reference: None,
+                    locator: None,
                 },
                 duration_ms: DEFAULT_TOUCH_DURATION_MS,
                 steps: DEFAULT_TOUCH_STEPS,

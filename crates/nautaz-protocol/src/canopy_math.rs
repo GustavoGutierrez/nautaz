@@ -843,6 +843,145 @@ pub fn frame_pixel(
     (px < frame_w as f64 && py < frame_h as f64).then_some((px as u32, py as u32))
 }
 
+/// Spec 041 R4: axis of `canopy align` (`x` compares horizontal positions).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignAxis {
+    X,
+    Y,
+}
+impl AlignAxis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+        }
+    }
+}
+
+/// Spec 041 R4: which edge (or the center) of each box is compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignMode {
+    Start,
+    Center,
+    End,
+}
+impl AlignMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Center => "center",
+            Self::End => "end",
+        }
+    }
+}
+
+/// One element of an `align` side: its ref (when it has one) and document rect.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlignElement {
+    pub reference: Option<String>,
+    pub rect: CanopyRect,
+}
+
+/// The compared coordinate of a box: left/top edge, center or right/bottom edge.
+pub fn align_coordinate(rect: CanopyRect, axis: AlignAxis, mode: AlignMode) -> f64 {
+    let (start, size) = match axis {
+        AlignAxis::X => (rect.x, rect.width),
+        AlignAxis::Y => (rect.y, rect.height),
+    };
+    match mode {
+        AlignMode::Start => start,
+        AlignMode::Center => start + size / 2.0,
+        AlignMode::End => start + size,
+    }
+}
+
+/// Spec 041 R4: pair the two sides and report `to − from` per pair. One `from` element is
+/// compared with every `to` element (a header label against the cells of its column);
+/// equal counts pair by index; anything else is `INVALID_ARGUMENT`. The summary covers
+/// every pair even when the listed pairs stop at `limit`.
+pub fn align_pairs(
+    from: &[AlignElement],
+    to: &[AlignElement],
+    axis: AlignAxis,
+    mode: AlignMode,
+    tolerance: Option<f64>,
+    limit: usize,
+) -> Result<Value, crate::CommandError> {
+    use crate::CommandError;
+    if from.is_empty() || to.is_empty() {
+        let side = if from.is_empty() { "from" } else { "to" };
+        return Err(CommandError::new(
+            "NO_MATCH",
+            format!("align `{side}` matches no visible element"),
+        ));
+    }
+    let (pairing, pairs): (&str, Vec<(&AlignElement, &AlignElement)>) = if from.len() == 1 {
+        ("oneToMany", to.iter().map(|b| (&from[0], b)).collect())
+    } else if from.len() == to.len() {
+        ("byIndex", from.iter().zip(to.iter()).collect())
+    } else {
+        return Err(CommandError::invalid_argument(format!(
+            "align pairs one `from` with every `to`, or equal counts by index; `from` matched {} \
+             and `to` {} elements (narrow `from` to one element or make both sides match the \
+             same count)",
+            from.len(),
+            to.len()
+        )));
+    };
+    let round = |value: f64| (value * 100.0).round() / 100.0;
+    let side = |element: &AlignElement, coordinate: f64| json!({"ref": element.reference, "coordinate": round(coordinate)});
+    let deltas: Vec<f64> = pairs
+        .iter()
+        .map(|(a, b)| {
+            round(align_coordinate(b.rect, axis, mode))
+                - round(align_coordinate(a.rect, axis, mode))
+        })
+        .map(round)
+        .collect();
+    let listed: Vec<Value> = pairs
+        .iter()
+        .zip(&deltas)
+        .take(limit)
+        .map(|((a, b), delta)| {
+            json!({
+                "from": side(a, align_coordinate(a.rect, axis, mode)),
+                "to": side(b, align_coordinate(b.rect, axis, mode)),
+                "delta": delta,
+            })
+        })
+        .collect();
+    let max_abs = deltas.iter().fold(0.0_f64, |acc, d| acc.max(d.abs()));
+    let min = deltas.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = deltas.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let mean = deltas.iter().sum::<f64>() / deltas.len() as f64;
+    let mut summary = json!({
+        "pairs": deltas.len(),
+        "maxAbsDelta": round(max_abs),
+        "minDelta": round(min),
+        "maxDelta": round(max),
+        "meanDelta": round(mean),
+    });
+    if let Some(tolerance) = tolerance {
+        let within = deltas
+            .iter()
+            .filter(|d| d.abs() <= tolerance + 1e-9)
+            .count();
+        summary["tolerance"] = json!(tolerance);
+        summary["withinTolerance"] = json!(within);
+        summary["allWithinTolerance"] = json!(within == deltas.len());
+    }
+    Ok(json!({
+        "axis": axis.as_str(),
+        "mode": mode.as_str(),
+        "pairing": pairing,
+        "pairs": listed,
+        "total": deltas.len(),
+        "truncated": deltas.len() > listed.len(),
+        "summary": summary,
+        "coordinates": "document CSS px; delta = to − from",
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -858,6 +997,97 @@ mod tests {
 
     fn rgba(r: f64, g: f64, b: f64, a: f64) -> CanopyRgba {
         CanopyRgba { r, g, b, a }
+    }
+
+    fn el(reference: &str, x: f64, y: f64, width: f64, height: f64) -> AlignElement {
+        AlignElement {
+            reference: Some(reference.into()),
+            rect: rect(x, y, width, height),
+        }
+    }
+
+    #[test]
+    fn s041_r4_align_coordinates_per_axis_and_mode() {
+        let r = rect(10.0, 20.0, 100.0, 40.0);
+        assert_eq!(align_coordinate(r, AlignAxis::X, AlignMode::Start), 10.0);
+        assert_eq!(align_coordinate(r, AlignAxis::X, AlignMode::Center), 60.0);
+        assert_eq!(align_coordinate(r, AlignAxis::X, AlignMode::End), 110.0);
+        assert_eq!(align_coordinate(r, AlignAxis::Y, AlignMode::Start), 20.0);
+        assert_eq!(align_coordinate(r, AlignAxis::Y, AlignMode::Center), 40.0);
+        assert_eq!(align_coordinate(r, AlignAxis::Y, AlignMode::End), 60.0);
+    }
+
+    #[test]
+    fn s041_r4_one_header_against_every_cell_of_its_column() {
+        // Header label centred 7.5 px right of the cells (a scrollbar gutter of 15 px).
+        let header = [el("r1", 107.5, 0.0, 100.0, 20.0)];
+        let cells = [
+            el("r2", 100.0, 30.0, 100.0, 20.0),
+            el("r3", 100.0, 60.0, 100.0, 20.0),
+            el("r4", 100.5, 90.0, 100.0, 20.0),
+        ];
+        let out = align_pairs(
+            &header,
+            &cells,
+            AlignAxis::X,
+            AlignMode::Center,
+            Some(1.0),
+            2,
+        )
+        .unwrap();
+        assert_eq!(out["pairing"], "oneToMany");
+        assert_eq!(out["axis"], "x");
+        assert_eq!(out["mode"], "center");
+        assert_eq!(out["total"], 3);
+        assert_eq!(out["truncated"], true);
+        let pairs = out["pairs"].as_array().unwrap();
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0]["from"]["ref"], "r1");
+        assert_eq!(pairs[0]["from"]["coordinate"], 157.5);
+        assert_eq!(pairs[0]["to"]["ref"], "r2");
+        assert_eq!(pairs[0]["to"]["coordinate"], 150.0);
+        assert_eq!(pairs[0]["delta"], -7.5);
+        let summary = &out["summary"];
+        assert_eq!(
+            summary["maxAbsDelta"], 7.5,
+            "summary covers the pair past the limit too"
+        );
+        assert_eq!(summary["minDelta"], -7.5);
+        assert_eq!(summary["maxDelta"], -7.0);
+        assert_eq!(summary["tolerance"], 1.0);
+        assert_eq!(summary["withinTolerance"], 0);
+        assert_eq!(summary["allWithinTolerance"], false);
+    }
+
+    #[test]
+    fn s041_r4_equal_counts_pair_by_index_and_others_fail() {
+        let a = [
+            el("r1", 0.0, 10.0, 10.0, 10.0),
+            el("r2", 0.0, 40.0, 10.0, 10.0),
+        ];
+        let b = [
+            el("r3", 50.0, 10.0, 10.0, 10.0),
+            el("r4", 50.0, 40.2, 10.0, 10.0),
+        ];
+        let out = align_pairs(&a, &b, AlignAxis::Y, AlignMode::Start, Some(0.5), 50).unwrap();
+        assert_eq!(out["pairing"], "byIndex");
+        assert_eq!(out["pairs"][1]["from"]["ref"], "r2");
+        assert_eq!(out["pairs"][1]["to"]["ref"], "r4");
+        assert_eq!(out["pairs"][1]["delta"], 0.2);
+        assert_eq!(out["summary"]["allWithinTolerance"], true);
+        assert_eq!(out["summary"]["withinTolerance"], 2);
+        let no_tolerance = align_pairs(&a, &b, AlignAxis::Y, AlignMode::Start, None, 50).unwrap();
+        assert!(no_tolerance["summary"].get("allWithinTolerance").is_none());
+        let three = [a[0].clone(), a[1].clone(), b[0].clone()];
+        let error = align_pairs(&three, &b, AlignAxis::X, AlignMode::Center, None, 50).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        assert!(
+            error.message.contains("3") && error.message.contains("2"),
+            "{}",
+            error.message
+        );
+        let empty = align_pairs(&[], &b, AlignAxis::X, AlignMode::Center, None, 50).unwrap_err();
+        assert_eq!(empty.code, "NO_MATCH");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::command::validate_point_or_ref;
+use crate::command::validate_pointer_target;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -15,6 +15,9 @@ pub enum ActAction {
         reference: Option<String>,
         #[serde(default)]
         revision: Option<u64>,
+        /// Spec 041 R3: target by the shared locator instead of `ref`/`x`,`y`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locator: Option<Locator>,
     },
     Type {
         text: String,
@@ -59,7 +62,8 @@ impl ActAction {
                 y,
                 reference,
                 revision,
-            } => validate_point_or_ref(*x, *y, reference, *revision),
+                locator,
+            } => validate_pointer_target(*x, *y, reference, *revision, locator.as_ref()),
             Self::Clear => Ok(()),
             Self::Touch { gesture } => gesture.validate(),
         }
@@ -102,6 +106,9 @@ pub struct DragPoint {
     pub y: Option<i32>,
     #[serde(rename = "ref", default)]
     pub reference: Option<String>,
+    /// Spec 041 R3: the endpoint as a shared locator (drag only; touch swipes reject it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locator: Option<Box<Locator>>,
 }
 
 pub(crate) fn default_click_count() -> u32 {

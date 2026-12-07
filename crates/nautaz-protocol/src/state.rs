@@ -975,7 +975,10 @@ pub fn state_cookie_session(
             profile: file,
             via: SourceVia::StateFile,
         },
+        local_storage: None,
+        session_storage: None,
         keys,
+        storage_keys: Vec::new(),
     }
 }
 

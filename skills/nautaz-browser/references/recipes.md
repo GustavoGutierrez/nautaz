@@ -502,3 +502,71 @@ Then a `fetch('https://tracker.example/…')` from `evaluate` (or from the page)
 `blockedbyclient` and the third party receives nothing; `status.routes.hits` counts them.
 Add one `continue:{}` rule per origin the page really needs (CDN, API). WebSockets are not
 intercepted (spec 026).
+
+## 24. Reuse a browser session of a `localStorage` SPA
+
+Many single-page apps (Angular with ngrx-store-localstorage, React apps with a token in
+`localStorage`) keep the login outside cookies: importing only cookies lands on the login
+page. Import web storage too, into a **new** space, before the first navigation:
+
+```bash
+nautaz cli space.create '{}'          # SP = its id; never navigate before the import
+nautaz cli cookies '{"action":"import","space":"'"$SP"'","from":{"browser":"chrome","profile":"Profile 2"},"domains":["localhost"],"include":["cookies","localStorage"],"origins":["http://localhost:4200"]}'
+nautaz cli navigate '{"space":"'"$SP"'","url":"http://localhost:4200/dashboard"}'
+nautaz cli expect '{"space":"'"$SP"'","assert":{"kind":"url","url":"http://localhost:4200/dashboard"}}'
+```
+
+`domains` stays mandatory; `origins` narrows to the exact `scheme://host:port` (other ports of
+`localhost` are left out). Add `"sessionStorage"` when the app keeps the session per tab (keys
+of all the source's tabs are merged; a key the tabs disagree on is skipped as `conflicting`).
+The result has counts only: `localStorage:{origins, items, bytes, skipped}`. Check the keys
+with `storage list` (sensitive ones show `sensitive:true`). On a used space →
+`STORAGE_SPACE_NOT_FRESH`: create a new one. `cookies clear` `session:ID` removes that import's
+cookies and keys (clear from a page of the app's origin). Ask before `allDomains:true`.
+
+## 25. Design QA: computed styles, states, fonts and alignment
+
+Compare a page with its design (Figma, a style guide) without `evaluate`. All reads, no lease.
+
+```json
+{"method":"canopy","params":{"space":"SP","action":"style","selector":"input","properties":["border-radius","border","padding","height"]}}
+{"method":"canopy","params":{"space":"SP","action":"style","role":"button","name":"Search","state":"hover","properties":["background-color","color","box-shadow"]}}
+{"method":"canopy","params":{"space":"SP","action":"style","role":"button","name":"Search","state":"focus-visible","properties":["outline","box-shadow"]}}
+{"method":"canopy","params":{"space":"SP","action":"font","selector":"h1"}}
+{"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":"h1"},"to":{"selector":"input"},"axis":"x","mode":"start","tolerance":1}}
+{"method":"hover","params":{"space":"SP","locator":{"role":"button","name":"Search"}}}
+```
+
+- `style` returns one `values` object per match; a shorthand whose sides agree comes back once
+  (`"border-radius":"4px"`). A border under one device pixel computes to one device pixel
+  (`0.5px` → `1px` at DPR 1): compare at the design's DPR (`emulation` `dpr`).
+- `state` forces `:hover`/`:focus`/… with DevTools only for that read (`state.restored:true`);
+  the page gets no `mouseenter` and keeps its focus. To see the real interaction (a
+  `mouseenter` handler, a tooltip), `hover` with a `locator` and then read without `state`.
+  Transitions started by the forced state are finished first, so a `:hover` color with
+  `transition: background-color .12s` reads as its end value.
+- `font.matching` says which `@font-face` the browser uses: `mismatch:true` + `note` when the
+  declared weight has no face (`600` with only `400`/`700` → `700`) or when bold/italic is
+  synthesized. `rendered[].familyName` is the name stored in the file (a variable font reports
+  its default instance, e.g. `ExtraLight`): do not read the weight from it. With Google Fonts
+  (one face per `unicode-range` subset) `selected` is the subset that covers the element's
+  text and `selectedFaces` lists all the subsets it uses.
+- `align` compares one coordinate: one `from` against every `to` (a column header label against
+  each cell), or pairs by index when the counts match. A constant `delta` in a scrolling table
+  is often the scrollbar gutter of the body that the header does not have.
+
+## 26. SPA deep links (router state kept in storage)
+
+Some single-page apps restore the last route or tab from `localStorage` (or keep it only in
+memory): navigating straight to `/app/settings/billing` can land elsewhere, or show the right
+URL with the wrong panel. Navigate to the root, then follow the app's own links:
+
+```json
+{"method":"navigate","params":{"space":"SP","url":"http://127.0.0.1:8765/"}}
+{"method":"click","params":{"space":"SP","locator":{"role":"link","name":"/search"}}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"url","url":"/search","match":"contains"}}}
+```
+
+After any `navigate` to a deep link, check where you really are (`status.url`, or `expect`
+`kind:"url"`) before acting. `match` is `contains`, `exact`, `equals` or `regex`; a guessed
+field (`"contains":"/x"`) is rejected with the list of fields and modes.

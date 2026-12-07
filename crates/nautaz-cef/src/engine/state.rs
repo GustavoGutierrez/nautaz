@@ -10,7 +10,7 @@
 //! policy are pure in `nautaz-protocol/src/state.rs`.
 
 use super::devtools::DevTools;
-use super::storage::{read_entries, space_origins, write_entry};
+use super::storage::{read_entries, remove_entry, space_origins, write_entry};
 use super::*;
 use nautaz_protocol::{
     MAX_STATE_FILE_BYTES, STATE_SEED_PATH, StateAction, StateDocument, StateFile, StateItem,
@@ -233,7 +233,7 @@ impl Engine {
         let page = self.pages.get(query.space_id()).ok_or("Unknown space")?;
         {
             let surface = page.shared.lock().unwrap();
-            if surface.state.navigation_id != 0 {
+            if !surface.is_fresh() {
                 return Err(CommandError::new(
                     "STATE_SPACE_NOT_FRESH",
                     "state load only goes into a fresh space (no navigation yet): create a new space and load before navigating",
@@ -330,9 +330,41 @@ impl Engine {
 /// Write each origin's `localStorage` from a seed document Nautaz serves itself, then
 /// leave the space on `about:blank`. Sensitive values become tracked secrets first.
 fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), CommandError> {
-    let origins: Vec<&StateOrigin> = origins
+    let seeds: Vec<SeedOrigin<'_>> = origins
         .iter()
-        .filter(|origin| !origin.local_storage.is_empty())
+        .map(|origin| SeedOrigin {
+            origin: &origin.origin,
+            writes: origin
+                .local_storage
+                .iter()
+                .map(|item| (StorageArea::Local, item.name.as_str(), item.value.as_str()))
+                .collect(),
+            removes: Vec::new(),
+        })
+        .collect();
+    seed_storage(page, &seeds, state_failed)
+}
+
+/// What the seed writes into (and removes from) one origin's web storage.
+pub(super) struct SeedOrigin<'a> {
+    pub origin: &'a str,
+    pub writes: Vec<(StorageArea, &'a str, &'a str)>,
+    pub removes: Vec<(StorageArea, &'a str)>,
+}
+
+/// Spec 027/040: open each origin on a seed document Nautaz serves itself (every other
+/// request aborted), write/remove its `localStorage`/`sessionStorage` entries over
+/// DevTools, then leave the space on `about:blank` with no seed entry in its history.
+/// Sensitive values become tracked secrets before they reach the page. `failure` names
+/// the error of the calling command.
+pub(super) fn seed_storage(
+    page: &Page,
+    origins: &[SeedOrigin<'_>],
+    failure: fn(String) -> CommandError,
+) -> Result<(), CommandError> {
+    let origins: Vec<&SeedOrigin<'_>> = origins
+        .iter()
+        .filter(|origin| !origin.writes.is_empty() || !origin.removes.is_empty())
         .collect();
     if origins.is_empty() {
         return Ok(());
@@ -341,9 +373,9 @@ fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), Comman
         let mut surface = page.shared.lock().unwrap();
         let secrets = surface.state.secrets.clone();
         for origin in &origins {
-            for item in &origin.local_storage {
-                if storage_entry_is_sensitive(&item.name, &item.value, &secrets) {
-                    surface.state.secrets.remember(&item.value);
+            for (_, key, value) in &origin.writes {
+                if storage_entry_is_sensitive(key, value, &secrets) {
+                    surface.state.secrets.remember(value);
                 }
             }
         }
@@ -360,18 +392,15 @@ fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), Comman
                 .main_frame()
                 .ok_or("Missing frame")?
                 .load_url(Some(&url.as_str().into()));
-            wait_seed_loaded(page, &origin.origin)?;
+            wait_seed_loaded(page, origin.origin, failure)?;
             devtools
                 .call("DOMStorage.enable", json!({}))
-                .map_err(|error| state_failed(format!("DevTools storage: {error}")))?;
-            for item in &origin.local_storage {
-                write_entry(
-                    &mut devtools,
-                    &origin.origin,
-                    StorageArea::Local,
-                    &item.name,
-                    &item.value,
-                )?;
+                .map_err(|error| failure(format!("DevTools storage: {error}")))?;
+            for (area, key) in &origin.removes {
+                remove_entry(&mut devtools, origin.origin, *area, key)?;
+            }
+            for (area, key, value) in &origin.writes {
+                write_entry(&mut devtools, origin.origin, *area, key, value)?;
             }
         }
         Ok(())
@@ -396,7 +425,7 @@ fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), Comman
     // Spec 039 (R1): drop the seed entries from the history so `back` can never return to
     // `<origin>/__nautaz_state__` (nor ask a real server for it once routing is normal).
     // `Page.resetNavigationHistory` keeps only the committed about:blank entry.
-    let history = forget_seed_history(page);
+    let history = forget_seed_history(page, failure);
     let mut surface = page.shared.lock().unwrap();
     surface.state.restore_navigation_facts(facts);
     if history.is_ok() {
@@ -404,6 +433,8 @@ fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), Comman
         surface.state.can_go_forward = false;
     }
     surface.state_seed = false;
+    // Spec 040: the seed's navigations do not make the space "navigated".
+    surface.seed_navigations_through = surface.state.navigation_id;
     drop(surface);
     // The seed is not done unless its history is gone: a failure here fails the load.
     result.and(history)
@@ -411,14 +442,17 @@ fn seed_local_storage(page: &Page, origins: &[StateOrigin]) -> Result<(), Comman
 
 /// Spec 039 (R1): clear the back/forward list after seeding (only about:blank stays) and
 /// check that Chromium has nothing to go back to.
-fn forget_seed_history(page: &Page) -> Result<(), CommandError> {
+fn forget_seed_history(
+    page: &Page,
+    failure: fn(String) -> CommandError,
+) -> Result<(), CommandError> {
     let mut devtools = DevTools::open_shared(&page.browser).map_err(CommandError::from)?;
     devtools
         .call("Page.resetNavigationHistory", json!({}))
-        .map_err(|error| state_failed(format!("cannot clear the seed history: {error}")))?;
+        .map_err(|error| failure(format!("cannot clear the seed history: {error}")))?;
     let history = devtools
         .call("Page.getNavigationHistory", json!({}))
-        .map_err(|error| state_failed(format!("cannot read the history: {error}")))?;
+        .map_err(|error| failure(format!("cannot read the history: {error}")))?;
     let entries = history["entries"].as_array().map_or(0, Vec::len);
     let seed_left = history["entries"]
         .as_array()
@@ -430,14 +464,18 @@ fn forget_seed_history(page: &Page) -> Result<(), CommandError> {
                 .is_some_and(|url| url.contains(STATE_SEED_PATH))
         });
     if entries > 1 || seed_left {
-        return Err(state_failed(format!(
+        return Err(failure(format!(
             "the seed history was not cleared ({entries} entries left)"
         )));
     }
     Ok(())
 }
 
-fn wait_seed_loaded(page: &Page, origin: &str) -> Result<(), CommandError> {
+fn wait_seed_loaded(
+    page: &Page,
+    origin: &str,
+    failure: fn(String) -> CommandError,
+) -> Result<(), CommandError> {
     let started = Instant::now();
     loop {
         crate::pump::wait_pump();
@@ -456,13 +494,13 @@ fn wait_seed_loaded(page: &Page, origin: &str) -> Result<(), CommandError> {
                 return Ok(());
             }
             if surface.state.phase == Phase::Failed && url.contains(STATE_SEED_PATH) {
-                return Err(state_failed(format!(
-                    "could not open {origin} to write its localStorage"
+                return Err(failure(format!(
+                    "could not open {origin} to write its web storage"
                 )));
             }
         }
         if started.elapsed() >= SEED_LOAD_TIMEOUT {
-            return Err(state_failed(format!(
+            return Err(failure(format!(
                 "seeding {origin} did not load within {} ms",
                 SEED_LOAD_TIMEOUT.as_millis()
             )));

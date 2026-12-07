@@ -9,10 +9,11 @@
 # Branching model (docs/release-linux.md, "Flujo de ramas y releases"):
 # - pull_request to main (only from develop): full validation, packages uploaded as workflow
 #   artifacts, nothing published.
-# - push to main (a merged develop -> main PR): validate and package again, then publish the
-#   GitHub Release v<version>, with <version> read from Cargo.toml (package `nautaz`), its notes
-#   from CHANGELOG.md + CHANGELOG.es.md (scripts/release_notes.py) and a latest.json download
-#   index (scripts/release_manifest.py).
+# - push to main (a merged develop -> main PR): no rebuild. Publish the packages of the PR's
+#   release run (same tree, checked; it waits for that run if needed) as the GitHub Release
+#   v<version>, with <version> read from Cargo.toml (package `nautaz`), its notes from
+#   CHANGELOG.md + CHANGELOG.es.md (scripts/release_notes.py) and a latest.json download index
+#   (scripts/release_manifest.py). Never cancel the PR's release run: the merge needs it.
 # - Spec 028: the same runs also build the Windows x86_64 (windows-2022, MSVC) and macOS Apple
 #   Silicon (macos-15) packages, unsigned. Spec 034: their jobs smoke-test the packaged engine
 #   with real Chromium; publish attaches them next to the Linux packages.
@@ -129,6 +130,8 @@ jobs:
 
   package:
     needs: version
+    # Built once per PR head (and on manual runs); the push to main reuses these packages.
+    if: github.event_name != 'push'
     runs-on: ubuntu-22.04
     # Cold container build (rustup, CEF download, release LTO) plus three container smokes.
     timeout-minutes: 150
@@ -254,6 +257,7 @@ jobs:
   # CEF's bootstrap.exe/bootstrapc.exe renamed nautaz.exe/nautaz-cli.exe; NSIS installer + zip.
   windows:
     needs: version
+    if: github.event_name != 'push'
     runs-on: windows-2022
     timeout-minutes: 120
     concurrency:
@@ -290,6 +294,14 @@ jobs:
             target
           key: release-windows-${{ hashFiles('Cargo.lock') }}
           restore-keys: release-windows-
+      # The platform-neutral crates natively (was platforms.yml): protocol, runtime (named pipe
+      # transport), interfaces, theme, import and update.
+      # Git Bash's coreutils `link` shadows MSVC's link.exe on PATH (same as build.sh).
+      - name: cargo test (default members)
+        run: |
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64/link.exe"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
+          cargo test --locked
       - name: Build and package (nautaz.dll, installer, zip)
         run: packaging/windows/build.sh --features "$WINDOWS_FEATURES" --out-dir dist
       - name: Packaged files match the Cargo.toml version
@@ -327,6 +339,7 @@ jobs:
   # .dmg. Not notarized.
   macos:
     needs: version
+    if: github.event_name != 'push'
     runs-on: macos-15
     timeout-minutes: 120
     concurrency:
@@ -349,6 +362,8 @@ jobs:
             target
           key: release-macos-${{ hashFiles('Cargo.lock') }}
           restore-keys: release-macos-
+      - name: cargo test (default members, Unix socket transport on macOS)
+        run: cargo test --locked
       - name: Build and package (.app, .dmg)
         run: packaging/macos/build.sh --features "$MACOS_FEATURES" --out-dir dist
       - name: Packaged file matches the Cargo.toml version and its layout
@@ -379,28 +394,58 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The merge does not rebuild: it publishes the packages of the release-linux run of the merged
+  # PR's head, after checking that main has exactly that tree. If that run is still going, it
+  # waits for it. Linux and Windows are required; a macOS job that failed (or whose runner never
+  # came) does not block the release, its .dmg is just not attached.
   publish:
-    needs: [version, package, windows, macos]
-    # Linux and Windows are required; a macOS job that failed (or whose runner never came) does
-    # not block the release, its .dmg is just not attached.
+    needs: version
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-      && needs.package.result == 'success' && needs.windows.result == 'success'
+      && needs.version.result == 'success'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 180
     # Never cancelled mid-publish; a later release waits for this one.
     concurrency:
       group: release-linux-publish
       cancel-in-progress: false
     permissions:
       contents: write
+      actions: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - name: Find the validated packages of the merged PR
+        id: pr
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" -q '.[0].head.sha')
+          [[ -n "$head" ]] || { echo "::error::$GITHUB_SHA does not come from a PR"; exit 1; }
+          git fetch -q --depth=1 origin "$head"
+          if ! git diff --quiet "$head" "$GITHUB_SHA"; then
+            echo "::error::main ($GITHUB_SHA) differs from the PR head $head: its packages would not match. Open a new PR."
+            exit 1
+          fi
+          # Wait (up to ~170 min) for that head's pull_request run of this workflow.
+          for _ in $(seq 1 170); do
+            read -r run status < <(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/release-linux.yml/runs?head_sha=$head&event=pull_request&per_page=1" \
+              -q '.workflow_runs[0] | "\(.id // "") \(.status // "")"')
+            [[ -n "$run" && "$status" == completed ]] && break
+            sleep 60
+          done
+          [[ "$status" == completed ]] || { echo "::error::no finished release-linux PR run for $head"; exit 1; }
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" -q '.jobs[] | "\(.name)=\(.conclusion)"')
+          echo "$jobs"
+          for job in package windows; do
+            grep -qx "$job=success" <<<"$jobs" || { echo "::error::job $job of PR run $run did not succeed (do not cancel it); re-run it, then re-run this job"; exit 1; }
+          done
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
+          run-id: ${{ steps.pr.outputs.run }}
+          github-token: ${{ github.token }}
           pattern: nautaz-*
           path: dist
           merge-multiple: true

@@ -148,12 +148,15 @@ impl Installation {
     }
 }
 
-/// A directory is a profile when it holds a cookie store or preferences.
+/// A directory is a profile when it holds a cookie store, preferences or (spec 040) a
+/// web storage store.
 fn looks_like_profile(dir: &Path) -> bool {
     dir.is_dir()
         && (dir.join("Cookies").is_file()
             || dir.join("Network").join("Cookies").is_file()
-            || dir.join("Preferences").is_file())
+            || dir.join("Preferences").is_file()
+            || dir.join("Local Storage").join("leveldb").is_dir()
+            || dir.join("Session Storage").is_dir())
 }
 
 /// Read a user data dir (`None` when it does not exist).
@@ -314,6 +317,37 @@ impl PrivateCopy {
     }
 }
 impl Drop for PrivateCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Spec 040: a private (0700) temporary copy of a store directory (LevelDB), without the
+/// files named in `skip` (`LOCK`: the running browser holds it). Files are copied 0600,
+/// subdirectories ignored (LevelDB stores are flat). Removed on drop.
+pub struct PrivateDirCopy {
+    dir: PathBuf,
+}
+impl PrivateDirCopy {
+    pub fn of(source: &Path, skip: &[&str]) -> std::io::Result<Self> {
+        let copy = Self {
+            dir: private_temp_dir()?,
+        };
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if skip.iter().any(|skipped| name == *skipped) || !entry.file_type()?.is_file() {
+                continue;
+            }
+            copy_private(&entry.path(), &copy.dir.join(&name))?;
+        }
+        Ok(copy)
+    }
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+impl Drop for PrivateDirCopy {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }

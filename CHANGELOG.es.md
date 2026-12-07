@@ -11,6 +11,87 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-07
+
+Dos correcciones de las herramientas de QA de diseño de la 0.6.0, encontradas en una QA real
+de una aplicación Angular Material (spec 041).
+
+### Corregido
+
+- `canopy style` con `state` leía el primer fotograma de una transición CSS (el color normal o
+  uno intermedio) en lugar del valor del estado forzado. Ahora las transiciones que arranca el
+  estado forzado se terminan antes de leer, y las de vuelta después de quitarlo, así que nada
+  queda desvaneciéndose (`state.transitions:"finished"`).
+- `canopy font` `matching` podía elegir una cara sin cargar de una familia dividida por
+  `unicode-range` (Google Fonts declara una cara por subconjunto y peso). Ahora la cara es la
+  que cubre el texto del elemento, como la resuelve Chromium; cada cara informa `unicodeRange`
+  y `selectedFaces` lista todas las caras que usa el texto.
+
+## [0.6.0] - 2026-12-07
+
+Reutilizar la sesión de una aplicación de una sola página: `cookies import` también trae
+`localStorage` y `sessionStorage` (spec 040, Linux). QA de diseño sin JavaScript: estilos calculados con
+estados forzados, selección de la cara de una fuente, comprobación de alineación y órdenes de
+puntero por localizador (spec 041).
+
+### Añadido
+
+- `cookies import` acepta `include` (`cookies`, `localStorage`, `sessionStorage`; por defecto
+  `["cookies"]`). Muchas aplicaciones de una sola página guardan el inicio de sesión en
+  `localStorage`, así que con solo las cookies acaban en la página de login. Los almacenes se
+  leen de una copia privada de la LevelDB del perfil (el navegador de origen puede seguir abierto
+  y nunca se modifica) y se escriben en un espacio nuevo antes de que corra ninguna página del
+  origen.
+- `origins` limita el almacenamiento web a orígenes exactos (`http://localhost:4200`), siempre
+  dentro de los `domains` obligatorios. `maxStorageBytes` acota una importación (50 MiB por
+  defecto). Un origen por encima de los 10 MiB por área de Chromium, o fuera del límite, se omite
+  entero, nunca se trunca.
+- El resultado lleva solo recuentos (`localStorage:{origins, items, bytes, skipped}`). Los
+  valores nunca aparecen en resultados, `status`, errores, actividad, evidencia, HAR ni logs, y
+  `storage get` sigue redactando las claves sensibles. Los sitios sensibles siguen las reglas de
+  las cookies (`SENSITIVE_SKIPPED`, `allowSensitive`).
+- `sessionStorage` une las claves de todas las pestañas de un origen en la fuente. Una clave en
+  la que las pestañas no coinciden se omite como `conflicting`.
+- `cookies clear` `session:ID` también quita las claves de almacenamiento que escribió esa
+  importación (`storageRemoved`), y `status.cookieSessions` muestra los recuentos.
+- Errores nuevos: `STORAGE_SPACE_NOT_FRESH`, `STORAGE_SOURCE_UNREADABLE` (un almacén corrupto;
+  no se importa nada, tampoco las cookies) y `STORAGE_IMPORT_FAILED`.
+- `capabilities.cookies` anuncia `include` y las reglas del almacenamiento web. MCP `act` cookies
+  acepta `include` y `origins`. La skill tiene una receta para sesiones de aplicaciones de una
+  sola página.
+- `canopy style` (spec 041): CSS calculado, de solo lectura, de cada elemento que encaja con un
+  `ref`, `selector`, `text` o `role`+`name`, de una lista cerrada de propiedades de maquetación y
+  aspecto (un conjunto por defecto si se omite; los atajos con lados iguales se pliegan, p. ej.
+  `"border-radius":"4px"`), con `pseudo` (`::before`, `::placeholder`…) y `state` (`hover`,
+  `focus`, `active`, `focus-visible`, `focus-within`, `visited`). El estado se fuerza con
+  DevTools solo durante la lectura y siempre se quita; el ratón y el foco no se mueven. Sin
+  lease; `content` y las propiedades con URL nunca se leen.
+- `canopy font` informa `matching`: las caras `@font-face` de la familia (`src` redactado), la
+  cara que elige el algoritmo de selección de CSS, `variable`, `synthesized:{bold,italic}`
+  (reglas de Chromium) y un `mismatch`/`note` como «declared weight 600 has no face; the nearest
+  available face is 700». También devuelve el `stretch` declarado, `variationSettings` y
+  `font-synthesis`; `rendered` queda documentado como el nombre de la fuente en la plataforma
+  (una fuente variable da el de su instancia por defecto).
+- `canopy align`: compara una coordenada (`x`/`y`, `start`/`center`/`end`) de dos conjuntos de
+  elementos, uno contra muchos o por parejas, con `delta` por pareja y un resumen (`tolerance`).
+- `click`, `hover`, `scrollTo`, los extremos de `drag`, el clic de `act` y los pasos de plan
+  aceptan `locator` (`role`+`name`, `name`, `text`, `selector`), resuelto al único elemento
+  visible (si no, `ELEMENT_NOT_FOUND`/`AMBIGUOUS_ELEMENT`). También MCP `act`.
+- `find` con un nombre exacto sin coincidencias devuelve candidatos `near` (nombres que lo
+  contienen), p. ej. un botón llamado `add Create new universe` por la ligadura de un icono. La
+  coincidencia exacta sigue por defecto.
+- La skill tiene una puerta de decisión de QA de diseño y recetas de QA de diseño y de enlaces
+  profundos en aplicaciones de una sola página.
+
+### Cambiado
+
+- `expect` `url` con un campo desconocido (`"contains":"/x"`) lista los campos de esa aserción y
+  los modos de `match`.
+
+### Corregido
+
+- Los botones «Copiar» del panel Detalles del inspector ya no se superponen.
+
 ## [0.5.0] - 2026-12-07
 
 El motor del navegador funciona en Windows, y en macOS como servicio (spec 034).
