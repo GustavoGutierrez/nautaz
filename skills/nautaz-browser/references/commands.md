@@ -925,7 +925,8 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 
 Copy the user's logged-in session from an installed Chromium-based browser (Chrome, Brave,
 Chromium, Edge, Vivaldi, or any user data dir in that format) into a space, so the site is
-already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies only.
+already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies by default;
+`include` adds the profile's `localStorage`/`sessionStorage` (spec 040, below).
 
 - **Values never leave the engine**: not in results, `list`, `status`, errors or evidence.
   Results carry names, domains, flags and counts.
@@ -974,12 +975,48 @@ already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies
 
 | `action` | Params | Result |
 | --- | --- | --- |
+- **Web storage (spec 040)**: many SPAs keep the session in `localStorage` (e.g. Angular with
+  ngrx-store-localstorage), so cookies alone land on the login page. `include` is a set of
+  `"cookies"` (default), `"localStorage"`, `"sessionStorage"`; without `include` the request
+  and its result are exactly the cookie import above. `indexedDb` is not importable
+  (`INVALID_ARGUMENT`). Same `from`, same mandatory `domains`/`allDomains`, same sensitive-site
+  policy (applied to the origin's host; `skipped.sensitive` counts items and feeds
+  `SENSITIVE_SKIPPED`), same lease, same session and `clear`.
+  - Web storage is per origin (`scheme://host[:port]`): `domains:["localhost"]` takes
+    `http://localhost:4200` and `http://localhost:3000`; `origins:["http://localhost:4200"]`
+    (exact, normalized: lowercase host, default port dropped; each must be under `domains`)
+    narrows it to one. `origins` and `maxStorageBytes` need web storage in `include`.
+  - **Fresh space only**: storage is written before any page of the origin runs (Nautaz serves
+    `<origin>/__nautaz_state__` itself and aborts every other request, like `state load`), so
+    import into a new space before navigating; otherwise `STORAGE_SPACE_NOT_FRESH`. Several
+    imports into the same fresh space are fine. The space stays on `about:blank` with no history.
+  - Limits: an origin over Chromium's 10 MiB per storage area (counted like Blink: 2 bytes per
+    UTF-16 unit of keys and values) is skipped whole as `overQuota`; `maxStorageBytes`
+    (1 MiB–256 MiB, default 50 MiB, both areas together, ≤ 10 000 items) skips whole origins
+    past the budget as `limit`. Never truncated.
+  - Skipped (counted in items): `filtered` (outside `domains`/`origins`), `sensitive`,
+    `partitioned` (third-party/nonce storage keys), `unsupportedOrigin` (not http/https),
+    `invalid`, `conflicting` (sessionStorage only: the profile keeps one namespace per tab; keys
+    of all tabs of an origin are merged and a key whose tabs disagree is skipped, never picked).
+    sessionStorage on disk follows the open tabs and may lag the live tab by a few seconds.
+  - Everything is read (from a private copy; the source may be running) before anything is
+    applied: an unreadable or corrupt store → `STORAGE_SOURCE_UNREADABLE` (with the profile
+    path) and nothing is imported, cookies included.
+  - Values are never returned (results, `status`, errors, activity, evidence, HAR, logs);
+    `storage get` keeps redacting sensitive-looking keys (`authToken` → `[redacted]`).
+  - `clear` `session:ID` also removes the web storage keys that import wrote (only those; other
+    keys of the origin and other sessions stay): `storageRemoved:{localStorage, sessionStorage,
+    failed, pendingOrigins?}`. In a navigated space DevTools only reaches origins with a frame:
+    keys of other origins stay **pending** with the session (`sessionsRemoved:[]`); clear again
+    from a page of that origin. A later import of the same source replaces the whole session
+    (cookies and storage), so import everything in one call.
+
 | `sources` | — | `{platform, browsers:[{browser,name,installed,lastUsed,default,profiles:[{dir,name,default}]}], systemDefaultBrowser, default, defaultError?}` |
 | `default` | — | `{effective, configured:{source,via}\|null, saved, auto, precedence, error?}` |
 | `setDefault` | `from` \| `reset:true` | `default` result + `saved`, `reset`, `overriddenBy` (`flag`/`env`/null) |
-| `import` | `space`, `from?`, `domains` \| `allDomains:true`, `includeSession` (true), `allowSensitive?` (`true` \| categories), `lease?` | `{session, replaced:{id,deleted}\|null, resolvedFrom, found, candidates, imported, failed, skipped:{filtered,deviceBound,sensitive,partitioned,session,expired,decryptFailed,hashMismatch,invalid,limit,setFailed}, sensitiveSkipped:{category:n}, allowSensitive:[..], perDomain, cookies:[{name,domain,path,session,secure,httpOnly}] (≤200), cookiesTruncated, dbVersion, schemes, warnings:[{code,categories?,domains,count?,message}]}` |
+| `import` | `space`, `from?`, `domains` \| `allDomains:true`, `includeSession` (true), `allowSensitive?` (`true` \| categories), `include?` (`cookies`/`localStorage`/`sessionStorage`), `origins?`, `maxStorageBytes?`, `lease?` | `{session, replaced:{id,deleted}\|null, resolvedFrom, found, candidates, imported, failed, skipped:{filtered,deviceBound,sensitive,partitioned,session,expired,decryptFailed,hashMismatch,invalid,limit,setFailed}, sensitiveSkipped:{category:n}, allowSensitive:[..], perDomain, cookies:[{name,domain,path,session,secure,httpOnly}] (≤200), cookiesTruncated, dbVersion, schemes, warnings:[{code,categories?,domains,count?,message}]}`; with `include`: + `include`, `localStorage`/`sessionStorage`:`{origins, items, bytes, skipped, sourcePresent}` |
 | `list` | `space`, `domains?`, `limit` 1–1000 (200) | `{total, matched, cookies:[{name,domain,path,hostOnly,secure,httpOnly,sameSite,session,expires,importedBy}], truncated}` |
-| `clear` | `space`, exactly one of `session` / `domains` / `allDomains:true`, `lease?` | `{deleted, sessionsRemoved}` |
+| `clear` | `space`, exactly one of `session` / `domains` / `allDomains:true`, `lease?` | `{deleted, sessionsRemoved, storageRemoved?}` (`domains`/`allDomains` clear cookies only) |
 
 ```json
 {"method":"cookies","params":{"action":"sources"}}
@@ -988,6 +1025,8 @@ already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies
 {"method":"cookies","params":{"action":"import","space":"SP","from":{"browser":"chrome","profile":"Profile 1"},"domains":["gumroad.com"]}}
 {"method":"cookies","params":{"action":"import","space":"SP","from":{"browser":"brave"},"domains":["github.com"],"includeSession":false,"lease":"TOKEN"}}
 {"method":"cookies","params":{"action":"import","space":"SP","domains":["mail.google.com"],"allowSensitive":["google"]}}
+{"method":"cookies","params":{"action":"import","space":"SP","from":{"browser":"chrome","profile":"Profile 2"},"domains":["localhost"],"include":["cookies","localStorage"],"origins":["http://localhost:4200"]}}
+{"method":"cookies","params":{"action":"import","space":"SP","domains":["app.example.com"],"include":["localStorage","sessionStorage"],"maxStorageBytes":10485760}}
 {"method":"cookies","params":{"action":"list","space":"SP","domains":["gumroad.com"]}}
 {"method":"cookies","params":{"action":"clear","space":"SP","session":"6f1c2d8e-0000-4000-8000-000000000000"}}
 {"method":"cookies","params":{"action":"clear","space":"SP","domains":["github.com"]}}
@@ -999,7 +1038,9 @@ Errors: `INVALID_ARGUMENT`, `COOKIE_NO_SOURCE` (`detected` lists what was found)
 `COOKIE_SOURCE_NOT_FOUND`, `COOKIE_PROFILE_NOT_FOUND` (`profiles`), `COOKIE_KEYRING_UNAVAILABLE`
 (no Secret Service, locked, or no entry), `COOKIE_DB_UNREADABLE`, `COOKIE_SET_FAILED`,
 `COOKIE_TIMEOUT`, `COOKIE_SESSION_NOT_FOUND`, `COOKIE_SESSION_LIMIT`,
-`COOKIE_CONFIG_UNWRITABLE`, `COOKIE_UNSUPPORTED_PLATFORM`. MCP: `inspect` `action:"cookies"`
+`COOKIE_CONFIG_UNWRITABLE`, `COOKIE_UNSUPPORTED_PLATFORM`; spec 040: `STORAGE_SPACE_NOT_FRESH`,
+`STORAGE_SOURCE_UNREADABLE`, `STORAGE_IMPORT_FAILED` (seeding failed; `effectsMayHaveApplied`,
+`session` to clear). MCP: `inspect` `action:"cookies"`
 (`sources`/`default`/`list`) and `act` `action:"cookies"` (`import`/`clear`/`setDefault`), the
 parameters in a `cookies` object and `space`/`lease` at the top level. Never part of a `plan`.
 
@@ -1011,6 +1052,8 @@ parameters in a `cookies` object and `space`/`lease` at the top level. Never par
 tab) of one origin, and the IndexedDB listing. `origin` defaults to the main document's; only
 origins with a document in the space (main frame or iframes, see `frames`) are reachable,
 others → `STORAGE_ORIGIN_NOT_LOADED` with `loaded` origins. Spaces never share storage.
+To bring the user's `localStorage`/`sessionStorage` from their browser, use `cookies import`
+with `include` (spec 040) on a fresh space; imported entries follow the same redaction rules.
 
 - **Sensitive entries**: a key that names a credential (`token`, `auth`, `session`, `jwt`,
   `password`, `secret`, `api_key`, `cookie`, `card`, `pin`, `otp`…), a JWT-shaped or

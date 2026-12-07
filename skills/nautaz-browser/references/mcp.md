@@ -169,7 +169,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `dialog` | `dialogAction` (`accept`/`dismiss`, sent as `action`), `promptText` | `dialog` |
 | `upload` | `files` (array, ≤ 8) | `upload` |
 | `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, and `inspect`/`find`/`measure`/`breakpoints` with `highlight`/`draw`) | `canopy` |
-| `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
+| `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); `import` takes `include` (`cookies`/`localStorage`/`sessionStorage`) and `origins` (spec 040, fresh space); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
 | `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, … or `reset:true` | `emulation` |
 | `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate` and `state` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI) | `policy` |
 | `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
@@ -260,6 +260,7 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","steps":[{"op":"canopy","action":"grid","size":8},{"op":"canopy","action":"inspect","selector":"h1","as":"title"}]}}}
 {"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"cookies","cookies":{"action":"sources"}}}}
 {"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"act","arguments":{"action":"cookies","space":"SP","cookies":{"action":"import","domains":["gumroad.com"]}}}}
+{"jsonrpc":"2.0","id":39,"method":"tools/call","params":{"name":"act","arguments":{"action":"cookies","space":"SP","cookies":{"action":"import","domains":["localhost"],"include":["cookies","localStorage"],"origins":["http://localhost:4200"]}}}}
 {"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"act","arguments":{"action":"policy","space":"SP","policy":{"routes":"allow"}}}}
 {"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"act","arguments":{"action":"route","space":"SP","route":{"action":"add","rule":{"url":"*/api/cart","fulfill":{"status":500,"contentType":"application/json","body":"{\"error\":\"boom\"}"}}}}}}
 {"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"route","space":"SP","route":{"action":"list"}}}}

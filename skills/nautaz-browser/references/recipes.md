@@ -502,3 +502,24 @@ Then a `fetch('https://tracker.example/…')` from `evaluate` (or from the page)
 `blockedbyclient` and the third party receives nothing; `status.routes.hits` counts them.
 Add one `continue:{}` rule per origin the page really needs (CDN, API). WebSockets are not
 intercepted (spec 026).
+
+## 24. Reuse a browser session of a `localStorage` SPA
+
+Many single-page apps (Angular with ngrx-store-localstorage, React apps with a token in
+`localStorage`) keep the login outside cookies: importing only cookies lands on the login
+page. Import web storage too, into a **new** space, before the first navigation:
+
+```bash
+nautaz cli space.create '{}'          # SP = its id; never navigate before the import
+nautaz cli cookies '{"action":"import","space":"'"$SP"'","from":{"browser":"chrome","profile":"Profile 2"},"domains":["localhost"],"include":["cookies","localStorage"],"origins":["http://localhost:4200"]}'
+nautaz cli navigate '{"space":"'"$SP"'","url":"http://localhost:4200/dashboard"}'
+nautaz cli expect '{"space":"'"$SP"'","assert":{"kind":"url","url":"http://localhost:4200/dashboard"}}'
+```
+
+`domains` stays mandatory; `origins` narrows to the exact `scheme://host:port` (other ports of
+`localhost` are left out). Add `"sessionStorage"` when the app keeps the session per tab (keys
+of all the source's tabs are merged; a key the tabs disagree on is skipped as `conflicting`).
+The result has counts only: `localStorage:{origins, items, bytes, skipped}`. Check the keys
+with `storage list` (sensitive ones show `sensitive:true`). On a used space →
+`STORAGE_SPACE_NOT_FRESH`: create a new one. `cookies clear` `session:ID` removes that import's
+cookies and keys (clear from a page of the app's origin). Ask before `allDomains:true`.

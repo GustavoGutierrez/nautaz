@@ -99,6 +99,9 @@ timed-out mutation as possibly applied (inspect the page).
 | `HAR_FAILED`, `ARTIFACT_WRITE_FAILED` | The HAR/trace file could not be written | Check the evidence folder (`artifacts dirs`) and disk |
 | `STORAGE_ORIGIN_NOT_LOADED` | `storage` on an origin without a document in the space (`details.loaded` lists the reachable ones), or a space that has not navigated | Navigate there first, or pass one of `loaded` |
 | `STORAGE_FAILED` | DevTools refused the storage call | Report; retry once |
+| `STORAGE_SPACE_NOT_FRESH` | `cookies import` with `localStorage`/`sessionStorage` in `include` on a space that already navigated (spec 040) | Create a new space and import before navigating |
+| `STORAGE_SOURCE_UNREADABLE` | The profile's `Local Storage/leveldb` or `Session Storage` cannot be copied, opened or read (corrupt LevelDB); the message names the profile path; nothing was imported, cookies included | Close and reopen the source browser, or pick another profile; do not retry in a loop |
+| `STORAGE_IMPORT_FAILED` | Writing the imported web storage into the space failed (`details.effectsMayHaveApplied`, `details.session`) | `cookies clear` `session:ID`, then a new space and one retry |
 | `STATE_PATH_INVALID` | `state` path relative, with `.`/`..`, folder missing, a symlink, not a regular file, inside a Nautaz folder (artifacts, evidence, downloads, profile), or (load) no such file | Ask the user for an absolute path in their own folder |
 | `STATE_EXISTS` | `state save` onto an existing file | `overwrite:true` only if the user wants to replace it |
 | `STATE_FORMAT` | Not a `nautaz.state/v1`/`v2` file (version, shape, size > 32 MiB); never echoes values | Save the state again with this Nautaz |
