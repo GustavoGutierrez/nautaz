@@ -3,7 +3,7 @@
  * Small authored icon set: 24 px grid, 1.75 stroke, round joins. Decorative by default
  * (aria-hidden); every icon sits next to a text label.
  */
-defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow" | "lock" | "globe" | "sun" | "moon" }>();
+defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow" | "lock" | "globe" | "sun" | "moon" | "copy" | "alert" }>();
 </script>
 
 <template>
@@ -56,6 +56,15 @@ defineProps<{ name: "github" | "download" | "play" | "check" | "clock" | "arrow"
         <circle cx="12" cy="12" r="8" />
         <path d="M4 12h16" />
         <path d="M12 4c2.2 2.3 3.2 5 3.2 8s-1 5.7-3.2 8c-2.2-2.3-3.2-5-3.2-8s1-5.7 3.2-8Z" />
+      </template>
+      <template v-else-if="name === 'copy'">
+        <rect x="8.5" y="8.5" width="11" height="11" rx="2" />
+        <path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2" />
+      </template>
+      <template v-else-if="name === 'alert'">
+        <path d="M10.3 4.6 3.2 17a2 2 0 0 0 1.7 3h14.2a2 2 0 0 0 1.7-3L13.7 4.6a2 2 0 0 0-3.4 0Z" />
+        <path d="M12 9.5v4" />
+        <path d="M12 17h.01" />
       </template>
     </g>
   </svg>

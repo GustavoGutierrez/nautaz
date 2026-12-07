@@ -43,6 +43,29 @@ const video = {
   contentUrl: `https://www.youtube.com/watch?v=${VIDEO_ID}`,
 };
 
+/**
+ * The visitor's system for the download section, set on <html> before the first paint so the
+ * recommended package needs no layout change (theme/components/DownloadSection.vue):
+ * - data-os: linux | windows | macos, from the low-entropy client hint (navigator.userAgentData
+ *   .platform) or the User-Agent. Phones, tablets (an iPad asks for the desktop site as a Mac
+ *   with touch) and ChromeOS stay unknown: every package is listed and none is recommended.
+ * - data-distro="other": a Linux User-Agent naming a distribution without apt (AppImage first).
+ * - data-arch: arm | x86, refined afterwards with getHighEntropyValues(["platform",
+ *   "architecture"]) where the browser offers it (Chromium); it only swaps one note.
+ * Nothing is stored or sent anywhere.
+ */
+const DETECT_SYSTEM = `(function(){try{
+var d=document.documentElement,n=navigator,h=n.userAgentData,u=(n.userAgent||"").toLowerCase(),
+p=((h&&h.platform)||n.platform||"").toLowerCase(),o="";
+var mobile=(h&&h.mobile)||/android|iphone|ipad|ipod|mobile|cros/.test(u)||(/mac/.test(p)&&n.maxTouchPoints>1);
+if(!mobile){if(/win/.test(p)||/windows/.test(u))o="windows";else if(/mac/.test(p)||/macintosh|mac os x/.test(u))o="macos";else if(/linux/.test(p)||/linux|x11/.test(u))o="linux";}
+if(o){d.dataset.os=o;
+if(o==="linux"){if(/aarch64|arm64|armv\\d/.test(u+" "+p))d.dataset.arch="arm";
+if(/fedora|red hat|suse|arch linux|manjaro|gentoo|alpine/.test(u))d.dataset.distro="other";}}
+if(o&&h&&h.getHighEntropyValues)h.getHighEntropyValues(["platform","architecture"]).then(function(v){
+var a=(v.architecture||"").toLowerCase();if(a==="arm"||a==="x86")d.dataset.arch=a;}).catch(function(){});
+}catch(e){}})()`.replace(/\n/g, "");
+
 function localeOf(relativePath: string): Locale {
   return relativePath.startsWith("es/") ? "es" : "en";
 }
@@ -115,6 +138,7 @@ export default defineConfig({
       // Apply the stored light/dark choice before the first paint (no flash).
       "try{var t=localStorage.getItem('nz-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}",
     ],
+    ["script", {}, DETECT_SYSTEM],
     [
       "link",
       {

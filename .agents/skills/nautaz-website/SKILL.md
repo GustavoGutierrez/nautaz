@@ -45,6 +45,8 @@ Cargo). Se construye con VitePress y la sirven los *static assets* de Cloudflare
 | `website/.vitepress/theme/components/` | Cabecera, héroe «el canal», vídeo, pie, 404 |
 | `website/.vitepress/theme/styles/` | `tokens.css` (roles de marca), `base.css`, `landing.css` |
 | `website/.vitepress/config.ts` | SEO por idioma: canonical, hreflang, OG/Twitter, JSON-LD, sitemap |
+| `website/.vitepress/theme/release.data.ts` | Datos de descarga: el `latest.json` del último release, leído al compilar; sin red, con el repo privado o sin el asset, usa `website/data/latest.fallback.json` |
+| `website/.vitepress/theme/components/DownloadSection.vue` | Sección de descarga: todos los paquetes en el HTML; el sistema del visitante (`data-os`/`data-arch`/`data-distro` en `<html>`, script en `config.ts` antes del primer pintado) solo decide el recomendado, con CSS |
 | `website/public/` | Favicons, manifest, `robots.txt`, `og-{en,es}.png`, marca, fuente, capturas |
 | `website/og/` | Fuente de las imágenes OG (`build-og.py` → SVG → PNG con Inkscape) |
 | `website/wrangler.jsonc` | Worker `nautaz-website`, dominio propio `nautaz.dev` |
@@ -68,6 +70,20 @@ Usar `pnpm run deploy`: `pnpm deploy` a secas es un comando propio de pnpm.
 
 Imágenes OG tras cambiar el titular: `python3 -B og/build-og.py` y
 `inkscape og/og-en.svg -o public/og-en.png` (igual con `es`; necesita Manrope instalada).
+
+## Tras cada release
+
+La sección de descarga se rellena al compilar con el `latest.json` del último release (un
+navegador no puede pedirlo en la visita: la redirección de GitHub no lleva cabecera CORS). Tras
+publicar una versión, actualizar la copia de respaldo y volver a desplegar:
+
+```sh
+python3 scripts/release_manifest.py github --tag vX.Y.Z --notes-ref main \
+  --repo GustavoGutierrez/nautaz --out website/data/latest.fallback.json
+```
+
+`NAUTAZ_OFFLINE=1 pnpm build` compila solo con la copia. Windows y macOS siempre con la etiqueta
+«Vista previa — el motor aún no funciona» mientras `latest.json` los marque `preview`.
 
 ## Primera vez en una máquina
 

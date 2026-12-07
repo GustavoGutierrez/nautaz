@@ -1516,54 +1516,24 @@ html.motion .nz-page--mobile {
   }
 }
 
-/* Download */
-
-.nz-platforms {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1rem;
-}
-
-.nz-platform {
-  display: grid;
-  grid-template-rows: auto auto 1fr auto;
-  gap: 0.75rem;
-  padding: 1.5rem;
-  border: 1px solid var(--nz-border);
-  border-radius: var(--nz-radius-panel);
-  background: var(--nz-surface);
-}
-
-.nz-platform--available {
-  border-color: var(--nz-action);
-}
-
-.nz-platform__name {
-  font-size: 1.25rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.nz-platform__text {
-  color: var(--nz-text-muted);
-}
-
-.nz-platform__formats code {
-  color: var(--nz-text);
-}
+/* Download. Every package is in the HTML; the visitor's system (data-os on <html>, set before
+   the first paint by config.ts) shows one "recommended" pick and marks its card. */
 
 .nz-badge {
   display: inline-flex;
   align-items: center;
   justify-self: start;
+  align-self: start;
   gap: 0.375rem;
   padding: 0.25rem 0.625rem 0.25rem 0.5rem;
   border-radius: 999px;
   font-size: 0.875rem;
   font-weight: 600;
+  line-height: 1.35;
 }
 
 .nz-badge .nz-icon {
+  flex: none;
   width: 1rem;
   height: 1rem;
 }
@@ -1578,16 +1548,397 @@ html.motion .nz-page--mobile {
   color: var(--nz-warning);
 }
 
-.nz-download__actions {
+.nz-dl__meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  margin-top: 1.25rem;
+  color: var(--nz-text-muted);
+  font-size: 0.9375rem;
+}
+
+.nz-dl__version {
+  padding: 0.125rem 0.625rem;
+  border-radius: 999px;
+  background: var(--nz-surface-muted);
+  color: var(--nz-text);
+  font-weight: 700;
+}
+
+.nz-dl__meta a,
+.nz-dl__foot a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--nz-action);
+  font-weight: 600;
+  text-underline-offset: 0.2em;
+}
+
+.nz-dl__meta .nz-icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+/* The recommended pick: hidden until the system is known. */
+.nz-dl__pick {
+  display: none;
+  gap: 1.25rem;
+  margin-bottom: 3rem;
+  padding: clamp(1.25rem, 1rem + 1.5vw, 2rem);
+  border: 1px solid var(--nz-action);
+  border-radius: var(--nz-radius-panel);
+  background: var(--nz-surface);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  align-items: start;
+}
+
+.nz-dl__pick--preview {
+  border-color: var(--nz-warning);
+}
+
+:root[data-os="linux"] .nz-dl__pick--linux,
+:root[data-os="windows"] .nz-dl__pick--windows,
+:root[data-os="macos"] .nz-dl__pick--macos {
+  display: grid;
+}
+
+.nz-dl__pick-head,
+.nz-dl__pick-body {
+  display: grid;
   gap: 0.75rem;
+  min-width: 0;
+}
+
+.nz-dl__eyebrow {
+  color: var(--nz-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.nz-dl__pick-name {
+  font-size: clamp(1.5rem, 1.2rem + 1vw, 2rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.nz-dl__warn {
+  color: var(--nz-text-muted);
+  font-size: 0.9375rem;
+}
+
+.nz-dl__choice {
+  display: grid;
+  gap: 0.625rem;
+  min-width: 0;
+}
+
+/* Linux: the .deb, or the AppImage on distributions without apt. */
+.nz-dl__pick--linux .nz-dl__choice--appimage,
+:root[data-distro="other"] .nz-dl__pick--linux .nz-dl__choice--deb {
+  display: none;
+}
+
+:root[data-distro="other"] .nz-dl__pick--linux .nz-dl__choice--appimage {
+  display: grid;
+}
+
+.nz-dl__primary {
+  justify-content: flex-start;
+  justify-self: start;
+  max-width: 100%;
+  min-height: 3.25rem;
+  font-size: 1.0625rem;
+  white-space: normal;
+}
+
+.nz-dl__primary-size {
+  flex: none;
+  white-space: nowrap;
+  padding-left: 0.625rem;
+  border-left: 1px solid color-mix(in srgb, var(--nz-on-action) 40%, transparent);
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+/* A preview is never presented as the main action of the page. */
+.nz-dl__primary--preview {
+  border-color: var(--nz-border);
+  background: transparent;
+  color: var(--nz-text);
+}
+
+.nz-dl__primary--preview:hover {
+  background: var(--nz-surface-muted);
+}
+
+.nz-dl__primary--preview .nz-dl__primary-size {
+  border-left-color: var(--nz-border);
+}
+
+.nz-dl__kind-text {
+  color: var(--nz-text-muted);
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+
+.nz-dl__kind-text code,
+.nz-dl__sum-value {
+  font-family: var(--nz-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.nz-dl__sum {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.375rem 0.375rem 0.375rem 0.75rem;
+  border: 1px solid var(--nz-border);
+  border-radius: var(--nz-radius-control);
+  background: var(--nz-bg);
+}
+
+.nz-dl__sum-label {
+  flex: none;
+  color: var(--nz-text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* Breaks only between its two halves (<wbr>), so a long hash wraps into two even lines. */
+.nz-dl__sum-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--nz-text);
+  user-select: all;
+}
+
+.nz-dl__copy {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--nz-radius-control);
+  background: transparent;
+  color: var(--nz-text-muted);
+  cursor: pointer;
+}
+
+.nz-dl__copy:hover {
+  background: var(--nz-surface-muted);
+  color: var(--nz-text);
+}
+
+.nz-dl__copy .nz-icon {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.nz-dl__note {
+  display: none;
+  gap: 0.5rem;
+  align-items: flex-start;
+  color: var(--nz-text-muted);
+  font-size: 0.9375rem;
+}
+
+.nz-dl__note .nz-icon {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-top: 0.2em;
+  color: var(--nz-warning);
+}
+
+:root[data-distro="other"] .nz-dl__note--linux-other,
+:root[data-arch="arm"] .nz-dl__note--linux-arm,
+.nz-dl__note--mac {
+  display: flex;
+}
+
+/* macOS: Apple Silicon note, or a warning when the client hints say x86 (Intel). Same line. */
+.nz-dl__note-intel,
+:root[data-arch="x86"] .nz-dl__note-arm {
+  display: none;
+}
+
+:root[data-arch="x86"] .nz-dl__note-intel {
+  display: inline-flex;
+  gap: 0.5rem;
+}
+
+/* All downloads */
+
+.nz-dl__all-title {
+  margin-bottom: 1.25rem;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.nz-dl__systems {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.nz-dl__system {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 1.5rem;
+  border: 1px solid var(--nz-border);
+  border-radius: var(--nz-radius-panel);
+  background: var(--nz-surface);
+}
+
+/* The visitor's system first and marked; decided before the first paint. */
+:root[data-os="linux"] .nz-dl__system--linux,
+:root[data-os="windows"] .nz-dl__system--windows,
+:root[data-os="macos"] .nz-dl__system--macos {
+  order: -1;
+  border-color: var(--nz-action);
+}
+
+.nz-dl__system-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.nz-dl__system-name {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.nz-dl__yours {
+  display: none;
+  color: var(--nz-action);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+:root[data-os="linux"] .nz-dl__system--linux .nz-dl__yours,
+:root[data-os="windows"] .nz-dl__system--windows .nz-dl__yours,
+:root[data-os="macos"] .nz-dl__system--macos .nz-dl__yours {
+  display: inline;
+}
+
+.nz-dl__system-text {
+  color: var(--nz-text-muted);
+  font-size: 0.9375rem;
+}
+
+.nz-dl__files {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+.nz-dl__file {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.nz-dl__file-link {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3rem;
+  padding: 0.625rem 0.75rem 0.625rem 0.875rem;
+  border: 1px solid var(--nz-border);
+  border-radius: var(--nz-radius-control);
+  color: var(--nz-text);
+  text-decoration: none;
+}
+
+.nz-dl__file-link:hover {
+  border-color: var(--nz-action);
+  background: var(--nz-surface-muted);
+}
+
+.nz-dl__file-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.nz-dl__file-text span {
+  color: var(--nz-text-muted);
+  font-size: 0.875rem;
+}
+
+.nz-dl__file-size {
+  flex: none;
+  color: var(--nz-text-muted);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nz-dl__file-link > .nz-icon {
+  flex: none;
+  color: var(--nz-action);
+}
+
+.nz-dl__sum--small {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-block: 0.375rem 0.125rem;
+}
+
+.nz-dl__sum--small .nz-dl__sum-label {
+  flex-basis: 100%;
+}
+
+.nz-dl__sum--small .nz-dl__sum-value {
+  font-size: 0.75rem;
+  color: var(--nz-text-muted);
+}
+
+.nz-dl__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
   margin-top: 2rem;
+  color: var(--nz-text-muted);
+  font-size: 0.9375rem;
+}
+
+.nz-dl__foot span {
+  flex-basis: 100%;
 }
 
 @media (max-width: 60rem) {
-  .nz-platforms {
-    grid-template-columns: 1fr;
+  .nz-dl__pick {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nz-dl__systems {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 40rem) {
+  .nz-dl__sum {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .nz-dl__sum-label {
+    flex-basis: 100%;
   }
 }
 
