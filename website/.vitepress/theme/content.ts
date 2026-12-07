@@ -394,7 +394,7 @@ const en: Copy = {
   },
   footer: {
     tagline: "Navigate with purpose.",
-    license: "Proprietary software. © 2026 Gustavo Gutiérrez. All rights reserved.",
+    license: "Free for noncommercial use under the PolyForm Strict License 1.0.0. Commercial use needs a license. © 2026 Gustavo Gutiérrez.",
     font: "Manrope is used under the SIL Open Font License 1.1.",
     repo: "Repository",
     releases: "Releases",
@@ -698,7 +698,7 @@ Escenario: Teclado y espera
   },
   footer: {
     tagline: "Navega con propósito.",
-    license: "Software propietario. © 2026 Gustavo Gutiérrez. Todos los derechos reservados.",
+    license: "Gratis para uso no comercial bajo la PolyForm Strict License 1.0.0. El uso comercial necesita licencia. © 2026 Gustavo Gutiérrez.",
     font: "Manrope se usa bajo la SIL Open Font License 1.1.",
     repo: "Repositorio",
     releases: "Versiones",

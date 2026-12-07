@@ -227,7 +227,7 @@ if [[ $make_deb == 1 ]] && command -v dpkg-deb >/dev/null 2>&1; then
     ln -s /opt/nautaz/bin/nautaz-healthcheck "$debroot/usr/bin/nautaz-healthcheck"
     install -m 0644 "$stage/share/applications/nautaz.desktop" "$debroot/usr/share/applications/nautaz.desktop"
     cp -a "$stage/share/icons" "$debroot/usr/share/icons"
-    printf 'Nautaz %s. Copyright (c) 2026 Ing. Gustavo Gutierrez. Software propietario, todos los derechos reservados (LICENSE). Avisos y licencias de terceros: /opt/nautaz/share/doc/nautaz/\n' "$version" \
+    printf 'Nautaz %s. Copyright (c) 2026 Ing. Gustavo Gutierrez. PolyForm Strict License 1.0.0: uso no comercial; uso comercial con licencia aparte (/opt/nautaz/share/doc/nautaz/LICENSE). Avisos y licencias de terceros: /opt/nautaz/share/doc/nautaz/\n' "$version" \
         > "$debroot/usr/share/doc/nautaz/copyright"
     installed_kb=$(du -sk --apparent-size "$debroot/opt" "$debroot/usr" | awk '{s+=$1} END {print s}')
     cef_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cef"]["version"])' "$stage/BUNDLE-MANIFEST.json")

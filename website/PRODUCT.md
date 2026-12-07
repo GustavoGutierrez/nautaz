@@ -52,7 +52,7 @@ as Claude Code (`claude mcp add nautaz -- nautaz mcp`).
   signed offline updates).
 - Windows x86_64 and macOS Apple Silicon: packages are built in the release workflow but the
   browser engine reports `UNSUPPORTED_PLATFORM` (spec 034). Never imply they work.
-- Proprietary license (all rights reserved). Releases are published on GitHub; no price is
+- PolyForm Strict License 1.0.0: free for noncommercial use, no redistribution or derivative works; commercial use needs a separate license. Releases are published on GitHub; no price is
   stated anywhere in the repository, so the site states no price.
 
 ## Brand Commitments

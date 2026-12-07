@@ -25,7 +25,7 @@
   <img alt="Interface: 2 languages" src="https://img.shields.io/badge/interface-2%20languages-285F99?style=flat-square">
   <img alt="Rust 2024 edition" src="https://img.shields.io/badge/Rust-2024%20edition-172A30?style=flat-square&logo=rust&logoColor=white">
   <img alt="Chromium via CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
-  <a href="LICENSE"><img alt="License: Proprietary" src="https://img.shields.io/badge/license-Proprietary-B23C35?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: PolyForm Strict 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Strict%201.0.0-B23C35?style=flat-square"></a>
 </p>
 
 ---
@@ -247,7 +247,7 @@ Nautaz follows the [brand manual v2.1](docs/manual-marca/nautaz-manual-marca.md)
 
 ## License
 
-Nautaz Browser is proprietary software: Copyright (c) 2026 Ing. Gustavo Gutiérrez, all rights reserved. No open-source license is granted; using, copying, modifying or distributing it requires prior written permission. See [`LICENSE`](LICENSE).
+Nautaz Browser is source-available under the [PolyForm Strict License 1.0.0](LICENSE): Copyright (c) 2026 Ing. Gustavo Gutiérrez. You may download and use it for noncommercial purposes; you may not distribute it or make changes or new works based on it. Commercial use needs a separate commercial license: open an issue in this repository to request one. The Nautaz name, symbol and logos are not licensed. See [`LICENSE`](LICENSE).
 
 Third-party components keep their own licenses: credits in [`ATTRIBUTION.md`](ATTRIBUTION.md) and legal notices in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Manrope is distributed under the [SIL OFL 1.1](docs/manual-marca/assets/OFL-Manrope.txt). Contributions are by invitation only: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 

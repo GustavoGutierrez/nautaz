@@ -1,7 +1,7 @@
 ---
 name: nautaz-versioning
 description: "Trigger: version bump, subir versión, release, semver, 0.x, changelog, minCompatibleVersion, schema version. Decide which Nautaz version number to bump and how."
-license: Proprietary
+license: PolyForm-Strict-1.0.0
 metadata:
   author: Nautaz
   version: "1.0"

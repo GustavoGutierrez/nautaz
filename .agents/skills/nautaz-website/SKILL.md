@@ -1,7 +1,7 @@
 ---
 name: nautaz-website
 description: "Trigger: web de Nautaz, landing, nautaz.dev, website/, publicar/desplegar/subir la web, Cloudflare Workers del sitio, OG/favicon del sitio. Construir, revisar y desplegar la landing (VitePress, EN/ES) en Cloudflare Workers en nautaz.dev; los despliegues son locales, nunca desde CI."
-license: Proprietary
+license: PolyForm-Strict-1.0.0
 metadata:
   author: Nautaz
   version: "1.0"
@@ -27,7 +27,7 @@ Cargo). Se construye con VitePress y la sirven los *static assets* de Cloudflare
 4. **Contenido verdadero.** Cada afirmación sale de `README.md`, `AGENTS.md`,
    `skills/nautaz-browser/SKILL.md` o `specs/README.md`. Windows y macOS se presentan como «vista
    previa» mientras el motor responda `UNSUPPORTED_PLATFORM` (spec 034). Sin testimonios, logos ni
-   cifras inventadas. Sin `offers`/precio en JSON-LD: la licencia es propietaria.
+   cifras inventadas. Sin `offers`/precio en JSON-LD: la licencia (PolyForm Strict 1.0.0) solo permite el uso no comercial.
 5. **Marca.** `docs/manual-marca/nautaz-manual-marca.md`, la skill `nautaz-brand` y
    `website/DESIGN.md`. El logo nunca es botón ni indicador de estado.
 

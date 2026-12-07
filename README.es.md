@@ -236,7 +236,7 @@ Nautaz sigue el [manual de marca v2.1](docs/manual-marca/nautaz-manual-marca.md)
 
 ## Licencia
 
-Nautaz Browser es software propietario: Copyright (c) 2026 Ing. Gustavo Gutiérrez, todos los derechos reservados. No se concede ninguna licencia de código abierto; usarlo, copiarlo, modificarlo o distribuirlo requiere autorización previa y por escrito. Ver [`LICENSE`](LICENSE).
+Nautaz Browser es de código visible bajo la [PolyForm Strict License 1.0.0](LICENSE): Copyright (c) 2026 Ing. Gustavo Gutiérrez. Puedes descargarlo y usarlo con fines no comerciales; no puedes distribuirlo ni hacer cambios u obras derivadas. El uso comercial necesita una licencia comercial aparte: pídela abriendo un *issue* en este repositorio. El nombre, el símbolo y los logos de Nautaz no se licencian. Ver [`LICENSE`](LICENSE) (el texto legal está en inglés).
 
 Los componentes de terceros conservan sus propias licencias: créditos en [`ATTRIBUTION.md`](ATTRIBUTION.md) y avisos legales en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Manrope se distribuye bajo la [SIL OFL 1.1](docs/manual-marca/assets/OFL-Manrope.txt). Las contribuciones son solo por invitación: ver [`CONTRIBUTING.md`](CONTRIBUTING.md) (en inglés).
 
