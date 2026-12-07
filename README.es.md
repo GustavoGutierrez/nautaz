@@ -25,7 +25,7 @@
   <img alt="Interfaz: 2 idiomas" src="https://img.shields.io/badge/interfaz-2%20idiomas-285F99?style=flat-square">
   <img alt="Rust edición 2024" src="https://img.shields.io/badge/Rust-edici%C3%B3n%202024-172A30?style=flat-square&logo=rust&logoColor=white">
   <img alt="Chromium con CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
-  <a href="https://skills.sh/GustavoGutierrez/nautaz"><img alt="skills.sh" src="https://skills.sh/b/GustavoGutierrez/nautaz"></a>
+  <a href="https://skills.sh/gustavogutierrez/nautaz/nautaz-browser"><img alt="skills.sh" src="https://skills.sh/b/GustavoGutierrez/nautaz"></a>
   <a href="LICENSE"><img alt="Licencia: PolyForm Strict 1.0.0" src="https://img.shields.io/badge/licencia-PolyForm%20Strict%201.0.0-B23C35?style=flat-square"></a>
 </p>
 
@@ -173,7 +173,7 @@ Los artefactos van a `NAUTAZ_ARTIFACTS` o, en builds instalados, a `~/.local/sha
 
 ## Uso desde un agente
 
-Instala la skill desde [skills.sh](https://skills.sh/GustavoGutierrez/nautaz) en Claude Code, Codex, Cursor, Gemini CLI y otros agentes:
+Instala la skill desde [skills.sh](https://skills.sh/gustavogutierrez/nautaz/nautaz-browser) en Claude Code, Codex, Cursor, Gemini CLI y otros agentes:
 
 ```bash
 npx skills add GustavoGutierrez/nautaz --skill nautaz-browser

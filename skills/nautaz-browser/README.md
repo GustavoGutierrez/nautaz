@@ -9,7 +9,7 @@ symlink to it.
 
 ## Install
 
-From [skills.sh](https://skills.sh/GustavoGutierrez/nautaz) (Claude Code, Codex, Cursor, Gemini CLI and more):
+From [skills.sh](https://skills.sh/gustavogutierrez/nautaz/nautaz-browser) (Claude Code, Codex, Cursor, Gemini CLI and more):
 
 ```bash
 npx skills add GustavoGutierrez/nautaz --skill nautaz-browser
