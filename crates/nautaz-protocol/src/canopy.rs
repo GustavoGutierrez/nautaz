@@ -34,7 +34,7 @@ pub const MAX_CANOPY_LASER_MS: u64 = 10_000;
 /// Version of the in-page runtime contract; a page holding another version is rebuilt.
 pub const CANOPY_RUNTIME_VERSION: u32 = 1;
 
-pub const CANOPY_ACTIONS: [&str; 20] = [
+pub const CANOPY_ACTIONS: [&str; 22] = [
     "status",
     "enable",
     "disable",
@@ -55,6 +55,8 @@ pub const CANOPY_ACTIONS: [&str; 20] = [
     "draw",
     "highlight",
     "laser",
+    "style",
+    "align",
 ];
 
 /// Overlay layers. Content layers (`rulers`, `drawings`, `marks`) are visible by default
@@ -121,6 +123,13 @@ pub struct CanopyPoint {
     pub x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f64>,
+    /// Spec 041 R4 (`align` only): elements by role (+ name) or text, like Canopy `find`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// Flat wire parameters of `canopy` (and of the `canopy` plan step). `action` selects the
@@ -210,10 +219,47 @@ pub struct CanopyQuery {
     pub palette: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// Spec 041 R1 (`style`): computed properties to read (allowlist).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pseudo: Option<String>,
+    /// Spec 041 R1 (`style`): pseudo-class forced only during the read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Spec 041 R4 (`align`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<String>,
     #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
     pub as_var: Option<String>,
+}
+
+/// Spec 041: a set of elements (`style`, `align`): one `ref`, or every match of a
+/// selector / text / role (+ name), matched like Canopy `find`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CanopyElements {
+    Ref {
+        reference: String,
+        revision: Option<u64>,
+    },
+    Query(FindQuery),
+}
+impl CanopyElements {
+    pub fn reference(&self) -> Option<(&str, Option<u64>)> {
+        match self {
+            Self::Ref {
+                reference,
+                revision,
+            } => Some((reference, *revision)),
+            Self::Query(_) => None,
+        }
+    }
 }
 
 /// What an element-or-point action targets.
@@ -534,6 +580,23 @@ pub enum CanopyRequest {
         y: f64,
         duration_ms: u64,
     },
+    /// Spec 041 R1: computed CSS of each match (read-only).
+    Style {
+        elements: CanopyElements,
+        properties: StyleProperties,
+        pseudo: Option<String>,
+        state: Option<String>,
+        limit: u32,
+    },
+    /// Spec 041 R4: alignment deltas between two element sets (read-only).
+    Align {
+        from: CanopyElements,
+        to: CanopyElements,
+        axis: AlignAxis,
+        mode: AlignMode,
+        tolerance: Option<f64>,
+        limit: u32,
+    },
 }
 
 impl CanopyRequest {
@@ -548,6 +611,8 @@ impl CanopyRequest {
             | Self::CssGrid { .. }
             | Self::Viewport
             | Self::Page { .. }
+            | Self::Style { .. }
+            | Self::Align { .. }
             | Self::DrawList => false,
             Self::Inspect { highlight, .. } | Self::Find { highlight, .. } => *highlight,
             Self::Measure { draw, .. } | Self::Breakpoints { draw } => *draw,
@@ -658,6 +723,72 @@ fn target_of(
     }
 }
 
+/// Spec 041: an element set — exactly one of ref (+ revision), selector, text or role
+/// (+ name), validated like Canopy `find`.
+fn elements_of(
+    reference: &Option<String>,
+    revision: Option<u64>,
+    selector_value: &Option<String>,
+    text: &Option<String>,
+    role: &Option<String>,
+    name: &Option<String>,
+    what: &str,
+) -> Result<CanopyElements, CommandError> {
+    let given = [
+        reference.is_some(),
+        selector_value.is_some(),
+        text.is_some(),
+        role.is_some(),
+    ]
+    .iter()
+    .filter(|given| **given)
+    .count();
+    if given != 1 {
+        return Err(CommandError::invalid_argument(format!(
+            "{what} requires exactly one of ref, selector, text or role (+ name)"
+        )));
+    }
+    if name.is_some() && role.is_none() {
+        return Err(CommandError::invalid_argument(format!(
+            "{what}: name only applies to role"
+        )));
+    }
+    if revision.is_some() && reference.is_none() {
+        return Err(CommandError::invalid_argument("revision requires a ref"));
+    }
+    if let Some(reference) = reference {
+        validate_reference(reference)?;
+        return Ok(CanopyElements::Ref {
+            reference: reference.clone(),
+            revision,
+        });
+    }
+    if let Some(value) = selector_value {
+        return Ok(CanopyElements::Query(FindQuery::Selector(selector(value)?)));
+    }
+    if let Some(text) = text {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(CommandError::invalid_argument(format!(
+                "{what}: text cannot be empty"
+            )));
+        }
+        return Ok(CanopyElements::Query(FindQuery::Text(bounded_text(
+            text,
+            MAX_CANOPY_TEXT_CHARS,
+            "text",
+        )?)));
+    }
+    let role = role.as_deref().unwrap_or_default();
+    Ok(CanopyElements::Query(FindQuery::Role {
+        role: bounded_text(role.trim(), 64, "role")?,
+        name: name
+            .as_deref()
+            .map(|n| bounded_text(n, MAX_CANOPY_LABEL_CHARS, "name"))
+            .transpose()?,
+    }))
+}
+
 fn require_target(target: Option<CanopyTarget>, name: &str) -> Result<CanopyTarget, CommandError> {
     target.ok_or_else(|| {
         CommandError::invalid_argument(format!("{name} requires ref, selector or x/y"))
@@ -668,6 +799,11 @@ fn point_target(point: &Option<CanopyPoint>, name: &str) -> Result<CanopyTarget,
     let point = point
         .as_ref()
         .ok_or_else(|| CommandError::invalid_argument(format!("measure requires `{name}`")))?;
+    if point.role.is_some() || point.name.is_some() || point.text.is_some() {
+        return Err(CommandError::invalid_argument(format!(
+            "measure `{name}` takes ref, selector or x/y (role/name/text are for align)"
+        )));
+    }
     require_target(
         target_of(
             &point.reference,
@@ -689,6 +825,9 @@ fn xy(point: &Option<CanopyPoint>, name: &str) -> Result<[f64; 2], CommandError>
             selector: None,
             x: Some(x),
             y: Some(y),
+            role: None,
+            name: None,
+            text: None,
         }) => Ok([coordinate(*x, name)?, coordinate(*y, name)?]),
         _ => Err(CommandError::invalid_argument(format!(
             "`{name}` must be a point {{x, y}}"
@@ -786,6 +925,19 @@ impl CanopyQuery {
                 "id",
             ],
             "laser" => &["x", "y", "durationMs"],
+            "style" => &[
+                "ref",
+                "revision",
+                "selector",
+                "text",
+                "role",
+                "name",
+                "properties",
+                "pseudo",
+                "state",
+                "limit",
+            ],
+            "align" => &["from", "to", "axis", "mode", "tolerance", "limit"],
             _ => &[],
         }
     }
@@ -932,7 +1084,122 @@ impl CanopyQuery {
                     duration_ms,
                 }
             }
+            "style" => self.parse_style()?,
+            "align" => self.parse_align()?,
             _ => unreachable!("action checked above"),
+        })
+    }
+
+    fn parse_style(&self) -> Result<CanopyRequest, CommandError> {
+        let elements = elements_of(
+            &self.reference,
+            self.revision,
+            &self.selector,
+            &self.text,
+            &self.role,
+            &self.name,
+            "style",
+        )?;
+        let pseudo = match self.pseudo.as_deref() {
+            None => None,
+            Some(value) if CANOPY_STYLE_PSEUDOS.contains(&value) => Some(value.to_string()),
+            Some(other) => {
+                return Err(CommandError::invalid_argument(format!(
+                    "style pseudo must be one of {}, not {other:?}",
+                    CANOPY_STYLE_PSEUDOS.join(", ")
+                )));
+            }
+        };
+        let state = match self.state.as_deref() {
+            None => None,
+            Some(value) if CANOPY_STYLE_STATES.contains(&value) => Some(value.to_string()),
+            Some(other) => {
+                return Err(CommandError::invalid_argument(format!(
+                    "style state must be one of {}, not {other:?}",
+                    CANOPY_STYLE_STATES.join(", ")
+                )));
+            }
+        };
+        Ok(CanopyRequest::Style {
+            elements,
+            properties: style_properties(self.properties.as_deref())?,
+            pseudo,
+            state,
+            limit: bounded_u32(
+                self.limit,
+                DEFAULT_CANOPY_STYLE_LIMIT,
+                MAX_CANOPY_STYLE_LIMIT,
+                "limit",
+            )?,
+        })
+    }
+
+    fn parse_align(&self) -> Result<CanopyRequest, CommandError> {
+        let side =
+            |point: &Option<CanopyPoint>, name: &str| -> Result<CanopyElements, CommandError> {
+                let point = point.as_ref().ok_or_else(|| {
+                    CommandError::invalid_argument(format!("align requires `{name}`"))
+                })?;
+                if point.x.is_some() || point.y.is_some() {
+                    return Err(CommandError::invalid_argument(format!(
+                        "align `{name}` takes elements (ref, selector, role+name or text), not x/y"
+                    )));
+                }
+                elements_of(
+                    &point.reference,
+                    point.revision,
+                    &point.selector,
+                    &point.text,
+                    &point.role,
+                    &point.name,
+                    &format!("align {name}"),
+                )
+            };
+        let axis = match self.axis.as_deref() {
+            Some("x") => AlignAxis::X,
+            Some("y") => AlignAxis::Y,
+            Some(other) => {
+                return Err(CommandError::invalid_argument(format!(
+                    "align axis must be x or y, not {other:?}"
+                )));
+            }
+            None => {
+                return Err(CommandError::invalid_argument(
+                    "align requires axis (x compares horizontal positions, y vertical)",
+                ));
+            }
+        };
+        let mode = match self.mode.as_deref() {
+            None | Some("center") => AlignMode::Center,
+            Some("start") => AlignMode::Start,
+            Some("end") => AlignMode::End,
+            Some(other) => {
+                return Err(CommandError::invalid_argument(format!(
+                    "align mode must be center, start or end, not {other:?}"
+                )));
+            }
+        };
+        let tolerance = match self.tolerance {
+            None => None,
+            Some(value) if value.is_finite() && (0.0..=1_000.0).contains(&value) => Some(value),
+            Some(_) => {
+                return Err(CommandError::invalid_argument(
+                    "align tolerance must be 0..=1000 px",
+                ));
+            }
+        };
+        Ok(CanopyRequest::Align {
+            from: side(&self.from, "from")?,
+            to: side(&self.to, "to")?,
+            axis,
+            mode,
+            tolerance,
+            limit: bounded_u32(
+                self.limit,
+                DEFAULT_CANOPY_FIND_LIMIT,
+                MAX_CANOPY_FIND_LIMIT,
+                "limit",
+            )?,
         })
     }
 
@@ -1786,7 +2053,14 @@ pub fn canopy_capability() -> Value {
             "frames": "top document and same-origin iframes; cross-origin refs: UNSUPPORTED_FRAME",
         },
         "color": "host OSR frame pixel",
-        "font": "DevTools CSS.getPlatformFontsForNode",
+        "font": "DevTools CSS.getPlatformFontsForNode (rendered = platform font name; for a variable font, its default instance name) + matching: @font-face candidates, the face CSS font matching selects, variable, Chromium bold/italic synthesis",
+        "style": canopy_style_capability(),
+        "align": {
+            "axes": ["x", "y"],
+            "modes": ["center", "start", "end"],
+            "pairing": "one from vs every to, or equal counts by index",
+            "limit": {"default": DEFAULT_CANOPY_FIND_LIMIT, "max": MAX_CANOPY_FIND_LIMIT},
+        },
         "runtimeVersion": CANOPY_RUNTIME_VERSION,
     })
 }
@@ -2233,6 +2507,198 @@ mod tests {
             json!({"op":"canopy","action":"highlight","selector":"h1","label":"Paso 1"})
         );
         assert!(serde_json::from_value::<PlanStep>(steps[0].clone()).is_ok());
+    }
+
+    #[test]
+    fn s041_r1_style_targets_properties_states_and_pseudos() {
+        let CanopyRequest::Style {
+            elements,
+            properties,
+            pseudo,
+            state,
+            limit,
+        } = parse(json!({"action":"style","selector":"input.mat-input","properties":["border-radius","border"],"pseudo":"::before","state":"hover"}))
+            .unwrap()
+        else {
+            panic!("style")
+        };
+        assert_eq!(
+            elements,
+            CanopyElements::Query(FindQuery::Selector("input.mat-input".into()))
+        );
+        assert_eq!(properties.requested, vec!["border-radius", "border"]);
+        assert_eq!(pseudo.as_deref(), Some("::before"));
+        assert_eq!(state.as_deref(), Some("hover"));
+        assert_eq!(limit, DEFAULT_CANOPY_STYLE_LIMIT);
+        let CanopyRequest::Style {
+            elements,
+            properties,
+            ..
+        } = parse(json!({"action":"style","role":"button","name":"Guardar","limit":100})).unwrap()
+        else {
+            panic!("style by role")
+        };
+        assert_eq!(
+            elements,
+            CanopyElements::Query(FindQuery::Role {
+                role: "button".into(),
+                name: Some("Guardar".into())
+            })
+        );
+        assert_eq!(
+            properties.requested.len(),
+            DEFAULT_CANOPY_STYLE_PROPERTIES.len()
+        );
+        assert!(matches!(
+            parse(json!({"action":"style","ref":"r4","revision":2})).unwrap(),
+            CanopyRequest::Style {
+                elements: CanopyElements::Ref { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(json!({"action":"style","text":"Total"})).unwrap(),
+            CanopyRequest::Style {
+                elements: CanopyElements::Query(FindQuery::Text(_)),
+                ..
+            }
+        ));
+        for (bad, why) in [
+            (json!({"action":"style"}), "no target"),
+            (json!({"action":"style","x":1,"y":2}), "points"),
+            (
+                json!({"action":"style","ref":"r1","selector":"a"}),
+                "two targets",
+            ),
+            (
+                json!({"action":"style","selector":"a","name":"x"}),
+                "name without role",
+            ),
+            (
+                json!({"action":"style","selector":"a","limit":101}),
+                "limit",
+            ),
+            (
+                json!({"action":"style","selector":"a","limit":0}),
+                "limit 0",
+            ),
+            (
+                json!({"action":"style","selector":"a","state":"hovered"}),
+                "state",
+            ),
+            (
+                json!({"action":"style","selector":"a","pseudo":"::foo"}),
+                "pseudo",
+            ),
+            (
+                json!({"action":"style","selector":"a","properties":["content"]}),
+                "content",
+            ),
+            (
+                json!({"action":"style","selector":"a","axis":"x"}),
+                "align field",
+            ),
+        ] {
+            let error = parse(bad).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{why}: {}", error.message);
+        }
+        let error = parse(json!({"action":"style","selector":"a","state":"hovered"})).unwrap_err();
+        assert!(error.message.contains("focus-visible"), "{}", error.message);
+        let error = parse(json!({"action":"style","selector":"a","pseudo":"before"})).unwrap_err();
+        assert!(error.message.contains("::before"), "{}", error.message);
+        let read: CanopyQuery = query(json!({"action":"style","selector":"a","state":"focus"}));
+        assert!(
+            !read.requires_lease(),
+            "style is a read, also with a forced state"
+        );
+    }
+
+    #[test]
+    fn s041_r4_align_sets_axis_mode_and_tolerance() {
+        let CanopyRequest::Align {
+            from,
+            to,
+            axis,
+            mode,
+            tolerance,
+            limit,
+        } = parse(json!({
+            "action":"align","from":{"selector":"th.name span"},"to":{"role":"cell"},"axis":"x"
+        }))
+        .unwrap()
+        else {
+            panic!("align")
+        };
+        assert_eq!(
+            from,
+            CanopyElements::Query(FindQuery::Selector("th.name span".into()))
+        );
+        assert_eq!(
+            to,
+            CanopyElements::Query(FindQuery::Role {
+                role: "cell".into(),
+                name: None
+            })
+        );
+        assert_eq!(
+            (axis, mode, tolerance),
+            (AlignAxis::X, AlignMode::Center, None)
+        );
+        assert_eq!(limit, DEFAULT_CANOPY_FIND_LIMIT);
+        let CanopyRequest::Align { from, mode, tolerance, .. } = parse(json!({
+            "action":"align","from":{"ref":"r1"},"to":{"text":"Total"},"axis":"y","mode":"start","tolerance":0.5
+        }))
+        .unwrap()
+        else {
+            panic!("align by ref")
+        };
+        assert!(matches!(from, CanopyElements::Ref { .. }));
+        assert_eq!((mode, tolerance), (AlignMode::Start, Some(0.5)));
+        for (bad, why) in [
+            (
+                json!({"action":"align","from":{"ref":"r1"},"to":{"ref":"r2"}}),
+                "axis required",
+            ),
+            (
+                json!({"action":"align","from":{"ref":"r1"},"to":{"ref":"r2"},"axis":"z"}),
+                "axis",
+            ),
+            (
+                json!({"action":"align","from":{"ref":"r1"},"to":{"ref":"r2"},"axis":"x","mode":"middle"}),
+                "mode",
+            ),
+            (
+                json!({"action":"align","from":{"x":1,"y":1},"to":{"ref":"r2"},"axis":"x"}),
+                "points",
+            ),
+            (
+                json!({"action":"align","to":{"ref":"r2"},"axis":"x"}),
+                "from required",
+            ),
+            (
+                json!({"action":"align","from":{"ref":"r1"},"to":{"ref":"r2"},"axis":"x","tolerance":-1}),
+                "tolerance",
+            ),
+            (
+                json!({"action":"align","from":{"ref":"r1","text":"a"},"to":{"ref":"r2"},"axis":"x"}),
+                "two targets",
+            ),
+            (
+                json!({"action":"align","from":{"selector":"a","name":"x"},"to":{"ref":"r2"},"axis":"x"}),
+                "name",
+            ),
+        ] {
+            let error = parse(bad).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{why}: {}", error.message);
+        }
+        // `measure` keeps its point/element targets: no role/text there.
+        let error = parse(json!({"action":"measure","from":{"role":"button"},"to":{"ref":"r2"}}))
+            .unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        assert!(
+            !query(json!({"action":"align","from":{"ref":"r1"},"to":{"ref":"r2"},"axis":"x"}))
+                .requires_lease()
+        );
     }
 
     #[test]
