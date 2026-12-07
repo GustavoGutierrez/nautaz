@@ -11,6 +11,37 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+Reutilizar la sesión de una aplicación de una sola página: `cookies import` también trae
+`localStorage` y `sessionStorage` (spec 040, Linux).
+
+### Añadido
+
+- `cookies import` acepta `include` (`cookies`, `localStorage`, `sessionStorage`; por defecto
+  `["cookies"]`). Muchas aplicaciones de una sola página guardan el inicio de sesión en
+  `localStorage`, así que con solo las cookies acaban en la página de login. Los almacenes se
+  leen de una copia privada de la LevelDB del perfil (el navegador de origen puede seguir abierto
+  y nunca se modifica) y se escriben en un espacio nuevo antes de que corra ninguna página del
+  origen.
+- `origins` limita el almacenamiento web a orígenes exactos (`http://localhost:4200`), siempre
+  dentro de los `domains` obligatorios. `maxStorageBytes` acota una importación (50 MiB por
+  defecto). Un origen por encima de los 10 MiB por área de Chromium, o fuera del límite, se omite
+  entero, nunca se trunca.
+- El resultado lleva solo recuentos (`localStorage:{origins, items, bytes, skipped}`). Los
+  valores nunca aparecen en resultados, `status`, errores, actividad, evidencia, HAR ni logs, y
+  `storage get` sigue redactando las claves sensibles. Los sitios sensibles siguen las reglas de
+  las cookies (`SENSITIVE_SKIPPED`, `allowSensitive`).
+- `sessionStorage` une las claves de todas las pestañas de un origen en la fuente. Una clave en
+  la que las pestañas no coinciden se omite como `conflicting`.
+- `cookies clear` `session:ID` también quita las claves de almacenamiento que escribió esa
+  importación (`storageRemoved`), y `status.cookieSessions` muestra los recuentos.
+- Errores nuevos: `STORAGE_SPACE_NOT_FRESH`, `STORAGE_SOURCE_UNREADABLE` (un almacén corrupto;
+  no se importa nada, tampoco las cookies) y `STORAGE_IMPORT_FAILED`.
+- `capabilities.cookies` anuncia `include` y las reglas del almacenamiento web. MCP `act` cookies
+  acepta `include` y `origins`. La skill tiene una receta para sesiones de aplicaciones de una
+  sola página.
+
 ## [0.5.0] - 2026-12-07
 
 El motor del navegador funciona en Windows, y en macOS como servicio (spec 034).

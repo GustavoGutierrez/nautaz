@@ -11,6 +11,34 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+Reuse a single-page app's browser session: `cookies import` also brings `localStorage` and
+`sessionStorage` (spec 040, Linux).
+
+### Added
+
+- `cookies import` takes `include` (`cookies`, `localStorage`, `sessionStorage`; default
+  `["cookies"]`). Many single-page apps keep the login in `localStorage`, so with cookies alone
+  they land on the login page. The stores are read from a private copy of the profile's
+  LevelDB (the source browser may stay open and is never modified) and written into a new space
+  before any page of the origin runs.
+- `origins` narrows web storage to exact origins (`http://localhost:4200`), always under the
+  mandatory `domains`. `maxStorageBytes` caps one import (default 50 MiB). An origin over
+  Chromium's 10 MiB per area, or past the cap, is skipped whole, never truncated.
+- Results carry counts only (`localStorage:{origins, items, bytes, skipped}`). Values never
+  appear in results, `status`, errors, activity, evidence, HAR or logs, and `storage get` keeps
+  redacting sensitive keys. Sensitive sites follow the cookie rules (`SENSITIVE_SKIPPED`,
+  `allowSensitive`).
+- sessionStorage merges the keys of every tab of an origin in the source. A key whose tabs
+  disagree is skipped as `conflicting`.
+- `cookies clear` `session:ID` also removes the storage keys that import wrote
+  (`storageRemoved`), and `status.cookieSessions` shows the storage counts.
+- New errors: `STORAGE_SPACE_NOT_FRESH`, `STORAGE_SOURCE_UNREADABLE` (a corrupt store; nothing
+  is imported, cookies included) and `STORAGE_IMPORT_FAILED`.
+- `capabilities.cookies` advertises `include` and the web storage rules. MCP `act` cookies
+  accepts `include` and `origins`. The skill has a recipe for single-page app sessions.
+
 ## [0.5.0] - 2026-12-07
 
 The browser engine runs on Windows, and on macOS as a service (spec 034).
