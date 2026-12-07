@@ -11,6 +11,14 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+### Cambiado
+
+- Skill `nautaz-browser` (avisos W007, W011 y W013 de la revisión de seguridad): los ejemplos ya
+  no llevan contraseñas ni PIN literales; una regla dice que el agente nunca escribe credenciales
+  en una llamada y que prefiere la sesión del usuario o los secretos de Gherkin que define el
+  usuario; la regla sobre el contenido no confiable de las páginas es más fuerte; `state
+  keyDelete` se describe sin ejemplo ejecutable y el agente nunca lo ejecuta ni lo propone.
+
 ## [0.6.1] - 2026-12-07
 
 Dos correcciones de las herramientas de QA de diseño de la 0.6.0, encontradas en una QA real

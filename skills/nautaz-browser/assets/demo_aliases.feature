@@ -1,8 +1,9 @@
 @demo
 Feature: Project aliases, a shared space per Rule and secrets in a plan (spec 031)
-  # Targets scripts/demo_fixture.py. Run with the aliases of steps.nautaz.json:
-  #   NAUTAZ_SECRET_PIN=pin-4321 nautaz gherkin demo_aliases.feature --steps steps.nautaz.json \
-  #     --base-url http://127.0.0.1:8765 --secret PASSWORD=demo-pass-123 --step-timeout 9000
+  # Targets scripts/demo_fixture.py. The user exports NAUTAZ_SECRET_PASSWORD and
+  # NAUTAZ_SECRET_PIN in their shell first (any value), then runs with the aliases:
+  #   nautaz gherkin demo_aliases.feature --steps steps.nautaz.json \
+  #     --base-url http://127.0.0.1:8765 --step-timeout 9000
 
   Background:
     Given a clean space of 1024 by 700

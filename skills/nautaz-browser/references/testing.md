@@ -58,7 +58,7 @@ Never sleep blindly. Each check is a `wait` that either matches or fails with `W
 A plan is a compact, deterministic test body. Example: assert an error path and the success path.
 
 ```json
-{"method":"plan","params":{"space":"SP","deadlineMs":15000,"stopOnError":true,"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","limit":20},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"text","text":"Missing credentials"}},{"op":"fill","ref":"r3","text":"qa@example.test"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}}],"variables":{"password":"demo-pass-123"}}}
+{"method":"plan","params":{"space":"SP","deadlineMs":15000,"stopOnError":true,"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","limit":20},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"text","text":"Missing credentials"}},{"op":"fill","ref":"r3","text":"qa@example.test"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}}],"variables":{"password":"<value the user gave you>"}}}
 ```
 
 Refs `r3`/`r5`/`r6` are those the in-plan `snapshot` issues for the demo login page in a fresh

@@ -15,7 +15,7 @@ suggestions, messages) and `gherkin_runner.rs`.
 nautaz gherkin features/login.feature \
   --socket /tmp/nautaz.sock \
   --base-url http://127.0.0.1:8765 \
-  --secret PASSWORD=demo-pass-123 \
+  --secret PASSWORD="$PASSWORD" \
   --allow-console-error expected-console-error \
   --tags @smoke --tags '~@skip' \
   --json-report report.json --junit report.xml --messages run.ndjson
@@ -336,16 +336,18 @@ Run it from the repo root (daemon already started, see `SKILL.md` quick start; s
 line if the demo fixture already runs):
 
 ```bash
+# The user sets the secrets in their own shell first (the demo fixture accepts any value):
+#   export NAUTAZ_SECRET_PASSWORD=...  NAUTAZ_SECRET_PIN=...
 python3 skills/nautaz-browser/scripts/demo_fixture.py --port 8765 &
 nautaz gherkin skills/nautaz-browser/assets/demo.feature \
-  --base-url http://127.0.0.1:8765 --secret PASSWORD=demo-pass-123 \
+  --base-url http://127.0.0.1:8765 \
   --allow-console-error expected-console-error --tags '~@skip' \
   --json-report report.json --junit report.xml
-NAUTAZ_SECRET_PASSWORD=demo-pass-123 nautaz gherkin skills/nautaz-browser/assets/demo_es.feature \
+nautaz gherkin skills/nautaz-browser/assets/demo_es.feature \
   --base-url http://127.0.0.1:8765
-NAUTAZ_SECRET_PIN=pin-4321 nautaz gherkin skills/nautaz-browser/assets/demo_aliases.feature \
+nautaz gherkin skills/nautaz-browser/assets/demo_aliases.feature \
   --steps skills/nautaz-browser/assets/steps.nautaz.json --step-timeout 9000 \
-  --base-url http://127.0.0.1:8765 --secret PASSWORD=demo-pass-123
+  --base-url http://127.0.0.1:8765
 ```
 
 Expected: `Summary: 4 scenarios, 4 passed, 0 failed` (exit 0) and `2 scenarios, 2 passed`

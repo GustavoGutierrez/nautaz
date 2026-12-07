@@ -11,6 +11,14 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+### Changed
+
+- Skill `nautaz-browser` (security review findings W007, W011, W013): the examples no longer
+  carry literal passwords or PINs; a hard rule says agents never write credentials into a tool
+  call themselves and prefer the user's session or Gherkin secrets set by the user; the
+  untrusted-page-content rule is stronger; `state keyDelete` is described but has no runnable
+  example, and agents never run or suggest it.
+
 ## [0.6.1] - 2026-12-07
 
 Two fixes to the design QA tools of 0.6.0, found in a real QA of an Angular Material app

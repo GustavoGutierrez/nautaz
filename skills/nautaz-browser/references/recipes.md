@@ -29,20 +29,22 @@ whose results arrive over XHR without a stable selector, wait for
 
 ## 2. Login form with `plan` (two calls)
 
-Observe once, then act in one plan. Sensitive variable names (`password`, `user`… see
-`commands.md` § plan) are redacted in the result, and text typed into sensitive fields is
-redacted from later output by value.
+Observe once, then act in one plan. Never type or invent credentials: prefer the user's session
+(recipe "Reuse a browser session") or Gherkin with `NAUTAZ_SECRET_PASSWORD` set by the user.
+Only when the user gave you the value for this task, pass it once in a sensitive variable
+(`password`, `user`… see `commands.md` § plan): it is redacted in the result, and text typed into
+sensitive fields is redacted from later output by value.
 
 ```json
 {"method":"space.create","params":{}}
 {"method":"plan","params":{"space":"SP","steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","limit":20}]}}
-{"method":"plan","params":{"space":"SP","deadlineMs":10000,"variables":{"user":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"fill","ref":"r3","text":"${user}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"snapshot","text":"Signed in","limit":5}]}}
+{"method":"plan","params":{"space":"SP","deadlineMs":10000,"variables":{"user":"agent@example.test","password":"<value the user gave you>"},"steps":[{"op":"fill","ref":"r3","text":"${user}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"snapshot","text":"Signed in","limit":5}]}}
 ```
 
 The first plan's snapshot step lists `r3` Email, `r5` Password, `r6` button "Sign in". The second
 returns `completed:true`, the last step finds `Signed in as [redacted]`, and `variables` shows
-`[redacted]` for both inputs. Check `completed` and `planError`, not only `ok`. Never put real
-credentials in files or logs; take them from the user or a secret store at run time.
+`[redacted]` for both inputs. Check `completed` and `planError`, not only `ok`. Never put
+credentials in files, logs or replies, and never reuse them beyond the task.
 
 ## 3. Multi-step form (select + checkbox)
 
@@ -211,7 +213,7 @@ private URLs are refused with `CRUX_INTERNAL_URL`. Results are Google field data
 {"method":"wait","params":{"space":"SP","condition":{"kind":"load"}}}
 {"method":"snapshot","params":{"space":"SP","limit":20}}
 {"method":"fill","params":{"space":"SP","ref":"r3","text":"agent@example.test"}}
-{"method":"fill","params":{"space":"SP","ref":"r5","text":"demo-pass-123"}}
+{"method":"plan","params":{"space":"SP","variables":{"password":"<value the user gave you>"},"steps":[{"op":"fill","ref":"r5","text":"${password}"}]}}
 {"method":"click","params":{"space":"SP","ref":"r6"}}
 {"method":"wait","params":{"space":"SP","condition":{"kind":"text","text":"Welcome"}}}
 {"method":"evidence","params":{"space":"SP","action":"stop"}}
@@ -453,13 +455,9 @@ An encrypted file opens only for the same user on a machine whose Secret Service
 (`STATE_KEY_UNAVAILABLE` otherwise): keep plain files for CI and other machines. After `load`
 there is no way back to the seed page (`canGoBack:false`).
 
-The user (never an agent, never over MCP) can see and delete that key:
-
-```bash
-nautaz cli state '{"action":"keyStatus"}'     # ids only: present, current, keys[]
-# deleting it makes every file encrypted with it unreadable for good: re-save them plain first
-nautaz cli state '{"action":"keyDelete","keyId":"0123456789abcdef0123456789abcdef","confirm":true}'   # id from keyStatus
-```
+The key lives in the user's system keyring. `nautaz cli state '{"action":"keyStatus"}'` lists
+its ids (never key material). Deleting it (`keyDelete`) is a decision only the user takes in
+their own terminal; an agent never runs it or proposes it (see `commands.md` § state).
 
 ## 22. Run a small script in the page (only if the user enabled it)
 

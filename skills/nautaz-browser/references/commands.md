@@ -674,8 +674,8 @@ includes `route` and `emulation` steps (bodies and header values come back redac
 ```
 
 ```json
-{"method":"plan","params":{"space":"SP","deadlineMs":15000,"variables":{"email":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}
-{"method":"plan","params":{"space":"SP","variables":{"email":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"fill","ref":"r3","text":"${email}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"wait","condition":{"kind":"text","text":"Welcome"}}]}}
+{"method":"plan","params":{"space":"SP","deadlineMs":15000,"variables":{"email":"agent@example.test","password":"<value the user gave you>"},"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}
+{"method":"plan","params":{"space":"SP","variables":{"email":"agent@example.test","password":"<value the user gave you>"},"steps":[{"op":"fill","ref":"r3","text":"${email}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"wait","condition":{"kind":"text","text":"Welcome"}}]}}
 ```
 
 ```jsonc
@@ -1169,8 +1169,10 @@ plain and portable by default, encrypted with `encrypt:true` (spec 033).
 {"method":"state","params":{"space":"SP","action":"save","name":"shop.json","domains":["shop.example.test"],"encrypt":true}}
 {"method":"state","params":{"space":"NEW","action":"load","name":"shop.json","domains":["shop.example.test"]}}
 {"method":"state","params":{"action":"keyStatus"}}
-{"method":"state","params":{"action":"keyDelete","keyId":"0123456789abcdef0123456789abcdef","confirm":true}}
 ```
+
+`keyDelete` is documented in the table only; agents never call it (it changes the user's system
+keyring and makes their encrypted files unreadable for good).
 
 ### `evaluate` (lease) — restricted JavaScript, off by default
 
