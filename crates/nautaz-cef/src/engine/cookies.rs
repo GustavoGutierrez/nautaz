@@ -453,6 +453,9 @@ impl Engine {
             cookies: imported,
             resolved_from: prepared.resolved.clone(),
             keys,
+            local_storage: None,
+            session_storage: None,
+            storage_keys: Vec::new(),
         };
         let registered = {
             let page = self.pages.get(space).ok_or("Unknown space")?;

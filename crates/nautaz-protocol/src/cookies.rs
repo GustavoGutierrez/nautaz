@@ -211,6 +211,17 @@ pub struct CookiesQuery {
     /// cookies are skipped as `sensitive` (spec 017 R19, `cookie_policy.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_sensitive: Option<AllowSensitive>,
+    /// Spec 040 `import`: stores to read (`cookies`, `localStorage`, `sessionStorage`).
+    /// Absent = `["cookies"]` (the spec 017 behavior, response unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// Spec 040 `import`: exact web storage origins (`scheme://host[:port]`) under the
+    /// domains; only with `localStorage`/`sessionStorage` in `include`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origins: Option<Vec<String>>,
+    /// Spec 040 `import`: budget of the web storage of one import (Blink quota bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_storage_bytes: Option<u64>,
     /// `clear`: id of one import session (`status.cookieSessions[].id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -274,6 +285,17 @@ impl CookiesQuery {
         if self.session.is_some() && self.action != CookiesAction::Clear {
             return refuse("session");
         }
+        if self.action != CookiesAction::Import {
+            for (set, field) in [
+                (self.include.is_some(), "include"),
+                (self.origins.is_some(), "origins"),
+                (self.max_storage_bytes.is_some(), "maxStorageBytes"),
+            ] {
+                if set {
+                    return refuse(field);
+                }
+            }
+        }
         if self.reset.is_some() && self.action != CookiesAction::SetDefault {
             return refuse("reset");
         }
@@ -302,6 +324,33 @@ impl CookiesQuery {
                     return Err(CommandError::invalid_argument(
                         "cookies import requires non-empty domains or allDomains:true (not both)",
                     ));
+                }
+                self.import_stores()?;
+                let web = self.imports_web_storage();
+                if !web && (self.origins.is_some() || self.max_storage_bytes.is_some()) {
+                    return Err(CommandError::invalid_argument(
+                        "origins and maxStorageBytes need localStorage or sessionStorage in include",
+                    ));
+                }
+                if let Some(bytes) = self.max_storage_bytes
+                    && !(MIN_MAX_STORAGE_BYTES..=MAX_MAX_STORAGE_BYTES).contains(&bytes)
+                {
+                    return Err(CommandError::invalid_argument(format!(
+                        "maxStorageBytes must be {MIN_MAX_STORAGE_BYTES}..={MAX_MAX_STORAGE_BYTES}"
+                    )));
+                }
+                if let Some(origins) = self.import_origins()?
+                    && !self.all_domains()
+                {
+                    let filters = self.domain_filters()?;
+                    if let Some(outside) = origins
+                        .iter()
+                        .find(|origin| !origin_matches_domains(origin, &filters))
+                    {
+                        return Err(CommandError::invalid_argument(format!(
+                            "origin {outside} is not under the domains of the import"
+                        )));
+                    }
                 }
             }
             CookiesAction::Clear => {
@@ -366,6 +415,41 @@ impl CookiesQuery {
         self.allow_sensitive
             .as_ref()
             .map_or(Ok(SensitiveAllowance::none()), AllowSensitive::allowance)
+    }
+    /// Spec 040: the stores of an `import` (sorted; `["cookies"]` when absent).
+    pub fn import_stores(&self) -> Result<Vec<ImportStore>, CommandError> {
+        match &self.include {
+            None => Ok(vec![ImportStore::Cookies]),
+            Some(raw) => parse_import_include(raw),
+        }
+    }
+    /// Whether the `import` reads `localStorage` or `sessionStorage`.
+    pub fn imports_web_storage(&self) -> bool {
+        self.import_stores()
+            .is_ok_and(|stores| stores.iter().any(|store| store.area().is_some()))
+    }
+    /// Normalized `origins` (`None` when absent).
+    pub fn import_origins(&self) -> Result<Option<Vec<String>>, CommandError> {
+        let Some(raw) = &self.origins else {
+            return Ok(None);
+        };
+        if raw.is_empty() || raw.len() > MAX_IMPORT_ORIGINS {
+            return Err(CommandError::invalid_argument(format!(
+                "origins must hold 1..={MAX_IMPORT_ORIGINS} origins (scheme://host[:port])"
+            )));
+        }
+        let mut origins: Vec<String> = Vec::new();
+        for origin in raw {
+            let origin = normalize_import_origin(origin)?;
+            if !origins.contains(&origin) {
+                origins.push(origin);
+            }
+        }
+        Ok(Some(origins))
+    }
+    /// The web storage budget of the `import` (`maxStorageBytes` or the default).
+    pub fn storage_budget_bytes(&self) -> u64 {
+        self.max_storage_bytes.unwrap_or(DEFAULT_MAX_STORAGE_BYTES)
     }
     pub fn list_limit(&self) -> u32 {
         self.limit.unwrap_or(DEFAULT_COOKIE_LIST_LIMIT)
@@ -463,10 +547,29 @@ pub struct CookieSession {
     /// Cookies this session still owns (a later import or a clear may take some).
     pub cookies: u32,
     pub resolved_from: ResolvedFrom,
+    /// Spec 040: imported `localStorage` this session still owns (absent when none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_storage: Option<StorageSessionCounts>,
+    /// Spec 040: imported `sessionStorage` this session still owns (absent when none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_storage: Option<StorageSessionCounts>,
     #[serde(skip)]
     pub keys: Vec<CookieKey>,
+    /// Spec 040: web storage keys written by this import (what `clear session` removes).
+    #[serde(skip)]
+    pub storage_keys: Vec<StorageItemKey>,
 }
 impl CookieSession {
+    /// Whether the session still owns a cookie or a web storage key.
+    pub fn owns_anything(&self) -> bool {
+        !self.keys.is_empty() || !self.storage_keys.is_empty()
+    }
+    /// Refresh the serialized counts from the owned keys.
+    pub fn recount(&mut self) {
+        self.cookies = self.keys.len() as u32;
+        self.local_storage = StorageSessionCounts::of(&self.storage_keys, StorageArea::Local);
+        self.session_storage = StorageSessionCounts::of(&self.storage_keys, StorageArea::Session);
+    }
     /// Re-importing the same browser/dir + profile replaces the session.
     pub fn same_source(&self, other: &ResolvedFrom) -> bool {
         self.browser == other.browser
@@ -525,12 +628,17 @@ impl CookieSessions {
             .position(|existing| existing.same_source(&session.resolved_from))
             .map(|index| self.sessions.remove(index));
         let owned: std::collections::BTreeSet<&CookieKey> = session.keys.iter().collect();
+        let owned_storage: std::collections::BTreeSet<&StorageItemKey> =
+            session.storage_keys.iter().collect();
         for other in &mut self.sessions {
             other.keys.retain(|key| !owned.contains(key));
-            other.cookies = other.keys.len() as u32;
+            other
+                .storage_keys
+                .retain(|key| !owned_storage.contains(key));
+            other.recount();
         }
-        self.sessions.retain(|other| !other.keys.is_empty());
-        session.cookies = session.keys.len() as u32;
+        self.sessions.retain(CookieSession::owns_anything);
+        session.recount();
         self.sessions.push(session);
         Ok(replaced)
     }
@@ -539,23 +647,25 @@ impl CookieSessions {
         Some(self.sessions.remove(index))
     }
     /// Forget the keys matching `deleted` (a clear by domain); sessions left without
-    /// cookies are dropped. Returns the ids of dropped sessions.
+    /// cookies or web storage are dropped. Returns the ids of dropped sessions.
     pub fn prune(&mut self, deleted: impl Fn(&CookieKey) -> bool) -> Vec<String> {
         for session in &mut self.sessions {
             session.keys.retain(|key| !deleted(key));
-            session.cookies = session.keys.len() as u32;
+            session.recount();
         }
         let dropped = self
             .sessions
             .iter()
-            .filter(|session| session.keys.is_empty())
+            .filter(|session| !session.owns_anything())
             .map(|session| session.id.clone())
             .collect();
-        self.sessions.retain(|session| !session.keys.is_empty());
+        self.sessions.retain(CookieSession::owns_anything);
         dropped
     }
+    /// A clear of every cookie: sessions keep only their web storage keys (spec 040:
+    /// those go with `clear session`).
     pub fn clear(&mut self) -> Vec<String> {
-        self.sessions.drain(..).map(|session| session.id).collect()
+        self.prune(|_| true)
     }
 }
 
@@ -589,6 +699,152 @@ mod tests {
             .map(|i| format!("d{i}.com"))
             .collect();
         invalid(json!({"action":"import","space":"s","domains":too_many}));
+    }
+
+    #[test]
+    fn s040_r01_include_defaults_to_cookies_and_is_import_only() {
+        let plain = query(json!({"action":"import","space":"s","domains":["a.com"]})).unwrap();
+        assert!(plain.validate().is_ok());
+        assert_eq!(plain.import_stores().unwrap(), vec![ImportStore::Cookies]);
+        let both = query(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["cookies","localStorage","sessionStorage"]}),
+        )
+        .unwrap();
+        assert!(both.validate().is_ok());
+        assert_eq!(both.import_stores().unwrap(), ImportStore::ALL.to_vec());
+        assert!(both.imports_web_storage());
+        let idb = invalid(json!({"action":"import","space":"s","domains":["a.com"],
+            "include":["indexedDb"]}));
+        assert!(idb.message.contains("IndexedDB"), "{}", idb.message);
+        invalid(json!({"action":"import","space":"s","domains":["a.com"],"include":[]}));
+        invalid(json!({"action":"clear","space":"s","allDomains":true,"include":["cookies"]}));
+        invalid(json!({"action":"list","space":"s","include":["localStorage"]}));
+    }
+
+    #[test]
+    fn s040_r02_origins_need_web_storage_and_must_fall_under_domains() {
+        let ok = query(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"],"origins":["http://LOCALHOST:4200/"]}),
+        )
+        .unwrap();
+        assert!(ok.validate().is_ok());
+        assert_eq!(
+            ok.import_origins().unwrap(),
+            Some(vec!["http://localhost:4200".to_string()])
+        );
+        assert!(
+            valid(json!({"action":"import","space":"s","allDomains":true,
+            "include":["sessionStorage"],"origins":["https://app.example.com"]}))
+            .is_ok()
+        );
+        // Without localStorage/sessionStorage, origins means nothing.
+        invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "origins":["http://localhost:4200"]}),
+        );
+        invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["cookies"],"origins":["http://localhost:4200"]}),
+        );
+        // Outside the domains.
+        let outside = invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"],"origins":["http://example.com"]}),
+        );
+        assert!(outside.message.contains("domains"), "{}", outside.message);
+        invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"],"origins":[]}),
+        );
+        invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"],"origins":["localhost:4200"]}),
+        );
+        let too_many: Vec<String> = (0..=MAX_IMPORT_ORIGINS)
+            .map(|i| format!("http://localhost:{}", 3000 + i))
+            .collect();
+        invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"],"origins":too_many}),
+        );
+    }
+
+    #[test]
+    fn s040_r05_max_storage_bytes_is_bounded_and_needs_web_storage() {
+        let ok = query(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"],"maxStorageBytes":2097152}),
+        )
+        .unwrap();
+        assert!(ok.validate().is_ok());
+        assert_eq!(ok.storage_budget_bytes(), 2_097_152);
+        let default = query(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"]}),
+        )
+        .unwrap();
+        assert_eq!(default.storage_budget_bytes(), DEFAULT_MAX_STORAGE_BYTES);
+        invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"],"maxStorageBytes":1024}),
+        );
+        invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "include":["localStorage"],"maxStorageBytes":MAX_MAX_STORAGE_BYTES + 1}),
+        );
+        invalid(
+            json!({"action":"import","space":"s","domains":["localhost"],
+            "maxStorageBytes":2097152}),
+        );
+    }
+
+    #[test]
+    fn s040_r06_storage_only_sessions_survive_cookie_clears_and_serialize_counts() {
+        let mut sessions = CookieSessions::default();
+        let mut web = session("w", from(BrowserKind::Chrome, "Default"), vec![]);
+        web.storage_keys = vec![StorageItemKey {
+            area: StorageArea::Local,
+            origin: "http://localhost:4200".into(),
+            key: "token".into(),
+        }];
+        sessions.upsert(web).unwrap();
+        assert_eq!(sessions.len(), 1, "a session with only web storage is kept");
+        let text = serde_json::to_value(&sessions.sessions()[0]).unwrap();
+        assert_eq!(
+            text["localStorage"],
+            json!({"origins":["http://localhost:4200"],"items":1})
+        );
+        assert!(text.get("sessionStorage").is_none());
+        assert!(
+            !text.to_string().contains("token"),
+            "keys are never serialized"
+        );
+        assert!(sessions.prune(|_| true).is_empty());
+        assert!(
+            sessions.clear().is_empty(),
+            "clear by domain keeps storage keys"
+        );
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions.sessions()[0].cookies, 0);
+    }
+
+    #[test]
+    fn s040_r06_cookie_only_sessions_serialize_exactly_as_before() {
+        let text = serde_json::to_value(session(
+            "c",
+            from(BrowserKind::Chrome, "Default"),
+            vec![key("a", ".a.com")],
+        ))
+        .unwrap();
+        let keys: Vec<&str> = text
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(!keys.contains(&"localStorage") && !keys.contains(&"sessionStorage"));
     }
 
     #[test]
@@ -835,6 +1091,9 @@ mod tests {
             cookies: keys.len() as u32,
             resolved_from: source,
             keys,
+            local_storage: None,
+            session_storage: None,
+            storage_keys: Vec::new(),
         }
     }
 
