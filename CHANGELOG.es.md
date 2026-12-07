@@ -11,6 +11,22 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-07
+
+Una corrección al cambiar el viewport con el DPR emulado, encontrada al probar nautaz.dev con
+Nautaz.
+
+### Corregido
+
+- `viewport` (y `layout maximize fitViewport`) en un espacio con `dpr` emulado ahora cambia el
+  tamaño de la página: la emulación del DPR fijaba la anchura y la altura anteriores y la página
+  seguía maquetada con ellas.
+- Las compilaciones release ya no avisan de un import sin usar en el código de la clave de estado.
+
+### Añadido
+
+- nautaz.dev: menú de navegación en móviles y botón «Volver arriba».
+
 ## [0.4.0] - 2026-12-07
 
 Nautaz se hace público: una licencia nueva, una web con documentación, una skill para agentes en
