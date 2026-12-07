@@ -11,8 +11,26 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+Nautaz se hace público: una licencia nueva, una web con documentación, una skill para agentes en
+skills.sh y un índice de descargas publicado con cada release. El navegador no cambia desde la 0.3.0.
+
+### Cambiado
+
+- **Licencia:** Nautaz Browser pasa a la PolyForm Strict License 1.0.0: se puede descargar y usar
+  gratis con fines no comerciales, sin redistribuirlo ni hacer obras derivadas; el uso comercial
+  necesita una licencia aparte del autor. La skill para agentes de `skills/nautaz-browser/` tiene
+  licencia Apache-2.0 para que se pueda instalar y compartir.
+
 ### Añadido
 
+- **Skill para agentes en skills.sh:** `npx skills add GustavoGutierrez/nautaz --skill
+  nautaz-browser` instala la skill `nautaz-browser` en Claude Code, Codex, Cursor, Gemini CLI y
+  otros agentes. Las skills internas del proyecto no aparecen en el instalador, y
+  `skills/nautaz-browser.zip` sirve para los clientes que suben skills como archivo.
+- Documentación inicial en nautaz.dev/docs (inglés y español): introducción, instalación, primeros
+  pasos, MCP y la skill, Gherkin, y seguridad y límites.
 - `latest.json` en cada release: un índice público y sin firmar de los paquetes de la versión
   (sistema, arquitectura, formato, URL, tamaño, SHA-256, paquete recomendado y si es vista previa),
   en `releases/latest/download/latest.json`. Las actualizaciones de una copia instalada siguen
@@ -20,7 +38,7 @@ los cambios visibles suben el número del medio y las correcciones el último
 - Notas de versión en inglés y en español para cada versión (`CHANGELOG.md` y este archivo), que son
   el cuerpo del release de GitHub.
 - Página nautaz.dev (inglés y español) con una sección de descarga que sugiere el paquete del
-  sistema de quien la visita.
+  sistema de quien la visita, modos claro y oscuro y el video de demostración.
 
 ## [0.3.0] - 2026-12-06
 
