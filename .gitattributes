@@ -1,0 +1,2 @@
+# LevelDB fixtures (spec 040) are byte-exact: no CRLF conversion on Windows checkouts.
+crates/nautaz-import/tests/fixtures/** binary
