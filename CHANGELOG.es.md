@@ -11,6 +11,10 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+El motor del navegador funciona en Windows, y en macOS como servicio (spec 034).
+
 ### Añadido
 
 - Windows x86_64: el motor del navegador (Chromium) está activado: la ventana, `serve` y
@@ -20,10 +24,18 @@ los cambios visibles suben el número del medio y las correcciones el último
 - Los jobs de release de Windows y macOS prueban el motor empaquetado con Chromium real.
 - Versiones previas manuales (`v<versión>-rc.<n>`) desde `develop` para quien prueba, sin
   `latest.json`.
+- Guía de prueba manual para Windows y macOS (`docs/probar-windows-macos.md`).
 
 ### Cambiado
 
 - Windows: preferencias en `%APPDATA%\nautaz` y artefactos en `%LOCALAPPDATA%\nautaz\artifacts`.
+- `latest.json`: Windows pasa a `stable` (`engine:"supported"`); macOS sigue en `preview` con
+  `engine:"service"`. La web y las notas del release dicen lo mismo.
+
+### Corregido
+
+- Windows: el texto escrito (`type`, `fill`, teclas imprimibles) llega a la página; allí CEF arma
+  el `WM_CHAR` con el código de tecla.
 
 ## [0.4.1] - 2026-12-07
 

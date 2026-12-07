@@ -11,6 +11,10 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+The browser engine runs on Windows, and on macOS as a service (spec 034).
+
 ### Added
 
 - Windows x86_64: the browser engine (Chromium) is enabled: the desktop window, `serve` and
@@ -19,10 +23,18 @@ visible changes raise the middle number and fixes raise the last one
   apps start the macOS sandbox. The desktop window is not enabled on macOS yet.
 - The Windows and macOS release jobs smoke-test the packaged engine with real Chromium.
 - Manual pre-releases (`v<version>-rc.<n>`) from `develop` for testers, without `latest.json`.
+- Manual test guide for Windows and macOS (`docs/probar-windows-macos.md`).
 
 ### Changed
 
 - Windows: settings in `%APPDATA%\nautaz` and artifacts in `%LOCALAPPDATA%\nautaz\artifacts`.
+- `latest.json`: Windows is `stable` (`engine:"supported"`); macOS stays `preview` with
+  `engine:"service"`. The website and the release notes say the same.
+
+### Fixed
+
+- Windows: typed text (`type`, `fill`, printable keys) reaches the page; CEF builds `WM_CHAR` from
+  the key code there.
 
 ## [0.4.1] - 2026-12-07
 
