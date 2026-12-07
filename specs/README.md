@@ -15,7 +15,7 @@
 | ID | Spec | Estado |
 | --- | --- | --- |
 | 004 | [S3 Linux — headless, servicio, rendimiento y release](004-plataformas-rendimiento-release.md) | in-progress: parte A Linux verificada (F43 headless nativo, F42 servicio, F44 recuperación, F47 retención, F48 perf parcial; `e2e_s3_linux.py` 46/0/1, `e2e_s2.py --headless` 171/171); pendiente en Linux: resto de F39 (máquina Ubuntu limpia, X11/Wayland), canal de F46 y resto de F48; Windows/macOS movidos a la 028 y F45 a la 020 (2026-12-06) |
-
+| 040 | [Importar `localStorage` y `sessionStorage` de un navegador instalado](040-importar-localstorage.md) | in-progress: `cookies import` con `include` (`localStorage`/`sessionStorage`), `origins` y `maxStorageBytes`; lector LevelDB en `nautaz-import` (`rusty-leveldb`, copia privada, todo o nada con `STORAGE_SOURCE_UNREADABLE`), siembra en espacio nuevo (`STORAGE_SPACE_NOT_FRESH`), `clear` por sesión con las claves; `e2e_s3_storage_import.py` 30/0/0 headless, regresiones `e2e_s3_cookies.py` 65/0/0, `e2e_s3_storage027.py` 162/0/0, `e2e_s2_mcp.py --headless` 73/73, `e2e_s2.py --headless` 171/171; falta la prueba manual con un perfil real |
 
 ## Done
 
@@ -66,7 +66,7 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 022 | [Navegador agéntico con API JavaScript programable](backlog/022-api-javascript.md) | Propuesta (2026-10-21) pendiente de revisión contra el código actual; solapa con `plan`/`run`, refs y MCP |
 | 034 | [Windows y macOS: ejecución real, firma, notarización y actualización](backlog/034-windows-y-macos-ejecucion-y-firma.md) | Creada al redefinir la 028 (2026-12-06): F40/F41 con los gates de `bootstrap.rs` quitados solo con evidencia, firma y notarización, F46 sin symlinks, `platforms`, render y (desde la 039) cifrado de archivos de estado con el almacén de claves del sistema; bloqueada por máquinas y certificados |
 
-Siguiente ID libre: **040**. Los IDs 035, 037 y 038 quedaron sin usar (la 031 se cerró sin seguimiento y no usó la 037; la 032 tampoco necesitó la 038) y no se reasignan; la 039 se cerró sin seguimiento propio.
+Siguiente ID libre: **041**. Los IDs 035, 037 y 038 quedaron sin usar (la 031 se cerró sin seguimiento y no usó la 037; la 032 tampoco necesitó la 038) y no se reasignan; la 039 se cerró sin seguimiento propio.
 
 ### Mapa de capacidades pendientes (2026-12-06)
 
