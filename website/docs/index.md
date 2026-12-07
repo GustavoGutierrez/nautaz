@@ -43,10 +43,10 @@ TCP listener.
 | Platform | Status |
 | --- | --- |
 | Linux x86_64 | Supported. Verified with real Chromium: window, headless and packages. Built for Ubuntu 20.04 and newer. |
-| Windows x86_64 | Preview. The installer and zip build and install, but the browser engine is not enabled yet and answers `UNSUPPORTED_PLATFORM`; `cli`, `mcp` and `gherkin` run. |
-| macOS Apple Silicon | Preview. The `.dmg` builds, but the browser engine is not enabled yet and answers `UNSUPPORTED_PLATFORM`. |
+| Windows x86_64 | Supported since 0.5.0: window, `serve`, `--service`, `cli` and `mcp` with real Chromium. Unsigned installer and zip. |
+| macOS Apple Silicon | Preview: the engine runs as a service (`serve`, `--service`) for `cli` and `mcp`; the desktop window is not enabled yet. Ad hoc signature, not notarized. |
 
-The real runtime, signing and notarization for Windows and macOS are planned work (spec 034).
+The macOS window, code signing and notarization are planned work (spec 034).
 
 ## Next steps
 

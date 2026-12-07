@@ -93,5 +93,28 @@ Screenshots, PDFs and recordings go to `~/.local/share/nautaz/artifacts` unless
 
 ## Windows and macOS
 
-The Windows installer and zip and the macOS `.dmg` are previews: they install, but the browser
-engine is not enabled yet and answers `UNSUPPORTED_PLATFORM`. Use Linux to drive real pages.
+**Windows x86_64.** Run `Nautaz-<version>-Setup-x64.exe`. It is not signed, so SmartScreen
+warns: choose "More info", then "Run anyway". It installs for the current user, without
+administrator rights, in `%LOCALAPPDATA%\Programs\Nautaz`, with a "Nautaz Browser" entry in the
+Start menu (the window). The portable zip is the same folder. From a terminal:
+
+```powershell
+$nz = "$env:LOCALAPPDATA\Programs\Nautaz\nautaz-cli.exe"
+& $nz serve            # headless daemon; the window also serves the socket
+& $nz cli capabilities # in another terminal
+& $nz mcp              # MCP server for an agent
+```
+
+Settings live in `%APPDATA%\nautaz`, artifacts in `%LOCALAPPDATA%\nautaz\artifacts`.
+
+**macOS Apple Silicon (preview).** Drag `Nautaz.app` from the `.dmg` to Applications. It has an
+ad hoc signature and is not notarized, so remove the quarantine once:
+`xattr -dr com.apple.quarantine /Applications/Nautaz.app`. The engine runs as a service; the
+desktop window is not enabled yet:
+
+```bash
+NZ=/Applications/Nautaz.app/Contents/MacOS/Nautaz
+"$NZ" serve              # headless daemon
+"$NZ" cli capabilities   # in another terminal
+"$NZ" mcp                # MCP server for an agent
+```

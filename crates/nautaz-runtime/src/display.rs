@@ -1,8 +1,10 @@
-//! F43: display/headless mode resolution for the Linux CEF host.
+//! F43: display/headless mode resolution for the CEF host.
 //!
 //! Pure logic: the CEF bootstrap passes the raw flag, `NAUTAZ_HEADLESS` and the
 //! `DISPLAY`/`WAYLAND_DISPLAY` values, and applies the returned Chromium switches.
-//! Headless keeps the sandbox: it only changes the Ozone platform and the GL backend.
+//! Headless keeps the sandbox: on Linux it only changes the Ozone platform and the GL backend.
+//! Spec 034: on Windows and macOS the window system is always present and offscreen rendering
+//! needs no display variable, so "headless" only means "no window" and adds no switch.
 
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -23,6 +25,22 @@ pub enum DisplayMode {
     Display,
     /// Chromium uses the headless Ozone platform: no X/Wayland connection at all.
     Headless,
+}
+
+/// Which switch set applies: Linux (Ozone) or a native window system (Windows/macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Linux,
+    Native,
+}
+
+impl Platform {
+    /// The platform this binary was built for.
+    pub const CURRENT: Self = if cfg!(target_os = "linux") {
+        Self::Linux
+    } else {
+        Self::Native
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +126,32 @@ pub fn resolve_display_mode(
     }
 }
 
+/// Spec 034, Windows/macOS: same request rules as Linux without `DISPLAY`. The window
+/// always has a window system; a service without a window is "headless" (offscreen).
+pub fn resolve_native_display_mode(
+    request: DisplayRequest,
+    source: &'static str,
+    desktop_ui: bool,
+) -> Result<DisplayResolution, String> {
+    let (mode, reason) = match request {
+        DisplayRequest::Headless if desktop_ui => {
+            return Err(
+                "DISPLAY_REQUIRED: the desktop window cannot run headless; use --service or serve"
+                    .into(),
+            );
+        }
+        DisplayRequest::Headless => (DisplayMode::Headless, "headless requested"),
+        DisplayRequest::Display => (DisplayMode::Display, "display requested"),
+        DisplayRequest::Auto if desktop_ui => (DisplayMode::Display, "native window system"),
+        DisplayRequest::Auto => (DisplayMode::Headless, "no window: offscreen rendering"),
+    };
+    Ok(DisplayResolution {
+        mode,
+        source,
+        reason: reason.into(),
+    })
+}
+
 impl DisplayMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -119,11 +163,21 @@ impl DisplayMode {
     /// Chromium switches for the browser process (children inherit them).
     /// Never includes `--no-sandbox` or anything that weakens isolation.
     pub fn chromium_switches(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Self::Display => &[],
+        self.chromium_switches_on(Platform::CURRENT)
+    }
+
+    /// Ozone switches exist only on Linux; Windows/macOS render offscreen with their own GL.
+    pub fn chromium_switches_on(
+        self,
+        platform: Platform,
+    ) -> &'static [(&'static str, &'static str)] {
+        match (platform, self) {
+            (Platform::Native, _) | (Platform::Linux, Self::Display) => &[],
             // ANGLE over SwiftShader Vulkan: the default ANGLE/EGL backend opens an X
             // display, so without it the GPU process fails and restarts in a loop.
-            Self::Headless => &[("ozone-platform", "headless"), ("use-angle", "swiftshader")],
+            (Platform::Linux, Self::Headless) => {
+                &[("ozone-platform", "headless"), ("use-angle", "swiftshader")]
+            }
         }
     }
 }
@@ -131,9 +185,13 @@ impl DisplayMode {
 impl DisplayResolution {
     /// `capabilities.display`.
     pub fn to_json(&self) -> Value {
+        self.to_json_on(Platform::CURRENT)
+    }
+
+    pub fn to_json_on(&self, platform: Platform) -> Value {
         let switches: Vec<String> = self
             .mode
-            .chromium_switches()
+            .chromium_switches_on(platform)
             .iter()
             .map(|(name, value)| format!("--{name}={value}"))
             .collect();
@@ -141,7 +199,11 @@ impl DisplayResolution {
             "mode": self.mode.as_str(),
             "source": self.source,
             "reason": self.reason,
-            "ozonePlatform": if self.mode == DisplayMode::Headless { "headless" } else { "x11" },
+            "ozonePlatform": match (platform, self.mode) {
+                (Platform::Native, _) => Value::Null,
+                (Platform::Linux, DisplayMode::Headless) => json!("headless"),
+                (Platform::Linux, DisplayMode::Display) => json!("x11"),
+            },
             "chromiumSwitches": switches,
             "sandbox": true,
             "xvfb": false,
@@ -152,6 +214,51 @@ impl DisplayResolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s034_native_window_and_service_need_no_display_variable() {
+        // Windows/macOS: the window system is always there and offscreen rendering needs no
+        // DISPLAY, so the window opens without it and services run without a window.
+        let window = resolve_native_display_mode(DisplayRequest::Auto, "auto", true).unwrap();
+        assert_eq!(window.mode, DisplayMode::Display);
+        let service = resolve_native_display_mode(DisplayRequest::Auto, "auto", false).unwrap();
+        assert_eq!(service.mode, DisplayMode::Headless);
+        let forced = resolve_native_display_mode(DisplayRequest::Headless, "flag", false).unwrap();
+        assert_eq!(
+            (forced.mode, forced.source),
+            (DisplayMode::Headless, "flag")
+        );
+        let display = resolve_native_display_mode(DisplayRequest::Display, "env", false).unwrap();
+        assert_eq!(display.mode, DisplayMode::Display);
+    }
+
+    #[test]
+    fn s034_native_headless_window_is_rejected() {
+        let error =
+            resolve_native_display_mode(DisplayRequest::Headless, "flag", true).unwrap_err();
+        assert!(error.starts_with("DISPLAY_REQUIRED"), "{error}");
+        assert!(error.contains("--service"), "{error}");
+    }
+
+    #[test]
+    fn s034_native_platforms_get_no_ozone_switches() {
+        for mode in [DisplayMode::Display, DisplayMode::Headless] {
+            assert!(mode.chromium_switches_on(Platform::Native).is_empty());
+        }
+        assert_eq!(
+            DisplayMode::Headless.chromium_switches_on(Platform::Linux),
+            &[("ozone-platform", "headless"), ("use-angle", "swiftshader")]
+        );
+        let native = DisplayResolution {
+            mode: DisplayMode::Headless,
+            source: "auto",
+            reason: "no window".into(),
+        };
+        let json = native.to_json_on(Platform::Native);
+        assert_eq!(json["ozonePlatform"], Value::Null);
+        assert_eq!(json["chromiumSwitches"], json!([]));
+        assert_eq!(json["sandbox"], true);
+    }
 
     fn os(value: &str) -> Option<&OsStr> {
         Some(OsStr::new(value))
@@ -228,17 +335,21 @@ mod tests {
 
     #[test]
     fn f43_headless_switches_never_disable_the_sandbox() {
-        let switches = DisplayMode::Headless.chromium_switches();
+        let switches = DisplayMode::Headless.chromium_switches_on(Platform::Linux);
         assert!(switches.contains(&("ozone-platform", "headless")));
         assert!(
             switches
                 .iter()
                 .all(|(name, _)| !name.contains("sandbox") && *name != "single-process")
         );
-        assert!(DisplayMode::Display.chromium_switches().is_empty());
+        assert!(
+            DisplayMode::Display
+                .chromium_switches_on(Platform::Linux)
+                .is_empty()
+        );
         let json = resolve_display_mode(DisplayRequest::Auto, "auto", None, None, false)
             .unwrap()
-            .to_json();
+            .to_json_on(Platform::Linux);
         assert_eq!(json["mode"], "headless");
         assert_eq!(json["sandbox"], true);
         assert_eq!(json["xvfb"], false);

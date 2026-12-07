@@ -5,6 +5,8 @@
 
 mod bootstrap;
 mod engine;
+#[cfg(target_os = "macos")]
+mod mac;
 mod memory;
 mod pump;
 mod recording;

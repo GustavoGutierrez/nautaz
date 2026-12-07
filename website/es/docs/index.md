@@ -45,10 +45,10 @@ ningún puerto TCP.
 | Plataforma | Estado |
 | --- | --- |
 | Linux x86_64 | Compatible. Verificado con Chromium real: ventana, modo sin pantalla y paquetes. Compilado para Ubuntu 20.04 o posterior. |
-| Windows x86_64 | Vista previa. El instalador y el zip se compilan e instalan, pero el motor del navegador aún no está activado y responde `UNSUPPORTED_PLATFORM`; `cli`, `mcp` y `gherkin` funcionan. |
-| macOS Apple Silicon | Vista previa. El `.dmg` se compila, pero el motor del navegador aún no está activado y responde `UNSUPPORTED_PLATFORM`. |
+| Windows x86_64 | Compatible desde la 0.5.0: ventana, `serve`, `--service`, `cli` y `mcp` con Chromium real. Instalador y zip sin firmar. |
+| macOS Apple Silicon | Vista previa: el motor funciona como servicio (`serve`, `--service`) para `cli` y `mcp`; la ventana todavía no está activada. Firma ad hoc, sin notarizar. |
 
-El motor real, la firma y la notarización en Windows y macOS son trabajo planificado (spec 034).
+La ventana en macOS, la firma de código y la notarización son trabajo planificado (spec 034).
 
 ## Siguientes pasos
 

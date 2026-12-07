@@ -1,10 +1,9 @@
 //! CEF bootstrap, profile selection and transport/desktop mode wiring.
-// Windows/macOS keep the explicit runtime gate in `run_with` (spec 028/034): the Linux path
-// below is compiled out there, so its imports and parameters are unused.
-#![cfg_attr(
-    not(target_os = "linux"),
-    allow(unused_imports, unused_variables, dead_code)
-)]
+//!
+//! Spec 034: one path for every platform. Windows reaches it from `nautaz.dll` with the
+//! bootstrap's sandbox info; macOS loads the framework first and, in the helper apps, starts
+//! the macOS sandbox. The macOS desktop window is still pending (winit and CEF must share the
+//! `NSApplication`); services (`serve`, `--service`) run there.
 
 use crate::engine::{Engine, FileRoots};
 use cef::{
@@ -14,9 +13,7 @@ use cef::{
     wrap_browser_process_handler,
 };
 use nautaz_runtime::cancel::CancelRegistry;
-use nautaz_runtime::display::{
-    DisplayResolution, ENV_HEADLESS, parse_display_request, resolve_display_mode,
-};
+use nautaz_runtime::display::{DisplayResolution, ENV_HEADLESS, parse_display_request};
 use nautaz_runtime::host::HostEngine;
 use nautaz_runtime::profile::{ENV_PROFILE, ProfileGuard, select_profile};
 use nautaz_runtime::retention::{QuotaPolicy, artifacts_dir, create_private_dir};
@@ -154,41 +151,32 @@ fn flag(name: &str) -> bool {
     std::env::args().skip(1).any(|arg| arg == name)
 }
 
-/// F43: `--headless`, `NAUTAZ_HEADLESS`, then auto-detection from DISPLAY.
+/// F43: `--headless`, `NAUTAZ_HEADLESS`, then auto-detection from DISPLAY (Linux) or the
+/// native window system (Windows/macOS, spec 034).
 fn resolve_display(headless_flag: bool, desktop_ui: bool) -> Result<DisplayResolution, String> {
     let env = std::env::var(ENV_HEADLESS).ok();
     let (request, source) = parse_display_request(headless_flag, env.as_deref())?;
-    resolve_display_mode(
+    #[cfg(target_os = "linux")]
+    return nautaz_runtime::display::resolve_display_mode(
         request,
         source,
         std::env::var_os("DISPLAY").as_deref(),
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         desktop_ui,
-    )
+    );
+    #[cfg(not(target_os = "linux"))]
+    nautaz_runtime::display::resolve_native_display_mode(request, source, desktop_ui)
 }
 
 pub fn run_serve(options: ServeOptions) -> Result<(), String> {
-    // Spec 028/034: the browser engine (and so `serve`) is gated outside Linux.
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = options;
-        Err(
-            "UNSUPPORTED_PLATFORM: `serve` needs the browser engine, which is only enabled on \
-Linux for now (Windows/macOS: spec 034)."
-                .into(),
-        )
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let files = (options.downloads_dir, options.uploads_dir);
-        run_with(
-            RunMode::Serve(options.socket),
-            options.profile,
-            Some(files),
-            None,
-            options.headless,
-        )
-    }
+    let files = (options.downloads_dir, options.uploads_dir);
+    run_with(
+        RunMode::Serve(options.socket),
+        options.profile,
+        Some(files),
+        None,
+        options.headless,
+    )
 }
 
 fn run_with(
@@ -198,28 +186,16 @@ fn run_with(
     desktop: Option<(DesktopRunner, Option<std::path::PathBuf>)>,
     headless_flag: bool,
 ) -> Result<(), String> {
-    // Spec 028 builds and packages Windows/macOS; running CEF there is spec 034. These gates
-    // stay until that spec has real-machine evidence. Never disable the sandbox to pass them.
-    #[cfg(target_os = "windows")]
-    return Err(
-        "UNSUPPORTED_PLATFORM: the Nautaz browser engine is not enabled on Windows yet \
-(Windows sandbox bootstrap integration is pending, spec 034). Do not disable the sandbox to \
-bypass this gate."
-            .into(),
-    );
-    #[cfg(target_os = "macos")]
-    return Err(
-        "UNSUPPORTED_PLATFORM: the Nautaz browser engine is not enabled on macOS yet \
-(app/helper bundle loading and NSApplication integration are pending, spec 034)."
-            .into(),
-    );
-    #[cfg(target_os = "linux")]
     {
         // No insecure example flags: no remote-debugging port, no --no-sandbox,
         // no ignore-certificate-errors, no disable-web-security.
         if std::env::args().any(|a| a == "--no-sandbox") {
             return Err("Sandbox may not be disabled".into());
         }
+        // Spec 034: on macOS nothing of CEF exists until the framework is loaded (helpers
+        // start the macOS sandbox just before).
+        #[cfg(target_os = "macos")]
+        crate::mac::load_framework()?;
         let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
         let args = cef::args::Args::new();
         let mut subprocess = SubprocessApp::new(crate::memory::RendererMarker::new());
@@ -232,6 +208,15 @@ bypass this gate."
             std::process::exit(exit)
         }
         let desktop_ui = desktop.is_some() && !flag("--service");
+        #[cfg(target_os = "macos")]
+        if desktop_ui {
+            return Err(
+                "UNSUPPORTED_PLATFORM: the Nautaz desktop window is not enabled on macOS yet \
+(winit and CEF must share the NSApplication, spec 034). The browser engine runs as a service: \
+use `nautaz serve` or `--service`."
+                    .into(),
+            );
+        }
         let resolution = resolve_display(headless_flag, desktop_ui)?;
         let quotas = QuotaPolicy::from_env()?;
         tracing::info!(
@@ -294,6 +279,9 @@ bypass this gate."
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
         let mut app = HostApp::new(switches, PumpHandler::new());
+        // Spec 034: CEF needs an NSApplication that speaks CrAppControlProtocol.
+        #[cfg(target_os = "macos")]
+        crate::mac::prepare_application(true)?;
         if initialize(
             Some(args.as_main_args()),
             Some(&settings),

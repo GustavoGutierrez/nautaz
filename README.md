@@ -20,8 +20,8 @@
 <p align="center">
   <img alt="Version 0.1.3" src="https://img.shields.io/badge/version-0.1.3-236F7A?style=flat-square">
   <img alt="Platform: Native Linux" src="https://img.shields.io/badge/platform-Native%20Linux-103E48?style=flat-square&logo=linux&logoColor=white">
-  <img alt="Windows: preview package" src="https://img.shields.io/badge/Windows-preview%20package-lightgrey?style=flat-square">
-  <img alt="macOS: preview package" src="https://img.shields.io/badge/macOS-preview%20package-lightgrey?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Windows: x86_64" src="https://img.shields.io/badge/Windows-x86__64-103E48?style=flat-square">
+  <img alt="macOS: preview, service only" src="https://img.shields.io/badge/macOS-preview%20(service)-lightgrey?style=flat-square&logo=apple&logoColor=white">
   <img alt="Interface: 2 languages" src="https://img.shields.io/badge/interface-2%20languages-285F99?style=flat-square">
   <img alt="Rust 2024 edition" src="https://img.shields.io/badge/Rust-2024%20edition-172A30?style=flat-square&logo=rust&logoColor=white">
   <img alt="Chromium via CEF 154" src="https://img.shields.io/badge/Chromium-CEF%20154-49636C?style=flat-square&logo=googlechrome&logoColor=white">
@@ -202,8 +202,8 @@ The distributable skill [`skills/nautaz-browser/SKILL.md`](skills/nautaz-browser
 | Platform | Status |
 | --- | --- |
 | Linux x86_64 | Verified with real Chromium: window, headless, packages (Ubuntu 22.04/24.04 containers; built for 20.04+, 20.04 smoke in CI) and signed updates. |
-| Windows x86_64 | Builds and packages (per-user installer and portable zip, unsigned) in the release workflow: `nautaz.dll` loaded by CEF's bootstrap. The browser engine still reports `UNSUPPORTED_PLATFORM`; `cli`, `mcp`, `gherkin` and `update verify` work. Real runtime and signing: spec 034. |
-| macOS Apple Silicon | Builds and packages (`.dmg`, ad hoc signature, not notarized) in the release workflow. The browser engine still reports `UNSUPPORTED_PLATFORM`; real runtime, signing and notarization: spec 034. |
+| Windows x86_64 | Supported since 0.5.0 (spec 034): window, `serve`, `--service`, `cli` and `mcp` with real Chromium; the release CI smoke-tests the packaged engine. Per-user installer and portable zip, unsigned. Manual checks: [`docs/probar-windows-macos.md`](docs/probar-windows-macos.md). |
+| macOS Apple Silicon | Preview: the engine runs as a service (`serve`, `--service`) for `cli` and `mcp`, smoke-tested in the release CI; the desktop window still answers `UNSUPPORTED_PLATFORM`. `.dmg` with ad hoc signature, not notarized. |
 
 Nautaz never passes `--no-sandbox` and never runs as root.
 
@@ -260,4 +260,4 @@ Nautaz Browser is source-available under the [PolyForm Strict License 1.0.0](LIC
 
 Third-party components keep their own licenses: credits in [`ATTRIBUTION.md`](ATTRIBUTION.md) and legal notices in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Manrope is distributed under the [SIL OFL 1.1](docs/manual-marca/assets/OFL-Manrope.txt). Contributions are by invitation only: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Platform: native Linux (x86_64) today; Windows and macOS packages are built as unsigned previews whose browser engine is not enabled yet (spec 034).
+Platforms: Linux x86_64 and Windows x86_64; macOS Apple Silicon as a preview that runs the engine as a service (spec 034).

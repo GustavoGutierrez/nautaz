@@ -57,8 +57,8 @@ needs unprivileged user namespaces.
 
 ## Not supported yet
 
-- **Windows and macOS**: the packages install, but the browser engine answers
-  `UNSUPPORTED_PLATFORM`. Linux x86_64 is the only supported platform today.
+- **The macOS window**: on macOS the engine runs as a service only; the desktop window answers
+  `UNSUPPORTED_PLATFORM`. Windows and macOS packages are not code-signed or notarized.
 - **Linux on ARM**: packages are built for x86_64 only.
 - **Routes** do not intercept WebSocket handshakes.
 - **MCP** runs one call at a time with a 20-second timeout; cancel with

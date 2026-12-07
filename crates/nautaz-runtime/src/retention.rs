@@ -417,7 +417,14 @@ fn is_cargo_target_binary(exe: &Path) -> bool {
 /// [`resolve_artifacts_dir`] for this process, made absolute against the cwd.
 pub fn artifacts_dir() -> PathBuf {
     let exe = std::env::current_exe().ok();
-    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    // Spec 034: Windows has no XDG dirs or HOME; %LOCALAPPDATA% plays XDG_DATA_HOME's role.
+    let xdg = std::env::var_os("XDG_DATA_HOME")
+        .or_else(|| {
+            cfg!(windows)
+                .then(|| std::env::var_os("LOCALAPPDATA"))
+                .flatten()
+        })
+        .map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let dir = resolve_artifacts_dir(
         std::env::var_os(ENV_ARTIFACTS).as_deref(),

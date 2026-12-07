@@ -8,7 +8,7 @@
 ;            packaging/windows/nautaz.nsi
 ;
 ; Per-user install: no administrator, $LOCALAPPDATA\Programs\Nautaz, HKCU keys only.
-; Not signed (spec 034). The browser engine still reports UNSUPPORTED_PLATFORM on Windows.
+; Not signed (deferred, spec 034).
 
 Unicode true
 

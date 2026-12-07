@@ -54,6 +54,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Key code of a CHAR event. CEF on Windows builds the `WM_CHAR` from `windows_key_code` (the
+/// character itself) and ignores `character`; Linux and macOS read `character` (spec 034).
+fn char_key_code(character: u16, virtual_key: i32) -> i32 {
+    if cfg!(windows) {
+        i32::from(character)
+    } else {
+        virtual_key
+    }
+}
+
 /// Send `text` as CHAR events only. This is the unchanged S1 insertion path used by
 /// both `type` and the text half of `fill`; accented input works because CEF receives
 /// UTF-16 code units.
@@ -61,6 +71,7 @@ fn send_text(host: &BrowserHost, text: &str) {
     for character in text.encode_utf16() {
         host.send_key_event(Some(&KeyEvent {
             type_: KeyEventType::CHAR,
+            windows_key_code: char_key_code(character, 0),
             character,
             unmodified_character: character,
             ..Default::default()
@@ -85,7 +96,7 @@ fn send_chord(host: &BrowserHost, chord: KeyChord) {
         host.send_key_event(Some(&KeyEvent {
             type_: KeyEventType::CHAR,
             modifiers,
-            windows_key_code,
+            windows_key_code: char_key_code(character as u16, windows_key_code),
             character: character as u16,
             unmodified_character: chord.key.character().unwrap_or(character) as u16,
             ..Default::default()

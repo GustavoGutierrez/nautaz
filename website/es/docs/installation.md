@@ -93,6 +93,29 @@ Las capturas, los PDF y las grabaciones van a `~/.local/share/nautaz/artifacts` 
 
 ## Windows y macOS
 
-El instalador y el zip de Windows y el `.dmg` de macOS son una vista previa: se instalan, pero el
-motor del navegador aún no está activado y responde `UNSUPPORTED_PLATFORM`. Para manejar páginas
-reales, usa Linux.
+**Windows x86_64.** Ejecuta `Nautaz-<versión>-Setup-x64.exe`. No está firmado, así que
+SmartScreen avisa: elige «Más información» y luego «Ejecutar de todas formas». Se instala para el
+usuario actual, sin permisos de administrador, en `%LOCALAPPDATA%\Programs\Nautaz`, con
+«Nautaz Browser» en el menú Inicio (la ventana). El zip portátil es la misma carpeta. Desde una
+terminal:
+
+```powershell
+$nz = "$env:LOCALAPPDATA\Programs\Nautaz\nautaz-cli.exe"
+& $nz serve            # daemon sin pantalla; la ventana también sirve el socket
+& $nz cli capabilities # en otra terminal
+& $nz mcp              # servidor MCP para un agente
+```
+
+Las preferencias van a `%APPDATA%\nautaz` y los artefactos a `%LOCALAPPDATA%\nautaz\artifacts`.
+
+**macOS Apple Silicon (vista previa).** Arrastra `Nautaz.app` del `.dmg` a Aplicaciones. Tiene
+firma ad hoc y no está notarizado, así que quita la cuarentena una vez:
+`xattr -dr com.apple.quarantine /Applications/Nautaz.app`. El motor funciona como servicio; la
+ventana todavía no está activada:
+
+```bash
+NZ=/Applications/Nautaz.app/Contents/MacOS/Nautaz
+"$NZ" serve              # daemon sin pantalla
+"$NZ" cli capabilities   # en otra terminal
+"$NZ" mcp                # servidor MCP para un agente
+```

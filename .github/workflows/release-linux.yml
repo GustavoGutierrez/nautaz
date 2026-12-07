@@ -14,8 +14,11 @@
 #   from CHANGELOG.md + CHANGELOG.es.md (scripts/release_notes.py) and a latest.json download
 #   index (scripts/release_manifest.py).
 # - Spec 028: the same runs also build the Windows x86_64 (windows-2022, MSVC) and macOS Apple
-#   Silicon (macos-15) packages. They are unsigned and the browser engine still reports
-#   UNSUPPORTED_PLATFORM there (spec 034); publish attaches them next to the Linux packages.
+#   Silicon (macos-15) packages, unsigned. Spec 034: their jobs smoke-test the packaged engine
+#   with real Chromium; publish attaches them next to the Linux packages.
+# - Spec 034: a manual run on develop with `prerelease: true` publishes the same packages as a
+#   GitHub pre-release v<version>-rc.<run number>, never marked latest and without latest.json, so
+#   the website and releases/latest keep pointing at the last real release.
 # - Never on develop pushes, and no tag trigger: the tag is created by `gh release create` with
 #   GITHUB_TOKEN, which does not start workflows, and only branch pushes match `on.push`.
 name: Linux release (F39/F46)
@@ -26,6 +29,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Publish a GitHub pre-release v<version>-rc.<run> from develop (spec 034 validation builds; no latest.json)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -292,8 +300,19 @@ jobs:
         run: |
           python packaging/windows/check_package.py "dist/nautaz-$VERSION-windows-x64.zip"
           python packaging/windows/check_package.py --pe target/x86_64-pc-windows-msvc/release/nautaz.dll
+      # Spec 034: the packaged engine runs real Chromium (offscreen, sandboxed) in --service:
+      # navigate, type, click, fresh-frame capture, input effect confirmed by the page.
+      - name: Runtime smoke of the packaged zip (real Chromium, --service)
+        timeout-minutes: 10
+        env:
+          NAUTAZ_LOG: info
+          PYTHONUTF8: "1"
+        run: |
+          rm -rf "$RUNNER_TEMP/nz" && mkdir -p "$RUNNER_TEMP/nz"
+          python -m zipfile -e "dist/nautaz-$VERSION-windows-x64.zip" "$RUNNER_TEMP/nz"
+          python examples/smoke.py "$(cygpath -w "$RUNNER_TEMP/nz/nautaz-$VERSION-windows-x64/nautaz-cli.exe")"
       - name: Unsigned artifacts
-        run: echo "::warning::Windows artifacts are unsigned (code signing is spec 034); the browser engine still reports UNSUPPORTED_PLATFORM on Windows."
+        run: echo "::warning::Windows artifacts are unsigned (code signing is deferred, spec 034)."
       - uses: actions/upload-artifact@v4
         with:
           name: nautaz-windows-x64
@@ -336,8 +355,21 @@ jobs:
         run: |
           test -f "dist/Nautaz-$VERSION-macos-arm64.dmg"
           packaging/macos/check_package.sh "dist/Nautaz-$VERSION-macos-arm64.dmg"
+      # Spec 034: the engine from the .dmg runs real Chromium (offscreen, sandboxed helpers) in
+      # --service. The desktop window is not enabled on macOS yet.
+      - name: Runtime smoke of the packaged app (real Chromium, --service)
+        timeout-minutes: 10
+        env:
+          NAUTAZ_LOG: info
+        run: |
+          mnt="$RUNNER_TEMP/nautaz-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "dist/Nautaz-$VERSION-macos-arm64.dmg"
+          status=0
+          python3 examples/smoke.py "$mnt/Nautaz.app/Contents/MacOS/Nautaz" || status=$?
+          hdiutil detach "$mnt" || true
+          exit $status
       - name: Unsigned artifacts
-        run: echo "::warning::macOS artifacts are signed ad hoc only and not notarized (spec 034); the browser engine still reports UNSUPPORTED_PLATFORM on macOS."
+        run: echo "::warning::macOS artifacts are signed ad hoc only and not notarized (deferred, spec 034); the desktop window is not enabled on macOS yet."
       - uses: actions/upload-artifact@v4
         with:
           name: nautaz-macos-arm64
@@ -421,3 +453,53 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Nautaz $VERSION" \
             --notes-file notes.md
+
+  # Spec 034: validation builds for Windows/macOS testers. Same packages, published as a
+  # pre-release that never becomes "latest" and has no latest.json.
+  prerelease:
+    needs: [version, package, windows, macos]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.prerelease
+      && github.ref == 'refs/heads/develop'
+      && needs.package.result == 'success' && needs.windows.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    concurrency:
+      group: release-linux-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}-rc.${{ github.run_number }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nautaz-*
+          path: dist
+          merge-multiple: true
+      - name: Create GitHub pre-release v<version>-rc.<run>
+        run: |
+          shopt -s nullglob
+          assets=(dist/*.deb dist/*.tar.gz dist/*.AppImage dist/*.exe dist/*.zip dist/*.dmg \
+            dist/*.sha256 dist/*.cdx.json dist/*-THIRD_PARTY_LICENSES.md)
+          [[ ${#assets[@]} -gt 0 ]] || { echo "::error::no packages to publish"; exit 1; }
+          macos="included"
+          compgen -G "dist/*.dmg" >/dev/null || macos="missing (the macos job did not succeed)"
+          cat >notes.md <<NOTES
+          **Pre-release for validation, not a stable release.** Built from \`develop\` at $GITHUB_SHA.
+
+          - **Windows x86_64**: the browser engine (Chromium) is enabled: window, \`serve\`, \`--service\`, \`cli\`, \`mcp\`. Unsigned: SmartScreen will warn.
+          - **macOS Apple Silicon**: the engine runs as a service (\`Nautaz.app/Contents/MacOS/Nautaz serve\`); the desktop window is not enabled yet. Ad hoc signature, not notarized: remove the quarantine with \`xattr -dr com.apple.quarantine /Applications/Nautaz.app\`. Package: $macos.
+          - **Linux**: same as the last release.
+
+          **Versión previa para validar, no es un release estable.** Windows: motor activado (ventana, \`serve\`, \`--service\`, \`cli\`, \`mcp\`), sin firmar. macOS: el motor funciona como servicio; la ventana aún no. Linux: igual que el último release.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Nautaz $VERSION (pre-release rc.$GITHUB_RUN_NUMBER)" \
+            --notes-file notes.md \
+            --prerelease --latest=false

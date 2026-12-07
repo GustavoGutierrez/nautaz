@@ -1,6 +1,6 @@
 # 034 — Windows y macOS: ejecución real, firma, notarización y actualización
 
-> **Estado:** backlog — 2026-12-06 — creada al redefinir la [spec 028](../done/028-windows-y-macos.md) (decisión del usuario, 2026-12-06): la 028 solo compila y empaqueta Windows/macOS en el CI; aquí queda todo lo que necesita máquinas reales, certificados o cuenta de notarización. Conserva los IDs F40, F41 y F46 de la 004. Bloqueada antes de empezar por máquinas Windows 11 x86_64 y macOS Apple Silicon (o runners con escritorio), certificado de firma de Windows y Apple Developer ID.
+> **Estado:** backlog — 2026-12-06 — creada al redefinir la [spec 028](../done/028-windows-y-macos.md) (decisión del usuario, 2026-12-06): la 028 solo compila y empaqueta Windows/macOS en el CI; aquí queda todo lo que necesita máquinas reales, certificados o cuenta de notarización. Conserva los IDs F40, F41 y F46 de la 004. Bloqueada antes de empezar por máquinas Windows 11 x86_64 y macOS Apple Silicon (o runners con escritorio), certificado de firma de Windows y Apple Developer ID. **2026-12-07, decisión del usuario:** la firma de código (D-SIGN, y la firma dentro de F46-W/F46-M) se aplaza y no es necesaria por ahora; lo primero es el motor real (F40/F41), que solo necesita las máquinas.
 
 ## Problema
 
@@ -47,3 +47,5 @@ El bootstrap, el sandbox, la ventana y la firma se validan con E2E real en cada 
 ## Riesgos
 
 Hardware y credenciales; sandbox de CEF distinto por sistema; runners sin GPU ni escritorio; coste de firma y notarización; foco y bombeo de CEF integrados con winit/egui en cada plataforma.
+
+> 2026-12-07, F40/F41 empezado en `develop`: `bootstrap.rs` ya no tiene la barrera de Windows/macOS. Windows arranca el mismo motor que Linux (ventana, `serve`, `--service`) desde `nautaz.dll`; macOS carga el framework con `cef::library_loader`, las apps auxiliares inician el sandbox antes, y `NSApplication` recibe en tiempo de ejecución `isHandlingSendEvent`/`setHandlingSendEvent:` y `CrAppControlProtocol` (`crates/nautaz-cef/src/mac.rs`). En macOS solo funciona el modo servicio: la ventana sigue con `UNSUPPORTED_PLATFORM` hasta resolver cómo comparten winit y CEF la `NSApplication`. Resolución de pantalla nativa sin `DISPLAY` (`resolve_native_display_mode`, TDD) y carpetas `%APPDATA%`/`%LOCALAPPDATA%` en Windows. Los jobs `windows`/`macos` del CI ejecutan `examples/smoke.py` contra el paquete. Pendiente: CI en verde, validación del usuario en Windows y Mac reales, quitar «vista previa» de `latest.json`, las notas y la web.

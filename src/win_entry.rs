@@ -8,7 +8,7 @@
 //! the package ships the same DLL twice (`packaging/windows/build.sh`). Both entries store the
 //! sandbox info for `execute_process`/`initialize`, run the shared entry and end the process
 //! with `ExitProcess` (after `CefShutdown` the sandbox broker can otherwise hang on return).
-//! The browser engine itself stays gated on Windows until spec 034.
+//! Spec 034: from here the same engine as Linux runs (window, serve, --service).
 
 use std::ffi::{c_char, c_int, c_void};
 

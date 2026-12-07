@@ -72,8 +72,8 @@ keeps executing a command after the client gave up; split long work into shorter
 | Platform | Default endpoint |
 | --- | --- |
 | Linux/Unix | `$XDG_RUNTIME_DIR/nautaz/nautaz.sock`, else `<tmp>/nautaz-<user>/nautaz.sock` |
-| macOS (compile-only) | `$TMPDIR/nautaz-<user>/nautaz.sock` |
-| Windows (compile-only) | `\\.\pipe\nautaz-<user>`, user-only DACL, remote clients rejected |
+| macOS | `$TMPDIR/nautaz-<user>/nautaz.sock` |
+| Windows | `\\.\pipe\nautaz-<user>`, user-only DACL, remote clients rejected |
 
 - One JSON request line and one response line per connection. Directory 0700, socket 0600.
 - `SOCKET_BUSY`: a live daemon already owns the socket. Use it or pick another `--socket`.
@@ -119,6 +119,12 @@ talks to the window directly** and the user sees every action live. Check with
 | `NAUTAZ_HEADLESS=1\|true\|on\|yes\|headless` | headless |
 | `NAUTAZ_HEADLESS=0\|false\|off\|no\|display` | X11 display; `DISPLAY_REQUIRED` if `DISPLAY` is unset |
 | unset / `auto` | X11 when `DISPLAY` is set, otherwise headless (`WAYLAND_DISPLAY` alone is ignored) |
+
+Windows and macOS (0.5.0) need no `DISPLAY`: the window always opens on the desktop, and
+`serve`/`--service` render offscreen ("headless") without Ozone switches (`ozonePlatform:null`).
+On macOS only `serve`/`--service` run; the desktop window answers `UNSUPPORTED_PLATFORM`. Windows
+binaries: `nautaz.exe` (window) and `nautaz-cli.exe` (terminal: `serve`, `cli`, `mcp`); macOS:
+`Nautaz.app/Contents/MacOS/Nautaz`.
 
 `capabilities.display` reports `mode`, `source`, `reason` and `sandbox:true`. Offscreen
 rendering means no window opens even with a display. Never pass `--no-sandbox` (refused) and do
