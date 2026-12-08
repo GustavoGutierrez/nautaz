@@ -265,9 +265,15 @@ pub fn answer_socket_request<E: BrowserEngine>(
     let reply = respond(
         request.id,
         start,
-        engine.execute_from(request.command, ActivitySource::Socket),
+        engine.execute_tagged(
+            request.command,
+            ActivitySource::Socket,
+            request.client.as_ref(),
+        ),
     );
     log_request(&id, &method, space.as_deref(), &reply);
+    // A refused `shutdown` (paused or revoked connection) does not close anything.
+    let shutdown = shutdown && reply.ok;
     let _ = reply_tx.send(reply);
     shutdown
 }

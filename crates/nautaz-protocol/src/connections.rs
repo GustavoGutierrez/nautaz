@@ -33,8 +33,12 @@ const CLIENT_VERSION_MAX: usize = 32;
 /// Labels only the host gives: the person at the window and an unidentified client.
 pub const LABEL_USER: &str = "user";
 pub const LABEL_LOCAL: &str = "local";
+/// Spec 043-A: what a review group's own synchronization did (no client asked for it).
+pub const LABEL_GROUP: &str = "group";
 /// Client names that map to [`LABEL_LOCAL`] (never impersonate the window or the host).
-pub const RESERVED_CLIENT_NAMES: [&str; 6] = ["user", "local", "ui", "stdin", "window", "nautaz"];
+pub const RESERVED_CLIENT_NAMES: [&str; 7] = [
+    "user", "local", "ui", "stdin", "window", "nautaz", "group",
+];
 pub const CONNECTION_ACTIONS: [&str; 4] = ["list", "pause", "resume", "revoke"];
 
 /// The `client` member of a request envelope, as sent.
@@ -60,6 +64,8 @@ pub enum Via {
     Socket,
     Stdin,
     Ui,
+    /// Spec 043-A: a review group's synchronization, with no request behind it.
+    Group,
 }
 
 impl Via {
@@ -71,6 +77,7 @@ impl Via {
             Self::Socket => "socket",
             Self::Stdin => "stdin",
             Self::Ui => "ui",
+            Self::Group => "group",
         }
     }
 }
@@ -187,6 +194,13 @@ pub fn provenance(source: ActivitySource, client: Option<&Client>) -> Provenance
         },
         (ActivitySource::Stdin, None) => local(Via::Stdin),
         (ActivitySource::Socket, None) => local(Via::Socket),
+        // Spec 043-A: the group's sync (tick) acting with no request behind it. A member
+        // command of a request keeps the provenance of that request instead.
+        (ActivitySource::Group, None) => Provenance {
+            client: LABEL_GROUP.into(),
+            via: Via::Group,
+            connection: None,
+        },
     }
 }
 
@@ -197,6 +211,9 @@ pub fn is_mutation(command: &Command) -> bool {
         Command::Connections(_) | Command::Release { .. } | Command::Cancel { .. } => false,
         Command::Create { .. } | Command::Claim { .. } | Command::Shutdown => true,
         Command::Profiles(query) => query.action != "list",
+        // Spec 043-A: `group` has no lease of its own, but creating, navigating, syncing or
+        // closing members (and editing presets) are side effects.
+        Command::Group(query) => !matches!(query.action.as_str(), "list" | "status" | "presets"),
         // Host settings changed by a client count as side effects too.
         Command::Artifacts(query) => !matches!(
             query.action,
@@ -630,6 +647,17 @@ mod tests {
             provenance(ActivitySource::Socket, Some(&fake_user)).client,
             LABEL_LOCAL
         );
+        // Spec 043-A: the group's own sync has its label; a request through a group keeps
+        // the request's client, and no client can call itself `group`.
+        let p = provenance(ActivitySource::Group, None);
+        assert_eq!(
+            (p.client.as_str(), p.via, p.connection),
+            (LABEL_GROUP, Via::Group, None)
+        );
+        let p = provenance(ActivitySource::Group, Some(&claude));
+        assert_eq!((p.client.as_str(), p.via), ("claude-code", Via::Mcp));
+        let fake_group = tag("m-4", "mcp", Some("Group")).sanitize().unwrap();
+        assert_eq!(fake_group.name, None);
     }
 
     #[test]
@@ -644,6 +672,11 @@ mod tests {
             json!({"method":"plan","params":{"space":"s","steps":[{"op":"navigate","url":"https://a.test/"}]}}),
             json!({"method":"artifacts","params":{"action":"setDirs","pdf":"/tmp/x"}}),
             json!({"method":"cookies","params":{"action":"setDefault","reset":true}}),
+            json!({"method":"group","params":{"action":"create","presets":["mobile","desktop"]}}),
+            json!({"method":"group","params":{"action":"navigate","group":"g1","url":"https://a.test/"}}),
+            json!({"method":"group","params":{"action":"sync","group":"g1","scroll":true}}),
+            json!({"method":"group","params":{"action":"dissolve","group":"g1","close":true}}),
+            json!({"method":"group","params":{"action":"resetPresets"}}),
         ] {
             assert!(is_mutation(&command(value.clone())), "{value}");
         }
@@ -658,6 +691,9 @@ mod tests {
             json!({"method":"activity","params":{"space":"s"}}),
             json!({"method":"artifacts","params":{"action":"dirs"}}),
             json!({"method":"connections","params":{"action":"resume","connection":"m-1"}}),
+            json!({"method":"group","params":{"action":"list"}}),
+            json!({"method":"group","params":{"action":"status","group":"g1"}}),
+            json!({"method":"group","params":{"action":"presets"}}),
         ] {
             assert!(!is_mutation(&command(value.clone())), "{value}");
         }

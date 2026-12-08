@@ -42,6 +42,19 @@ pub trait BrowserEngine {
         self.execute(command)
     }
 
+    /// Spec 042-B: [`Self::execute_from`] for a request that named its client (`client`
+    /// envelope member). The host checks the connection (paused, revoked) and records the
+    /// provenance; engines without connections ignore the tag.
+    fn execute_tagged(
+        &mut self,
+        command: Command,
+        source: ActivitySource,
+        client: Option<&nautaz_protocol::ClientTag>,
+    ) -> Result<Value, CommandError> {
+        let _ = client;
+        self.execute_from(command, source)
+    }
+
     /// Spec 014: redacted `status` view of a space, read without side effects (no evidence
     /// entry, no activity entry). Unknown space = error.
     fn observe_status(&mut self, space: &str) -> Result<Value, CommandError> {

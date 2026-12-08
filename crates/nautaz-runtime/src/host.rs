@@ -11,14 +11,16 @@ use crate::retention::{
     Category, Layout, QuotaPolicy, Usage, check_quota, record_budget, scan_layout,
 };
 use nautaz_protocol::{
-    ActivityLog, ActivityQuery, ActivitySource, Assertion, Command, CommandError,
-    DEFAULT_RECORD_MAX_BYTES, GroupMember, GroupRegistry, GroupRequest, MAX_ACTIVITY_LIMIT,
-    MAX_SPACES, PlanStep, PresetSet, ScrollApply, ScrollDiscard, check_group_capacity,
-    group_capability, monotonic_ms, resolve_members,
+    ActivityLog, ActivityQuery, ActivitySource, Assertion, ClientTag, Command, CommandError,
+    ConnectionRegistry, DEFAULT_RECORD_MAX_BYTES, GroupMember, GroupRegistry, GroupRequest,
+    MAX_ACTIVITY_LIMIT, MAX_SPACES, PlanStep, PresetSet, ProfileClaims, Provenance, ScrollApply,
+    ScrollDiscard, SpaceActor, check_group_capacity, group_capability, is_mutation, monotonic_ms,
+    resolve_members,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 /// The artifact category a command may write to disk, and the bytes it reserves.
 pub fn artifact_write(command: &Command) -> Option<(Category, u64)> {
@@ -77,6 +79,16 @@ pub struct HostEngine<E> {
     live_dirs: bool,
     /// Spec 043-A: review groups, viewport presets and the sync clock.
     groups: GroupHost,
+    /// Spec 042-B: tagged connections and the last actor of each space. Shared with the
+    /// desktop (chips, «Agentes» section, side-lane admission).
+    connections: Arc<Mutex<ConnectionRegistry>>,
+    /// Spec 042-B: QA profiles open in this process (one space each) and their locks.
+    profile_claims: ProfileClaims,
+    open_profiles: HashMap<String, crate::qa_profiles::OpenProfile>,
+    qa_store: Option<crate::qa_profiles::QaStore>,
+    browser_root: Option<PathBuf>,
+    /// Spec 042-B: `shutdown` or `close_all` ran; open QA profiles are saved once closed.
+    shutting_down: bool,
 }
 
 /// Wire method and target space of a command (`navigate` + `params.space`).
@@ -97,6 +109,12 @@ impl<E: BrowserEngine> HostEngine<E> {
             activity: ActivityLog::default(),
             live_dirs: false,
             groups: GroupHost::default(),
+            connections: Arc::new(Mutex::new(ConnectionRegistry::default())),
+            profile_claims: ProfileClaims::default(),
+            open_profiles: HashMap::new(),
+            qa_store: None,
+            browser_root: None,
+            shutting_down: false,
         }
     }
 
@@ -140,6 +158,81 @@ impl<E: BrowserEngine> HostEngine<E> {
             .collect();
         for space in gone {
             self.groups.registry.remove_space(&space);
+        }
+    }
+
+    /// Spec 042-B: use this QA profile store instead of the user's default one.
+    pub fn with_qa_store(mut self, store: crate::qa_profiles::QaStore) -> Self {
+        self.qa_store = Some(store);
+        self
+    }
+
+    /// Spec 042-B: the browser root the QA profile links live in (default: the one the
+    /// engine bootstrap set, `qa_profiles::browser_root`).
+    pub fn with_browser_root(mut self, root: PathBuf) -> Self {
+        self.browser_root = Some(root);
+        self
+    }
+
+    /// Spec 042-B: the connection registry (shared with the desktop).
+    pub fn connections_handle(&self) -> Arc<Mutex<ConnectionRegistry>> {
+        self.connections.clone()
+    }
+
+    /// Spec 042-B: who last changed `space` (a copy; `None` before any mutation).
+    pub fn space_actor(&self, space: &str) -> Option<SpaceActor> {
+        self.connections.lock().ok()?.actor(space).cloned()
+    }
+
+    /// Spec 042-B: the QA profile a live space was opened on.
+    pub fn space_profile(&self, space: &str) -> Option<&str> {
+        self.profile_claims.profile_of(space)
+    }
+
+    fn qa_store(&self) -> Result<crate::qa_profiles::QaStore, CommandError> {
+        match &self.qa_store {
+            Some(store) => Ok(store.clone()),
+            None => crate::qa_profiles::default_store(),
+        }
+    }
+
+    fn open_here(&self) -> Vec<(String, String)> {
+        self.open_profiles
+            .keys()
+            .filter_map(|name| Some((name.clone(), self.profile_claims.holder(name)?.to_owned())))
+            .collect()
+    }
+
+    /// Opens the QA profile of a `space.create` before the engine sees it: in use here or
+    /// by another process → `PROFILE_BUSY`, without reaching the engine.
+    fn open_profile(&mut self, name: &str) -> Result<(), CommandError> {
+        if let Some(holder) = self.profile_claims.holder(name) {
+            return Err(nautaz_protocol::profile_busy(
+                name,
+                &format!("space {holder}"),
+            ));
+        }
+        let root = self
+            .browser_root
+            .clone()
+            .or_else(|| crate::qa_profiles::browser_root().map(PathBuf::from))
+            .ok_or_else(|| {
+                CommandError::new(
+                    "PROFILE_UNAVAILABLE",
+                    "QA profiles need the browser engine (build with cef-engine)",
+                )
+            })?;
+        let open = self
+            .qa_store()?
+            .open(name, &root, nautaz_protocol::unix_time_ms())?;
+        self.open_profiles.insert(name.to_owned(), open);
+        Ok(())
+    }
+
+    /// Frees the QA profile of a closed space (its lock goes with it).
+    fn close_profile(&mut self, space: &str) {
+        if let Some(name) = self.profile_claims.release_space(space) {
+            self.open_profiles.remove(&name);
         }
     }
 
@@ -249,23 +342,65 @@ impl<E: BrowserEngine> HostEngine<E> {
         result: &Result<Value, CommandError>,
         duration_ms: f64,
     ) {
-        self.record(space, method, source, result, duration_ms, true);
+        // The window's own actions (layout, input of the manual control) change the space.
+        let provenance = nautaz_protocol::provenance(source, None);
+        let mutation = source == ActivitySource::Ui && method != "status";
+        self.record(
+            space,
+            method,
+            source,
+            &provenance,
+            mutation,
+            result,
+            duration_ms,
+            true,
+        );
     }
 
+    /// Spec 042-B: [`Self::record_external`] for a tagged socket request the desktop ran in
+    /// its side lane (cloned page handles, never the host).
+    pub fn record_external_tagged(
+        &mut self,
+        space: &str,
+        command: &Command,
+        client: Option<&ClientTag>,
+        result: &Result<Value, CommandError>,
+        duration_ms: f64,
+    ) {
+        let client = client.and_then(|tag| tag.sanitize().ok());
+        let provenance = nautaz_protocol::provenance(ActivitySource::Socket, client.as_ref());
+        let (method, _) = method_and_space(command);
+        self.record(
+            space,
+            &method,
+            ActivitySource::Socket,
+            &provenance,
+            is_mutation(command),
+            result,
+            duration_ms,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
         space: &str,
         method: &str,
         source: ActivitySource,
+        provenance: &Provenance,
+        mutation: bool,
         result: &Result<Value, CommandError>,
         duration_ms: f64,
         reached_engine: bool,
     ) {
         let code = result.as_ref().err().map(|e| e.code.as_str());
-        self.activity.record_command(
+        let now = nautaz_protocol::unix_time_ms();
+        self.activity.record_command_from(
             space,
-            nautaz_protocol::unix_time_ms(),
+            now,
             source,
+            provenance,
             method,
             result.is_ok(),
             code,
@@ -273,8 +408,17 @@ impl<E: BrowserEngine> HostEngine<E> {
         );
         if method == "space.close" && result.is_ok() {
             self.activity.remove(space);
-        } else if reached_engine {
-            let _ = self.harvest(space);
+            if let Ok(mut connections) = self.connections.lock() {
+                connections.forget_space(space);
+            }
+            self.close_profile(space);
+        } else {
+            if let Ok(mut connections) = self.connections.lock() {
+                connections.note_space(space, provenance, mutation && result.is_ok(), now);
+            }
+            if reached_engine {
+                let _ = self.harvest(space);
+            }
         }
     }
 
@@ -322,9 +466,29 @@ impl<E: BrowserEngine> HostEngine<E> {
                 commands.push(json!("activity"));
                 commands.push(json!("artifacts"));
                 commands.push(json!("group"));
+                commands.push(json!("connections"));
+                commands.push(json!("profiles"));
             }
             object.insert("activity".into(), activity_capability());
             object.insert("group".into(), group_capability());
+            object.insert(
+                "connections".into(),
+                nautaz_protocol::connections_capability(),
+            );
+            object.insert(
+                "profiles".into(),
+                json!({
+                    "command": "profiles",
+                    "actions": nautaz_protocol::PROFILE_ACTIONS,
+                    "assign": "space.create {profile}",
+                    "max": nautaz_protocol::MAX_QA_PROFILES,
+                    "nameRule": "[a-z0-9][a-z0-9_-]{0,39}",
+                    "oneSpaceAtATime": "PROFILE_BUSY",
+                    "persistent": true,
+                    "env": crate::qa_profiles::ENV_QA_PROFILES_DIR,
+                    "available": self.browser_root.is_some() || crate::qa_profiles::browser_root().is_some(),
+                }),
+            );
         }
         Ok(result)
     }
@@ -335,6 +499,12 @@ pub fn activity_capability() -> Value {
     json!({
         "kinds": nautaz_protocol::ACTIVITY_KINDS,
         "sources": ["socket", "stdin", "ui", "group"],
+        // Spec 042-B: every command entry says who sent it; `from` filters by it. A member
+        // command of a `group` request keeps the request's client; the group's own sync
+        // is `client:"group"`, `via:"group"`.
+        "provenance": ["client", "via", "connection"],
+        "via": ["mcp", "cli", "gherkin", "socket", "stdin", "ui", "group"],
+        "from": "labels, channels or connection ids",
         "maxCommands": nautaz_protocol::MAX_ACTIVITY_COMMANDS,
         "maxEvents": nautaz_protocol::MAX_ACTIVITY_EVENTS,
         "defaultLimit": nautaz_protocol::DEFAULT_ACTIVITY_LIMIT,
@@ -371,11 +541,14 @@ fn is_unknown_space(error: &CommandError) -> bool {
 
 impl<E: BrowserEngine> HostEngine<E> {
     /// Spec 043-A: `group`. Every member command goes through [`Self::execute_plain`], so it
-    /// is checked and recorded like any other command but never re-propagated.
+    /// is checked and recorded like any other command but never re-propagated. Spec 042-B:
+    /// the members carry the provenance of the request (its client, if tagged); creating and
+    /// closing keep the request's source, navigations are recorded with source `group`.
     fn execute_group(
         &mut self,
         request: GroupRequest,
         source: ActivitySource,
+        provenance: &Provenance,
     ) -> Result<Value, CommandError> {
         match request {
             GroupRequest::Create {
@@ -398,6 +571,7 @@ impl<E: BrowserEngine> HostEngine<E> {
                         wire(json!({"method": "space.create", "params": {"viewport": {
                             "width": spec.values.width, "height": spec.values.height}}})),
                         source,
+                        provenance,
                     );
                     let space = match created {
                         Ok(value) => value
@@ -406,23 +580,26 @@ impl<E: BrowserEngine> HostEngine<E> {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_string(),
-                        Err(error) => return Err(self.rollback(members, error, source)),
+                        Err(error) => {
+                            return Err(self.rollback(members, error, source, provenance));
+                        }
                     };
                     let emulated = self.execute_plain(
                         wire(json!({"method": "emulation", "params": {
                             "space": space, "dpr": spec.values.dpr, "touch": spec.values.touch}})),
                         source,
+                        provenance,
                     );
                     members.push(GroupMember { space, spec });
                     if let Err(error) = emulated {
-                        return Err(self.rollback(members, error, source));
+                        return Err(self.rollback(members, error, source, provenance));
                     }
                 }
                 let id = self.groups.registry.create(members, name, sync)?.id.clone();
                 let mut result = json!({});
                 if let Some(url) = url {
                     result["navigation"] =
-                        json!(self.navigate_members(&id, &url, &BTreeMap::new(), None, source));
+                        json!(self.navigate_members(&id, &url, &BTreeMap::new(), None, provenance));
                 }
                 result["group"] = self.group_view(&id)?;
                 Ok(result)
@@ -482,7 +659,7 @@ impl<E: BrowserEngine> HostEngine<E> {
             }
             GroupRequest::Navigate { group, url, leases } => {
                 self.group_view(&group)?;
-                let members = self.navigate_members(&group, &url, &leases, None, source);
+                let members = self.navigate_members(&group, &url, &leases, None, provenance);
                 let failed = members.iter().filter(|m| m["ok"] == false).count();
                 Ok(json!({
                     "group": self.group_view(&group)?,
@@ -502,6 +679,7 @@ impl<E: BrowserEngine> HostEngine<E> {
                             let outcome = self.execute_plain(
                                 wire(json!({"method": "space.close", "params": {"space": space}})),
                                 source,
+                                provenance,
                             );
                             member_outcome(space, &outcome)
                         })
@@ -546,12 +724,14 @@ impl<E: BrowserEngine> HostEngine<E> {
         members: Vec<GroupMember>,
         error: CommandError,
         source: ActivitySource,
+        provenance: &Provenance,
     ) -> CommandError {
         let closed = members.len();
         for member in members {
             let _ = self.execute_plain(
                 wire(json!({"method": "space.close", "params": {"space": member.space}})),
                 source,
+                provenance,
             );
         }
         let mut details = error.details.clone().unwrap_or_else(|| json!({}));
@@ -562,14 +742,15 @@ impl<E: BrowserEngine> HostEngine<E> {
     }
 
     /// Navigate the members of `group` (but `skip`), each with its own lease, and report
-    /// every outcome. Navigated members stay quiet for the navigation synchronizer.
+    /// every outcome. Navigated members stay quiet for the navigation synchronizer. Each one
+    /// is recorded with source `group` and the provenance of the request behind it.
     fn navigate_members(
         &mut self,
         group: &str,
         url: &str,
         leases: &BTreeMap<String, String>,
         skip: Option<&str>,
-        source: ActivitySource,
+        provenance: &Provenance,
     ) -> Vec<Value> {
         let spaces = self
             .groups
@@ -588,7 +769,8 @@ impl<E: BrowserEngine> HostEngine<E> {
             }
             let result = self.execute_plain(
                 wire(json!({"method": "navigate", "params": params})),
-                source,
+                ActivitySource::Group,
+                provenance,
             );
             if let Some(entry) = self.groups.registry.get_mut(group) {
                 entry.note_navigated(&space, monotonic_ms());
@@ -604,11 +786,13 @@ impl<E: BrowserEngine> HostEngine<E> {
         outcomes
     }
 
-    /// Spec 043-A: one poll of every synced group (navigation first, then scroll).
+    /// Spec 043-A: one poll of every synced group (navigation first, then scroll). No
+    /// request is behind it: its navigations are `client:"group"`, `via:"group"`.
     fn sync_groups(&mut self) {
         if !self.groups.poll_due(std::time::Instant::now()) {
             return;
         }
+        let provenance = nautaz_protocol::provenance(ActivitySource::Group, None);
         let ids: Vec<String> = self
             .groups
             .registry
@@ -648,6 +832,7 @@ impl<E: BrowserEngine> HostEngine<E> {
                         let result = self.execute_plain(
                             wire(json!({"method": "navigate", "params": {"space": target, "url": propagation.url}})),
                             ActivitySource::Group,
+                            &provenance,
                         );
                         if let Some(entry) = self.groups.registry.get_mut(&id) {
                             entry.note_navigated(target, monotonic_ms());
@@ -710,18 +895,34 @@ impl<E: BrowserEngine> HostEngine<E> {
         }
     }
 
-    /// The command path without group hooks (quota, engine, activity).
+    /// The command path without group hooks: QA profile, quota, engine, activity (with the
+    /// provenance of the request, already admitted).
     fn execute_plain(
         &mut self,
         command: Command,
         source: ActivitySource,
+        provenance: &Provenance,
     ) -> Result<Value, CommandError> {
         let (method, space) = method_and_space(&command);
+        let mutation = is_mutation(&command);
+        // Spec 042-B: a `space.create {profile}` opens the profile before the engine sees
+        // it (in use → `PROFILE_BUSY`, nothing created).
+        let profile = match &command {
+            Command::Create {
+                profile: Some(name),
+                ..
+            } => {
+                command.validate()?;
+                self.open_profile(name)?;
+                Some(name.clone())
+            }
+            _ => None,
+        };
         let started = std::time::Instant::now();
         let mut command = command;
         let checked = self.check(&mut command);
         let reached_engine = checked.is_ok();
-        let result = checked.and_then(|()| self.execute_checked(command));
+        let mut result = checked.and_then(|()| self.execute_checked(command));
         let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
         // `space.create` names its space in the result.
         let space = space.or_else(|| {
@@ -732,11 +933,25 @@ impl<E: BrowserEngine> HostEngine<E> {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
+        if let Some(name) = profile {
+            match (&space, result.as_mut()) {
+                (Some(space), Ok(value)) => {
+                    self.profile_claims.claim(&name, space)?;
+                    value["profile"] = json!(name);
+                }
+                // The engine refused the space: the profile is free again.
+                _ => {
+                    self.open_profiles.remove(&name);
+                }
+            }
+        }
         if let Some(space) = space {
             self.record(
                 &space,
                 &method,
                 source,
+                provenance,
+                mutation,
                 &result,
                 duration_ms,
                 reached_engine,
@@ -750,6 +965,12 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
     fn tick(&mut self) {
         self.inner.tick();
         self.sync_groups();
+        // Spec 042-B: once every space is closed (shutdown, SIGTERM, window closed), the
+        // QA profiles still open are saved and unlocked before the process exits.
+        if self.shutting_down && !self.open_profiles.is_empty() && self.inner.closing_done() {
+            self.profile_claims.drain();
+            self.open_profiles.clear();
+        }
     }
 
     /// Without a source the command is taken as stdin (the JSONL transports).
@@ -762,25 +983,84 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
         command: Command,
         source: ActivitySource,
     ) -> Result<Value, CommandError> {
+        self.execute_tagged(command, source, None)
+    }
+
+    fn execute_tagged(
+        &mut self,
+        command: Command,
+        source: ActivitySource,
+        client: Option<&ClientTag>,
+    ) -> Result<Value, CommandError> {
+        // Spec 042-B: a malformed tag is a bad request; a known one is checked (paused,
+        // revoked) before anything runs, `group` included. The tag only ever restricts,
+        // never grants.
+        let client = client.map(ClientTag::sanitize).transpose()?;
+        let provenance = nautaz_protocol::provenance(source, client.as_ref());
+        let (method, space) = method_and_space(&command);
+        if matches!(command, Command::Shutdown) {
+            self.shutting_down = true;
+        }
+        if let Some(client) = &client {
+            let admitted = self
+                .connections
+                .lock()
+                .map_err(|_| CommandError::new("INTERNAL", "connection registry poisoned"))?
+                .admit(client, &command, nautaz_protocol::unix_time_ms());
+            if let Err(error) = admitted {
+                let refused = Err(error);
+                if let Some(space) = &space {
+                    self.record(
+                        space,
+                        &method,
+                        source,
+                        &provenance,
+                        false,
+                        &refused,
+                        0.0,
+                        false,
+                    );
+                }
+                return refused;
+            }
+        }
         if let Command::Activity {
             space,
             limit,
             since,
             kinds,
+            from,
         } = &command
         {
             command.validate()?;
-            let query = ActivityQuery::new(*limit, *since, kinds.clone())?;
+            let query =
+                ActivityQuery::new(*limit, *since, kinds.clone())?.with_from(from.clone())?;
             return self.activity(space, &query);
         }
         // Spec 019: output folders are host state, never the engine's.
         if let Command::Artifacts(query) = &command {
             return crate::artifact_dirs::execute(query);
         }
+        // Spec 042-B: connections and QA profiles are host state too.
+        if let Command::Connections(query) = &command {
+            command.validate()?;
+            return self
+                .connections
+                .lock()
+                .map_err(|_| CommandError::new("INTERNAL", "connection registry poisoned"))?
+                .execute(query, nautaz_protocol::unix_time_ms());
+        }
+        if let Command::Profiles(query) = &command {
+            command.validate()?;
+            let open = self.open_here();
+            return self
+                .qa_store()?
+                .execute(query, &open, nautaz_protocol::unix_time_ms());
+        }
         // Spec 043-A: review groups are host state too.
         if let Command::Group(query) = &command {
             command.validate()?;
-            return self.execute_group(query.parse()?, source);
+            return self.execute_group(query.parse()?, source, &provenance);
         }
         let closed = match &command {
             Command::Close { space, .. } => Some(space.clone()),
@@ -794,7 +1074,7 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
             Command::Navigate { space, url, .. } => Some((space.clone(), url.clone())),
             _ => None,
         };
-        let mut result = self.execute_plain(command, source);
+        let mut result = self.execute_plain(command, source, &provenance);
         if let (Some(space), Ok(_)) = (&closed, &result) {
             // R02: a closed leader promotes the next member; one member left dissolves.
             self.groups.registry.remove_space(space);
@@ -818,7 +1098,8 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
             if let Some(entry) = self.groups.registry.get_mut(&id) {
                 entry.note_navigated(space, monotonic_ms());
             }
-            let members = self.navigate_members(&id, url, &BTreeMap::new(), Some(space), source);
+            let members =
+                self.navigate_members(&id, url, &BTreeMap::new(), Some(space), &provenance);
             if let Some(object) = value.as_object_mut() {
                 object.insert("group".into(), json!({"id": id, "members": members}));
             }
@@ -842,11 +1123,12 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
     }
 
     fn close_all(&mut self) {
+        self.shutting_down = true;
         self.inner.close_all();
     }
 
     fn closing_done(&self) -> bool {
-        self.inner.closing_done()
+        self.inner.closing_done() && (!self.shutting_down || self.open_profiles.is_empty())
     }
 }
 
@@ -1046,6 +1328,285 @@ mod tests {
             )
             .unwrap();
         assert_eq!(again["entries"].as_array().unwrap().len(), 4);
+    }
+
+    fn tag(id: &str, name: &str) -> nautaz_protocol::ClientTag {
+        nautaz_protocol::ClientTag {
+            id: id.into(),
+            kind: "mcp".into(),
+            name: Some(name.into()),
+            version: Some("1.0".into()),
+        }
+    }
+
+    /// A fake engine with spaces `s<n>` that counts the commands reaching it and refuses
+    /// unleased mutations of a claimed space (like the real engine).
+    fn counting_host() -> (
+        HostEngine<FakeEngine>,
+        std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let log = seen.clone();
+        let next = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let claimed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fake = FakeEngine::new(move |command| {
+            log.lock()
+                .unwrap()
+                .push(serde_json::to_value(command).unwrap());
+            match command {
+                Command::Create { .. } => {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    Ok(json!({"space": format!("s{n}")}))
+                }
+                Command::Claim { .. } => {
+                    claimed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({"lease": "tok"}))
+                }
+                Command::Navigate { lease, .. }
+                    if claimed.load(std::sync::atomic::Ordering::SeqCst)
+                        && lease.as_deref() != Some("tok") =>
+                {
+                    Err(CommandError::lease_busy("agent-a"))
+                }
+                Command::Capabilities => Ok(json!({"commands": []})),
+                _ => Ok(json!({})),
+            }
+        });
+        let root = std::env::temp_dir().join(format!("nautaz-host-{}", uuid::Uuid::new_v4()));
+        (HostEngine::new(fake, QuotaPolicy::default(), root), seen)
+    }
+
+    #[test]
+    fn s042b_c04_host_attributes_commands_and_pause_stops_them_before_the_engine() {
+        let (mut host, seen) = counting_host();
+        let a = tag("m-a", "claude-code");
+        let b = tag("m-b", "codex-mcp-client");
+        host.execute_tagged(
+            command(json!({"method":"space.create","params":{}})),
+            ActivitySource::Socket,
+            Some(&a),
+        )
+        .unwrap();
+        let nav = || {
+            command(json!({"method":"navigate","params":{"space":"s1","url":"https://a.test/"}}))
+        };
+        host.execute_tagged(nav(), ActivitySource::Socket, Some(&b))
+            .unwrap();
+        host.execute_from(nav(), ActivitySource::Ui).unwrap();
+        host.execute_tagged(
+            command(json!({"method":"connections","params":{"action":"pause","connection":"m-a"}})),
+            ActivitySource::Socket,
+            None,
+        )
+        .unwrap();
+        let before = seen.lock().unwrap().len();
+        let refused = host
+            .execute_tagged(nav(), ActivitySource::Socket, Some(&a))
+            .unwrap_err();
+        assert_eq!(refused.code, "CONNECTION_PAUSED");
+        // Nothing reached the engine: no side effect.
+        assert_eq!(seen.lock().unwrap().len(), before);
+        // Reads of a paused connection still run.
+        host.execute_tagged(
+            command(json!({"method":"status","params":{"space":"s1"}})),
+            ActivitySource::Socket,
+            Some(&a),
+        )
+        .unwrap();
+        let activity = host
+            .execute(command(
+                json!({"method":"activity","params":{"space":"s1","kinds":["command"]}}),
+            ))
+            .unwrap();
+        let rows: Vec<(String, String, Value)> = activity["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["method"].as_str().unwrap().to_owned(),
+                    e["client"].as_str().unwrap().to_owned(),
+                    e["code"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("space.create".into(), "claude-code".into(), Value::Null),
+                ("navigate".into(), "codex-mcp-client".into(), Value::Null),
+                ("navigate".into(), "user".into(), Value::Null),
+                (
+                    "navigate".into(),
+                    "claude-code".into(),
+                    json!("CONNECTION_PAUSED")
+                ),
+                ("status".into(), "claude-code".into(), Value::Null),
+            ]
+        );
+        let only_b = host
+            .execute(command(
+                json!({"method":"activity","params":{"space":"s1","from":["m-b"]}}),
+            ))
+            .unwrap();
+        assert_eq!(only_b["entries"].as_array().unwrap().len(), 1);
+        // The space shows its last actor (the person's navigate), and the paused state.
+        let actor = host.space_actor("s1").unwrap();
+        assert_eq!(actor.provenance.client, "user");
+        let list = host
+            .execute(command(json!({"method":"connections","params":{}})))
+            .unwrap();
+        let a_row = list["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "m-a")
+            .unwrap()
+            .clone();
+        assert_eq!(a_row["state"], "paused");
+        assert_eq!(a_row["spaces"], json!(["s1"]));
+        // Resume is explicit, then mutations run again.
+        host.execute(command(
+            json!({"method":"connections","params":{"action":"resume","connection":"m-a"}}),
+        ))
+        .unwrap();
+        host.execute_tagged(nav(), ActivitySource::Socket, Some(&a))
+            .unwrap();
+        // Revoke refuses everything, reads included.
+        host.execute(command(
+            json!({"method":"connections","params":{"action":"revoke","connection":"m-b"}}),
+        ))
+        .unwrap();
+        let revoked = host
+            .execute_tagged(
+                command(json!({"method":"status","params":{"space":"s1"}})),
+                ActivitySource::Socket,
+                Some(&b),
+            )
+            .unwrap_err();
+        assert_eq!(revoked.code, "CONNECTION_REVOKED");
+        // A malformed tag is refused as a bad request.
+        let bad = nautaz_protocol::ClientTag {
+            id: "has space".into(),
+            kind: "mcp".into(),
+            name: None,
+            version: None,
+        };
+        assert_eq!(
+            host.execute_tagged(nav(), ActivitySource::Socket, Some(&bad))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        let caps = host.execute(Command::Capabilities).unwrap();
+        assert_eq!(caps["connections"]["command"], "connections");
+        assert!(
+            caps["commands"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("connections"))
+        );
+        assert!(
+            caps["commands"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("profiles"))
+        );
+    }
+
+    #[test]
+    fn s042b_c04_a_label_never_skips_a_lease() {
+        let (mut host, _) = counting_host();
+        let agent = tag("m-a", "claude-code");
+        host.execute_tagged(
+            command(json!({"method":"space.create","params":{}})),
+            ActivitySource::Socket,
+            Some(&agent),
+        )
+        .unwrap();
+        host.execute_tagged(
+            command(json!({"method":"space.claim","params":{"space":"s1","owner":"agent-a"}})),
+            ActivitySource::Socket,
+            Some(&agent),
+        )
+        .unwrap();
+        let nav = || {
+            command(json!({"method":"navigate","params":{"space":"s1","url":"https://b.test/"}}))
+        };
+        // Another client calling itself "user", "nautaz" or the lease owner gets no pass.
+        for name in ["user", "nautaz", "agent-a", "claude-code"] {
+            let other = tag("m-b", name);
+            assert_eq!(
+                host.execute_tagged(nav(), ActivitySource::Socket, Some(&other))
+                    .unwrap_err()
+                    .code,
+                "LEASE_BUSY",
+                "{name}"
+            );
+        }
+        // Neither does the window.
+        assert_eq!(
+            host.execute_from(nav(), ActivitySource::Ui)
+                .unwrap_err()
+                .code,
+            "LEASE_BUSY"
+        );
+    }
+
+    #[test]
+    fn s042b_c05_host_opens_a_qa_profile_in_one_space_at_a_time() {
+        let (host, seen) = counting_host();
+        let base = std::env::temp_dir().join(format!("nautaz-host-qa-{}", uuid::Uuid::new_v4()));
+        let mut host = host
+            .with_qa_store(crate::qa_profiles::QaStore::new(base.join("store")))
+            .with_browser_root(base.join("root"));
+        std::fs::create_dir_all(base.join("root")).unwrap();
+        let created = host
+            .execute(command(
+                json!({"method":"profiles","params":{"action":"create","name":"qa"}}),
+            ))
+            .unwrap();
+        assert_eq!(created["created"]["name"], "qa");
+        let create = || command(json!({"method":"space.create","params":{"profile":"qa"}}));
+        assert_eq!(
+            host.execute(command(
+                json!({"method":"space.create","params":{"profile":"nope"}})
+            ))
+            .unwrap_err()
+            .code,
+            "PROFILE_NOT_FOUND"
+        );
+        let first = host.execute(create()).unwrap();
+        assert_eq!(first["space"], "s1");
+        assert_eq!(first["profile"], "qa");
+        let calls = seen.lock().unwrap().len();
+        let busy = host.execute(create()).unwrap_err();
+        assert_eq!(busy.code, "PROFILE_BUSY");
+        assert_eq!(seen.lock().unwrap().len(), calls, "the engine never saw it");
+        let listed = host
+            .execute(command(json!({"method":"profiles","params":{}})))
+            .unwrap();
+        assert_eq!(listed["profiles"][0]["space"], "s1");
+        assert_eq!(
+            host.execute(command(
+                json!({"method":"profiles","params":{"action":"delete","name":"qa","confirm":true}})
+            ))
+            .unwrap_err()
+            .code,
+            "PROFILE_BUSY"
+        );
+        // A plain space is ephemeral and unaffected.
+        let plain = host
+            .execute(command(json!({"method":"space.create","params":{}})))
+            .unwrap();
+        assert!(plain.get("profile").is_none());
+        host.execute(command(
+            json!({"method":"space.close","params":{"space":"s1"}}),
+        ))
+        .unwrap();
+        let second = host.execute(create()).unwrap();
+        assert_eq!(second["profile"], "qa");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1515,5 +2076,245 @@ mod tests {
         group(&mut host, json!({"action": "resetPresets"})).unwrap();
         assert!(!file.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // --- Spec 042-B × 043-A: connections and QA profiles through review groups ---------
+
+    fn tagged(
+        host: &mut HostEngine<FakeEngine>,
+        value: Value,
+        client: &nautaz_protocol::ClientTag,
+    ) -> Result<Value, CommandError> {
+        host.execute_tagged(command(value), ActivitySource::Socket, Some(client))
+    }
+
+    fn command_rows(host: &mut HostEngine<FakeEngine>, space: &str) -> Vec<Value> {
+        host.execute(command(
+            json!({"method": "activity", "params": {"space": space, "kinds": ["command"]}}),
+        ))
+        .unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn s042b_043a_group_members_carry_the_client_and_a_paused_client_cannot_mutate_through_a_group()
+    {
+        let world = Shared::default();
+        let mut host = group_host(world.clone());
+        let agent = tag("m-a", "claude-code");
+        tagged(
+            &mut host,
+            json!({"method": "group", "params": {"action": "create", "presets": ["mobile", "desktop"], "navigation": true}}),
+            &agent,
+        )
+        .unwrap();
+        tagged(
+            &mut host,
+            json!({"method": "group", "params": {"action": "navigate", "group": "g1", "url": "http://127.0.0.1:9/a"}}),
+            &agent,
+        )
+        .unwrap();
+        // Creating keeps the request's source; navigating a member is `group`, and both
+        // name the client that asked.
+        let rows = command_rows(&mut host, "s2");
+        let summary: Vec<(String, String, String, String, Value)> = rows
+            .iter()
+            .map(|e| {
+                (
+                    e["method"].as_str().unwrap().to_owned(),
+                    e["source"].as_str().unwrap().to_owned(),
+                    e["client"].as_str().unwrap().to_owned(),
+                    e["via"].as_str().unwrap().to_owned(),
+                    e["connection"].clone(),
+                )
+            })
+            .collect();
+        let row = |method: &str, source: &str| {
+            (
+                method.to_owned(),
+                source.to_owned(),
+                "claude-code".to_owned(),
+                "mcp".to_owned(),
+                json!("m-a"),
+            )
+        };
+        assert_eq!(
+            summary,
+            vec![
+                row("space.create", "socket"),
+                row("emulation", "socket"),
+                row("navigate", "group"),
+            ]
+        );
+        assert_eq!(
+            host.space_actor("s2").unwrap().provenance.client,
+            "claude-code"
+        );
+        // Paused: no group command with a side effect runs, and nothing reaches the engine.
+        host.execute(command(
+            json!({"method": "connections", "params": {"action": "pause", "connection": "m-a"}}),
+        ))
+        .unwrap();
+        world.lock().unwrap().log.clear();
+        for params in [
+            json!({"action": "navigate", "group": "g1", "url": "http://127.0.0.1:9/b"}),
+            json!({"action": "sync", "group": "g1", "scroll": true}),
+            json!({"action": "update", "group": "g1", "leader": "s2"}),
+            json!({"action": "dissolve", "group": "g1", "close": true}),
+            json!({"action": "create", "presets": ["mobile", "tablet"]}),
+            json!({"action": "resetPresets"}),
+        ] {
+            let error = tagged(
+                &mut host,
+                json!({"method": "group", "params": params.clone()}),
+                &agent,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "CONNECTION_PAUSED", "{params}");
+        }
+        // A plain navigate of a synced member is refused before it could propagate.
+        let error = tagged(
+            &mut host,
+            json!({"method": "navigate", "params": {"space": "s1", "url": "http://127.0.0.1:9/c"}}),
+            &agent,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "CONNECTION_PAUSED");
+        assert!(
+            world.lock().unwrap().log.is_empty(),
+            "{:?}",
+            world.lock().unwrap().log
+        );
+        assert_eq!(host.groups().get("g1").unwrap().members.len(), 2);
+        assert!(!host.groups().get("g1").unwrap().sync.scroll);
+        // Reads still run.
+        tagged(
+            &mut host,
+            json!({"method": "group", "params": {"action": "status", "group": "g1"}}),
+            &agent,
+        )
+        .unwrap();
+        // The group's own sync has no request behind it: `client:"group"`, `via:"group"`.
+        poll(&mut host);
+        {
+            let mut w = world.lock().unwrap();
+            let s2 = w.spaces.get_mut("s2").unwrap();
+            s2.navigation_id += 1;
+            s2.url = "http://127.0.0.1:9/link".into();
+        }
+        for group in host.groups.registry.groups_mut() {
+            group.release_quiet("s1");
+            group.release_quiet("s2");
+        }
+        poll(&mut host);
+        assert_eq!(
+            world.lock().unwrap().spaces["s1"].url,
+            "http://127.0.0.1:9/link"
+        );
+        let rows = command_rows(&mut host, "s1");
+        let last = rows.last().unwrap();
+        assert_eq!(
+            (
+                &last["method"],
+                &last["source"],
+                &last["client"],
+                &last["via"],
+                &last["connection"]
+            ),
+            (
+                &json!("navigate"),
+                &json!("group"),
+                &json!("group"),
+                &json!("group"),
+                &Value::Null
+            )
+        );
+        assert_eq!(host.space_actor("s1").unwrap().provenance.client, "group");
+        // `from` filters the group's own actions like any label.
+        let only_group = host
+            .execute(command(
+                json!({"method": "activity", "params": {"space": "s1", "from": ["group"]}}),
+            ))
+            .unwrap();
+        assert_eq!(only_group["entries"].as_array().unwrap().len(), 1);
+        // Both capability blocks are there.
+        let caps = host.execute(Command::Capabilities).unwrap();
+        for name in ["group", "connections", "profiles"] {
+            assert!(
+                caps["commands"].as_array().unwrap().contains(&json!(name)),
+                "{name}"
+            );
+            assert!(caps.get(name).is_some(), "{name}");
+        }
+        assert!(
+            caps["activity"]["sources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("group"))
+        );
+        assert!(
+            caps["activity"]["via"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("group"))
+        );
+    }
+
+    #[test]
+    fn s042b_043a_closing_group_members_releases_their_qa_profile() {
+        let world = Shared::default();
+        let base = std::env::temp_dir().join(format!("nautaz-host-qa-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("root")).unwrap();
+        let mut host = group_host(world.clone())
+            .with_qa_store(crate::qa_profiles::QaStore::new(base.join("store")))
+            .with_browser_root(base.join("root"));
+        host.execute(command(
+            json!({"method": "profiles", "params": {"action": "create", "name": "qa"}}),
+        ))
+        .unwrap();
+        let with_profile =
+            || command(json!({"method": "space.create", "params": {"profile": "qa"}}));
+        assert_eq!(host.execute(with_profile()).unwrap()["profile"], "qa");
+        host.execute(command(json!({"method": "space.create", "params": {}})))
+            .unwrap();
+        // A group over the profile's space and a plain one.
+        let refs: Vec<nautaz_protocol::PresetRef> =
+            serde_json::from_value(json!(["mobile", "desktop"])).unwrap();
+        let specs = resolve_members(&refs, host.presets()).unwrap();
+        let members = vec![
+            GroupMember {
+                space: "s1".into(),
+                spec: specs[0].clone(),
+            },
+            GroupMember {
+                space: "s2".into(),
+                spec: specs[1].clone(),
+            },
+        ];
+        host.groups
+            .registry
+            .create(members, None, Default::default())
+            .unwrap();
+        assert_eq!(host.space_profile("s1"), Some("qa"));
+        assert_eq!(
+            host.execute(with_profile()).unwrap_err().code,
+            "PROFILE_BUSY"
+        );
+        let result = group(
+            &mut host,
+            json!({"action": "dissolve", "group": "g1", "close": true}),
+        )
+        .unwrap();
+        assert_eq!(result["closed"].as_array().unwrap().len(), 2);
+        assert_eq!(host.space_profile("s1"), None);
+        let listed = host
+            .execute(command(json!({"method": "profiles", "params": {}})))
+            .unwrap();
+        assert_eq!(listed["profiles"][0]["space"], Value::Null);
+        // Free again: the next space opens on it.
+        assert_eq!(host.execute(with_profile()).unwrap()["profile"], "qa");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
