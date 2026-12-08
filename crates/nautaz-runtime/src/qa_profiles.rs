@@ -8,10 +8,12 @@
 //! `PROFILE_BUSY`; a lock left by a dead process is free again (the OS drops it).
 //!
 //! Chromium only accepts a request-context folder inside the process root
-//! (`root_cache_path`, temporary by default), so the space opens
-//! `<root>/qa-profiles/<name>`, a symbolic link to the profile's `data/`. Removing the
-//! temporary root removes the link, never the profile (`remove_dir_all` does not follow
-//! links).
+//! (`root_cache_path`, temporary and per process by default) and resolves symbolic links
+//! before checking (measured: a link is refused and the context falls back to memory). So
+//! opening copies `data/` to `<root>/qa-profile-<name>/` (Chrome-style profiles are direct children of the root), the space runs there, and
+//! closing the space (or the process) saves the folder back: copied next to `data/` and
+//! swapped in, so a failed save never leaves half a profile. Caches are not copied. A
+//! process killed with the space open keeps the profile as it was when it was opened.
 
 use nautaz_protocol::{
     CommandError, MAX_QA_PROFILES, ProfilesQuery, profile_busy, validate_qa_profile_name,
@@ -23,11 +25,53 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const ENV_QA_PROFILES_DIR: &str = "NAUTAZ_QA_PROFILES_DIR";
-/// Folder of the links inside the process browser root.
-pub const LINK_DIR: &str = "qa-profiles";
+/// Folder name of the store under the data folder.
+const STORE_DIR: &str = "qa-profiles";
+
+/// Spec 042-B: the working copy of a profile inside the process browser root. Chrome-style
+/// profiles must be direct children of the root (measured: a nested path is refused).
+pub fn working_dir(root: &Path, name: &str) -> PathBuf {
+    root.join(format!("qa-profile-{name}"))
+}
 const DATA_DIR: &str = "data";
 const LOCK_FILE: &str = ".nautaz-qa-profile.lock";
 const META_FILE: &str = "profile.json";
+/// Chromium caches: rebuilt on demand, never worth copying or keeping.
+const SKIPPED: [&str; 7] = [
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GrShaderCache",
+    "ShaderCache",
+];
+
+/// Copies `from` into `to` (created 0700): regular files and folders only, never links,
+/// without the caches.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700))?;
+    }
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if SKIPPED.iter().any(|skip| name == *skip) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        let target = to.join(&name);
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
 
 static BROWSER_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
@@ -51,10 +95,10 @@ pub fn store_dir(
         return Some(dir);
     }
     if let Some(data) = xdg_data.and_then(absolute) {
-        return Some(data.join("nautaz").join(LINK_DIR));
+        return Some(data.join("nautaz").join(STORE_DIR));
     }
     home.and_then(absolute)
-        .map(|home| home.join(".local/share/nautaz").join(LINK_DIR))
+        .map(|home| home.join(".local/share/nautaz").join(STORE_DIR))
 }
 
 /// The store of this process.
@@ -95,7 +139,44 @@ pub struct QaStore {
 pub struct OpenProfile {
     pub name: String,
     pub context_path: PathBuf,
+    /// The profile's `data/` folder in the store (saved back on drop).
+    data: PathBuf,
     _lock: File,
+}
+
+impl OpenProfile {
+    /// Saves the working copy into the store: copied to `data.saving/`, then swapped with
+    /// `data/`. On error the previous `data/` stays.
+    pub fn save(&self) -> std::io::Result<()> {
+        let saving = self.data.with_extension("saving");
+        let old = self.data.with_extension("old");
+        for stale in [&saving, &old] {
+            if std::fs::symlink_metadata(stale).is_ok() {
+                std::fs::remove_dir_all(stale)?;
+            }
+        }
+        copy_tree(&self.context_path, &saving)?;
+        std::fs::rename(&self.data, &old)?;
+        if let Err(error) = std::fs::rename(&saving, &self.data) {
+            let _ = std::fs::rename(&old, &self.data);
+            return Err(error);
+        }
+        std::fs::remove_dir_all(&old)
+    }
+}
+
+impl Drop for OpenProfile {
+    /// Closing the space (or the process) saves the profile, removes the working copy and
+    /// then releases the lock (the field drops after this).
+    fn drop(&mut self) {
+        if let Err(error) = self.save() {
+            eprintln!(
+                "nautaz: warning: QA profile {:?} not saved: {error}",
+                self.name
+            );
+        }
+        let _ = std::fs::remove_dir_all(&self.context_path);
+    }
 }
 
 impl QaStore {
@@ -204,24 +285,23 @@ impl QaStore {
         };
         let data = dir.join(DATA_DIR);
         private_dir(&data)?;
-        let links = root.join(LINK_DIR);
-        private_dir(&links)?;
-        let link = links.join(name);
-        // Whatever is at the link path is replaced, never followed.
-        if let Ok(existing) = std::fs::symlink_metadata(&link) {
+        let working = working_dir(root, name);
+        // Whatever is at the working path is replaced, never followed.
+        if let Ok(existing) = std::fs::symlink_metadata(&working) {
             let removed = if existing.is_dir() {
-                std::fs::remove_dir_all(&link)
+                std::fs::remove_dir_all(&working)
             } else {
-                std::fs::remove_file(&link)
+                std::fs::remove_file(&working)
             };
-            removed.map_err(|error| io_error("link", error))?;
+            removed.map_err(|error| io_error("working copy", error))?;
         }
-        symlink_dir(&data, &link)?;
+        copy_tree(&data, &working).map_err(|error| io_error("working copy", error))?;
         meta["lastUsedAt"] = json!(now_ms);
         write_meta(&dir, &meta)?;
         Ok(OpenProfile {
             name: name.to_owned(),
-            context_path: link,
+            context_path: working,
+            data,
             _lock: lock,
         })
     }
@@ -299,20 +379,6 @@ fn try_lock(dir: &Path) -> Result<Option<File>, CommandError> {
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(io_error("lock", error)),
     }
-}
-
-#[cfg(unix)]
-fn symlink_dir(target: &Path, link: &Path) -> Result<(), CommandError> {
-    std::os::unix::fs::symlink(target, link).map_err(|error| io_error("link", error))
-}
-
-/// Windows/macOS parity is spec 042-C: no profile is opened there yet.
-#[cfg(not(unix))]
-fn symlink_dir(_target: &Path, _link: &Path) -> Result<(), CommandError> {
-    Err(CommandError::new(
-        "PROFILE_UNAVAILABLE",
-        "QA profiles are verified on Linux only (spec 042-C)",
-    ))
 }
 
 fn read_meta(dir: &Path) -> Option<Value> {
@@ -424,14 +490,21 @@ mod tests {
             store.open("nope", &root, 2).unwrap_err().code,
             "PROFILE_NOT_FOUND"
         );
+        let data = store.dir().join("qa").join(DATA_DIR);
+        std::fs::write(data.join("Cookies"), "before").unwrap();
+        std::fs::create_dir_all(data.join("Cache")).unwrap();
+        std::fs::write(data.join("Cache").join("big"), "cache").unwrap();
         let open = store.open("qa", &root, 3).unwrap();
-        assert_eq!(open.context_path, root.join(LINK_DIR).join("qa"));
-        // The context path is inside the root, and leads to the profile's data folder.
-        assert!(open.context_path.starts_with(&root));
+        assert_eq!(open.context_path, working_dir(&root, "qa"));
+        // A real folder inside the root (Chromium resolves links), with the data copied
+        // in and the caches left out.
+        let meta = std::fs::symlink_metadata(&open.context_path).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
         assert_eq!(
-            std::fs::canonicalize(&open.context_path).unwrap(),
-            std::fs::canonicalize(store.dir().join("qa").join(DATA_DIR)).unwrap()
+            std::fs::read_to_string(open.context_path.join("Cookies")).unwrap(),
+            "before"
         );
+        assert!(!open.context_path.join("Cache").exists());
         // A second opener (this process or another) is refused while it is held.
         let busy = store.open("qa", &root, 4).unwrap_err();
         assert_eq!(busy.code, "PROFILE_BUSY");
@@ -439,21 +512,30 @@ mod tests {
         let listed = store.list().unwrap();
         assert_eq!(listed[0]["busy"], true);
         assert_eq!(listed[0]["lastUsedAt"], 3);
+        // The browser signs in: closing saves the working copy back and removes it.
+        std::fs::write(open.context_path.join("Cookies"), "signed-in").unwrap();
+        std::fs::create_dir_all(open.context_path.join("Local Storage")).unwrap();
+        std::fs::write(open.context_path.join("Local Storage").join("x.log"), "ls").unwrap();
+        let working = open.context_path.clone();
         drop(open);
-        // Released: open again (the link is reused).
+        assert_eq!(
+            std::fs::read_to_string(data.join("Cookies")).unwrap(),
+            "signed-in"
+        );
+        assert!(data.join("Local Storage").join("x.log").exists());
+        assert!(!data.join("Cache").exists(), "caches are not kept");
+        assert!(!working.exists());
+        assert!(!data.with_extension("saving").exists() && !data.with_extension("old").exists());
+        // Released: open again, with the saved data.
         let again = store.open("qa", &root, 5).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(again.context_path.join("Cookies")).unwrap(),
+            "signed-in"
+        );
         drop(again);
         // Removing the temporary root never removes the profile.
-        std::fs::write(store.dir().join("qa").join(DATA_DIR).join("Cookies"), "x").unwrap();
         std::fs::remove_dir_all(&root).unwrap();
-        assert!(
-            store
-                .dir()
-                .join("qa")
-                .join(DATA_DIR)
-                .join("Cookies")
-                .exists()
-        );
+        assert!(data.join("Cookies").exists());
         let _ = std::fs::remove_dir_all(store.dir().parent().unwrap());
     }
 
@@ -463,16 +545,15 @@ mod tests {
         let root = temp("hijack-root");
         store.create("qa", 1).unwrap();
         let elsewhere = temp("elsewhere");
-        std::fs::create_dir_all(root.join(LINK_DIR)).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&elsewhere, root.join(LINK_DIR).join("qa")).unwrap();
-        // A link to another folder is replaced by the right one, never followed.
+        std::os::unix::fs::symlink(&elsewhere, working_dir(&root, "qa")).unwrap();
+        std::fs::write(elsewhere.join("keep"), "x").unwrap();
+        // A link at the working path is replaced by a real folder, never followed.
         let open = store.open("qa", &root, 2).unwrap();
-        assert_eq!(
-            std::fs::canonicalize(&open.context_path).unwrap(),
-            std::fs::canonicalize(store.dir().join("qa").join(DATA_DIR)).unwrap()
-        );
-        assert!(elsewhere.exists());
+        let meta = std::fs::symlink_metadata(&open.context_path).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        assert!(elsewhere.join("keep").exists());
         drop(open);
         for dir in [
             &root,
