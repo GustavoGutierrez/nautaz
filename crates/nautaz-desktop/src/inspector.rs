@@ -232,6 +232,15 @@ fn channel_key(source: ActivitySource) -> Key {
     }
 }
 
+fn tab_label(locale: Locale, tab: InspectorTab) -> &'static str {
+    use crate::review_i18n::{ReviewKey, tr_review};
+    match tab {
+        InspectorTab::Accessibility => tr_review(locale, ReviewKey::TabAccessibility),
+        InspectorTab::Compare => tr_review(locale, ReviewKey::TabCompare),
+        other => tr(locale, tab_key(other)),
+    }
+}
+
 fn tab_key(tab: InspectorTab) -> Key {
     match tab {
         InspectorTab::Console => Key::TabConsole,
@@ -240,6 +249,7 @@ fn tab_key(tab: InspectorTab) -> Key {
         InspectorTab::Seo => Key::TabSeo,
         InspectorTab::Performance => Key::TabPerformance,
         InspectorTab::Details => Key::TabDetails,
+        InspectorTab::Accessibility | InspectorTab::Compare => unreachable!("review tabs"),
     }
 }
 
@@ -583,7 +593,10 @@ impl Viewer {
             }
             InspectorTab::Details => copy_details(data, &surface, clock.1),
             // Spec 014: fetched on demand by `refresh_insights`, not copied here.
-            InspectorTab::Seo | InspectorTab::Performance => {}
+            InspectorTab::Seo
+            | InspectorTab::Performance
+            | InspectorTab::Accessibility
+            | InspectorTab::Compare => {}
         }
         // Console counts stay on the tab label: keep them fresh on other tabs too.
         if tab != InspectorTab::Console {
@@ -671,6 +684,10 @@ impl Viewer {
                         self.performance_tab(&mut child, space, locale, palette)
                     }
                     InspectorTab::Details => self.details_tab(&mut child, space, locale, palette),
+                    InspectorTab::Accessibility => {
+                        self.accessibility_tab(&mut child, space, locale, palette)
+                    }
+                    InspectorTab::Compare => self.compare_tab(&mut child, space, locale, palette),
                 },
             }
         }
@@ -707,11 +724,11 @@ impl Viewer {
         );
         let mut chosen = None;
         for tab in InspectorTab::ALL {
-            let mut label = tr(locale, tab_key(tab)).to_owned();
+            let mut label = tab_label(locale, tab).to_owned();
             if tab == InspectorTab::Console && space.is_some() && counts.errors > 0 {
                 label = format!("{label} · {}", counts.errors);
             }
-            let tip = tr_n(locale, Key::TabTooltip, tr(locale, tab_key(tab)));
+            let tip = tr_n(locale, Key::TabTooltip, tab_label(locale, tab));
             if tool_button(
                 ui,
                 None,
@@ -826,7 +843,11 @@ impl Viewer {
                 InspectorTab::Activity => {
                     model::activity_visible(&data.activity, &text, v.activity_from.as_deref())
                 }
-                InspectorTab::Details | InspectorTab::Seo | InspectorTab::Performance => Vec::new(),
+                InspectorTab::Details
+                | InspectorTab::Seo
+                | InspectorTab::Performance
+                | InspectorTab::Accessibility
+                | InspectorTab::Compare => Vec::new(),
             };
             self.inspector.visible = visible;
             self.inspector.visible_key = Some(key);

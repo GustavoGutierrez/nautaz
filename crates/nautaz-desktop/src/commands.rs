@@ -88,6 +88,15 @@ pub(crate) enum UiJob {
         command: Command,
         purpose: crate::supervision_ui::Purpose,
     },
+    /// Spec 043: an action of the «Accesibilidad»/«Comparar» tabs (`audit`, Canopy
+    /// highlight, a proposed check, `evidence export`, a simulation, `canopy compare`),
+    /// the agent's path with `source:"ui"`; `reply` = id of the `ui.review` hook line.
+    Review {
+        space: String,
+        command: Box<Command>,
+        purpose: crate::review_ui::Purpose,
+        reply: Option<String>,
+    },
     /// A read-only inspector read (`meta` for SEO, `metrics` for Rendimiento).
     Observe {
         seo: bool,
@@ -227,6 +236,13 @@ fn job_scope(job: &Job) -> (Scope, bool) {
         | Job::Ui(UiJob::Brands { .. }) => (Scope::Global, false),
         Job::Ui(UiJob::Canopy { space, .. }) | Job::Ui(UiJob::Observe { space, .. }) => {
             (Scope::Space(space.clone()), false)
+        }
+        Job::Ui(UiJob::Review { space, purpose, .. }) => {
+            if purpose.global() {
+                (Scope::Global, false)
+            } else {
+                (Scope::Space(space.clone()), false)
+            }
         }
         Job::Ui(UiJob::Session { query, .. }) => match &query.space {
             Some(space) => (Scope::Space(space.clone()), false),
@@ -430,6 +446,9 @@ fn job_work(engine: SharedEngine, job: Job) -> Box<dyn FnOnce() -> Done> {
                     UiJob::Supervision { command, .. } => {
                         engine.execute_from(command.clone(), ActivitySource::Ui)
                     }
+                    UiJob::Review { command, .. } => {
+                        engine.execute_from((**command).clone(), ActivitySource::Ui)
+                    }
                     // The inspector reads are not recorded (Actividad, evidence).
                     UiJob::Observe { command, .. } => {
                         engine.inner_mut().execute_observe(command.clone())
@@ -471,6 +490,7 @@ fn job_method(job: &Job) -> String {
             return if *seo { "ui.meta" } else { "ui.metrics" }.into();
         }
         Job::Ui(UiJob::Supervision { purpose, .. }) => return purpose.method().into(),
+        Job::Ui(UiJob::Review { purpose, .. }) => return purpose.method().into(),
     };
     let value = match (command, job) {
         (Some(command), _) => serde_json::to_value(command).unwrap_or_default(),
@@ -743,6 +763,31 @@ impl Viewer {
                             None => {}
                         }
                     }
+                    // Spec 043: `ui.review` presses run as a task like the buttons do.
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_review_command(line, Instant::now()) {
+                            Some(crate::review_ui::ReviewHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::review_ui::ReviewHook::Run(
+                                space,
+                                command,
+                                purpose,
+                                id,
+                            )) => {
+                                job = Job::Ui(UiJob::Review {
+                                    space,
+                                    command,
+                                    purpose,
+                                    reply: Some(id),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
                     // Spec 044-A: `ui.reportBrands` presses run as a task like the buttons do.
                     if let Job::Stdin(line) = &job {
                         match self.ui_report_brands_command(ctx, line, Instant::now()) {
@@ -899,6 +944,12 @@ impl Viewer {
             }
             UiJob::Group { query, reply } => self.finish_group(query, reply, result, took_ms),
             UiJob::Brands { query, reply } => self.finish_brands(query, reply, result, took_ms),
+            UiJob::Review {
+                space,
+                purpose,
+                reply,
+                ..
+            } => self.finish_review(space, purpose, reply, result, took_ms),
             UiJob::Observe {
                 seo, space, stamp, ..
             } => self.finish_observe(seo, &space, stamp, took_ms, result),

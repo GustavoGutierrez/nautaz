@@ -308,9 +308,43 @@ pub fn preset_ids() -> &'static [&'static str] {
     &PRESET_IDS
 }
 
+/// Spec 043-A: one scale for every preset preview of «Viewports», so the frames keep
+/// their real proportions to each other (a phone is smaller than a desktop), fitted in a
+/// `box_w`×`box_h` cell. Never above 1 and never 0.
+pub fn preview_scale(sizes: &[(u32, u32)], box_w: f32, box_h: f32) -> f32 {
+    let widest = sizes.iter().map(|s| s.0).max().unwrap_or(1).max(1) as f32;
+    let tallest = sizes.iter().map(|s| s.1).max().unwrap_or(1).max(1) as f32;
+    (box_w / widest)
+        .min(box_h / tallest)
+        .clamp(f32::EPSILON, 1.0)
+}
+
+/// Size of one preview frame at `scale`, at least `min` px a side so it stays visible.
+pub fn preview_size(width: u32, height: u32, scale: f32, min: f32) -> (f32, f32) {
+    (
+        (width as f32 * scale).max(min),
+        (height as f32 * scale).max(min),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spec043_r01_preset_previews_share_one_scale_and_keep_proportions() {
+        let sizes = [(390, 844), (820, 1180), (1440, 900)];
+        let scale = preview_scale(&sizes, 144.0, 96.0);
+        // The tallest (1180) fills the height; the widest (1440) stays inside the width.
+        assert!((scale - 96.0 / 1180.0).abs() < 1e-6);
+        let (w, h) = preview_size(390, 844, scale, 12.0);
+        assert!((w / h - 390.0 / 844.0).abs() < 0.01);
+        let (dw, _) = preview_size(1440, 900, scale, 12.0);
+        assert!(dw <= 144.0 && dw > w);
+        assert_eq!(preview_size(10, 10, scale, 12.0), (12.0, 12.0));
+        assert_eq!(preview_scale(&[], 100.0, 100.0), 1.0);
+        assert_eq!(preview_scale(&[(50, 50)], 100.0, 100.0), 1.0);
+    }
     use nautaz_protocol::default_preset;
 
     fn group(id: &str, members: &[&str], leader: &str) -> GroupInfo {

@@ -41,6 +41,73 @@ pub(crate) enum GroupHook {
     Run(Box<GroupQuery>, String),
 }
 
+/// Cell of a «Viewports» preview (px): the largest preset fits in it.
+const PREVIEW_BOX: (f32, f32) = (132.0, 96.0);
+
+/// Spec 043-A: a proportional frame of a preset with its W×H, DPR and, for touch, a
+/// fingertip mark plus the word (never the mark alone).
+fn preset_preview(
+    ui: &mut Ui,
+    preset: nautaz_protocol::ViewportPreset,
+    scale: f32,
+    locale: Locale,
+    palette: &theme::Theme,
+) {
+    let (cell, response) =
+        ui.allocate_exact_size(vec2(PREVIEW_BOX.0, PREVIEW_BOX.1 + 30.0), Sense::hover());
+    let (w, h) = model::preview_size(preset.width, preset.height, scale, 14.0);
+    let frame = Rect::from_center_size(
+        pos2(cell.center().x, cell.top() + PREVIEW_BOX.1 / 2.0),
+        vec2(w, h),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(
+        frame,
+        egui::CornerRadius::same(3),
+        fill(palette.surface_muted),
+    );
+    painter.rect_stroke(
+        frame,
+        egui::CornerRadius::same(3),
+        Stroke::new(1.5_f32, fill(palette.text_muted)),
+        egui::StrokeKind::Inside,
+    );
+    if preset.touch {
+        painter.circle_stroke(
+            frame.center(),
+            (w.min(h) / 5.0).clamp(3.0, 9.0),
+            Stroke::new(1.5_f32, fill(palette.action)),
+        );
+    }
+    let size = format!("{}×{}", preset.width, preset.height);
+    let mut detail = format!("DPR {}", model::dpr_text(locale, preset.dpr));
+    if preset.touch {
+        detail.push_str(" · ");
+        detail.push_str(&tr(locale, Key::ViewportsTouch).to_lowercase());
+    }
+    let top = cell.top() + PREVIEW_BOX.1 + 2.0;
+    for (i, (text, font, color)) in [
+        (&size, FAMILY_SEMIBOLD, palette.text),
+        (&detail, FAMILY_REGULAR, palette.text_muted),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let galley =
+            painter.layout_no_wrap(text.clone(), FontId::new(11.0, family(font)), fill(color));
+        painter.galley(
+            pos2(
+                cell.center().x - galley.size().x / 2.0,
+                top + i as f32 * 13.0,
+            ),
+            galley,
+            fill(color),
+        );
+    }
+    let name = format!("{size} · {detail}");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &name));
+}
+
 fn small(ui: &mut Ui, text: &str, color: egui::Color32) {
     ui.add(
         egui::Label::new(
@@ -423,11 +490,30 @@ impl Viewer {
         }
         let busy = self.groups.busy > 0;
         let mut queries: Vec<Box<GroupQuery>> = Vec::new();
-        for row in &rows {
+        // Spec 043-A: one scale for every preview (the typed values when they are valid).
+        let shown: Vec<nautaz_protocol::ViewportPreset> = rows
+            .iter()
+            .map(|row| {
+                self.groups
+                    .inputs
+                    .get(&row.id)
+                    .and_then(PresetInput::parse)
+                    .unwrap_or(row.preset)
+            })
+            .collect();
+        let sizes: Vec<(u32, u32)> = shown.iter().map(|p| (p.width, p.height)).collect();
+        let scale = model::preview_scale(&sizes, PREVIEW_BOX.0, PREVIEW_BOX.1);
+        for (row, preset) in rows.iter().zip(shown) {
             ui.add_space(10.0);
             crate::prefs_ui::row_divider(ui, palette);
             ui.add_space(6.0);
-            self.preset_row(ui, row, locale, palette, busy, &mut queries);
+            ui.horizontal_top(|ui| {
+                preset_preview(ui, preset, scale, locale, palette);
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    self.preset_row(ui, row, locale, palette, busy, &mut queries);
+                });
+            });
         }
         if let Some(error) = self.groups.preset_error.clone() {
             small(ui, &error, fill(palette.danger));
@@ -603,6 +689,17 @@ impl Viewer {
                 "width": input.width, "height": input.height, "dpr": input.dpr, "touch": input.touch,
                 "valid": input.parse().is_some(),
             }))).collect::<serde_json::Map<_, _>>(),
+            "preview": {
+                "scale": model::preview_scale(
+                    &model::parse_presets(&self.engine_view.presets)
+                        .iter()
+                        .map(|r| (r.preset.width, r.preset.height))
+                        .collect::<Vec<_>>(),
+                    PREVIEW_BOX.0,
+                    PREVIEW_BOX.1,
+                ),
+                "box": [PREVIEW_BOX.0, PREVIEW_BOX.1],
+            },
             "busy": self.groups.busy,
             "error": self.groups.error,
             "presetError": self.groups.preset_error,

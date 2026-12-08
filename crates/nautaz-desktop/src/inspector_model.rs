@@ -19,16 +19,22 @@ pub enum InspectorTab {
     /// Spec 014: lab Core Web Vitals (`metrics`), optional CrUX field data.
     Performance,
     Details,
+    /// Spec 043-B: on-demand `audit` findings of the space and its simulations.
+    Accessibility,
+    /// Spec 043-B: `canopy compare` across the space's group (or the open spaces).
+    Compare,
 }
 
 impl InspectorTab {
-    pub const ALL: [InspectorTab; 6] = [
+    pub const ALL: [InspectorTab; 8] = [
         InspectorTab::Console,
         InspectorTab::Network,
         InspectorTab::Activity,
         InspectorTab::Seo,
         InspectorTab::Performance,
         InspectorTab::Details,
+        InspectorTab::Accessibility,
+        InspectorTab::Compare,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -38,6 +44,8 @@ impl InspectorTab {
             InspectorTab::Seo => "seo",
             InspectorTab::Performance => "performance",
             InspectorTab::Details => "details",
+            InspectorTab::Accessibility => "accessibility",
+            InspectorTab::Compare => "compare",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {

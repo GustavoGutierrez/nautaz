@@ -56,6 +56,9 @@ pub mod perf;
 mod prefs_ui;
 pub mod report_brands_model;
 mod report_brands_ui;
+pub mod review_i18n;
+pub mod review_model;
+mod review_ui;
 pub mod session_model;
 mod session_ui;
 pub mod settings;
@@ -215,6 +218,8 @@ struct Viewer {
     artifacts: artifacts_ui::ArtifactsUi,
     /// Spec 043-A: review groups (bar, panel badges) and the «Viewports» section.
     groups: group_ui::GroupUi,
+    /// Spec 043: the «Accesibilidad» and «Comparar» inspector tabs.
+    review: review_ui::ReviewUi,
     /// Spec 042-B: «Agentes», «Perfiles de QA» and the manual control.
     supervision: supervision_ui::SupervisionUi,
     /// Spec 044-A: the «Informes» section (saved report brands) and its eyedropper.
@@ -784,9 +789,18 @@ impl Viewer {
         use egui::{Key as K, Modifiers as M};
         let ctrl_shift = M::COMMAND | M::SHIFT;
         let (inspector, sidebar, focus, tab, step) = ctx.input_mut(|i| {
-            let tab = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6]
-                .iter()
-                .position(|k| i.consume_key(M::COMMAND, *k));
+            let tab = [
+                K::Num1,
+                K::Num2,
+                K::Num3,
+                K::Num4,
+                K::Num5,
+                K::Num6,
+                K::Num7,
+                K::Num8,
+            ]
+            .iter()
+            .position(|k| i.consume_key(M::COMMAND, *k));
             let step = if i.consume_key(M::ALT, K::ArrowDown) {
                 1
             } else if i.consume_key(M::ALT, K::ArrowUp) {
@@ -1949,6 +1963,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 sessions: session_ui::SessionUi::default(),
                 artifacts: artifacts_ui::ArtifactsUi::default(),
                 groups: group_ui::GroupUi::default(),
+                review: review_ui::ReviewUi::default(),
                 supervision: supervision_ui::SupervisionUi::default(),
                 brands: report_brands_ui::BrandsUi::with_parent(x11_window(cc)),
                 connect: connect_wizard_ui::ConnectUi::with_parent(x11_window(cc)),
