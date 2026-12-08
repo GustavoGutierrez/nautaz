@@ -228,7 +228,7 @@ fn command_schema(description: &str, actions: &[&str]) -> Value {
     })
 }
 
-const CANOPY_PARAMS: &str = "{action, ...its params}: commands.md § canopy";
+const CANOPY_PARAMS: &str = "{action, ...its params}: commands.md#canopy";
 
 /// Spec 026: the parameters of one daemon command in an object named after it (fields as
 /// in commands.md; the daemon validates them).
@@ -245,7 +245,7 @@ fn workspace() -> Value {
             "space": string(),
             "profile": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
             "group": command_schema(
-                "{action, ...its params}: commands.md § group; navigate/sync/update via act",
+                "{action, ...its params}: commands.md#group; navigate/sync/update via act",
                 &nautaz_protocol::GROUP_MCP_WORKSPACE,
             ),
             "viewport": {
@@ -320,8 +320,8 @@ fn observe() -> Value {
     properties.insert("rules".into(), json!({"type": "array", "items": string()}));
     properties.insert(
         "assert".into(),
-        json!({"type": "object", "required": ["kind"],
-               "description": "expect: kind text|url|title|count|state|value|attribute|screenshot"}),
+        json!({"type": ["object", "boolean"], "required": ["kind"],
+               "description": "expect: {kind text|url|title|count|state|value|attribute|screenshot}; audit: true fails on a fail"}),
     );
     properties.insert(
         "inline".into(),
@@ -477,7 +477,7 @@ fn act() -> Value {
     properties.insert(
         "group".into(),
         command_schema(
-            "{action, group, ...}: commands.md § group; navigate takes leases {space: token}",
+            "{action, group, ...}: commands.md#group; navigate takes leases {space: token}",
             &nautaz_protocol::GROUP_MCP_ACT,
         ),
     );
@@ -506,7 +506,8 @@ fn act() -> Value {
 }
 
 /// Field names a plan step may carry (beyond `op`/`as`): the parameters of the act/observe
-/// action of the same name, plus layout and Canopy steps.
+/// action of the same name, plus layout and Canopy steps (spec 043: emulation simulations
+/// and `clear`, `audit`, and `canopy style` with `expect`, the re-runnable checks).
 const STEP_FIELDS: &[&str] = &[
     "url",
     "assert",
@@ -604,6 +605,18 @@ const STEP_FIELDS: &[&str] = &[
     "colorScheme",
     "reducedMotion",
     "touch",
+    "forcedColors",
+    "contrast",
+    "reducedTransparency",
+    "visionDeficiency",
+    "clear",
+    "rules",
+    "includePasses",
+    "crossOriginFrames",
+    "pseudo",
+    "state",
+    "properties",
+    "expect",
 ];
 
 fn run() -> Value {
@@ -633,6 +646,7 @@ fn run() -> Value {
             "expect",
             "route",
             "emulation",
+            "audit",
         ]),
     );
     step.insert("as".into(), string());

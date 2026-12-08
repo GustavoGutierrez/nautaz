@@ -733,9 +733,14 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "role",
                     "name",
                     "text",
+                    "assert",
                 ],
             )?;
             params.insert("space".into(), json!(require_str(args, "space")?));
+            // Spec 043 R06: `assert:true` fails with EXPECT_FAILED when a selected rule fails.
+            if args.get("assert").is_some_and(|value| !value.is_boolean()) {
+                return Err(invalid("audit assert is true or false"));
+            }
             let mut scope = Map::new();
             if let Some(reference) = args.get("scopeRef") {
                 scope.insert("ref".into(), reference.clone());
@@ -747,7 +752,13 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             copy(
                 args,
                 &mut params,
-                &["rules", "limit", "includePasses", "crossOriginFrames"],
+                &[
+                    "rules",
+                    "limit",
+                    "includePasses",
+                    "crossOriginFrames",
+                    "assert",
+                ],
             );
             "audit"
         }
@@ -1625,6 +1636,15 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                         "over MCP report.brand is a saved brand id (artifacts brand:\"*\" lists them)",
                     ));
                 }
+                // Spec 044-B: the options (sections replay/case included) are checked here
+                // too, so a wrong one is an argument error in both eras.
+                let request: nautaz_protocol::ReportExportRequest =
+                    serde_json::from_value(Value::Object(report.clone()))
+                        .map_err(|error| invalid(format!("report: {error}")))?;
+                nautaz_protocol::parse_report_export_options(
+                    params["action"].as_str().unwrap_or_default(),
+                    &request,
+                )?;
                 for (key, value) in report {
                     params.insert(key.clone(), value.clone());
                 }
@@ -3111,6 +3131,172 @@ mod tests {
     }
 
     #[test]
+    fn s044b_report_sections_replay_and_case_are_checked_before_the_daemon() {
+        let call = map_tool_call(
+            "inspect",
+            &json!({"action":"evidence","space":"s","evidenceAction":"export",
+                    "report":{"sections":{"replay":false,"case":false,"frames":true}}}),
+        )
+        .unwrap();
+        assert_eq!(
+            call.params.unwrap()["sections"],
+            json!({"replay":false,"case":false,"frames":true})
+        );
+        for report in [
+            json!({"sections":{"summary":false}}),
+            json!({"sections":{"replay":"no"}}),
+            json!({"sections":["case"]}),
+            json!({"format":"pdf"}),
+            json!({"maxHtmlBytes":1}),
+        ] {
+            let bad =
+                json!({"action":"evidence","space":"s","evidenceAction":"export","report":report});
+            assert!(map_tool_call("inspect", &bad).is_err(), "{bad}");
+        }
+        // expect (the preview's manifestHash) only goes with export.
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"evidence","space":"s","evidenceAction":"exportPreview",
+                        "report":{"expect":"0".repeat(64)}})
+            )
+            .is_err()
+        );
+        // Without report options the other evidence actions are untouched.
+        map_tool_call(
+            "inspect",
+            &json!({"action":"evidence","space":"s","evidenceAction":"status"}),
+        )
+        .unwrap();
+    }
+
+    /// Every field of every step must be declared by the run step schema
+    /// (`additionalProperties:false`), or a strict client drops the call.
+    fn assert_step_fields_declared(steps: &Value) {
+        let run = tool_schema("run");
+        let step = &run["inputSchema"]["properties"]["steps"]["items"]["properties"];
+        let ops = step["op"]["enum"].as_array().unwrap();
+        for item in steps.as_array().unwrap() {
+            assert!(
+                ops.contains(&item["op"]),
+                "op {} not in the enum",
+                item["op"]
+            );
+            for key in item.as_object().unwrap().keys() {
+                assert!(step.get(key).is_some(), "step field {key} is not declared");
+            }
+        }
+    }
+
+    #[test]
+    fn s043_emulation_simulations_and_clear_through_act_and_run() {
+        let call = map_tool_call(
+            "act",
+            &json!({"action":"emulation","space":"s","lease":"t",
+                    "emulation":{"forcedColors":"active","contrast":"more",
+                                 "reducedTransparency":"reduce","visionDeficiency":"deuteranopia"}}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "emulation");
+        let params = call.params.unwrap();
+        assert_eq!(params["visionDeficiency"], "deuteranopia");
+        assert_eq!(params["lease"], "t");
+        let clear = map_tool_call(
+            "act",
+            &json!({"action":"emulation","space":"s","emulation":{"clear":["forcedColors","visionDeficiency"]}}),
+        )
+        .unwrap();
+        assert_eq!(
+            clear.params.unwrap()["clear"],
+            json!(["forcedColors", "visionDeficiency"])
+        );
+        for emulation in [
+            json!({"visionDeficiency":"sepia"}),
+            json!({"forcedColors":"on"}),
+            json!({"clear":["dpr"]}),
+        ] {
+            let bad = json!({"action":"emulation","space":"s","emulation":emulation});
+            assert!(map_tool_call("act", &bad).is_err(), "{bad}");
+        }
+        // Simulations change the page: never through the read-only tools.
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"emulation","space":"s","emulation":{"forcedColors":"active"}})
+            )
+            .is_err()
+        );
+        let steps = json!([
+            {"op":"emulation","forcedColors":"active","contrast":"more"},
+            {"op":"emulation","visionDeficiency":"achromatopsia","reducedTransparency":"reduce"},
+            {"op":"emulation","clear":["forcedColors"]}
+        ]);
+        assert_step_fields_declared(&steps);
+        let plan = map_tool_call("run", &json!({"space":"s","steps":steps})).unwrap();
+        let request = json!({"method":"plan","params":plan.params.unwrap()});
+        serde_json::from_value::<nautaz_protocol::Command>(request)
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
+    fn s043_audit_assert_and_style_expect_in_observe_inspect_and_run() {
+        let audit = map_tool_call(
+            "observe",
+            &json!({"action":"audit","space":"s","rules":["contrast.text"],
+                    "role":"button","name":"Buy","assert":true}),
+        )
+        .unwrap();
+        let params = audit.params.unwrap();
+        assert_eq!(params["assert"], true);
+        assert_eq!(params["scope"], json!({"role":"button","name":"Buy"}));
+        // audit asserts with a boolean; expect keeps its assertion object.
+        for bad in [
+            json!({"action":"audit","space":"s","assert":{"kind":"text"}}),
+            json!({"action":"expect","space":"s","assert":true}),
+        ] {
+            assert!(map_tool_call("observe", &bad).is_err(), "{bad}");
+        }
+        let style = map_tool_call(
+            "inspect",
+            &json!({"action":"canopy","space":"s","canopy":{"action":"style","selector":".cta",
+                    "properties":["color"],"expect":{"color":"rgb(255, 255, 255)"}}}),
+        )
+        .unwrap();
+        assert_eq!(style.method, "canopy");
+        assert_eq!(
+            style.params.unwrap()["expect"],
+            json!({"color":"rgb(255, 255, 255)"})
+        );
+        // An asserting style read is still a read: never through act.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"canopy","space":"s","canopy":{"action":"style","selector":".cta",
+                        "expect":{"color":"red"}}})
+            )
+            .is_err()
+        );
+        // The re-runnable checks of audit findings and style reads (043-C R06) run as plan
+        // steps exactly as the daemon returns them.
+        let steps = json!([
+            {"op":"audit","rules":["img.alt"],"scope":{"selector":"img.hero"},"assert":true},
+            {"op":"audit","rules":["overflow.document"],"assert":true,"includePasses":true,
+             "crossOriginFrames":true,"limit":5},
+            {"op":"canopy","action":"style","role":"button","name":"Buy","pseudo":"::before",
+             "state":"hover","properties":["color"],"expect":{"color":"rgb(0, 0, 0)"}}
+        ]);
+        assert_step_fields_declared(&steps);
+        let plan = map_tool_call("run", &json!({"space":"s","steps":steps})).unwrap();
+        let request = json!({"method":"plan","params":plan.params.unwrap()});
+        serde_json::from_value::<nautaz_protocol::Command>(request)
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
     fn s021_r11_tools_list_fits_the_size_budget() {
         let legacy = serde_json::to_string(&json!({"tools": tool_definitions()}))
             .unwrap()
@@ -3136,6 +3322,10 @@ mod tests {
         // annotations and `additionalProperties:true` left out): 13 750 bytes, 989 freed.
         // Specs 042-B/043-A over MCP (workspace `profiles`/`group` and `create {profile}`,
         // act `group`, inspect `connections`) add 722: 14 472 bytes, under the same cap.
+        // Specs 043/044-B over MCP (run `audit` steps and the step fields of simulations,
+        // `clear`, audit checks and `canopy style` `expect`; observe audit `assert:true`)
+        // add 245, and `commands.md#` instead of `commands.md § ` frees 12: 14 705 bytes,
+        // under the same cap.
         for tool in tool_definitions().as_array().unwrap() {
             println!(
                 "{} {}",
