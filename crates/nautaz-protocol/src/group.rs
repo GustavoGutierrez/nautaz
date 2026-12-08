@@ -585,6 +585,51 @@ impl SyncSettings {
     }
 }
 
+/// Smallest share of the viewport an inner scroll container must cover to be the page's
+/// main scroller (an SPA shell: `body` does not scroll, a `main` with `overflow:auto` does).
+pub const DOMINANT_SCROLLER_FRACTION: f64 = 0.5;
+
+/// One ancestor of the element at the viewport center that can scroll vertically
+/// (`overflow-y` auto/scroll/overlay), as the sample probe reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrollCandidate {
+    pub scroll_height: f64,
+    pub client_height: f64,
+    /// Share of the viewport area its visible box covers, 0–1.
+    pub visible: f64,
+}
+
+/// The scroller to sync: `None` = the document (whenever the document itself can scroll),
+/// else the index of the dominant inner container: the candidate with a scroll range that
+/// covers the largest share of the viewport (at least [`DOMINANT_SCROLLER_FRACTION`]); the
+/// outermost wins a tie. No dominant container = the document (nothing to sync).
+pub fn pick_scroll_container(
+    document_scroll_height: f64,
+    document_client_height: f64,
+    candidates: &[ScrollCandidate],
+) -> Option<usize> {
+    if document_scroll_height - document_client_height > 1.0 {
+        return None;
+    }
+    let mut best: Option<(usize, f64)> = None;
+    for (index, candidate) in candidates.iter().enumerate() {
+        let scrolls = candidate.scroll_height - candidate.client_height > 1.0;
+        let visible = if candidate.visible.is_finite() {
+            candidate.visible
+        } else {
+            0.0
+        };
+        if !scrolls || visible < DOMINANT_SCROLLER_FRACTION {
+            continue;
+        }
+        if best.is_none_or(|(_, share)| visible >= share) {
+            best = Some((index, visible));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
 /// A logical scroll anchor: a unique element and its top relative to the viewport (CSS px).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1731,6 +1776,39 @@ mod tests {
     }
 
     // --- R02 scroll math ------------------------------------------------------------------------
+
+    #[test]
+    fn spec043_r02_spa_main_container_is_the_scroller_when_the_document_does_not_scroll() {
+        let candidate = |scroll_height: f64, client_height: f64, visible: f64| ScrollCandidate {
+            scroll_height,
+            client_height,
+            visible,
+        };
+        // The document scrolls: it is the scroller, whatever the containers.
+        assert_eq!(
+            pick_scroll_container(3000.0, 800.0, &[candidate(5000.0, 700.0, 0.9)]),
+            None
+        );
+        // SPA shell: body fixed, `main` scrolls and fills most of the viewport.
+        let shell = [
+            candidate(400.0, 200.0, 0.1),  // a small inner list under the center
+            candidate(6000.0, 740.0, 0.9), // main
+        ];
+        assert_eq!(pick_scroll_container(800.0, 800.0, &shell), Some(1));
+        // Within the 1 px tolerance the document does not scroll.
+        assert_eq!(pick_scroll_container(800.9, 800.0, &shell), Some(1));
+        // Only small or non-scrolling containers: nothing to sync (the document).
+        let small = [candidate(900.0, 300.0, 0.3), candidate(740.0, 740.0, 0.95)];
+        assert_eq!(pick_scroll_container(800.0, 800.0, &small), None);
+        // Equal share: the outermost (later) one wins; NaN never wins.
+        let nested = [candidate(4000.0, 700.0, 0.8), candidate(4100.0, 700.0, 0.8)];
+        assert_eq!(pick_scroll_container(800.0, 800.0, &nested), Some(1));
+        let broken = [candidate(4000.0, 700.0, f64::NAN)];
+        assert_eq!(pick_scroll_container(800.0, 800.0, &broken), None);
+        // Exactly at the threshold counts.
+        let half = [candidate(4000.0, 700.0, DOMINANT_SCROLLER_FRACTION)];
+        assert_eq!(pick_scroll_container(800.0, 800.0, &half), Some(0));
+    }
 
     #[test]
     fn spec043_r02_scroll_fraction_is_clamped() {

@@ -18,6 +18,9 @@ headless, local fixtures only, no network).
       same fraction of their own range. No bounce: the positions stay put afterwards.
   G9  a scroll before sync was on is not replayed (generation bump resets baselines);
       turning sync off restores independent control (scroll and URL).
+  G11 SPA shell (the document does not scroll, a `main` with overflow:auto does): the
+      dominant container is synced by anchor (same section, same offset from the
+      container's top) and by fraction without ids; the documents never move; no bounce.
   G10 closing the leader promotes the next member; closing down to one dissolves the group
       and leaves the last space open. `dissolve` keeps or closes the spaces.
 
@@ -89,6 +92,34 @@ show(); addEventListener('scroll', show);
 </script>"""
 
 
+# SPA shell: html/body do not scroll; <main> (flex:1, overflow:auto) is the scroller. The
+# header height and the section heights depend on the width, like a real responsive app.
+SPA = """<!doctype html><html lang=es><meta charset=utf-8>
+<meta name=viewport content='width=device-width'><title>spa</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;font:16px sans-serif}
+.shell{display:flex;flex-direction:column;height:100vh}
+header{flex:none;height:calc(40px + 2vw);background:#103e48;color:#fff}
+main{flex:1;overflow-y:auto}
+section{height:calc(40vw + 300px);border-bottom:1px solid #ccc}
+.plain{height:400vw;background:linear-gradient(#fff,#ddd)}</style>
+<div class=shell><header>App</header><main>__SECTIONS__</main></div>
+<script>
+const main = document.querySelector('main');
+const show = () => {
+  const top = main.getBoundingClientRect().top;
+  let anchor = '-', off = 0, best = Infinity;
+  for (const s of main.querySelectorAll('section[id]')) {
+    const r = s.getBoundingClientRect();
+    if (r.bottom <= top || r.top >= innerHeight) continue;
+    if (Math.abs(r.top - top) < best) { best = Math.abs(r.top - top); anchor = s.id; off = Math.round(r.top - top); }
+  }
+  document.title = 'y=' + Math.round(main.scrollTop) + ';anchor=' + anchor + ';off=' + off +
+    ';max=' + (main.scrollHeight - main.clientHeight) + ';doc=' + Math.round(scrollY);
+};
+show(); main.addEventListener('scroll', show);
+</script>"""
+
+
 def serve():
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -102,6 +133,13 @@ def serve():
                 body = ANCHORS.replace("__SECTIONS__", sections)
             elif path == "/plain":
                 body = PLAIN
+            elif path == "/spa":
+                if params.get("ids") == "0":
+                    sections = "<div class=plain></div>"
+                else:
+                    sections = "\n".join(f"<section id=s{i}><h2>Sección {i}</h2></section>"
+                                         for i in range(1, 21))
+                body = SPA.replace("__SECTIONS__", sections)
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -363,6 +401,46 @@ def run(app, base, r, work):
     r.check("G9 navigation sync off: a member navigates alone",
             ok(nav) and "group" not in result(nav) and title_of(app, spaces[1]).get("page") is None,
             [title_of(app, s) for s in spaces])
+
+    # G11: SPA shell, the dominant inner container is the scroller.
+    for space in spaces:
+        app.call("navigate", {"space": space, "url": f"{base}/spa"})
+        load(app, space)
+    time.sleep(0.5)
+    group(app, action="sync", group=view["id"], scroll=True)
+    time.sleep(0.4)
+    app.call("scrollBy", {"space": spaces[0], "deltaY": 2300})
+    ok_leader, leader = wait_title(app, spaces[0], lambda t: t.get("anchor") not in (None, "-", "s1"), 3)
+    followers = [wait_title(app, s, lambda t: t.get("anchor") == leader.get("anchor")
+                            and abs(int(t["off"]) - int(leader.get("off", 0))) <= 2, 5)
+                 for s in spaces[1:]]
+    r.check("G11 SPA: followers show the same section at the same offset in their main container",
+            ok_leader and all(f[0] for f in followers),
+            {"leader": leader, "followers": [f[1] for f in followers]})
+    r.check("G11 SPA: the containers moved, the documents did not",
+            all(int(f[1].get("y", 0)) > 0 and f[1].get("doc") == "0" for f in followers)
+            and leader.get("doc") == "0", [f[1] for f in followers])
+    stats = result(group(app, action="status", group=view["id"]))["group"]["stats"]["scroll"]
+    r.check("G11 SPA: anchor method on the container", stats.get("lastMethod") == "anchor", stats)
+    snapshot = [title_of(app, s).get("y") for s in spaces]
+    time.sleep(1.5)
+    r.check("G11 SPA: no bounce", [title_of(app, s).get("y") for s in spaces] == snapshot, snapshot)
+    group(app, action="sync", group=view["id"], scroll=False)
+    for space in spaces:
+        app.call("navigate", {"space": space, "url": f"{base}/spa?ids=0"})
+        load(app, space)
+    time.sleep(0.5)
+    group(app, action="sync", group=view["id"], scroll=True)
+    time.sleep(0.4)
+    lead = title_of(app, spaces[0])
+    app.call("scrollBy", {"space": spaces[0], "deltaY": int(int(lead.get("max", 0)) * 0.4)})
+    _, lead = wait_title(app, spaces[0], lambda t: int(t.get("y", 0)) > 0, 3)
+    fraction = int(lead["y"]) / max(1, int(lead["max"]))
+    followers = [wait_title(app, s, lambda t: "max" in t
+                            and abs(int(t["y"]) - fraction * int(t["max"])) <= 3, 5) for s in spaces[1:]]
+    r.check("G11 SPA without ids: followers land on the same fraction of their container",
+            all(f[0] for f in followers), {"leader": lead, "followers": [f[1] for f in followers]})
+    group(app, action="sync", group=view["id"], scroll=False)
 
     # G10: leader removal and dissolution.
     app.call("space.close", {"space": spaces[0]})
