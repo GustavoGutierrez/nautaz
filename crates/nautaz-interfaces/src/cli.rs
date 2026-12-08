@@ -55,7 +55,7 @@ pub enum GherkinMode {
     /// `suggest "TEXT"`: closest definitions for a step text.
     Suggest(String),
     /// Spec 044-B: `promote TIMELINE`: evidence to a `.feature` + typed plan (no daemon).
-    Promote(PromoteArgs),
+    Promote(Box<PromoteArgs>),
 }
 
 /// Spec 044-B (E03): `nautaz gherkin promote <timeline.json|bundle dir> [--until SEQ |
@@ -359,7 +359,7 @@ pub fn parse_invocation(
         }
         Some("gherkin") if args.get(1).map(String::as_str) == Some("promote") => {
             Ok(Invocation::Gherkin(GherkinOptions {
-                mode: GherkinMode::Promote(parse_promote(&args[2..])?),
+                mode: GherkinMode::Promote(Box::new(parse_promote(&args[2..])?)),
                 socket: PathBuf::new(),
                 feature: PathBuf::new(),
                 base_url: None,

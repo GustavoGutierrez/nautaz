@@ -122,6 +122,9 @@ pub const CASE_REASONS: [&str; 19] = [
 ];
 
 /// One typed parameter of a Gherkin step.
+/// A phrase id with its parameters.
+type Phrase<'a> = (&'a str, Vec<Param>);
+
 #[derive(Debug, Clone, PartialEq)]
 enum Param {
     Str(String),
@@ -704,8 +707,7 @@ impl Builder {
         }
         let plan = vec![plan_step];
         let kind = condition["kind"].as_str().unwrap_or("");
-        let (gherkin, status, reason): (Option<(&str, Vec<Param>)>, &str, Option<&str>) = match kind
-        {
+        let (gherkin, status, reason): (Option<Phrase>, &str, Option<&str>) = match kind {
             "text" => match non_empty(&condition["text"]) {
                 Some(text) => (Some(("see", vec![Param::Str(text)])), "ok", None),
                 None => (None, "unsupported", Some("notInVocabulary")),
