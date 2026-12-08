@@ -1,6 +1,7 @@
 mod act;
 mod activity;
 mod artifacts;
+mod audit;
 mod ax;
 mod canopy;
 mod canopy_math;
@@ -61,6 +62,7 @@ mod wait;
 pub use act::*;
 pub use activity::*;
 pub use artifacts::*;
+pub use audit::*;
 pub use ax::*;
 pub use canopy::*;
 pub use canopy_math::*;

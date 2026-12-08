@@ -546,6 +546,9 @@ pub enum Command {
     /// Spec 015: Canopy design tools (inspect, measure, rulers, grid, X-Ray, drawings…).
     #[serde(rename = "canopy")]
     Canopy(Box<CanopyQuery>),
+    /// Spec 043: local accessibility/responsive audit of one space (read-only).
+    #[serde(rename = "audit")]
+    Audit(Box<AuditQuery>),
     /// Spec 017: import cookies from an installed Chromium-based browser; list/clear the
     /// space's cookies (never values) and manage the default source.
     #[serde(rename = "cookies")]
@@ -841,6 +844,7 @@ impl Command {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
+            Self::Audit(query) => query.validate()?,
             Self::Cookies(query) => query.validate()?,
             Self::Artifacts(query) => query.validate()?,
             Self::Route(query) => query.validate()?,
@@ -1302,6 +1306,7 @@ impl Command {
                 | Self::Frames { .. }
                 | Self::Snapshot { .. }
                 | Self::Find(_)
+                | Self::Audit(_)
                 | Self::Text(_)
                 | Self::Html(_)
                 | Self::Meta(_)
@@ -1446,6 +1451,7 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Pdf(query) => Some(&query.space),
         Command::Expect(query) => Some(&query.space),
         Command::Canopy(query) => Some(&query.space),
+        Command::Audit(query) => Some(&query.space),
         Command::Cookies(query) => query.space.as_deref(),
         Command::Route(query) => Some(&query.space),
         Command::Har(query) => Some(&query.space),
