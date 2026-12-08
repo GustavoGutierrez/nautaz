@@ -31,7 +31,7 @@ Versiones (0.x): funciones o cambios visibles suben el número del medio, correc
 ## Comandos
 
 ```bash
-cargo test --locked                                      # suite neutral: 946 = 106 raíz + 2 arquitectura + 3 contrato + 38 import + 146 interfaces + 459 protocolo + 145 runtime + 12 theme + 35 update (+ 196 `-p nautaz-desktop`)
+cargo test --locked                                      # suite neutral: 947 = 106 raíz + 2 arquitectura + 3 contrato + 38 import + 146 interfaces + 459 protocolo + 146 runtime + 12 theme + 35 update (+ 196 `-p nautaz-desktop`)
 cargo test --workspace --locked                          # incluye nautaz-cef/nautaz-desktop (pesado)
 NAUTAZ_LOG=info ./target/debug/nautaz serve ...          # logs a stderr; stdout solo JSON
 cargo check --locked --features cef-check,desktop        # solo tipos; NO es evidencia E2E
