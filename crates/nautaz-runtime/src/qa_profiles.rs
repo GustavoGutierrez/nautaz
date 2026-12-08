@@ -1,7 +1,8 @@
 //! Spec 042-B (C05): the folders and locks of the named QA profiles.
 //!
 //! Store: `NAUTAZ_QA_PROFILES_DIR` > `$XDG_DATA_HOME/nautaz/qa-profiles` >
-//! `~/.local/share/nautaz/qa-profiles`, 0700. Each profile is `<store>/<name>/` with
+//! `~/.local/share/nautaz/qa-profiles`, 0700 (macOS the same, next to the artifacts; spec
+//! 042-C: on Windows `%LOCALAPPDATA%\nautaz\qa-profiles`, where XDG and HOME are absent). Each profile is `<store>/<name>/` with
 //! `profile.json` (name and times, never values), the browser data in `data/` and the OS
 //! lock `.nautaz-qa-profile.lock` (owner pid inside). The lock is held while a space uses
 //! the profile, so a second space of this process or of another Nautaz gets
@@ -101,17 +102,29 @@ pub fn store_dir(
         .map(|home| home.join(".local/share/nautaz").join(STORE_DIR))
 }
 
+/// Spec 042-C: the store folder for a platform, from its environment. Windows has no XDG
+/// dirs or HOME: `%LOCALAPPDATA%` plays `$XDG_DATA_HOME`'s role (as for the artifacts).
+pub fn store_dir_for(
+    get: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let non_empty = |name: &str| get(name).filter(|value| !value.is_empty());
+    let data = non_empty("XDG_DATA_HOME")
+        .or_else(|| windows.then(|| non_empty("LOCALAPPDATA")).flatten())
+        .map(PathBuf::from);
+    let home = non_empty("HOME").map(PathBuf::from);
+    let env = non_empty(ENV_QA_PROFILES_DIR);
+    store_dir(env.as_deref(), data.as_deref(), home.as_deref())
+}
+
 /// The store of this process.
 pub fn default_store() -> Result<QaStore, CommandError> {
-    let env = std::env::var_os(ENV_QA_PROFILES_DIR);
-    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    store_dir(env.as_deref(), xdg.as_deref(), home.as_deref())
+    store_dir_for(&|name| std::env::var_os(name), cfg!(windows))
         .map(QaStore::new)
         .ok_or_else(|| {
             CommandError::new(
                 "PROFILE_INVALID",
-                "No folder for QA profiles: set NAUTAZ_QA_PROFILES_DIR or HOME",
+                "No folder for QA profiles: set NAUTAZ_QA_PROFILES_DIR, HOME or LOCALAPPDATA",
             )
         })
 }
@@ -425,6 +438,47 @@ mod tests {
             Some(PathBuf::from("/home/u/.local/share/nautaz/qa-profiles"))
         );
         assert_eq!(store_dir(Some(OsStr::new("")), None, None), None);
+    }
+
+    #[test]
+    fn s042c_qa_profile_store_per_platform() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        // Windows: %LOCALAPPDATA%\nautaz\qa-profiles (no HOME there).
+        assert_eq!(
+            store_dir_for(&env(&[("LOCALAPPDATA", "/lad")]), true),
+            Some(PathBuf::from("/lad/nautaz/qa-profiles"))
+        );
+        // The override and XDG still win on Windows; LOCALAPPDATA means nothing elsewhere.
+        assert_eq!(
+            store_dir_for(
+                &env(&[("LOCALAPPDATA", "/lad"), (ENV_QA_PROFILES_DIR, "/o")]),
+                true
+            ),
+            Some(PathBuf::from("/o"))
+        );
+        assert_eq!(
+            store_dir_for(
+                &env(&[("LOCALAPPDATA", "/lad"), ("XDG_DATA_HOME", "/d")]),
+                true
+            ),
+            Some(PathBuf::from("/d/nautaz/qa-profiles"))
+        );
+        assert_eq!(
+            store_dir_for(&env(&[("LOCALAPPDATA", "/lad")]), false),
+            None
+        );
+        // macOS and Linux: the same rule (next to the artifacts in ~/.local/share).
+        assert_eq!(
+            store_dir_for(&env(&[("HOME", "/Users/u")]), false),
+            Some(PathBuf::from("/Users/u/.local/share/nautaz/qa-profiles"))
+        );
     }
 
     #[test]
