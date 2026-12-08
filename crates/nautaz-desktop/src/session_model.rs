@@ -52,6 +52,11 @@ pub struct Picker {
     pub preselected: Option<usize>,
     /// `defaultError.code` when there is no usable default.
     pub default_error: Option<String>,
+    /// Spec 042-C: why `import` does not run on this system (`unverified-platform`,
+    /// `unsupported-platform`); `None` = it runs.
+    pub import_unavailable: Option<String>,
+    /// Spec 042-C: import runs as an opt-in preview (not verified on this system).
+    pub import_preview: bool,
 }
 
 impl Picker {
@@ -120,10 +125,19 @@ pub fn picker(sources: &Value) -> Picker {
             });
         }
     }
+    let import = &sources["import"];
     Picker {
         preselected: (!options.is_empty()).then_some(0),
         options,
         default_error: sources["defaultError"]["code"].as_str().map(str::to_owned),
+        import_unavailable: (import["available"].as_bool() == Some(false)).then(|| {
+            import["reason"]
+                .as_str()
+                .unwrap_or("unsupported-platform")
+                .to_owned()
+        }),
+        import_preview: import["available"].as_bool() == Some(true)
+            && import["verified"].as_bool() == Some(false),
     }
 }
 
@@ -350,6 +364,8 @@ pub fn import_summary(locale: Locale, result: &Value) -> String {
 /// Why "Conectar" is disabled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Blocker {
+    /// Spec 042-C: importing does not run on this system (the reason code).
+    ImportUnavailable(String),
     NoSource,
     NoDomains,
     InvalidDomain(String),
@@ -360,6 +376,15 @@ pub enum Blocker {
 impl Blocker {
     pub fn text(&self, locale: Locale) -> String {
         match self {
+            Blocker::ImportUnavailable(reason) => tr(
+                locale,
+                if reason == "unverified-platform" {
+                    Key::SessionImportUnverified
+                } else {
+                    Key::SessionImportUnsupported
+                },
+            )
+            .to_owned(),
             Blocker::NoSource => tr(locale, Key::SessionBlockedNoSource).to_owned(),
             Blocker::NoDomains => tr(locale, Key::SessionBlockedNoDomains).to_owned(),
             Blocker::InvalidDomain(raw) => tr_n(locale, Key::SessionBlockedInvalid, raw),
@@ -376,6 +401,9 @@ pub fn connect_query(
     form: &ConnectForm,
     picker: &Picker,
 ) -> Result<CookiesQuery, Blocker> {
+    if let Some(reason) = &picker.import_unavailable {
+        return Err(Blocker::ImportUnavailable(reason.clone()));
+    }
     let option = form
         .source
         .and_then(|index| picker.options.get(index))
@@ -668,6 +696,60 @@ mod tests {
             keys: Vec::new(),
             storage_keys: Vec::new(),
         }
+    }
+
+    #[test]
+    fn s042c_c06_connect_is_offered_only_where_import_is_available() {
+        // Linux (or an older report without `import`): import is offered.
+        let available = picker(&sources());
+        assert_eq!(available.import_unavailable, None);
+        let form = ConnectForm {
+            source: Some(0),
+            domains: "tienda.test".into(),
+            ..ConnectForm::default()
+        };
+        assert!(connect_query("s1", &form, &available).is_ok());
+        // Windows/macOS until verified: no import; the reason and the alternative instead.
+        let mut report = sources();
+        report["platform"] = json!("windows");
+        report["import"] = json!({"available": false, "verified": false,
+            "reason": "unverified-platform", "alternative": "qa-profile"});
+        let off = picker(&report);
+        assert_eq!(
+            off.import_unavailable.as_deref(),
+            Some("unverified-platform")
+        );
+        let blocked = connect_query("s1", &form, &off).unwrap_err();
+        assert_eq!(
+            blocked,
+            Blocker::ImportUnavailable("unverified-platform".into())
+        );
+        assert!(
+            blocked.text(Locale::Es).contains("perfil de QA"),
+            "{}",
+            blocked.text(Locale::Es)
+        );
+        assert!(
+            blocked.text(Locale::En).contains("QA profile"),
+            "{}",
+            blocked.text(Locale::En)
+        );
+        report["import"]["reason"] = json!("unsupported-platform");
+        let none = connect_query("s1", &form, &picker(&report)).unwrap_err();
+        assert!(
+            none.text(Locale::Es).contains("no está disponible"),
+            "{}",
+            none.text(Locale::Es)
+        );
+        // A preview (opt-in) import is offered, and says it is not verified.
+        report["import"] = json!({"available": true, "verified": false, "reason": "preview"});
+        let preview = picker(&report);
+        assert_eq!(preview.import_unavailable, None);
+        assert!(preview.import_preview);
+        assert!(connect_query("s1", &form, &preview).is_ok());
+        // Disconnecting explains its scope: this space only, the source is not touched.
+        assert!(tr(Locale::Es, Key::SessionDisconnectTooltip).contains("no toca"));
+        assert!(tr(Locale::En, Key::SessionDisconnectTooltip).contains("not touched"));
     }
 
     #[test]

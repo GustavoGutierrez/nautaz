@@ -1317,8 +1317,13 @@ impl eframe::App for Viewer {
             if let Some(canopy) = action.canopy {
                 self.pending_canopy = Some(canopy);
             }
-            if let Some(session_ui::SessionAction::Run(query)) = action.session {
-                self.submit_session(query, None);
+            match action.session {
+                Some(session_ui::SessionAction::Run(query)) => self.submit_session(*query, None),
+                Some(session_ui::SessionAction::OpenQaProfiles) => {
+                    self.view.prefs_section = settings_nav::Section::Profiles;
+                    self.view.prefs_request = Some(true);
+                }
+                None => {}
             }
             if let Some((space, menu)) = action.supervision {
                 self.space_menu_action(space, menu);

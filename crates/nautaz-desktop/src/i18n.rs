@@ -453,6 +453,10 @@ pub enum Key {
     SessionNone,
     SessionDisconnect,
     SessionDisconnectTooltip,
+    SessionImportUnverified,
+    SessionImportUnsupported,
+    SessionImportPreview,
+    SessionOpenQaProfiles,
     SessionAllDomainsShort,
     SessionCookiesOne,
     SessionCookiesMany,
@@ -669,7 +673,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 594] = [
+    pub const ALL: [Key; 598] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -1054,6 +1058,10 @@ impl Key {
         Key::SessionNone,
         Key::SessionDisconnect,
         Key::SessionDisconnectTooltip,
+        Key::SessionImportUnverified,
+        Key::SessionImportUnsupported,
+        Key::SessionImportPreview,
+        Key::SessionOpenQaProfiles,
         Key::SessionAllDomainsShort,
         Key::SessionCookiesOne,
         Key::SessionCookiesMany,
@@ -1852,7 +1860,19 @@ fn es(key: Key) -> &'static str {
         Key::SessionConnected => "Sesiones conectadas",
         Key::SessionNone => "Este espacio no tiene sesiones importadas.",
         Key::SessionDisconnect => "Desconectar",
-        Key::SessionDisconnectTooltip => "Borra de este espacio las cookies de esta importación",
+        Key::SessionDisconnectTooltip => {
+            "Borra de este espacio las cookies y el almacenamiento de esta importación; no toca el navegador ni el perfil de origen."
+        }
+        Key::SessionImportUnverified => {
+            "Importar desde un navegador instalado aún no está verificado en este sistema. Inicia sesión a mano en un perfil de QA: la sesión se guarda y se reutiliza."
+        }
+        Key::SessionImportUnsupported => {
+            "Importar desde un navegador instalado no está disponible en este sistema. Inicia sesión a mano en un perfil de QA: la sesión se guarda y se reutiliza."
+        }
+        Key::SessionImportPreview => {
+            "Vista previa: importar en este sistema aún no está verificado (NAUTAZ_COOKIE_IMPORT_PREVIEW)."
+        }
+        Key::SessionOpenQaProfiles => "Abrir Perfiles de QA",
         Key::SessionAllDomainsShort => "todos los dominios",
         Key::SessionCookiesOne => "{n} cookie",
         Key::SessionCookiesMany => "{n} cookies",
@@ -2579,7 +2599,19 @@ fn en(key: Key) -> &'static str {
         Key::SessionConnected => "Connected sessions",
         Key::SessionNone => "This space has no imported sessions.",
         Key::SessionDisconnect => "Disconnect",
-        Key::SessionDisconnectTooltip => "Deletes this import's cookies from this space",
+        Key::SessionDisconnectTooltip => {
+            "Deletes this import's cookies and storage from this space. The source browser and profile are not touched."
+        }
+        Key::SessionImportUnverified => {
+            "Importing from an installed browser is not verified on this system yet. Sign in by hand in a QA profile: the session is saved and reused."
+        }
+        Key::SessionImportUnsupported => {
+            "Importing from an installed browser is not available on this system. Sign in by hand in a QA profile: the session is saved and reused."
+        }
+        Key::SessionImportPreview => {
+            "Preview: importing on this system is not verified yet (NAUTAZ_COOKIE_IMPORT_PREVIEW)."
+        }
+        Key::SessionOpenQaProfiles => "Open QA profiles",
         Key::SessionAllDomainsShort => "all domains",
         Key::SessionCookiesOne => "{n} cookie",
         Key::SessionCookiesMany => "{n} cookies",
