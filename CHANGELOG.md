@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups and accessibility and layout audits per viewport (spec 043, slices A and B), a portable QA report to share (spec 044, slice A) and a new Settings window.
+Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups and accessibility and layout audits per viewport (spec 043, slices A and B), a portable QA report to share with a replay, sessions promoted to repeatable tests and a CI example (spec 044, slices A and B) and a new Settings window.
 
 ### Added
 
@@ -116,9 +116,31 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   session section explains it and offers «Open QA profiles», and «Disconnect» says it never
   touches the source browser or profile. QA profiles live in `%LOCALAPPDATA%\nautaz\qa-profiles`
   on Windows.
+- Replay and repeatable case in the portable report (spec 044, slice B): the report steps
+  through the recorded steps, page events and console errors at their recorded times with the
+  frame of each moment (previous/next, play at 1–8×, a time scrubber); it only shows the
+  evidence, never touches the tested site and never runs anything. A «Repeatable case» section
+  turns the session into Gherkin (in the report's language) and a typed plan up to the first
+  failure, with what needs a review, what has no step and what was left out; typed text is
+  always a `${secret_…}` placeholder. `nautaz gherkin promote <timeline|evidence folder>`
+  writes `case.feature` and `case.plan.json` (`--until`, `--finding`, `--locale`,
+  `--base-url`) and validates both, offline; it never runs them.
+- Gherkin runner for CI (spec 044, slice B): every failed scenario is classified as an
+  assertion, a timeout, a cancellation or an infrastructure failure, in the exit code (1, 4, 5,
+  3), in JUnit (`<failure type>`, `<error type>`, `<skipped>`) and in the new CTRF output
+  (`--ctrf FILE`). `--retries N` (up to 3) re-runs a scenario that failed an assertion or timed
+  out and marks a later pass as flaky with Maven Surefire `flakyFailure`/`rerunFailure`;
+  `--evidence [--report-locale]` exports a portable report per scenario. SIGINT/SIGTERM cancels
+  the running space and still writes every report. `examples/ci/` has a fixture app, a green
+  and a deliberately red suite, `run-qa.sh` (staging URL, readiness wait, headless daemon,
+  reports always kept) and a manual GitHub Actions workflow (`qa-example.yml`).
 
 ### Changed
 
+- `nautaz gherkin` exit codes (spec 044, slice B): a daemon that cannot be reached is now 3
+  (infrastructure) instead of 2, a timeout is 4 instead of 1 and a cancellation 5 instead of
+  1. 0, 1 (assertion) and 2 (usage, files, parse) keep their meaning; the summary line adds
+  `skipped`.
 - MCP tool catalog compacted from 14 739 to 13 750 bytes before adding the review groups, QA
   profiles and connections (14 472 bytes now, same 14 750 cap): tighter descriptions, the
   Canopy action list split between `inspect` (reads) and `act` (overlay changes), and default

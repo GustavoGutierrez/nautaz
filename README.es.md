@@ -84,7 +84,7 @@ Más capturas: [`docs/screenshots/`](docs/screenshots/).
 - **Entrada precisa.** `click`, `type`, `fill`, `press`, `select`, `hover`, `drag`, scroll, ratón completo (botones, doble clic, modificadores, rueda) y touch real (`tap`, `longPress`, `swipe`, `pinch`).
 - **Refs estables.** `snapshot` devuelve un DOM acotado y redactado con refs ligadas al propio elemento; resisten mutaciones ajenas y atraviesan iframes del mismo origen, shadow DOM abierto y frames de otro origen (OOPIF).
 - **Comandos compuestos.** `wait` (carga, selector, texto, rol, URL, red en reposo), `act` (acción + espera + observación) y `plan` tipado (1–64 pasos, variables, plazo). `cancel` prioritario desde cualquier proceso.
-- **Gherkin.** `nautaz gherkin` ejecuta ficheros `.feature` (pasos ES/EN) por el socket, con secretos, etiquetas e informes JSON/JUnit.
+- **Gherkin.** `nautaz gherkin` ejecuta ficheros `.feature` (pasos ES/EN) por el socket, con secretos, etiquetas e informes JSON/JUnit/CTRF. Para CI (spec 044, corte B) distingue aserción (salida 1), infraestructura (3), timeout (4) y cancelación (5), repite escenarios con `--retries` marcándolos intermitentes y exporta un informe por escenario con `--evidence`; [`examples/ci/`](examples/ci/) trae una app de fixture, una suite verde y otra roja a propósito, `run-qa.sh` y un workflow manual de GitHub Actions.
 - **Gestión de la página.** Políticas de diálogos y popups, descargas y subidas sin diálogos del sistema, consentimiento de cookies explícito y emulación por espacio (DPR, UA, idioma, zona horaria, esquema de color, touch).
 
 ### Observación y evidencia
@@ -94,7 +94,7 @@ Más capturas: [`docs/screenshots/`](docs/screenshots/).
 - **Diagnóstico.** `console`, `resources` (red), `assets`, `activity` (comandos atendidos y eventos del motor, nunca parámetros), `metrics` de laboratorio locales (LCP, CLS, FCP, TTFB, INP) y datos de campo de Google CrUX (`crux`, con clave opcional).
 - **Memoria.** RAM real por espacio y total de la aplicación (PSS de `/proc`, incluidos los iframes de otro origen).
 - **Grupos de revisión responsive (spec 043, en curso).** `group` abre de 2 a 4 espacios con los viewports guardados de móvil, tableta y escritorio, con sincronización opcional del scroll (misma sección y desplazamiento) y de la URL que dirige un conductor; en la ventana, «Grupo responsive» lo hace en un clic, los miembros van juntos en el mosaico y Ajustes › «Viewports» edita los preajustes. Por ahora solo CLI y socket (sin herramienta MCP).
-- **Evidencia y grabación.** Línea de tiempo `evidence` con argumentos redactados y frames opcionales, exportada como bundle estático más un plan de reejecución; vídeo WebM (VP8/VP9) con `record` y la feature `recording`.
+- **Evidencia y grabación.** Línea de tiempo `evidence` con argumentos redactados y frames opcionales, exportada como bundle estático más un plan de reejecución y un informe de QA portátil (`report.html`, CTRF) con reproducción de la sesión y la sesión convertida en caso Gherkin repetible (`nautaz gherkin promote` escribe y valida los archivos sin ejecutarlos); vídeo WebM (VP8/VP9) con `record` y la feature `recording`.
 - **Los secretos no salen.** Lo escrito en campos sensibles y las variables de plan sensibles se redactan de toda salida.
 
 ### Herramientas de diseño Canopy

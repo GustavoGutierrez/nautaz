@@ -17,7 +17,7 @@ Conexión guiada de agentes desde la línea de órdenes y la ventana (spec 042, 
 actúa y perfiles de QA con nombre (spec 042, corte B), perfiles de navegador de Windows y macOS
 solo donde están verificados (spec 042, corte C), grupos de revisión
 responsive y auditorías de accesibilidad y maquetación por viewport (spec 043, cortes A y B), un informe de QA portátil para
-compartir (spec 044, corte A) y una ventana de Ajustes nueva.
+compartir con reproducción, sesiones convertidas en pruebas repetibles y un ejemplo de CI (spec 044, cortes A y B) y una ventana de Ajustes nueva.
 
 ### Añadido
 
@@ -124,9 +124,32 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   ventana lo explica y ofrece «Abrir Perfiles de QA», y «Desconectar» aclara que nunca toca el
   navegador ni el perfil de origen. En Windows los perfiles de QA viven en
   `%LOCALAPPDATA%\nautaz\qa-profiles`.
+- Reproducción y caso repetible en el informe portátil (spec 044, corte B): el informe recorre
+  los pasos, eventos de página y errores de consola grabados en sus tiempos con el fotograma
+  de cada momento (anterior/siguiente, reproducir a 1–8×, barra de tiempo); solo muestra la
+  evidencia, nunca toca el sitio probado ni ejecuta nada. La sección «Caso repetible» convierte
+  la sesión en Gherkin (en el idioma del informe) y en un plan tipado hasta el primer fallo, con
+  lo que hay que revisar, lo que no tiene paso y lo que se omitió; el texto escrito es siempre
+  un marcador `${secret_…}`. `nautaz gherkin promote <timeline|carpeta de evidencia>` escribe
+  `case.feature` y `case.plan.json` (`--until`, `--finding`, `--locale`, `--base-url`) y valida
+  los dos sin conexión; nunca los ejecuta.
+- Runner Gherkin para CI (spec 044, corte B): cada escenario fallido se clasifica como aserción,
+  timeout, cancelación o fallo de infraestructura, en el código de salida (1, 4, 5, 3), en JUnit
+  (`<failure type>`, `<error type>`, `<skipped>`) y en la nueva salida CTRF (`--ctrf FILE`).
+  `--retries N` (hasta 3) repite un escenario que falló por aserción o timeout y marca como
+  intermitente el que pasa después, con `flakyFailure`/`rerunFailure` de Maven Surefire;
+  `--evidence [--report-locale]` exporta un informe portátil por escenario. SIGINT/SIGTERM
+  cancela el espacio en curso y escribe igualmente todos los informes. `examples/ci/` trae una
+  app de fixture, una suite verde y otra roja a propósito, `run-qa.sh` (URL de staging, espera
+  de disponibilidad, daemon headless, informes conservados siempre) y un workflow manual de
+  GitHub Actions (`qa-example.yml`).
 
 ### Cambiado
 
+- Códigos de salida de `nautaz gherkin` (spec 044, corte B): un daemon inalcanzable ahora es 3
+  (infraestructura) en lugar de 2, un timeout 4 en lugar de 1 y una cancelación 5 en lugar de
+  1. 0, 1 (aserción) y 2 (uso, archivos, parseo) no cambian; la línea de resumen añade
+  `skipped`.
 - Catálogo de herramientas MCP compactado de 14 739 a 13 750 bytes antes de añadir los grupos
   de revisión, los perfiles de QA y las conexiones (ahora 14 472 bytes, mismo tope de 14 750):
   descripciones más ajustadas, la lista de acciones de Canopy repartida entre `inspect`
