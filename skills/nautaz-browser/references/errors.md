@@ -130,6 +130,12 @@ timed-out mutation as possibly applied (inspect the page).
 | `NO_EVIDENCE` ✓ | No evidence session for the space | `evidence` `start` |
 | `EVIDENCE_ACTIVE` | Already recording evidence | `stop` first |
 | `EVIDENCE_NOT_ACTIVE` | Session already stopped (`stop` twice) | `export` still works |
+| `EXPORT_CHANGED` | `evidence export` `expect` differs from the current manifest (new evidence, files or options) | `exportPreview` again with the same options, review, export with the new `manifestHash` |
+| `BRAND_NOT_FOUND` | Unknown report brand id (`artifacts` or `evidence export` `brand`) | `artifacts` `reportBrands` |
+| `BRAND_READ_ONLY` | Tried to change or delete the built-in `nautaz` brand | Save a new id |
+| `BRAND_LIMIT` | Already 32 saved report brands | Delete one |
+| `BRAND_STORE_INVALID` | `report-brands.json` was edited by hand and no longer parses | Fix or remove the file |
+| `BRAND_LOGO_NOT_FOUND`, `BRAND_LOGO_INVALID` | Logo file missing, or not PNG/JPEG/WebP/SVG ≤ 512 KiB | Pass another file |
 | `RECORDING_UNAVAILABLE` ✓ | Binary built without `recording` | Rebuild with `--features cef-engine,recording` |
 | `RECORDING_ACTIVE`, `NO_RECORDING` | Start twice / stop without start | Check `record status` |
 | `RECORDING_LIMIT` | Already 2 concurrent recordings | Stop one |

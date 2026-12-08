@@ -1,0 +1,333 @@
+use super::super::fixture::*;
+use super::*;
+use serde_json::json;
+
+fn share(report: &mut Value) {
+    apply_report_profile(report, ReportProfile::Share);
+}
+
+fn options(request: Value) -> ReportExportOptions {
+    let request: ReportExportRequest = serde_json::from_value(request).unwrap();
+    parse_report_export_options("export", &request).unwrap()
+}
+
+#[test]
+fn e01_attachment_sources_from_frames_and_visual_assertions() {
+    let sources = report_attachment_sources(&timeline());
+    let ids: Vec<&str> = sources.iter().map(|s| s.id.as_str()).collect();
+    // The unsafe frame path of seq 8 is never a source.
+    assert_eq!(
+        ids,
+        vec![
+            "frame-000001",
+            "baseline-000006",
+            "actual-000006",
+            "diff-000006"
+        ]
+    );
+    assert_eq!(
+        sources[0].location,
+        ReportAttachmentLocation::Bundle("frames/000001.png".into())
+    );
+    assert!(
+        matches!(&sources[3].location, ReportAttachmentLocation::File(p) if p.ends_with("x-diff.png"))
+    );
+    for bad in [
+        "../x.png",
+        "/abs.png",
+        "frames/../x.png",
+        "frames\\x.png",
+        "",
+        "frames/x y.png",
+    ] {
+        assert!(!is_safe_bundle_path(bad), "{bad}");
+    }
+    assert!(is_safe_bundle_path("frames/000001.png"));
+}
+
+#[test]
+fn e01_report_view_correlates_rows_by_run_space_navigation_and_time() {
+    let report = build_report(&inputs());
+    assert_eq!(report["schema"], REPORT_SCHEMA);
+    assert_eq!(report["runId"], "11111111-2222-3333-4444-555555555555");
+    assert_eq!(report["spaces"], json!(["s1"]));
+    assert_eq!(report["time"]["durationMs"], 9_000);
+    let steps = report["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 6);
+    assert_eq!(steps[0]["frame"], "frame-000001");
+    assert_eq!(steps[0]["status"], "pass");
+    // The unsafe frame path is dropped, the click failed.
+    assert!(steps[5].get("frame").is_none());
+    assert_eq!(steps[5]["status"], "fail");
+    // Console rows inherit the navigation that was current at their seq.
+    let console = &report["console"][0];
+    assert_eq!(console["navigationId"], 1);
+    assert_eq!(console["spaceId"], "s1");
+    assert_eq!(console["level"], "error");
+    // Assertions lose local paths and point at attachment ids.
+    let assertion = &report["assertions"][0];
+    assert_eq!(assertion["status"], "fail");
+    // The missing diff is not linked; the actual capture is.
+    assert!(assertion["attachments"].get("diff").is_none());
+    assert_eq!(assertion["attachments"]["actual"], "actual-000006");
+    assert_eq!(assertion["attachments"]["baseline"], "baseline-000006");
+    assert!(!assertion.to_string().contains("/home/u"));
+    // Findings shaped like axe-core results with WCAG metadata.
+    let finding = &report["findings"][0];
+    assert_eq!(finding["ruleId"], "img.alt");
+    assert_eq!(finding["impact"], "serious");
+    assert_eq!(finding["status"], "fail");
+    assert_eq!(finding["wcagVersion"], "2.2");
+    assert_eq!(finding["tags"], json!(["wcag111", "wcag2a"]));
+    assert_eq!(
+        finding["nodes"][0]["target"],
+        json!(["iframe#a", "img.hero"])
+    );
+    assert_eq!(finding["nodes"][0]["failureSummary"], "no alt attribute");
+    // Stable ordering: findings by severity rank then status.
+    assert_eq!(report["findings"][1]["status"], "review");
+    // Failed requests only, by start time.
+    let failed = report["network"]["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0]["status"], 404);
+    // Outcome counts over the tests (session + assertion + findings).
+    let outcome = &report["summary"]["outcome"];
+    assert_eq!(outcome["fail"], 3);
+    assert_eq!(outcome["review"], 1);
+    assert_eq!(report["tests"].as_array().unwrap().len(), 4);
+    let codes: Vec<&str> = report["coverage"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    for code in [
+        "framesDropped",
+        "missingAttachment",
+        "findingsTruncated",
+        "auditPartial",
+        "videosNotEmbedded",
+    ] {
+        assert!(codes.contains(&code), "{code} in {codes:?}");
+    }
+}
+
+#[test]
+fn e01_old_evidence_exports_still_load() {
+    let mut inputs = inputs();
+    inputs.timeline = json!({"session": "old", "space": "s", "entries": [
+        {"seq": 1, "tMs": 0, "atMs": 5, "kind": "command", "op": "navigate", "ok": true}
+    ]});
+    inputs.network = None;
+    inputs.attachments.clear();
+    let report = build_report(&inputs);
+    assert_eq!(report["runId"], "old");
+    assert_eq!(report["steps"][0]["op"], "navigate");
+    assert_eq!(report["findings"], json!([]));
+    assert!(
+        report["coverage"]["notes"]
+            .to_string()
+            .contains("oldSchema")
+    );
+    let empty = build_report(&ReportInputs {
+        timeline: json!({}),
+        ..inputs
+    });
+    assert_eq!(empty["runId"], "unknown");
+    assert_eq!(empty["steps"], json!([]));
+}
+
+#[test]
+fn e02_share_profile_redacts_file_names_paths_and_source_urls() {
+    let mut report = build_report(&inputs());
+    share(&mut report);
+    let text = report.to_string();
+    assert!(!text.contains("contrato-secreto"), "{text}");
+    assert!(!text.contains("key=abc"));
+    assert_eq!(report["profile"], "share");
+    assert!(text.contains("fileNamesRedacted"));
+    let mut full = build_report(&inputs());
+    apply_report_profile(&mut full, ReportProfile::Full);
+    assert!(full.to_string().contains("contrato-secreto"));
+}
+
+#[test]
+fn e02_export_options_validation() {
+    let ok = options(json!({"format": "zip", "profile": "full", "locale": "es",
+        "exclude": ["frame-000001"], "sections": {"network": false}, "maxHtmlBytes": 65536,
+        "expect": "ab".repeat(32)}));
+    assert_eq!(ok.format, ReportFormat::Zip);
+    assert_eq!(ok.profile, ReportProfile::Full);
+    assert_eq!(ok.locale, Some(ReportLocale::Es));
+    assert!(ok.hidden.contains("network"));
+    let defaults = options(json!({}));
+    assert_eq!(defaults.format, ReportFormat::Auto);
+    assert_eq!(defaults.profile, ReportProfile::Share);
+    assert_eq!(defaults.max_html_bytes, DEFAULT_REPORT_MAX_HTML_BYTES);
+    for bad in [
+        json!({"format": "pdf"}),
+        json!({"profile": "public"}),
+        json!({"locale": "de"}),
+        json!({"sections": {"summary": false}}),
+        json!({"sections": {"coverage": false}}),
+        json!({"sections": {"bogus": false}}),
+        json!({"sections": {"steps": "no"}}),
+        json!({"maxHtmlBytes": 10}),
+        json!({"brand": "Not An Id"}),
+        json!({"brand": {"colors": {"text": "black"}}}),
+        json!({"exclude": [""]}),
+    ] {
+        let request: ReportExportRequest = serde_json::from_value(bad.clone()).unwrap();
+        assert!(
+            parse_report_export_options("export", &request).is_err(),
+            "{bad}"
+        );
+    }
+    let request: ReportExportRequest = serde_json::from_value(json!({"expect": "x"})).unwrap();
+    assert!(parse_report_export_options("exportPreview", &request).is_err());
+}
+
+#[test]
+fn e02_selection_excludes_items_hides_sections_and_reports_why() {
+    let mut report = build_report(&inputs());
+    share(&mut report);
+    let opts = options(json!({"exclude": ["actual-000006"], "sections": {"network": false}}));
+    let (selected, items) = select_report(&report, &opts).unwrap();
+    let by_id = |id: &str| items.iter().find(|i| i["id"] == id).unwrap().clone();
+    assert_eq!(by_id("frame-000001")["included"], true);
+    assert_eq!(by_id("actual-000006")["included"], false);
+    assert_eq!(by_id("actual-000006")["reason"], "excluded");
+    assert_eq!(by_id("diff-000006")["reason"], "missing");
+    assert_eq!(selected["network"]["failed"], json!([]));
+    assert_eq!(selected["hiddenSections"], json!(["network"]));
+    let ids: Vec<&str> = selected["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["frame-000001", "baseline-000006"]);
+    assert!(
+        selected["assertions"][0]["attachments"]
+            .get("actual")
+            .is_none()
+    );
+    // Unknown ids are an error, not a silent no-op.
+    let error = select_report(&report, &options(json!({"exclude": ["frame-999"]}))).unwrap_err();
+    assert_eq!(error.code, "UNKNOWN_REPORT_ITEM");
+    // Hiding frames removes frame attachments too.
+    let (selected, items) =
+        select_report(&report, &options(json!({"sections": {"frames": false}}))).unwrap();
+    assert_eq!(by_id_in(&items, "frame-000001")["reason"], "sectionHidden");
+    assert!(selected["steps"][0].get("frame").is_none());
+}
+
+fn by_id_in(items: &[Value], id: &str) -> Value {
+    items.iter().find(|i| i["id"] == id).unwrap().clone()
+}
+
+#[test]
+fn e02_manifest_hash_is_stable_and_changes_with_selection_locale_and_brand() {
+    let mut report = build_report(&inputs());
+    share(&mut report);
+    let brand = ResolvedBrand::nautaz(super::super::brand_fixture(), None);
+    let manifest = |opts: &ReportExportOptions, locale: ReportLocale, brand: &ResolvedBrand| {
+        let (selected, items) = select_report(&report, opts).unwrap();
+        report_manifest(&selected, &items, opts, locale, brand)
+    };
+    let base = options(json!({}));
+    let a = manifest(&base, ReportLocale::En, &brand);
+    let b = manifest(&base, ReportLocale::En, &brand);
+    assert_eq!(a, b);
+    let hash = a["manifestHash"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    assert_eq!(a["schema"], REPORT_EXPORT_SCHEMA);
+    assert_eq!(a["locale"], "en");
+    assert_eq!(a["profile"], "share");
+    assert!(a["redaction"]["count"].as_u64().unwrap() >= 2);
+    assert_ne!(
+        manifest(&base, ReportLocale::Es, &brand)["manifestHash"],
+        hash
+    );
+    assert_ne!(
+        manifest(
+            &options(json!({"exclude": ["frame-000001"]})),
+            ReportLocale::En,
+            &brand
+        )["manifestHash"],
+        hash
+    );
+    let mut custom = brand.clone();
+    custom.custom = true;
+    custom.footer = Some("Acme".into());
+    assert_ne!(
+        manifest(&base, ReportLocale::En, &custom)["manifestHash"],
+        hash
+    );
+    // The stale-expectation check.
+    check_report_expectation(&a, Some(hash)).unwrap();
+    let error = check_report_expectation(&a, Some("0".repeat(64).as_str())).unwrap_err();
+    assert_eq!(error.code, "EXPORT_CHANGED");
+    assert_eq!(error.details.unwrap()["actual"], hash);
+    check_report_expectation(&a, None).unwrap();
+}
+
+#[test]
+fn e01_format_resolution_by_size_limit() {
+    assert_eq!(
+        resolve_report_format(ReportFormat::Auto, 100, 1_000).unwrap(),
+        ReportFormat::Html
+    );
+    assert_eq!(
+        resolve_report_format(ReportFormat::Auto, 1_001, 1_000).unwrap(),
+        ReportFormat::Zip
+    );
+    assert_eq!(
+        resolve_report_format(ReportFormat::Zip, 1, 1_000).unwrap(),
+        ReportFormat::Zip
+    );
+    assert_eq!(
+        resolve_report_format(ReportFormat::Html, 1_001, 1_000)
+            .unwrap_err()
+            .code,
+        "REPORT_TOO_LARGE"
+    );
+}
+
+#[test]
+fn e01_gherkin_results_become_scenarios_and_tests() {
+    let mut inputs = inputs();
+    inputs.gherkin = Some(json!({"feature": "Login", "scenarios": [
+        {"name": "ok", "status": "passed", "durationMs": 10, "tags": ["@smoke"],
+         "steps": [{"keyword": "Given ", "text": "I open /", "status": "passed"}]},
+        {"name": "bad", "status": "failed", "durationMs": 20, "tags": [], "error": "EXPECT_FAILED",
+         "steps": [{"keyword": "Then ", "text": "I see X", "status": "failed"}]}
+    ]}));
+    let report = build_report(&inputs);
+    assert_eq!(report["scenarios"][1]["status"], "fail");
+    assert_eq!(report["scenarios"][0]["steps"][0]["status"], "pass");
+    assert!(
+        report["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "Login: bad")
+    );
+}
+
+#[test]
+fn e01_audit_results_are_kept_bounded_in_the_timeline() {
+    let findings: Vec<Value> = (0..60)
+        .map(|i| json!({"findingId": format!("f{i}")}))
+        .collect();
+    let result = json!({"summary": {"fail": 60}, "viewport": {"width": 390}, "findings": findings,
+        "eligible": 75, "rules": ["x"], "byRule": {}});
+    let data = evidence_result_data("audit", &result).unwrap();
+    assert_eq!(
+        data["findings"].as_array().unwrap().len(),
+        MAX_EVIDENCE_AUDIT_FINDINGS
+    );
+    assert_eq!(data["findingsOmitted"], 25);
+    assert_eq!(data["viewport"]["width"], 390);
+    assert!(data.get("rules").is_none());
+}

@@ -17,6 +17,7 @@ pub mod logging;
 pub mod memory;
 pub mod options;
 pub mod profile;
+pub mod report_brands;
 pub mod retention;
 pub mod scheduler;
 pub mod shutdown_watch;

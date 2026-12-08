@@ -1,0 +1,93 @@
+/* nautaz.report/v1 stylesheet. Colors come only from the custom properties the renderer
+   sets from the resolved brand (Nautaz tokens by default). Flat surfaces, 4 px grid,
+   radii 6/10 px, Manrope first. */
+*{box-sizing:border-box}
+html{background:var(--background);color:var(--text)}
+body{margin:0;font:14px/22px Manrope,"Segoe UI",system-ui,-apple-system,sans-serif;background:var(--background);color:var(--text)}
+code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:12px;line-height:18px}
+.skip{position:absolute;left:-9999px}.skip:focus{left:16px;top:8px;background:var(--surface);padding:8px;border:2px solid var(--primary)}
+a{color:var(--primary)}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.page{max-width:1200px;margin:0 auto;padding:24px 24px 48px}
+/* Header with logos */
+.report-header{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:24px;display:flex;gap:24px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.brand{display:flex;gap:16px;align-items:center;min-width:0}
+.brand .mark{padding:8px;line-height:0}/* protection area around the symbol */
+.brand .mark img{height:48px;width:48px}
+.brand .logo img{max-height:56px;max-width:200px;height:auto;width:auto}
+.brand .sym-dark{display:none}
+h1{font-size:28px;line-height:36px;font-weight:700;margin:0}
+h2{font-size:20px;line-height:28px;font-weight:700;margin:0 0 12px}
+h3{font-size:16px;line-height:24px;font-weight:700;margin:0 0 8px}
+.sub{color:var(--text-muted);font-size:12px;line-height:18px}
+.recipient{text-align:right}
+.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 24px;margin:16px 0 0;padding:0}
+.meta div{margin:0}.meta dt{font-size:12px;line-height:18px;color:var(--text-muted)}.meta dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.notice{margin:16px 0 0;padding:12px 16px;border:1px solid var(--border);border-left:4px solid var(--warning);border-radius:6px;background:var(--surface)}
+.notice.info{border-left-color:var(--info)}
+nav.toc{margin:16px 0 0}
+nav.toc ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+nav.toc a{display:inline-block;padding:4px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);text-decoration:none;font-weight:600}
+section{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:24px;margin:16px 0 0}
+/* Summary tiles */
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:0 0 24px}
+.tile{border:1px solid var(--border);border-radius:6px;padding:12px 16px;background:var(--surface)}
+.tile .label{font-size:12px;line-height:18px;color:var(--text-muted)}
+.tile .value{font-size:28px;line-height:36px;font-weight:600}
+.tile .delta{font-size:12px;line-height:18px}
+/* Filters */
+.filters{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:12px 16px;align-items:end;background:var(--background);padding:12px 0;border-bottom:1px solid var(--border)}
+.filters label{display:flex;flex-direction:column;font-size:12px;line-height:18px;color:var(--text-muted)}
+.filters select,.filters button{font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:32px;padding:4px 8px}
+.filters button{cursor:pointer}
+.filters .count{font-size:12px;color:var(--text-muted);align-self:center}
+/* Tables */
+.table-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid var(--border);padding:6px 8px;text-align:left;vertical-align:top}
+th{font-size:12px;line-height:18px;color:var(--text-muted);font-weight:600}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.current{outline:2px solid var(--primary);outline-offset:-2px}
+tr.fail td:first-child{box-shadow:inset 4px 0 var(--danger)}
+.detail{max-width:520px;white-space:pre-wrap;overflow-wrap:anywhere}
+.empty{color:var(--text-muted)}
+/* Status and severity: icon + label, never color alone */
+.badge{display:inline-flex;gap:4px;align-items:center;white-space:nowrap;font-weight:600}
+.badge .ico{display:inline-block;width:16px;height:16px;border-radius:4px;color:var(--surface);font-size:11px;line-height:16px;text-align:center}
+.s-pass .ico{background:var(--pass)}.s-fail .ico{background:var(--danger)}.s-review .ico{background:var(--warning)}
+.s-unsupported .ico,.s-skipped .ico{background:var(--info)}
+.sev{font-size:12px;font-weight:600;border:1px solid var(--border);border-radius:6px;padding:0 6px;white-space:nowrap}
+/* Charts: inline SVG, marks take colors from classes */
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:16px}
+figure.chart{margin:0;border:1px solid var(--border);border-radius:6px;padding:16px;background:var(--surface);min-width:0}
+figure.chart figcaption{font-weight:700;margin:0 0 8px}
+figure.chart svg{width:100%;height:auto;display:block}
+svg text{fill:var(--text);font:12px Manrope,"Segoe UI",system-ui,sans-serif}
+svg text.muted{fill:var(--text-muted)}
+svg text.inside{fill:var(--surface);font-weight:600}
+svg .axis{stroke:var(--border);stroke-width:1}
+svg .m-series{fill:var(--series)}
+svg .m-pass{fill:var(--pass)}svg .m-fail{fill:var(--danger)}svg .m-review{fill:var(--warning)}
+svg .m-unsupported,svg .m-skipped{fill:var(--info)}
+svg rect:hover,svg path:hover{opacity:.8}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:8px 0 0;padding:0;list-style:none;font-size:12px}
+.legend li{display:flex;align-items:center;gap:4px}
+.legend .sw{width:12px;height:12px;border-radius:3px;display:inline-block}
+.sw.m-pass{background:var(--pass)}.sw.m-fail{background:var(--danger)}.sw.m-review{background:var(--warning)}.sw.m-unsupported,.sw.m-skipped{background:var(--info)}
+details.tv{margin:8px 0 0}details.tv summary{cursor:pointer;font-weight:600;font-size:12px}
+.small-multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+/* Assertions and images */
+.cards{display:grid;gap:16px}
+.card{border:1px solid var(--border);border-radius:6px;padding:16px}
+.images{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0 0}
+.images figure{margin:0}.images figcaption{font-size:12px;color:var(--text-muted)}
+img.shot{width:100%;height:auto;border:1px solid var(--border);border-radius:6px;background:var(--surface-muted)}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.gallery figure{margin:0}.gallery figcaption{font-size:12px;color:var(--text-muted)}
+/* Coverage and footer */
+ul.notes{margin:0;padding-left:20px}
+footer.report-footer{margin:24px 0 0;color:var(--text-muted);font-size:12px;line-height:18px}
+footer.report-footer p{margin:4px 0}
+[hidden]{display:none!important}
+@media print{.filters,nav.toc{display:none}section{break-inside:avoid-page}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}

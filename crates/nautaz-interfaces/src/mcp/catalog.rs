@@ -674,8 +674,11 @@ fn inspect() -> Value {
     );
     properties.insert(
         "evidenceAction".into(),
-        strings(&["start", "stop", "status", "export"]),
+        strings(&["start", "stop", "status", "export", "exportPreview"]),
     );
+    // Spec 044-A: report options of export/exportPreview; `brand` = a report brand id.
+    properties.insert("report".into(), json!({"type": "object"}));
+    properties.insert("brand".into(), string());
     for key in ["maxEntries", "maxFrames", "maxFrameBytes"] {
         properties.insert(key.into(), json!({"type": "integer", "minimum": 0}));
     }
@@ -696,7 +699,7 @@ fn inspect() -> Value {
     }
     tool(
         "inspect",
-        "Diagnostics: capabilities, status/navigation, resources (summary), console (clear:true empties it), assets, frames, lab metrics, memory, activity (commands and page events, never parameters), evidence timeline (start/stop/status/export), Canopy reads, cookie reads (never values), artifacts (output folders), route list, record, har, trace and storage list/get/indexedDb (sensitive values redacted).",
+        "Diagnostics: capabilities, status/navigation, resources, console (clear:true), assets, frames, lab metrics, memory, activity (never parameters), evidence (start/stop/status/export/exportPreview), Canopy reads, cookies (never values), artifacts (folders; report brands: brand \"*\" or id), route list, record, har, trace, storage list/get/indexedDb (values redacted).",
         Value::Object(properties),
         &["action"],
         Hints {

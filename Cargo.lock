@@ -2273,10 +2273,14 @@ dependencies = [
 name = "nautaz-protocol"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "crc32fast",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4041,6 +4045,7 @@ dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 

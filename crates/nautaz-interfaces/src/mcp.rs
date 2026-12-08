@@ -1451,9 +1451,26 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         }
         // Spec 019: effective output folders and recording defaults (read-only here;
         // changing them is the user's decision: `nautaz cli artifacts` or the window).
+        // Spec 044-A: `brand:"*"` lists the report brands, `brand:"<id>"` reads one
+        // (changing them stays with the CLI or the window: the catalog budget has no room).
         "artifacts" => {
-            ensure_allowed(args, &["action"])?;
-            params.insert("action".into(), json!("dirs"));
+            ensure_allowed(args, &["action", "brand"])?;
+            match args
+                .get("brand")
+                .map(|v| v.as_str().ok_or_else(|| invalid("brand must be a string")))
+                .transpose()?
+            {
+                None => {
+                    params.insert("action".into(), json!("dirs"));
+                }
+                Some("*") => {
+                    params.insert("action".into(), json!("reportBrands"));
+                }
+                Some(id) => {
+                    params.insert("action".into(), json!("reportBrand"));
+                    params.insert("id".into(), json!(id));
+                }
+            }
             "artifacts"
         }
         "activity" => {
@@ -1484,10 +1501,40 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "maxFrames",
                     "maxFrameBytes",
                     "lease",
+                    "report",
                 ],
             )?;
             params.insert("space".into(), json!(require_str(args, "space")?));
             params.insert("action".into(), json!(require_str(args, "evidenceAction")?));
+            // Spec 044-A: report options (format, profile, locale, exclude, sections,
+            // expect, maxHtmlBytes, brand). Over MCP `brand` is only a saved brand id: an
+            // inline brand would read logo files from arbitrary paths.
+            if let Some(report) = args.get("report") {
+                let report = report
+                    .as_object()
+                    .ok_or_else(|| invalid("report must be an object"))?;
+                const KEYS: [&str; 8] = [
+                    "format",
+                    "profile",
+                    "locale",
+                    "exclude",
+                    "sections",
+                    "expect",
+                    "maxHtmlBytes",
+                    "brand",
+                ];
+                if let Some(key) = report.keys().find(|k| !KEYS.contains(&k.as_str())) {
+                    return Err(invalid(format!("unknown report option {key:?}")));
+                }
+                if report.get("brand").is_some_and(|b| !b.is_string()) {
+                    return Err(invalid(
+                        "over MCP report.brand is a saved brand id (artifacts brand:\"*\" lists them)",
+                    ));
+                }
+                for (key, value) in report {
+                    params.insert(key.clone(), value.clone());
+                }
+            }
             copy(
                 args,
                 &mut params,
@@ -2696,6 +2743,38 @@ mod tests {
     }
 
     #[test]
+    fn s044_inspect_maps_report_options_and_brand_reads() {
+        let call = map_tool_call(
+            "inspect",
+            &json!({"action":"evidence","space":"s","evidenceAction":"exportPreview",
+                    "report":{"profile":"share","locale":"es","brand":"acme","sections":{"frames":false}}}),
+        )
+        .unwrap();
+        let params = call.params.unwrap();
+        assert_eq!(params["action"], "exportPreview");
+        assert_eq!(params["brand"], "acme");
+        assert_eq!(params["locale"], "es");
+        assert_eq!(params["sections"]["frames"], false);
+        for bad in [
+            json!({"action":"evidence","space":"s","evidenceAction":"export","report":{"brand":{"issuer":{"name":"x","logo":"/etc/x.png"}}}}),
+            json!({"action":"evidence","space":"s","evidenceAction":"export","report":{"nope":1}}),
+            json!({"action":"evidence","space":"s","evidenceAction":"export","report":"x"}),
+            json!({"action":"artifacts","brand":1}),
+        ] {
+            assert!(map_tool_call("inspect", &bad).is_err(), "{bad}");
+        }
+        let list = map_tool_call("inspect", &json!({"action":"artifacts","brand":"*"})).unwrap();
+        assert_eq!(list.params.unwrap()["action"], "reportBrands");
+        let one = map_tool_call("inspect", &json!({"action":"artifacts","brand":"acme"})).unwrap();
+        assert_eq!(
+            one.params.unwrap(),
+            json!({"action":"reportBrand","id":"acme"})
+        );
+        let dirs = map_tool_call("inspect", &json!({"action":"artifacts"})).unwrap();
+        assert_eq!(dirs.params.unwrap()["action"], "dirs");
+    }
+
+    #[test]
     fn s021_r11_tools_list_fits_the_size_budget() {
         let legacy = serde_json::to_string(&json!({"tools": tool_definitions()}))
             .unwrap()
@@ -2714,7 +2793,9 @@ mod tests {
         // click/hover/scrollTo) adds 60: 14 546 bytes, so the cap rises to 14 600. Spec 043
         // (observe `audit` with `rules`/`includePasses`, canopy `compare` in the two canopy
         // action enums, one clause in the observe description) adds 157: 14 703 bytes, so
-        // the cap rises to 14 750.
+        // the cap rises to 14 750. Spec 044-A (evidence `exportPreview`, `report` options,
+        // `brand` for the report brand reads) fits by tightening the inspect description:
+        // 14 739 bytes (14 747 in the E2E framing).
         assert!(legacy <= 14_750, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()

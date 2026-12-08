@@ -2273,6 +2273,8 @@ impl FileRoots {
             downloads: pick(cli_downloads, "NAUTAZ_DOWNLOADS", "downloads"),
             uploads: pick(cli_uploads, "NAUTAZ_UPLOADS", "uploads"),
         };
+        // Spec 044-A: MCP brand logos come only from this folder.
+        nautaz_runtime::report_brands::set_uploads_dir(roots.uploads.clone());
         for dir in [&roots.downloads, &roots.uploads] {
             if let Err(error) = create_private_dir(dir) {
                 tracing::warn!(dir = %dir.display(), error = %error, "cannot create F35 directory");
@@ -6144,6 +6146,8 @@ mod expect;
 mod find;
 mod layout;
 mod network;
+mod report;
+pub use report::set_product_version;
 mod state;
 mod storage;
 
@@ -6991,9 +6995,10 @@ impl Engine {
         action: String,
         config: EvidenceConfig,
         lease: Option<String>,
+        report: nautaz_protocol::ReportExportRequest,
     ) -> Result<Value, CommandError> {
         if let Some(page) = self.pages.get(&space) {
-            if action != "status" {
+            if action != "status" && action != "exportPreview" {
                 page.shared
                     .lock()
                     .unwrap()
@@ -7060,6 +7065,16 @@ impl Engine {
                 let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
                 Ok(recorder.summary())
             }
+            // Spec 044-A: the manifest of the report, nothing written.
+            "exportPreview" => self.evidence_export_preview(&space, &report),
+            "export" if !report.is_empty() => {
+                let mut summary = self.evidence_export_report(&space, &report)?;
+                let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
+                let mut out = recorder.summary();
+                out["dir"] = json!(evidence_dir(&recorder.id));
+                out["report"] = summary.take();
+                Ok(out)
+            }
             "export" => {
                 self.harvest_evidence(&space);
                 let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
@@ -7091,6 +7106,16 @@ impl Engine {
                     "visual": {"viewer": viewer, "timeline": timeline, "reExecutes": false},
                     "reexecution": {"pointer": "timeline.json#/reexecution/plan", "automatic": false}
                 });
+                // Spec 044-A: the plain export also writes the portable report (defaults:
+                // share profile, saved default brand); a report failure never fails the 038
+                // export.
+                match self.evidence_export_report(&space, &report) {
+                    Ok(report) => summary["report"] = report,
+                    Err(error) => {
+                        summary["reportError"] =
+                            json!({"code": error.code, "message": error.message})
+                    }
+                }
                 Ok(summary)
             }
             _ => unreachable!("validated"),
@@ -7102,7 +7127,7 @@ impl Engine {
             Command::Capabilities => {
                 let upload_limits = nautaz_runtime::artifact_dirs::upload_limits();
                 Ok(ax::with_capabilities(self.storage_state_capabilities(network::with_capabilities(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
-                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","audit","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"baselinesPerParameters":nautaz_protocol::MAX_SNAPSHOT_BASELINES_PER_PARAMETERS,"parameterSets":nautaz_protocol::MAX_SNAPSHOT_PARAMETER_SETS,"axCrossOriginFrames":"frame-session","axCrossOriginFallback":"dom-js","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"nearCandidates":nautaz_protocol::MAX_LOCATOR_CANDIDATES,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability(),"audit":nautaz_protocol::audit_capability(),"pointerTargets":{"commands":["click","hover","scrollTo","drag","act click"],"forms":["ref","x/y","locator"],"locator":"role+name, name, text or selector; one visible match, else ELEMENT_NOT_FOUND (with near) or AMBIGUOUS_ELEMENT","touch":"ref or x/y"}}),
+                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","audit","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export","exportPreview"],"report":{"schema":nautaz_protocol::REPORT_SCHEMA,"formats":["html","zip","auto"],"profiles":["share","full"],"locales":["en","es"],"defaultMaxHtmlBytes":nautaz_protocol::DEFAULT_REPORT_MAX_HTML_BYTES,"sections":nautaz_protocol::REPORT_HIDEABLE_SECTIONS,"ctrf":nautaz_protocol::CTRF_SPEC_VERSION,"brands":{"builtin":nautaz_protocol::BUILTIN_BRAND_ID,"configure":"artifacts reportBrands|setReportBrand|setDefaultReportBrand","max":nautaz_protocol::MAX_SAVED_BRANDS}},"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"baselinesPerParameters":nautaz_protocol::MAX_SNAPSHOT_BASELINES_PER_PARAMETERS,"parameterSets":nautaz_protocol::MAX_SNAPSHOT_PARAMETER_SETS,"axCrossOriginFrames":"frame-session","axCrossOriginFallback":"dom-js","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"nearCandidates":nautaz_protocol::MAX_LOCATOR_CANDIDATES,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability(),"audit":nautaz_protocol::audit_capability(),"pointerTargets":{"commands":["click","hover","scrollTo","drag","act click"],"forms":["ref","x/y","locator"],"locator":"role+name, name, text or selector; one visible match, else ELEMENT_NOT_FOUND (with near) or AMBIGUOUS_ELEMENT","touch":"ref or x/y"}}),
                 )))))))))
             }
             Command::Memory { space } => {
@@ -7404,20 +7429,29 @@ impl Engine {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
                 take_frames(page)
             }
-            Command::Evidence {
-                space,
-                action,
-                capture_frames,
-                max_entries,
-                max_frames,
-                max_frame_bytes,
-                lease,
-            } => self.evidence_command(
-                space,
-                action,
-                EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
-                lease,
-            ),
+            command @ Command::Evidence { .. } => {
+                let request = command.report_export_request().unwrap_or_default();
+                let Command::Evidence {
+                    space,
+                    action,
+                    capture_frames,
+                    max_entries,
+                    max_frames,
+                    max_frame_bytes,
+                    lease,
+                    ..
+                } = command
+                else {
+                    unreachable!()
+                };
+                self.evidence_command(
+                    space,
+                    action,
+                    EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
+                    lease,
+                    request,
+                )
+            }
             command @ Command::Layout { .. } => self.execute_layout(command),
             Command::Canopy(query) => self.execute_canopy(*query),
             Command::Expect(query) => self.execute_expect(*query),

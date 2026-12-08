@@ -108,7 +108,10 @@ For a reviewable record of a test run:
 1. `evidence` `start` (optionally `captureFrames:true`) before the steps.
 2. Run the test.
 3. `evidence` `export` → `<artifacts>/evidence/<session>/timeline.json` (`nautaz.evidence/v1`),
-   `index.html` (static viewer, open it in any browser) and `frames/`.
+   `index.html` (static viewer, open it in any browser) and `frames/`, plus the portable
+   report `report.html` (or `report.zip`) and `ctrf-report.json` (CTRF 0.3.0). To share it,
+   `exportPreview` first, review the listed frames, then `export` with `expect` (the
+   preview's `manifestHash`) and `exclude` for frames whose pixels show private data (recipe 27).
 4. Attach the directory to the report. `timeline.json#/reexecution/plan` can re-run the
    session after you add a `snapshot` step and supply `${secret_N}` values (recipe 10).
 
@@ -146,6 +149,7 @@ env -u WAYLAND_DISPLAY NAUTAZ_HEADLESS=1 DISPLAY=:97 python3 examples/e2e_s2_pla
 | `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_touch.py`, `e2e_s2_frames.py` | emulation, consent, touch, cross-origin frames |
 | `e2e_s2_dialogs.py`, `e2e_s2_files.py`, `e2e_s2_cancel.py`, `e2e_s2_profiles.py` | dialogs/popups, downloads/uploads, cancellation, profiles |
 | `e2e_s2_evidence.py`, `e2e_s2_recording.py` | evidence replay, WebM recording (needs `recording` build, ffprobe) |
+| `e2e_s3_report044.py` | portable report: preview/export/`EXPORT_CHANGED`, redaction, CSP, CTRF, ZIP, saved brands, MCP (`--shots DIR`) |
 | `e2e_s2_gaps005.py`, `e2e_s2_refs007.py` | networkQuiet, scroll-into-view, truncation marks, stable refs |
 | `e2e_s3_linux.py`, `e2e_s3_update.py` | headless/service/quotas (spec 004), signed updates on a bundle |
 | `gate_s2_all.py` | the S2 gates (keyboard, parallel spaces, search, DOM changes, SPA/WebSocket, secrets, cancel/lease, crash, CLI vs MCP parity); results in `docs/gates-s2.md` |

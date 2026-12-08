@@ -14,7 +14,9 @@ mod recording;
 pub use bootstrap::{
     CEF_VERSION, DesktopInputs, DesktopRunner, run, run_serve, run_with_desktop, set_sandbox_info,
 };
-pub use engine::{DEFAULT_FRAME_RATE, Engine, FileRoots, InputLane, Shared, Surface};
+pub use engine::{
+    DEFAULT_FRAME_RATE, Engine, FileRoots, InputLane, Shared, Surface, set_product_version,
+};
 /// Spec 014: the desktop asks CrUX (field data) on a worker thread, on request only.
 pub use nautaz_runtime::crux::{CRUX_API_KEY_ENV, query_cached as crux_query};
 /// Desktop shell building blocks (spec 009): the host decorator and the socket bridge.

@@ -1,0 +1,252 @@
+<!doctype html>
+<!-- nautaz.report/v1 · template report_v1.html. Rendered by nautaz-protocol/src/report/render.rs:
+     every placeholder is filled by the renderer, text is escaped, the t_ ones are the localized
+     report strings. Opening this file never re-executes anything and never uses the network. -->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; font-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;sha256-E5szze3QRboS1YYk2kg8rWDNgIN7KtNAikHLAUERuIs=&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">
+<meta name="referrer" content="no-referrer">
+<meta name="generator" content="Nautaz Browser 0.7.0">
+<title>Informe de evidencia de QA · 11111111-2222-3333-4444-555555555555</title>
+<style>/* Manrope (SIL Open Font License 1.1, Copyright The Manrope Project Authors), embedded. */
+/* fonts */
+/* nautaz.report/v1 stylesheet. Colors come only from the custom properties the renderer
+   sets from the resolved brand (Nautaz tokens by default). Flat surfaces, 4 px grid,
+   radii 6/10 px, Manrope first. */
+*{box-sizing:border-box}
+html{background:var(--background);color:var(--text)}
+body{margin:0;font:14px/22px Manrope,"Segoe UI",system-ui,-apple-system,sans-serif;background:var(--background);color:var(--text)}
+code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:12px;line-height:18px}
+.skip{position:absolute;left:-9999px}.skip:focus{left:16px;top:8px;background:var(--surface);padding:8px;border:2px solid var(--primary)}
+a{color:var(--primary)}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.page{max-width:1200px;margin:0 auto;padding:24px 24px 48px}
+/* Header with logos */
+.report-header{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:24px;display:flex;gap:24px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.brand{display:flex;gap:16px;align-items:center;min-width:0}
+.brand .mark{padding:8px;line-height:0}/* protection area around the symbol */
+.brand .mark img{height:48px;width:48px}
+.brand .logo img{max-height:56px;max-width:200px;height:auto;width:auto}
+.brand .sym-dark{display:none}
+h1{font-size:28px;line-height:36px;font-weight:700;margin:0}
+h2{font-size:20px;line-height:28px;font-weight:700;margin:0 0 12px}
+h3{font-size:16px;line-height:24px;font-weight:700;margin:0 0 8px}
+.sub{color:var(--text-muted);font-size:12px;line-height:18px}
+.recipient{text-align:right}
+.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 24px;margin:16px 0 0;padding:0}
+.meta div{margin:0}.meta dt{font-size:12px;line-height:18px;color:var(--text-muted)}.meta dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.notice{margin:16px 0 0;padding:12px 16px;border:1px solid var(--border);border-left:4px solid var(--warning);border-radius:6px;background:var(--surface)}
+.notice.info{border-left-color:var(--info)}
+nav.toc{margin:16px 0 0}
+nav.toc ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+nav.toc a{display:inline-block;padding:4px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface);text-decoration:none;font-weight:600}
+section{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:24px;margin:16px 0 0}
+/* Summary tiles */
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:0 0 24px}
+.tile{border:1px solid var(--border);border-radius:6px;padding:12px 16px;background:var(--surface)}
+.tile .label{font-size:12px;line-height:18px;color:var(--text-muted)}
+.tile .value{font-size:28px;line-height:36px;font-weight:600}
+.tile .delta{font-size:12px;line-height:18px}
+/* Filters */
+.filters{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:12px 16px;align-items:end;background:var(--background);padding:12px 0;border-bottom:1px solid var(--border)}
+.filters label{display:flex;flex-direction:column;font-size:12px;line-height:18px;color:var(--text-muted)}
+.filters select,.filters button{font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:32px;padding:4px 8px}
+.filters button{cursor:pointer}
+.filters .count{font-size:12px;color:var(--text-muted);align-self:center}
+/* Tables */
+.table-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid var(--border);padding:6px 8px;text-align:left;vertical-align:top}
+th{font-size:12px;line-height:18px;color:var(--text-muted);font-weight:600}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.current{outline:2px solid var(--primary);outline-offset:-2px}
+tr.fail td:first-child{box-shadow:inset 4px 0 var(--danger)}
+.detail{max-width:520px;white-space:pre-wrap;overflow-wrap:anywhere}
+.empty{color:var(--text-muted)}
+/* Status and severity: icon + label, never color alone */
+.badge{display:inline-flex;gap:4px;align-items:center;white-space:nowrap;font-weight:600}
+.badge .ico{display:inline-block;width:16px;height:16px;border-radius:4px;color:var(--surface);font-size:11px;line-height:16px;text-align:center}
+.s-pass .ico{background:var(--pass)}.s-fail .ico{background:var(--danger)}.s-review .ico{background:var(--warning)}
+.s-unsupported .ico,.s-skipped .ico{background:var(--info)}
+.sev{font-size:12px;font-weight:600;border:1px solid var(--border);border-radius:6px;padding:0 6px;white-space:nowrap}
+/* Charts: inline SVG, marks take colors from classes */
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:16px}
+figure.chart{margin:0;border:1px solid var(--border);border-radius:6px;padding:16px;background:var(--surface);min-width:0}
+figure.chart figcaption{font-weight:700;margin:0 0 8px}
+figure.chart svg{width:100%;height:auto;display:block}
+svg text{fill:var(--text);font:12px Manrope,"Segoe UI",system-ui,sans-serif}
+svg text.muted{fill:var(--text-muted)}
+svg text.inside{fill:var(--surface);font-weight:600}
+svg .axis{stroke:var(--border);stroke-width:1}
+svg .m-series{fill:var(--series)}
+svg .m-pass{fill:var(--pass)}svg .m-fail{fill:var(--danger)}svg .m-review{fill:var(--warning)}
+svg .m-unsupported,svg .m-skipped{fill:var(--info)}
+svg rect:hover,svg path:hover{opacity:.8}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:8px 0 0;padding:0;list-style:none;font-size:12px}
+.legend li{display:flex;align-items:center;gap:4px}
+.legend .sw{width:12px;height:12px;border-radius:3px;display:inline-block}
+.sw.m-pass{background:var(--pass)}.sw.m-fail{background:var(--danger)}.sw.m-review{background:var(--warning)}.sw.m-unsupported,.sw.m-skipped{background:var(--info)}
+details.tv{margin:8px 0 0}details.tv summary{cursor:pointer;font-weight:600;font-size:12px}
+.small-multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+/* Assertions and images */
+.cards{display:grid;gap:16px}
+.card{border:1px solid var(--border);border-radius:6px;padding:16px}
+.images{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0 0}
+.images figure{margin:0}.images figcaption{font-size:12px;color:var(--text-muted)}
+img.shot{width:100%;height:auto;border:1px solid var(--border);border-radius:6px;background:var(--surface-muted)}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.gallery figure{margin:0}.gallery figcaption{font-size:12px;color:var(--text-muted)}
+/* Coverage and footer */
+ul.notes{margin:0;padding-left:20px}
+footer.report-footer{margin:24px 0 0;color:var(--text-muted);font-size:12px;line-height:18px}
+footer.report-footer p{margin:4px 0}
+[hidden]{display:none!important}
+@media print{.filters,nav.toc{display:none}section{break-inside:avoid-page}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+:root{ --primary:#236F7A;--on-primary:#F6F8F7;--accent:#D6AE60;--text:#172A30;--text-muted:#49636C;--background:#F6F8F7;--surface:#FFFFFF;--surface-muted:#E7EEF0;--border:#CBD7DB;--danger:#B23C35;--warning:#855A16;--info:#285F99;--series:#103E48;--pass:#236F7A; }
+@media (prefers-color-scheme: dark){:root{--primary:#236F7A;--on-primary:#F6F8F7;--accent:#D6AE60;--text:#172A30;--text-muted:#49636C;--background:#F6F8F7;--surface:#FFFFFF;--surface-muted:#E7EEF0;--border:#CBD7DB;--danger:#B23C35;--warning:#855A16;--info:#285F99;--series:#103E48;--pass:#236F7A;}.brand .sym-light{display:none}.brand .sym-dark{display:inline}}</style>
+</head>
+<body>
+<a class="skip" href="#summary">Ir al resumen</a>
+<div class="page">
+
+<!-- ===== Header with logos ===== -->
+<header class="report-header">
+  <div class="brand">
+    <span class="mark"><img class="sym-light" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIiByb2xlPSJpbWciIGFyaWEtbGFiZWw9Ik5hdXRheiI+PGcgZmlsbD0iIzEwM0U0OCI+PHBhdGggZD0iTTE4IDcwIFYzNiBRMTggMTggMzYgMTggSDcwIEw1OCAzNCBINDQgUTM0IDM0IDM0IDQ0IFY1OCBaIi8+PHBhdGggZD0iTTE4IDcwIFYzNiBRMTggMTggMzYgMTggSDcwIEw1OCAzNCBINDQgUTM0IDM0IDM0IDQ0IFY1OCBaIiB0cmFuc2Zvcm09InJvdGF0ZSgxODAgNTAgNTApIi8+PC9nPjwvc3ZnPg==" alt="Nautaz" width="48" height="48"><img class="sym-dark" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIiByb2xlPSJpbWciIGFyaWEtbGFiZWw9Ik5hdXRheiI+PGcgZmlsbD0iI0Y2RjhGNyI+PHBhdGggZD0iTTE4IDcwIFYzNiBRMTggMTggMzYgMTggSDcwIEw1OCAzNCBINDQgUTM0IDM0IDM0IDQ0IFY1OCBaIi8+PHBhdGggZD0iTTE4IDcwIFYzNiBRMTggMTggMzYgMTggSDcwIEw1OCAzNCBINDQgUTM0IDM0IDM0IDQ0IFY1OCBaIiB0cmFuc2Zvcm09InJvdGF0ZSgxODAgNTAgNTApIi8+PC9nPjwvc3ZnPg==" alt="Nautaz" width="48" height="48"></span>
+    <div>
+      <h1>Informe de evidencia de QA</h1>
+      <div class="sub">Nautaz Browser 0.7.0</div>
+    </div>
+  </div>
+  
+</header>
+
+<!-- ===== Run metadata ===== -->
+<dl class="meta">
+  <div><dt>Ejecución</dt><dd class="mono">11111111-2222-3333-4444-555555555555</dd></div>
+  <div><dt>Inicio</dt><dd>08/12/2026 10:15:03 UTC</dd></div>
+  <div><dt>Fin</dt><dd>08/12/2026 10:15:12 UTC</dd></div>
+  <div><dt>Duración</dt><dd>9.000 ms</dd></div>
+  <div><dt>Producto</dt><dd>Nautaz Browser 0.7.0</dd></div>
+  <div><dt>Motor</dt><dd>Chromium 154.0.8037.98 (CEF 154.5.0)</dd></div>
+  <div><dt>Viewport</dt><dd>1280 × 800 @1x</dd></div>
+  <div><dt>Perfil de exportación</dt><dd>Para compartir (redactado)</dd></div>
+</dl>
+<p class="notice" role="note">Redacción aplicada: 4 valores. Este informe solo muestra la evidencia registrada. Abrirlo nunca vuelve a ejecutar nada ni contacta con el sitio probado.</p>
+
+
+<nav class="toc" aria-label="Contenido"><ol><li><a href="#summary">Resumen</a></li><li><a href="#charts">Gráficos</a></li><li><a href="#conditions">Condiciones</a></li><li><a href="#steps">Pasos</a></li><li><a href="#assertions">Aserciones y diferencias visuales</a></li><li><a href="#findings">Hallazgos</a></li><li><a href="#console">Errores de consola</a></li><li><a href="#network">Red</a></li><li><a href="#frames">Capturas</a></li><li><a href="#coverage">Cobertura y límites</a></li></ol></nav>
+
+<!-- ===== Summary ===== -->
+<section id="summary" aria-labelledby="h-summary">
+  <h2 id="h-summary">Resumen</h2>
+  <div class="tiles"><div class="tile"><div class="label">Pasos</div><div class="value">6</div><div class="delta">Fallidos: 2</div></div><div class="tile"><div class="label">Aserciones</div><div class="value">1</div><div class="delta">Fallidas: 1</div></div><div class="tile"><div class="label">Hallazgos</div><div class="value">2</div><div class="delta">Sin cumplir: 2</div></div><div class="tile"><div class="label">Errores de consola</div><div class="value">1</div><div class="delta"></div></div><div class="tile"><div class="label">Peticiones fallidas</div><div class="value">2</div><div class="delta"></div></div><div class="tile"><div class="label">Adjuntos</div><div class="value">3</div><div class="delta"></div></div></div>
+  <figure class="chart" aria-labelledby="cap-chart-outcome"><figcaption id="cap-chart-outcome">Resultado de las comprobaciones</figcaption><svg viewBox="0 0 600 32" role="img" aria-hidden="true" focusable="false"><rect class="m-review" x="0" y="2" width="149.5" height="28" rx="4"><title>requiere revisión: 1 (25 %)</title></rect><text class="inside" x="6" y="21">25 %</text><rect class="m-fail" x="151.5" y="2" width="448.5" height="28" rx="4"><title>falla: 3 (75 %)</title></rect><text class="inside" x="157.5" y="21">75 %</text></svg><ul class="legend"><li><span class="sw m-review" aria-hidden="true"></span>! requiere revisión</li><li><span class="sw m-fail" aria-hidden="true"></span>✗ falla</li></ul><details class="tv"><summary>Ver como tabla</summary><div class="table-wrap"><table><thead><tr><th scope="col" class="">Estado</th><th scope="col" class="num">Cantidad</th><th scope="col" class="num">Proporción</th></tr></thead><tbody><tr><td class=""><span class="badge s-review"><span class="ico" aria-hidden="true">!</span>requiere revisión</span></td><td class="num">1</td><td class="num">25 %</td></tr><tr><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td><td class="num">0</td><td class="num">0 %</td></tr><tr><td class=""><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span></td><td class="num">3</td><td class="num">75 %</td></tr><tr><td class=""><span class="badge s-unsupported"><span class="ico" aria-hidden="true">?</span>no soportado</span></td><td class="num">0</td><td class="num">0 %</td></tr><tr><td class=""><span class="badge s-skipped"><span class="ico" aria-hidden="true">–</span>omitido</span></td><td class="num">0</td><td class="num">0 %</td></tr></tbody></table></div></details></figure>
+</section>
+
+<!-- ===== Filters (scope every table below) ===== -->
+<div class="filters" role="group" aria-label="Filtros">
+  <label>Espacio<select id="f-space"><option value="">Todos</option><option value="s1">s1</option></select></label>
+  <label>Gravedad<select id="f-severity"><option value="">Todos</option><option value="serious">grave</option><option value="info">información</option></select></label>
+  <label>Tipo<select id="f-type"><option value="">Todos</option><option value="step">paso</option><option value="assertion">aserción</option><option value="finding">hallazgo</option><option value="console">consola</option><option value="network">red</option><option value="event">evento</option></select></label>
+  <span class="count">Filas visibles: <span id="f-count">14</span></span>
+  <button type="button" id="nav-prev">Paso anterior</button>
+  <button type="button" id="nav-next">Paso siguiente</button>
+</div>
+
+<section id="charts" aria-labelledby="h-charts">
+  <h2 id="h-charts">Gráficos</h2>
+  <div class="charts"><figure class="chart" aria-labelledby="cap-chart-severity"><figcaption id="cap-chart-severity">Hallazgos abiertos por gravedad</figcaption><svg viewBox="0 0 600 148" role="img" aria-hidden="true" focusable="false"><line class="axis" x1="180" y1="0" x2="180" y2="144"/><text x="172" y="18" text-anchor="end">crítica</text><text x="186" y="18">0</text><text x="172" y="46" text-anchor="end">grave</text><path class="m-series" d="M180 34H540Q544 34 544 38V46Q544 50 540 50H180Z"><title>grave: 2</title></path><text x="550" y="46">2</text><text x="172" y="74" text-anchor="end">moderada</text><text x="186" y="74">0</text><text x="172" y="102" text-anchor="end">menor</text><text x="186" y="102">0</text><text x="172" y="130" text-anchor="end">información</text><text x="186" y="130">0</text></svg><details class="tv"><summary>Ver como tabla</summary><div class="table-wrap"><table><thead><tr><th scope="col" class="">Gravedad</th><th scope="col" class="num">Cantidad</th></tr></thead><tbody><tr><td class="">crítica</td><td class="num">0</td></tr><tr><td class="">grave</td><td class="num">2</td></tr><tr><td class="">moderada</td><td class="num">0</td></tr><tr><td class="">menor</td><td class="num">0</td></tr><tr><td class="">información</td><td class="num">0</td></tr></tbody></table></div></details></figure><figure class="chart" aria-labelledby="cap-chart-rules"><figcaption id="cap-chart-rules">Hallazgos abiertos por regla</figcaption><svg viewBox="0 0 600 64" role="img" aria-hidden="true" focusable="false"><line class="axis" x1="180" y1="0" x2="180" y2="60"/><text x="172" y="18" text-anchor="end">Contraste del texto</text><path class="m-series" d="M180 6H540Q544 6 544 10V18Q544 22 540 22H180Z"><title>Contraste del texto: 1</title></path><text x="550" y="18">1</text><text x="172" y="46" text-anchor="end">Las imágenes tienen alt…</text><path class="m-series" d="M180 34H540Q544 34 544 38V46Q544 50 540 50H180Z"><title>Las imágenes tienen alternativa textual: 1</title></path><text x="550" y="46">1</text></svg><details class="tv"><summary>Ver como tabla</summary><div class="table-wrap"><table><thead><tr><th scope="col" class="">Regla</th><th scope="col" class="num">Cantidad</th></tr></thead><tbody><tr><td class="">Contraste del texto</td><td class="num">1</td></tr><tr><td class="">Las imágenes tienen alternativa textual</td><td class="num">1</td></tr></tbody></table></div></details></figure><figure class="chart" aria-labelledby="cap-chart-timeline"><figcaption id="cap-chart-timeline">Línea de tiempo de los pasos (ms desde el inicio de la ejecución)</figcaption><svg viewBox="0 0 600 160" role="img" aria-hidden="true" focusable="false"><line class="axis" x1="180" y1="138" x2="592" y2="138"/><text class="muted" x="180" y="154" text-anchor="start">0 ms</text><text class="muted" x="386" y="154" text-anchor="middle">1.015 ms</text><text class="muted" x="592" y="154" text-anchor="end">2.030 ms</text><text x="172" y="15" text-anchor="end">#1 navigate</text><rect class="m-series" x="182" y="4" width="81.2" height="14" rx="3"><title>#1 navigate: 10 ms + 400 ms</title></rect><text x="172" y="37" text-anchor="end">#3 fill</text><rect class="m-series" x="281.5" y="26" width="12.2" height="14" rx="3"><title>#3 fill: 500 ms + 60 ms</title></rect><text x="172" y="59" text-anchor="end">#4 upload</text><rect class="m-series" x="301.8" y="48" width="2" height="14" rx="3"><title>#4 upload: 600 ms + 5 ms</title></rect><text x="172" y="81" text-anchor="end">✗ #6 expect</text><rect class="m-fail" x="342.4" y="70" width="182.7" height="14" rx="3"><title>✗ #6 expect: 800 ms + 900 ms</title></rect><text x="172" y="103" text-anchor="end">#7 audit</text><rect class="m-series" x="545.3" y="92" width="24.4" height="14" rx="3"><title>#7 audit: 1.800 ms + 120 ms</title></rect><text x="172" y="125" text-anchor="end">✗ #8 click</text><rect class="m-fail" x="585.9" y="114" width="6.1" height="14" rx="3"><title>✗ #8 click: 2.000 ms + 30 ms</title></rect></svg><details class="tv"><summary>Ver como tabla</summary><div class="table-wrap"><table><thead><tr><th scope="col" class="">Acción</th><th scope="col" class="num">Tiempo</th><th scope="col" class="num">Duración</th><th scope="col" class="">Resultado</th></tr></thead><tbody><tr><td class="">#1 navigate</td><td class="num">10 ms</td><td class="num">400 ms</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td></tr><tr><td class="">#3 fill</td><td class="num">500 ms</td><td class="num">60 ms</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td></tr><tr><td class="">#4 upload</td><td class="num">600 ms</td><td class="num">5 ms</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td></tr><tr><td class="">#6 expect</td><td class="num">800 ms</td><td class="num">900 ms</td><td class=""><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span></td></tr><tr><td class="">#7 audit</td><td class="num">1.800 ms</td><td class="num">120 ms</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td></tr><tr><td class="">#8 click</td><td class="num">2.000 ms</td><td class="num">30 ms</td><td class=""><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span></td></tr></tbody></table></div></details></figure><figure class="chart" aria-labelledby="cap-chart-net-status"><figcaption id="cap-chart-net-status">Peticiones por clase de estado</figcaption><svg viewBox="0 0 600 92" role="img" aria-hidden="true" focusable="false"><line class="axis" x1="180" y1="0" x2="180" y2="88"/><text x="172" y="18" text-anchor="end">2xx</text><path class="m-series" d="M180 6H540Q544 6 544 10V18Q544 22 540 22H180Z"><title>2xx: 2</title></path><text x="550" y="18">2</text><text x="172" y="46" text-anchor="end">4xx</text><path class="m-series" d="M180 34H358Q362 34 362 38V46Q362 50 358 50H180Z"><title>4xx: 1</title></path><text x="368" y="46">1</text><text x="172" y="74" text-anchor="end">unknown</text><path class="m-series" d="M180 62H358Q362 62 362 66V74Q362 78 358 78H180Z"><title>unknown: 1</title></path><text x="368" y="74">1</text></svg><details class="tv"><summary>Ver como tabla</summary><div class="table-wrap"><table><thead><tr><th scope="col" class="">Tipo</th><th scope="col" class="num">Cantidad</th></tr></thead><tbody><tr><td class="">2xx</td><td class="num">2</td></tr><tr><td class="">4xx</td><td class="num">1</td></tr><tr><td class="">unknown</td><td class="num">1</td></tr></tbody></table></div></details></figure><figure class="chart" aria-labelledby="cap-chart-net-type"><figcaption id="cap-chart-net-type">Peticiones por tipo</figcaption><svg viewBox="0 0 600 92" role="img" aria-hidden="true" focusable="false"><line class="axis" x1="180" y1="0" x2="180" y2="88"/><text x="172" y="18" text-anchor="end">script</text><path class="m-series" d="M180 6H540Q544 6 544 10V18Q544 22 540 22H180Z"><title>script: 2</title></path><text x="550" y="18">2</text><text x="172" y="46" text-anchor="end">document</text><path class="m-series" d="M180 34H358Q362 34 362 38V46Q362 50 358 50H180Z"><title>document: 1</title></path><text x="368" y="46">1</text><text x="172" y="74" text-anchor="end">image</text><path class="m-series" d="M180 62H358Q362 62 362 66V74Q362 78 358 78H180Z"><title>image: 1</title></path><text x="368" y="74">1</text></svg><details class="tv"><summary>Ver como tabla</summary><div class="table-wrap"><table><thead><tr><th scope="col" class="">Tipo</th><th scope="col" class="num">Cantidad</th></tr></thead><tbody><tr><td class="">script</td><td class="num">2</td></tr><tr><td class="">document</td><td class="num">1</td></tr><tr><td class="">image</td><td class="num">1</td></tr></tbody></table></div></details></figure></div>
+</section>
+<section id="conditions" aria-labelledby="h-conditions">
+  <h2 id="h-conditions">Condiciones</h2>
+  <div class="table-wrap"><table><thead><tr><th scope="col" class="">Detalle</th><th scope="col" class=""></th></tr></thead><tbody><tr><td class="">Producto</td><td class="mono detail">Nautaz Browser 0.7.0</td></tr><tr><td class="">Motor</td><td class="mono detail">Chromium 154.0.8037.98 (CEF 154.5.0)</td></tr><tr><td class="">Sistema operativo</td><td class="mono detail">linux x86_64 6.8.0</td></tr><tr><td class="">Viewport</td><td class="mono detail">1280 × 800 @1x</td></tr><tr><td class="">Relación de píxeles</td><td class="mono detail">1,0</td></tr><tr><td class="">Emulación</td><td class="mono detail">{&quot;acceptLanguage&quot;:&quot;es-ES&quot;,&quot;timezone&quot;:&quot;Europe/Madrid&quot;}</td></tr><tr><td class="">Red</td><td class="mono detail">Red real (sin limitar)</td></tr><tr><td class="">Espacios</td><td class="mono detail">s1</td></tr></tbody></table></div>
+</section>
+
+<section id="steps" aria-labelledby="h-steps">
+  <h2 id="h-steps">Pasos</h2>
+  <p class="empty">Los eventos de la página (navegación, diálogos, descargas…) aparecen entre los pasos.</p><div class="table-wrap"><table><thead><tr><th scope="col" class="num">#</th><th scope="col" class="num">Tiempo</th><th scope="col" class="">Acción</th><th scope="col" class="">Detalle</th><th scope="col" class="">Resultado</th><th scope="col" class="num">Duración</th><th scope="col" class="num">Navegación</th><th scope="col" class="">Captura</th></tr></thead><tbody><tr id="step-1" class="step" tabindex="-1" data-filterable data-space="s1" data-severity="info" data-type="step"><td class="num">1</td><td class="num">10 ms</td><td class="mono">navigate</td><td class="mono detail">{&quot;url&quot;:&quot;http://127.0.0.1:8080/login?token=[redacted]&quot;}</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td><td class="num">400 ms</td><td class="num">1</td><td class=""><a href="#att-frame-000001">frame-000001</a></td></tr><tr id="event-2" class="event" tabindex="-1" data-filterable data-space="s1" data-severity="info" data-type="event"><td class="num">2</td><td class="num">420 ms</td><td class="mono">navigation</td><td class="mono detail">{&quot;navigationId&quot;:1,&quot;type&quot;:&quot;finish&quot;,&quot;url&quot;:&quot;http://127.0.0.1:8080/login&quot;}</td><td class=""></td><td class=""></td><td class="num">1</td><td class=""></td></tr><tr id="step-3" class="step" tabindex="-1" data-filterable data-space="s1" data-severity="info" data-type="step"><td class="num">3</td><td class="num">500 ms</td><td class="mono">fill</td><td class="mono detail">{&quot;ref&quot;:&quot;r3&quot;}</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td><td class="num">60 ms</td><td class="num">1</td><td class=""></td></tr><tr id="step-4" class="step" tabindex="-1" data-filterable data-space="s1" data-severity="info" data-type="step"><td class="num">4</td><td class="num">600 ms</td><td class="mono">upload</td><td class="mono detail">{&quot;files&quot;:[&quot;[redacted]&quot;]}</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td><td class="num">5 ms</td><td class="num">1</td><td class=""></td></tr><tr id="step-6" class="step fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="step"><td class="num">6</td><td class="num">800 ms</td><td class="mono">expect</td><td class="mono detail">{&quot;assert&quot;:{&quot;baseline&quot;:&quot;home&quot;,&quot;kind&quot;:&quot;screenshot&quot;}}</td><td class=""><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span> EXPECT_FAILED</td><td class="num">900 ms</td><td class="num">1</td><td class=""></td></tr><tr id="step-7" class="step" tabindex="-1" data-filterable data-space="s1" data-severity="info" data-type="step"><td class="num">7</td><td class="num">1.800 ms</td><td class="mono">audit</td><td class="mono detail">{}</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span></td><td class="num">120 ms</td><td class="num">1</td><td class=""></td></tr><tr id="step-8" class="step fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="step"><td class="num">8</td><td class="num">2.000 ms</td><td class="mono">click</td><td class="mono detail">{&quot;x&quot;:10,&quot;y&quot;:20}</td><td class=""><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span> TARGET_OBSCURED</td><td class="num">30 ms</td><td class="num">2</td><td class=""></td></tr><tr id="event-9" class="event" tabindex="-1" data-filterable data-space="s1" data-severity="info" data-type="event"><td class="num">9</td><td class="num">2.100 ms</td><td class="mono">fileChooser</td><td class="mono detail">{&quot;files&quot;:[&quot;[redacted]&quot;],&quot;result&quot;:&quot;accepted&quot;}</td><td class=""></td><td class=""></td><td class="num">2</td><td class=""></td></tr></tbody></table></div>
+</section>
+<section id="assertions" aria-labelledby="h-assertions">
+  <h2 id="h-assertions">Aserciones y diferencias visuales</h2>
+  <div class="cards"><article class="card" data-filterable data-space="s1" data-severity="serious" data-type="assertion"><h3>expect screenshot</h3><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span> <span class="sub">#6 · pixels differ</span><div class="table-wrap"><table><tbody><tr><td class="">Esperado</td><td class="mono detail">{&quot;baseline&quot;:&quot;home&quot;}</td></tr><tr><td class="">Obtenido</td><td class="mono detail">{&quot;diffPixels&quot;:1200,&quot;diffRatio&quot;:0.012}</td></tr></tbody></table></div><div class="images"><figure id="att-baseline-000006"><img class="shot" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ" alt="Esperado" loading="lazy"><figcaption>Esperado</figcaption></figure><figure id="att-actual-000006"><img class="shot" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ" alt="Captura obtenida" loading="lazy"><figcaption>Captura obtenida</figcaption></figure></div></article></div>
+</section>
+<section id="findings" aria-labelledby="h-findings">
+  <h2 id="h-findings">Hallazgos</h2>
+  <p class="notice" role="note">Las comprobaciones automáticas cubren solo una parte de WCAG 2.2. Lo marcado como «requiere revisión» necesita que lo decida una persona (WCAG-EM); un resultado limpio no es una declaración de conformidad.</p><div class="table-wrap"><table><thead><tr><th scope="col" class="">Estado</th><th scope="col" class="">Gravedad</th><th scope="col" class="">Regla</th><th scope="col" class="">Elemento</th><th scope="col" class="">Resumen</th><th scope="col" class="">Viewport</th></tr></thead><tbody><tr id="finding-f1" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="finding"><td class=""><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span></td><td class=""><span class="sev">grave</span></td><td class="">Las imágenes tienen alternativa textual<br><span class="sub mono">img.alt · WCAG 2.2 · wcag111 wcag2a</span></td><td class="mono detail">iframe#a › img.hero</td><td class="detail">Image without alt<br><span class="sub">no alt attribute</span><br><span class="sub mono">Ayuda: https://www.w3.org/WAI/WCAG22/Understanding/non-text-content.html</span></td><td class="mono">1280 × 800 @1x</td></tr><tr id="finding-f2" class="" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="finding"><td class=""><span class="badge s-review"><span class="ico" aria-hidden="true">!</span>requiere revisión</span></td><td class=""><span class="sev">grave</span></td><td class="">Contraste del texto<br><span class="sub mono">contrast.text · WCAG 2.2 · wcag143 wcag2aa</span></td><td class="mono detail">role=button[name=&quot;Entrar&quot;]</td><td class="detail">Text over an image<br><span class="sub">background image</span><br><span class="sub mono">Ayuda: https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html</span></td><td class="mono">1280 × 800 @1x</td></tr></tbody></table></div>
+</section>
+<section id="console" aria-labelledby="h-console">
+  <h2 id="h-console">Errores de consola</h2>
+  <div class="table-wrap"><table><thead><tr><th scope="col" class="num">#</th><th scope="col" class="num">Tiempo</th><th scope="col" class="">Nivel</th><th scope="col" class="">Mensaje</th><th scope="col" class="">Origen</th></tr></thead><tbody><tr id="console-5" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="console"><td class="num">5</td><td class="num">700 ms</td><td class="">error</td><td class="mono detail">Uncaught &lt;b&gt;TypeError&lt;/b&gt;: x is undefined</td><td class="mono detail">http://127.0.0.1:8080/app.js?key=%5Bredacted%5D:12</td></tr></tbody></table></div>
+</section>
+<section id="network" aria-labelledby="h-network">
+  <h2 id="h-network">Red</h2>
+  <div class="tiles"><div class="tile"><div class="label">Peticiones</div><div class="value">4</div><div class="delta"></div></div><div class="tile"><div class="label">Peticiones fallidas</div><div class="value">2</div><div class="delta"></div></div><div class="tile"><div class="label">Recibido</div><div class="value">2,0 KiB</div><div class="delta"></div></div></div><div class="table-wrap"><table><thead><tr><th scope="col" class="">Método</th><th scope="col" class="">URL</th><th scope="col" class="">Error</th><th scope="col" class="">Tipo</th><th scope="col" class="num">Duración</th></tr></thead><tbody><tr id="request-2" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="network"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:8080/missing.js</td><td class="mono">404</td><td class="">script</td><td class="num">5 ms</td></tr><tr id="request-3" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="network"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:9/down.png</td><td class="mono">ERR_CONNECTION_REFUSED</td><td class="">image</td><td class="num">1 ms</td></tr></tbody></table></div>
+</section>
+<section id="frames" aria-labelledby="h-frames">
+  <h2 id="h-frames">Capturas</h2>
+  <p class="notice" role="note">El texto está redactado, pero las imágenes no: las capturas y diferencias muestran la página tal como era. Revísalas antes de compartir y excluye las que muestren contenido sensible.</p><div class="gallery"><figure id="att-frame-000001"><img class="shot" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ" alt="Tras el paso #1 · navigate" loading="lazy"><figcaption>Tras el paso #1 · navigate</figcaption></figure></div>
+</section>
+
+<!-- ===== Coverage and limits (always present) ===== -->
+<section id="coverage" aria-labelledby="h-coverage">
+  <h2 id="h-coverage">Cobertura y límites</h2>
+  <ul class="notes"><li>El texto escrito, los secretos conocidos, los parámetros sensibles de las URL y los valores de cabeceras están redactados.</li><li>Los nombres de archivo y las rutas locales están redactados.</li><li>1 capturas no se tomaron.</li><li>Faltaban 1 adjuntos al exportar el informe.</li><li>2 hallazgos de la auditoría no se guardaron en la línea de tiempo.</li><li>Las comprobaciones automáticas cubren solo una parte de WCAG 2.2. Lo marcado como «requiere revisión» necesita que lo decida una persona (WCAG-EM); un resultado limpio no es una declaración de conformidad.</li><li>Solo los errores de consola forman parte de la línea de tiempo.</li><li>Los vídeos nunca se incrustan ni se copian en el informe.</li><li>El HTML de la página nunca forma parte del informe.</li><li>El texto está redactado, pero las imágenes no: las capturas y diferencias muestran la página tal como era. Revísalas antes de compartir y excluye las que muestren contenido sensible.</li></ul>
+  
+</section>
+
+<!-- ===== Footer ===== -->
+<footer class="report-footer">
+  
+  <p>Hash de los adjuntos: <span class="mono">d094f98edde47f77c2b71dcd6cbbd0dec09f49a6fd433893ef6c31570aa90831</span></p>
+  <p>Hash del manifiesto: <span class="mono">fc4eced1b1c8f6250db538cbbdf0bdf0258d4aa4ad728266b524af993856d9f5</span></p>
+  <p>Generado con Nautaz Browser 0.7.0 · Tipografía Manrope, SIL Open Font License 1.1.</p>
+</footer>
+</div>
+<script>(function () {
+  "use strict";
+  var byId = function (id) { return document.getElementById(id); };
+  var filters = { space: byId("f-space"), severity: byId("f-severity"), type: byId("f-type") };
+  var rows = document.querySelectorAll("[data-filterable]");
+  function apply() {
+    var shown = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i], visible = true;
+      for (var key in filters) {
+        var value = filters[key] ? filters[key].value : "";
+        if (value && row.getAttribute("data-" + key) !== value) { visible = false; }
+      }
+      row.hidden = !visible;
+      if (visible) { shown++; }
+    }
+    var count = byId("f-count");
+    if (count) { count.textContent = String(shown); }
+  }
+  for (var key in filters) {
+    if (filters[key]) { filters[key].addEventListener("change", apply); }
+  }
+  var current = -1;
+  function go(delta) {
+    var steps = document.querySelectorAll("tr.step");
+    var visible = [];
+    for (var i = 0; i < steps.length; i++) { if (!steps[i].hidden) { visible.push(steps[i]); } }
+    if (!visible.length) { return; }
+    for (var j = 0; j < steps.length; j++) { steps[j].classList.remove("current"); }
+    current = Math.max(0, Math.min(visible.length - 1, current + delta));
+    var row = visible[current];
+    row.classList.add("current");
+    row.scrollIntoView({ block: "center" });
+    row.focus({ preventScroll: true });
+  }
+  var prev = byId("nav-prev"), next = byId("nav-next");
+  if (prev) { prev.addEventListener("click", function () { go(-1); }); }
+  if (next) { next.addEventListener("click", function () { go(1); }); }
+  apply();
+})();
+</script>
+</body>
+</html>

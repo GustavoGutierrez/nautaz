@@ -11,3 +11,9 @@ serde_json = "1"
 url = "2"
 # Spec 023: `expect` regex matching (already in the tree; linear-time engine).
 regex = "1"
+# Spec 044-A: attachment/manifest hashes, data URIs and the stored ZIP of the portable
+# report (all three were already in the tree).
+sha2 = "0.10"
+base64 = "0.23"
+crc32fast = "1"
+uuid = { version = "1", features = ["v5"] }

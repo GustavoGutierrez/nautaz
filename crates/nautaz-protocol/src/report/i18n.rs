@@ -1,0 +1,784 @@
+//! Spec 044-A: report chrome strings per locale (never run data).
+//!
+//! Every string is an arm of an exhaustive `match` per locale: a key without a
+//! translation in both `en` and `es` fails to compile (same pattern as the desktop i18n).
+//! Numbers and dates are formatted here, deterministically, without the system locale.
+
+use super::super::*;
+
+use serde::Serialize;
+
+/// Report language. English is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportLocale {
+    #[default]
+    En,
+    Es,
+}
+impl ReportLocale {
+    pub const ALL: [ReportLocale; 2] = [ReportLocale::En, ReportLocale::Es];
+    pub fn code(self) -> &'static str {
+        match self {
+            ReportLocale::En => "en",
+            ReportLocale::Es => "es",
+        }
+    }
+    pub fn parse(code: &str) -> Result<Self, CommandError> {
+        match code {
+            "en" => Ok(ReportLocale::En),
+            "es" => Ok(ReportLocale::Es),
+            other => Err(CommandError::invalid_argument(format!(
+                "locale must be en or es; got {other:?}"
+            ))),
+        }
+    }
+    pub fn text(self, key: ReportKey) -> &'static str {
+        match self {
+            ReportLocale::En => en(key),
+            ReportLocale::Es => es(key),
+        }
+    }
+    /// Integer with a thousands separator (`12,345` / `12.345`).
+    pub fn int(self, value: u64) -> String {
+        let digits = value.to_string();
+        let sep = match self {
+            ReportLocale::En => ',',
+            ReportLocale::Es => '.',
+        };
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(sep);
+            }
+            out.push(c);
+        }
+        out
+    }
+    /// One decimal (`1.5` / `1,5`).
+    pub fn decimal(self, value: f64) -> String {
+        let text = format!("{:.1}", (value * 10.0).round() / 10.0);
+        match self {
+            ReportLocale::En => text,
+            ReportLocale::Es => text.replace('.', ","),
+        }
+    }
+    /// Byte size with binary units (`512 B`, `1.5 KiB`, `20.0 MiB`).
+    pub fn bytes(self, value: u64) -> String {
+        const KIB: f64 = 1024.0;
+        let v = value as f64;
+        if value < 1024 {
+            format!("{} B", self.int(value))
+        } else if v < KIB * KIB {
+            format!("{} KiB", self.decimal(v / KIB))
+        } else if v < KIB * KIB * KIB {
+            format!("{} MiB", self.decimal(v / KIB / KIB))
+        } else {
+            format!("{} GiB", self.decimal(v / KIB / KIB / KIB))
+        }
+    }
+    /// Milliseconds (`1,234 ms`).
+    pub fn ms(self, value: u64) -> String {
+        format!("{} ms", self.int(value))
+    }
+    /// UTC wall-clock time of a run timestamp (`2026-12-08 10:15:03 UTC` /
+    /// `08/12/2026 10:15:03 UTC`). `0` (unknown) is an empty string.
+    pub fn datetime(self, unix_ms: u64) -> String {
+        if unix_ms == 0 {
+            return String::new();
+        }
+        let seconds = (unix_ms / 1_000) as i64;
+        let (year, month, day) = crate::state::civil_from_days(seconds.div_euclid(86_400));
+        let rest = seconds.rem_euclid(86_400);
+        let (h, m, s) = (rest / 3_600, rest % 3_600 / 60, rest % 60);
+        match self {
+            ReportLocale::En => format!("{year:04}-{month:02}-{day:02} {h:02}:{m:02}:{s:02} UTC"),
+            ReportLocale::Es => format!("{day:02}/{month:02}/{year:04} {h:02}:{m:02}:{s:02} UTC"),
+        }
+    }
+}
+
+macro_rules! report_keys {
+    ($($key:ident),* $(,)?) => {
+        /// One string of the report chrome.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ReportKey { $($key),* }
+        impl ReportKey {
+            pub const ALL: &'static [ReportKey] = &[$(ReportKey::$key),*];
+            /// `ReportTitle` → `report_title` (the `{{t_report_title}}` template name).
+            pub fn snake_name(self) -> String {
+                let name = match self { $(ReportKey::$key => stringify!($key)),* };
+                let mut out = String::new();
+                for (i, c) in name.chars().enumerate() {
+                    if c.is_ascii_uppercase() {
+                        if i > 0 { out.push('_'); }
+                        out.push(c.to_ascii_lowercase());
+                    } else {
+                        out.push(c);
+                    }
+                }
+                out
+            }
+            pub fn from_snake(name: &str) -> Option<ReportKey> {
+                Self::ALL.iter().copied().find(|key| key.snake_name() == name)
+            }
+        }
+    };
+}
+
+report_keys!(
+    ReportTitle,
+    RunLabel,
+    IssuedBy,
+    PreparedFor,
+    SkipToContent,
+    ReplayNote,
+    SummaryTitle,
+    StepsCount,
+    FailedSteps,
+    AssertionsCount,
+    AssertionsFailed,
+    FindingsCount,
+    FindingsFailed,
+    ConsoleErrors,
+    FailedRequests,
+    AttachmentsCount,
+    FiltersTitle,
+    FilterSpace,
+    FilterSeverity,
+    FilterType,
+    FilterAll,
+    Showing,
+    PrevStep,
+    NextStep,
+    ConditionsTitle,
+    Product,
+    Engine,
+    OperatingSystem,
+    Viewport,
+    DevicePixelRatio,
+    Emulation,
+    NetworkConditions,
+    RealNetwork,
+    NoEmulation,
+    Spaces,
+    Started,
+    Stopped,
+    StillRecording,
+    ScenariosTitle,
+    StepsTitle,
+    ColSeq,
+    ColTime,
+    ColAction,
+    ColDetails,
+    ColResult,
+    ColDuration,
+    ColNavigation,
+    ColFrame,
+    ColStatus,
+    ColSeverity,
+    ColRule,
+    ColElement,
+    ColSummary,
+    ColLevel,
+    ColMessage,
+    ColSource,
+    ColUrl,
+    ColMethod,
+    ColError,
+    ColType,
+    ColScenario,
+    ColAttempts,
+    AssertionsTitle,
+    Expected,
+    Actual,
+    DiffImage,
+    ActualImage,
+    FindingsTitle,
+    ConsoleTitle,
+    NetworkTitle,
+    TotalRequests,
+    ReceivedBytes,
+    FramesTitle,
+    FrameCaption,
+    CoverageTitle,
+    ProfileLabel,
+    ProfileShare,
+    ProfileFull,
+    VisualNotRedacted,
+    HiddenSections,
+    ExcludedItems,
+    AttachmentsHash,
+    ManifestHash,
+    GeneratedWith,
+    Empty,
+    StatusSkipped,
+    StatusPass,
+    StatusFail,
+    StatusReview,
+    StatusUnsupported,
+    SeverityInfo,
+    TypeStep,
+    TypeAssertion,
+    TypeFinding,
+    TypeConsole,
+    TypeNetwork,
+    TypeEvent,
+    TypeFrame,
+    NoteEntriesDropped,
+    NoteFramesDropped,
+    NoteMissedEvents,
+    NoteMissingAttachment,
+    NoteNetworkTruncated,
+    NoteFindingsTruncated,
+    NoteConsoleErrorsOnly,
+    NoteVideosNotEmbedded,
+    NotePageHtmlNotKept,
+    NoteOldSchema,
+    NoteSecretsRedacted,
+    NoteFileNamesRedacted,
+    NoteAuditPartial,
+    RuleNameInteractive,
+    RuleImgAlt,
+    RuleFormLabel,
+    RuleOverflowDocument,
+    RuleOverflowElement,
+    RuleContrastText,
+    SeverityCritical,
+    SeveritySerious,
+    SeverityModerate,
+    SeverityMinor,
+    RedactionApplied,
+    BrandingAdjusted,
+    Duration,
+    ChartsTitle,
+    ChartOutcome,
+    ChartSeverity,
+    ChartRules,
+    ChartViewports,
+    ChartTimeline,
+    ChartNetworkStatus,
+    ChartNetworkType,
+    TableView,
+    Other,
+    AxisMsFromStart,
+    ColCount,
+    ColShare,
+    Contents,
+    A11yDisclaimer,
+    ColSpace,
+    ColViewport,
+    Help,
+    FontNotice,
+    EventsInline,
+    NoAssertions,
+    NoFindings,
+    NoConsole,
+    NoFailedRequests,
+    NoFrames,
+    NoSteps,
+    TimelineCapped,
+    Locator,
+    Missing,
+);
+
+fn en(key: ReportKey) -> &'static str {
+    use ReportKey::*;
+    match key {
+        ReportTitle => "QA evidence report",
+        RunLabel => "Run",
+        IssuedBy => "Issued by",
+        PreparedFor => "Prepared for",
+        SkipToContent => "Skip to the summary",
+        ReplayNote => {
+            "This report only shows recorded evidence. Opening it never re-executes anything or contacts the tested site."
+        }
+        SummaryTitle => "Summary",
+        StepsCount => "Steps",
+        FailedSteps => "Failed",
+        AssertionsCount => "Assertions",
+        AssertionsFailed => "Failed",
+        FindingsCount => "Findings",
+        FindingsFailed => "Failing",
+        ConsoleErrors => "Console errors",
+        FailedRequests => "Failed requests",
+        AttachmentsCount => "Attachments",
+        FiltersTitle => "Filters",
+        FilterSpace => "Space",
+        FilterSeverity => "Severity",
+        FilterType => "Type",
+        FilterAll => "All",
+        Showing => "Rows shown",
+        PrevStep => "Previous step",
+        NextStep => "Next step",
+        ConditionsTitle => "Conditions",
+        Product => "Product",
+        Engine => "Engine",
+        OperatingSystem => "Operating system",
+        Viewport => "Viewport",
+        DevicePixelRatio => "Device pixel ratio",
+        Emulation => "Emulation",
+        NetworkConditions => "Network",
+        RealNetwork => "Real network (no throttling)",
+        NoEmulation => "None",
+        Spaces => "Spaces",
+        Started => "Started",
+        Stopped => "Stopped",
+        StillRecording => "still recording when exported",
+        ScenariosTitle => "Scenarios",
+        StepsTitle => "Steps",
+        ColSeq => "#",
+        ColTime => "Time",
+        ColAction => "Action",
+        ColDetails => "Details",
+        ColResult => "Result",
+        ColDuration => "Duration",
+        ColNavigation => "Navigation",
+        ColFrame => "Frame",
+        ColStatus => "Status",
+        ColSeverity => "Severity",
+        ColRule => "Rule",
+        ColElement => "Element",
+        ColSummary => "Summary",
+        ColLevel => "Level",
+        ColMessage => "Message",
+        ColSource => "Source",
+        ColUrl => "URL",
+        ColMethod => "Method",
+        ColError => "Error",
+        ColType => "Type",
+        ColScenario => "Scenario",
+        ColAttempts => "Attempts",
+        AssertionsTitle => "Assertions and visual diffs",
+        Expected => "Expected",
+        Actual => "Actual",
+        DiffImage => "Difference",
+        ActualImage => "Actual capture",
+        FindingsTitle => "Findings",
+        ConsoleTitle => "Console errors",
+        NetworkTitle => "Network",
+        TotalRequests => "Requests",
+        ReceivedBytes => "Received",
+        FramesTitle => "Frames",
+        FrameCaption => "After step",
+        CoverageTitle => "Coverage and limits",
+        ProfileLabel => "Export profile",
+        ProfileShare => "For sharing (redacted)",
+        ProfileFull => "Full",
+        VisualNotRedacted => {
+            "Text is redacted, but images are not: frames and diffs show the page as it was. Review them before sharing and exclude any that show sensitive content."
+        }
+        HiddenSections => "Hidden sections",
+        ExcludedItems => "Excluded attachments",
+        AttachmentsHash => "Attachments hash",
+        ManifestHash => "Manifest hash",
+        GeneratedWith => "Generated with Nautaz Browser",
+        Empty => "Nothing recorded.",
+        StatusSkipped => "skipped",
+        StatusPass => "pass",
+        StatusFail => "fail",
+        StatusReview => "needs review",
+        StatusUnsupported => "unsupported",
+        SeverityInfo => "info",
+        TypeStep => "step",
+        TypeAssertion => "assertion",
+        TypeFinding => "finding",
+        TypeConsole => "console",
+        TypeNetwork => "network",
+        TypeEvent => "event",
+        TypeFrame => "frame",
+        NoteEntriesDropped => "{n} timeline entries were not recorded (maxEntries reached).",
+        NoteFramesDropped => "{n} frames were not captured.",
+        NoteMissedEvents => "{n} page events left the bounded buffers before they were recorded.",
+        NoteMissingAttachment => "{n} attachments were missing when the report was exported.",
+        NoteNetworkTruncated => "The network list is bounded: {n} requests are not listed.",
+        NoteFindingsTruncated => "{n} audit findings were not kept in the timeline.",
+        NoteConsoleErrorsOnly => "Only console errors are part of the evidence timeline.",
+        NoteVideosNotEmbedded => "Videos are never embedded or copied into the report.",
+        NotePageHtmlNotKept => "Raw page HTML is never part of the report.",
+        NoteOldSchema => "Exported from an older evidence format: some sections may be empty.",
+        NoteSecretsRedacted => {
+            "Typed text, known secrets, sensitive URL parameters and header values are redacted."
+        }
+        NoteFileNamesRedacted => "File names and local paths are redacted.",
+        NoteAuditPartial => {
+            "Audit checks are partial automated checks; WCAG conformance needs manual review."
+        }
+        RuleNameInteractive => "Interactive elements have an accessible name",
+        RuleImgAlt => "Images have a text alternative",
+        RuleFormLabel => "Form fields have a label",
+        RuleOverflowDocument => "The page does not scroll sideways",
+        RuleOverflowElement => "Elements stay inside the viewport",
+        RuleContrastText => "Text contrast",
+        SeverityCritical => "critical",
+        SeveritySerious => "serious",
+        SeverityModerate => "moderate",
+        SeverityMinor => "minor",
+        RedactionApplied => "Redaction applied: {n} values",
+        BrandingAdjusted => "Brand colors adjusted to meet WCAG contrast: {n}.",
+        Duration => "Duration",
+        ChartsTitle => "Charts",
+        ChartOutcome => "Outcome of the checks",
+        ChartSeverity => "Open findings by severity",
+        ChartRules => "Open findings by rule",
+        ChartViewports => "Open findings by viewport",
+        ChartTimeline => "Step timeline",
+        ChartNetworkStatus => "Requests by status class",
+        ChartNetworkType => "Requests by type",
+        TableView => "Table view",
+        Other => "Other",
+        AxisMsFromStart => "ms from the start of the run",
+        ColCount => "Count",
+        ColShare => "Share",
+        Contents => "Contents",
+        A11yDisclaimer => {
+            "Automated checks cover only part of WCAG 2.2. Items marked “needs review” need a person to decide (WCAG-EM); a clean result is not a conformance claim."
+        }
+        ColSpace => "Space",
+        ColViewport => "Viewport",
+        Help => "Help",
+        FontNotice => "Manrope typeface, SIL Open Font License 1.1.",
+        EventsInline => "Page events (navigation, dialogs, downloads…) appear between the steps.",
+        NoAssertions => "No assertions were recorded.",
+        NoFindings => "No audit findings were recorded.",
+        NoConsole => "No console errors were recorded.",
+        NoFailedRequests => "No failed requests.",
+        NoFrames => "No frames were captured or all were excluded.",
+        NoSteps => "No steps were recorded.",
+        TimelineCapped => "The timeline shows the first {n} steps; the table lists all of them.",
+        Locator => "Element",
+        Missing => "missing",
+    }
+}
+
+fn es(key: ReportKey) -> &'static str {
+    use ReportKey::*;
+    match key {
+        ReportTitle => "Informe de evidencia de QA",
+        RunLabel => "Ejecución",
+        IssuedBy => "Emitido por",
+        PreparedFor => "Preparado para",
+        SkipToContent => "Ir al resumen",
+        ReplayNote => {
+            "Este informe solo muestra la evidencia registrada. Abrirlo nunca vuelve a ejecutar nada ni contacta con el sitio probado."
+        }
+        SummaryTitle => "Resumen",
+        StepsCount => "Pasos",
+        FailedSteps => "Fallidos",
+        AssertionsCount => "Aserciones",
+        AssertionsFailed => "Fallidas",
+        FindingsCount => "Hallazgos",
+        FindingsFailed => "Sin cumplir",
+        ConsoleErrors => "Errores de consola",
+        FailedRequests => "Peticiones fallidas",
+        AttachmentsCount => "Adjuntos",
+        FiltersTitle => "Filtros",
+        FilterSpace => "Espacio",
+        FilterSeverity => "Gravedad",
+        FilterType => "Tipo",
+        FilterAll => "Todos",
+        Showing => "Filas visibles",
+        PrevStep => "Paso anterior",
+        NextStep => "Paso siguiente",
+        ConditionsTitle => "Condiciones",
+        Product => "Producto",
+        Engine => "Motor",
+        OperatingSystem => "Sistema operativo",
+        Viewport => "Viewport",
+        DevicePixelRatio => "Relación de píxeles",
+        Emulation => "Emulación",
+        NetworkConditions => "Red",
+        RealNetwork => "Red real (sin limitar)",
+        NoEmulation => "Ninguna",
+        Spaces => "Espacios",
+        Started => "Inicio",
+        Stopped => "Fin",
+        StillRecording => "seguía grabando al exportar",
+        ScenariosTitle => "Escenarios",
+        StepsTitle => "Pasos",
+        ColSeq => "#",
+        ColTime => "Tiempo",
+        ColAction => "Acción",
+        ColDetails => "Detalle",
+        ColResult => "Resultado",
+        ColDuration => "Duración",
+        ColNavigation => "Navegación",
+        ColFrame => "Captura",
+        ColStatus => "Estado",
+        ColSeverity => "Gravedad",
+        ColRule => "Regla",
+        ColElement => "Elemento",
+        ColSummary => "Resumen",
+        ColLevel => "Nivel",
+        ColMessage => "Mensaje",
+        ColSource => "Origen",
+        ColUrl => "URL",
+        ColMethod => "Método",
+        ColError => "Error",
+        ColType => "Tipo",
+        ColScenario => "Escenario",
+        ColAttempts => "Intentos",
+        AssertionsTitle => "Aserciones y diferencias visuales",
+        Expected => "Esperado",
+        Actual => "Obtenido",
+        DiffImage => "Diferencia",
+        ActualImage => "Captura obtenida",
+        FindingsTitle => "Hallazgos",
+        ConsoleTitle => "Errores de consola",
+        NetworkTitle => "Red",
+        TotalRequests => "Peticiones",
+        ReceivedBytes => "Recibido",
+        FramesTitle => "Capturas",
+        FrameCaption => "Tras el paso",
+        CoverageTitle => "Cobertura y límites",
+        ProfileLabel => "Perfil de exportación",
+        ProfileShare => "Para compartir (redactado)",
+        ProfileFull => "Completo",
+        VisualNotRedacted => {
+            "El texto está redactado, pero las imágenes no: las capturas y diferencias muestran la página tal como era. Revísalas antes de compartir y excluye las que muestren contenido sensible."
+        }
+        HiddenSections => "Secciones ocultas",
+        ExcludedItems => "Adjuntos excluidos",
+        AttachmentsHash => "Hash de los adjuntos",
+        ManifestHash => "Hash del manifiesto",
+        GeneratedWith => "Generado con Nautaz Browser",
+        Empty => "No se registró nada.",
+        StatusSkipped => "omitido",
+        StatusPass => "cumple",
+        StatusFail => "falla",
+        StatusReview => "requiere revisión",
+        StatusUnsupported => "no soportado",
+        SeverityInfo => "información",
+        TypeStep => "paso",
+        TypeAssertion => "aserción",
+        TypeFinding => "hallazgo",
+        TypeConsole => "consola",
+        TypeNetwork => "red",
+        TypeEvent => "evento",
+        TypeFrame => "captura",
+        NoteEntriesDropped => {
+            "{n} entradas de la línea de tiempo no se registraron (se alcanzó maxEntries)."
+        }
+        NoteFramesDropped => "{n} capturas no se tomaron.",
+        NoteMissedEvents => {
+            "{n} eventos de la página salieron de los búferes acotados antes de registrarse."
+        }
+        NoteMissingAttachment => "Faltaban {n} adjuntos al exportar el informe.",
+        NoteNetworkTruncated => "La lista de red está acotada: {n} peticiones no aparecen.",
+        NoteFindingsTruncated => {
+            "{n} hallazgos de la auditoría no se guardaron en la línea de tiempo."
+        }
+        NoteConsoleErrorsOnly => "Solo los errores de consola forman parte de la línea de tiempo.",
+        NoteVideosNotEmbedded => "Los vídeos nunca se incrustan ni se copian en el informe.",
+        NotePageHtmlNotKept => "El HTML de la página nunca forma parte del informe.",
+        NoteOldSchema => {
+            "Exportado desde un formato de evidencia anterior: algunas secciones pueden estar vacías."
+        }
+        NoteSecretsRedacted => {
+            "El texto escrito, los secretos conocidos, los parámetros sensibles de las URL y los valores de cabeceras están redactados."
+        }
+        NoteFileNamesRedacted => "Los nombres de archivo y las rutas locales están redactados.",
+        NoteAuditPartial => {
+            "La auditoría son comprobaciones automáticas parciales; la conformidad WCAG requiere revisión manual."
+        }
+        RuleNameInteractive => "Los elementos interactivos tienen nombre accesible",
+        RuleImgAlt => "Las imágenes tienen alternativa textual",
+        RuleFormLabel => "Los campos de formulario tienen etiqueta",
+        RuleOverflowDocument => "La página no se desplaza en horizontal",
+        RuleOverflowElement => "Los elementos quedan dentro del viewport",
+        RuleContrastText => "Contraste del texto",
+        SeverityCritical => "crítica",
+        SeveritySerious => "grave",
+        SeverityModerate => "moderada",
+        SeverityMinor => "menor",
+        RedactionApplied => "Redacción aplicada: {n} valores",
+        BrandingAdjusted => "Colores de marca ajustados para cumplir el contraste WCAG: {n}.",
+        Duration => "Duración",
+        ChartsTitle => "Gráficos",
+        ChartOutcome => "Resultado de las comprobaciones",
+        ChartSeverity => "Hallazgos abiertos por gravedad",
+        ChartRules => "Hallazgos abiertos por regla",
+        ChartViewports => "Hallazgos abiertos por viewport",
+        ChartTimeline => "Línea de tiempo de los pasos",
+        ChartNetworkStatus => "Peticiones por clase de estado",
+        ChartNetworkType => "Peticiones por tipo",
+        TableView => "Ver como tabla",
+        Other => "Otros",
+        AxisMsFromStart => "ms desde el inicio de la ejecución",
+        ColCount => "Cantidad",
+        ColShare => "Proporción",
+        Contents => "Contenido",
+        A11yDisclaimer => {
+            "Las comprobaciones automáticas cubren solo una parte de WCAG 2.2. Lo marcado como «requiere revisión» necesita que lo decida una persona (WCAG-EM); un resultado limpio no es una declaración de conformidad."
+        }
+        ColSpace => "Espacio",
+        ColViewport => "Viewport",
+        Help => "Ayuda",
+        FontNotice => "Tipografía Manrope, SIL Open Font License 1.1.",
+        EventsInline => {
+            "Los eventos de la página (navegación, diálogos, descargas…) aparecen entre los pasos."
+        }
+        NoAssertions => "No se registraron aserciones.",
+        NoFindings => "No se registraron hallazgos de auditoría.",
+        NoConsole => "No se registraron errores de consola.",
+        NoFailedRequests => "No hay peticiones fallidas.",
+        NoFrames => "No se tomaron capturas o se excluyeron todas.",
+        NoSteps => "No se registraron pasos.",
+        TimelineCapped => {
+            "La línea de tiempo muestra los primeros {n} pasos; la tabla los lista todos."
+        }
+        Locator => "Elemento",
+        Missing => "falta",
+    }
+}
+
+/// Label of a report status (`pass|fail|review|unsupported|skipped`).
+pub fn report_status_label(locale: ReportLocale, status: &str) -> &'static str {
+    locale.text(match status {
+        "pass" => ReportKey::StatusPass,
+        "fail" => ReportKey::StatusFail,
+        "review" => ReportKey::StatusReview,
+        "skipped" => ReportKey::StatusSkipped,
+        _ => ReportKey::StatusUnsupported,
+    })
+}
+
+/// Label of a severity (`critical|serious|moderate|minor|info`).
+pub fn report_severity_label(locale: ReportLocale, severity: &str) -> &'static str {
+    locale.text(match severity {
+        "critical" => ReportKey::SeverityCritical,
+        "serious" => ReportKey::SeveritySerious,
+        "moderate" => ReportKey::SeverityModerate,
+        "minor" => ReportKey::SeverityMinor,
+        _ => ReportKey::SeverityInfo,
+    })
+}
+
+/// Label of a row type (the `type` filter).
+pub fn report_type_label(locale: ReportLocale, kind: &str) -> &'static str {
+    locale.text(match kind {
+        "step" => ReportKey::TypeStep,
+        "assertion" => ReportKey::TypeAssertion,
+        "finding" => ReportKey::TypeFinding,
+        "console" => ReportKey::TypeConsole,
+        "network" => ReportKey::TypeNetwork,
+        "frame" => ReportKey::TypeFrame,
+        _ => ReportKey::TypeEvent,
+    })
+}
+
+/// Text of a coverage note code with its count; unknown codes are shown as they are.
+pub fn report_note_text(locale: ReportLocale, code: &str, count: u64) -> String {
+    let key = match code {
+        "entriesDropped" => ReportKey::NoteEntriesDropped,
+        "framesDropped" => ReportKey::NoteFramesDropped,
+        "missedEvents" => ReportKey::NoteMissedEvents,
+        "missingAttachment" => ReportKey::NoteMissingAttachment,
+        "networkTruncated" => ReportKey::NoteNetworkTruncated,
+        "findingsTruncated" => ReportKey::NoteFindingsTruncated,
+        "consoleErrorsOnly" => ReportKey::NoteConsoleErrorsOnly,
+        "videosNotEmbedded" => ReportKey::NoteVideosNotEmbedded,
+        "pageHtmlNotKept" => ReportKey::NotePageHtmlNotKept,
+        "oldSchema" => ReportKey::NoteOldSchema,
+        "secretsRedacted" => ReportKey::NoteSecretsRedacted,
+        "fileNamesRedacted" => ReportKey::NoteFileNamesRedacted,
+        "auditPartial" => ReportKey::A11yDisclaimer,
+        "visualContentNotRedacted" => ReportKey::VisualNotRedacted,
+        other => return other.to_string(),
+    };
+    locale.text(key).replace("{n}", &locale.int(count))
+}
+
+/// Translated label of a rule of the local audit inventory (spec 043); `None` for other
+/// rule ids, which are shown as they are.
+pub fn report_rule_label(locale: ReportLocale, rule_id: &str) -> Option<&'static str> {
+    let key = match rule_id {
+        "name.interactive" => ReportKey::RuleNameInteractive,
+        "img.alt" => ReportKey::RuleImgAlt,
+        "form.label" => ReportKey::RuleFormLabel,
+        "overflow.document" => ReportKey::RuleOverflowDocument,
+        "overflow.element" => ReportKey::RuleOverflowElement,
+        "contrast.text" => ReportKey::RuleContrastText,
+        _ => return None,
+    };
+    Some(locale.text(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e01_every_key_is_non_empty_in_both_locales() {
+        for locale in ReportLocale::ALL {
+            for key in ReportKey::ALL {
+                assert!(!locale.text(*key).trim().is_empty(), "{locale:?} {key:?}");
+            }
+        }
+        // Count placeholders survive translation.
+        for key in ReportKey::ALL {
+            let en = ReportLocale::En.text(*key).contains("{n}");
+            let es = ReportLocale::Es.text(*key).contains("{n}");
+            assert_eq!(en, es, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn e01_template_names_and_labels() {
+        assert_eq!(ReportKey::ReportTitle.snake_name(), "report_title");
+        assert_eq!(ReportKey::from_snake("col_seq"), Some(ReportKey::ColSeq));
+        assert_eq!(ReportKey::from_snake("nope"), None);
+        assert_eq!(
+            report_status_label(ReportLocale::Es, "review"),
+            "requiere revisión"
+        );
+        assert_eq!(report_severity_label(ReportLocale::Es, "serious"), "grave");
+        assert_eq!(
+            report_note_text(ReportLocale::En, "framesDropped", 1200),
+            "1,200 frames were not captured."
+        );
+        assert_eq!(
+            report_note_text(ReportLocale::En, "futureCode", 0),
+            "futureCode"
+        );
+    }
+
+    #[test]
+    fn e01_locale_parse_default_and_codes() {
+        assert_eq!(ReportLocale::default(), ReportLocale::En);
+        assert_eq!(ReportLocale::parse("es").unwrap(), ReportLocale::Es);
+        assert_eq!(
+            ReportLocale::parse("fr").unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(ReportLocale::Es.code(), "es");
+    }
+
+    #[test]
+    fn e01_numbers_and_dates_are_deterministic_per_locale() {
+        assert_eq!(ReportLocale::En.int(1_234_567), "1,234,567");
+        assert_eq!(ReportLocale::Es.int(1_234_567), "1.234.567");
+        assert_eq!(ReportLocale::En.int(999), "999");
+        assert_eq!(ReportLocale::En.bytes(1536), "1.5 KiB");
+        assert_eq!(ReportLocale::Es.bytes(1536), "1,5 KiB");
+        assert_eq!(ReportLocale::Es.bytes(20 * 1024 * 1024), "20,0 MiB");
+        assert_eq!(ReportLocale::En.ms(12_000), "12,000 ms");
+        // 2026-12-08T10:15:03Z
+        let at = 1_796_724_903_000;
+        assert_eq!(ReportLocale::En.datetime(at), "2026-12-08 10:15:03 UTC");
+        assert_eq!(ReportLocale::Es.datetime(at), "08/12/2026 10:15:03 UTC");
+        assert_eq!(ReportLocale::En.datetime(0), "");
+    }
+
+    #[test]
+    fn e01_audit_rule_labels_are_translated_and_unknown_rules_pass_through() {
+        for rule in AUDIT_RULES {
+            assert!(
+                report_rule_label(ReportLocale::Es, rule.id).is_some(),
+                "{}",
+                rule.id
+            );
+        }
+        assert_eq!(report_rule_label(ReportLocale::En, "align.edges"), None);
+    }
+}

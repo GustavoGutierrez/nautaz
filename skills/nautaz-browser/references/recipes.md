@@ -568,3 +568,25 @@ URL with the wrong panel. Navigate to the root, then follow the app's own links:
 After any `navigate` to a deep link, check where you really are (`status.url`, or `expect`
 `kind:"url"`) before acting. `match` is `contains`, `exact`, `equals` or `regex`; a guessed
 field (`"contains":"/x"`) is rejected with the list of fields and modes.
+
+## 27. Share a QA report with someone outside
+
+Record the session, then build the report the user will send. Text is redacted (typed secrets,
+sensitive plan variables, URL tokens, route headers; with the default `share` profile also file
+names and local paths); **pixels are not**, so look at the frames before sharing.
+
+```json
+{"method":"evidence","params":{"space":"SP","action":"start","captureFrames":true}}
+{"method":"evidence","params":{"space":"SP","action":"stop"}}
+{"method":"evidence","params":{"space":"SP","action":"exportPreview","format":"html","locale":"es"}}
+{"method":"evidence","params":{"space":"SP","action":"export","format":"html","locale":"es","expect":"a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1","exclude":["frame-000004"]}}
+```
+
+1. Read `items` of the preview: every frame and `expect` image with its id. Ask the user which
+   ones to leave out if any could show private data.
+2. Export with the **same options** plus `expect` and `exclude`. `EXPORT_CHANGED` means the
+   evidence or the options moved since the preview: preview again.
+3. Hand over `report.path` (one HTML file that opens offline) or `report.zip` above 20 MiB, and
+   `ctrf-report.json` for CI dashboards. `report.brand` says which brand was used; a company
+   brand is the user's choice (`artifacts` `setReportBrand`/`setDefaultReportBrand`, or the
+   `brand` export option).

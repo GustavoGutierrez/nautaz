@@ -593,6 +593,27 @@ pub enum Command {
         max_frame_bytes: Option<u64>,
         #[serde(default)]
         lease: Option<String>,
+        /// Spec 044-A: `export`/`exportPreview` report options (absent = the 038 export).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exclude: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sections: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+        #[serde(
+            rename = "maxHtmlBytes",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        max_html_bytes: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brand: Option<serde_json::Value>,
     },
     #[serde(rename = "wait")]
     Wait {
@@ -652,6 +673,33 @@ pub enum Command {
     Shutdown,
 }
 impl Command {
+    /// Spec 044-A: the report options of `evidence` (`None` for other commands).
+    pub fn report_export_request(&self) -> Option<ReportExportRequest> {
+        match self {
+            Self::Evidence {
+                format,
+                profile,
+                locale,
+                exclude,
+                sections,
+                expect,
+                max_html_bytes,
+                brand,
+                ..
+            } => Some(ReportExportRequest {
+                format: format.clone(),
+                profile: profile.clone(),
+                locale: locale.clone(),
+                exclude: exclude.clone(),
+                sections: sections.clone(),
+                expect: expect.clone(),
+                max_html_bytes: *max_html_bytes,
+                brand: brand.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), CommandError> {
         match self {
             Self::Create { viewport } | Self::Resize { viewport, .. } => viewport.validate()?,
@@ -1024,13 +1072,24 @@ impl Command {
                 max_frames,
                 max_frame_bytes,
                 ..
-            } => validate_evidence(
-                action,
-                *capture_frames,
-                *max_entries,
-                *max_frames,
-                *max_frame_bytes,
-            )?,
+            } => {
+                validate_evidence(
+                    action,
+                    *capture_frames,
+                    *max_entries,
+                    *max_frames,
+                    *max_frame_bytes,
+                )?;
+                let request = self.report_export_request().unwrap_or_default();
+                if !request.is_empty() && !matches!(action.as_str(), "export" | "exportPreview") {
+                    return Err(CommandError::invalid_argument(
+                        "format/profile/locale/exclude/sections/expect/maxHtmlBytes/brand are only valid with export or exportPreview",
+                    ));
+                }
+                if matches!(action.as_str(), "export" | "exportPreview") {
+                    parse_report_export_options(action, &request)?;
+                }
+            }
             Self::Record { action, .. } => {
                 // Built-in defaults: the saved ones are applied by the engine (spec 019).
                 parse_record_request(action, self.record_params(), RecordDefaults::default())?;
@@ -1314,7 +1373,7 @@ impl Command {
                 | Self::Claim { .. }
                 | Self::Release { .. }
                 | Self::Shutdown
-        ) && !matches!(self, Self::Evidence { action, .. } if action == "status")
+        ) && !matches!(self, Self::Evidence { action, .. } if action == "status" || action == "exportPreview")
             && !matches!(self, Self::Layout { action, fit_viewport, .. }
                 if !layout_requires_lease(action, *fit_viewport))
             && !matches!(self, Self::Canopy(query) if !query.requires_lease())

@@ -41,6 +41,13 @@ fn fail(message: impl std::fmt::Display, code: i32) -> i32 {
 /// CEF and some modes still end the process themselves (`std::process::exit`).
 pub fn run() -> i32 {
     crate::init_logging();
+    // Spec 044-A: report brand palettes come from the theme, the version from this crate.
+    nautaz_runtime::report_brands::set_default_palettes(
+        nautaz_theme::report_palette(&nautaz_theme::LIGHT),
+        nautaz_theme::report_palette(&nautaz_theme::DARK),
+    );
+    #[cfg(feature = "cef-engine")]
+    nautaz_cef::set_product_version(env!("CARGO_PKG_VERSION"));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // F46: offline update verification/apply/rollback; never starts CEF.
     if args.first().map(String::as_str) == Some("update") {

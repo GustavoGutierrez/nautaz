@@ -1,3 +1,6 @@
+// Spec 044-A: the report test fixtures are large `json!` literals.
+#![recursion_limit = "512"]
+
 mod act;
 mod activity;
 mod artifacts;
@@ -42,6 +45,7 @@ mod recording;
 mod recording_idle;
 mod recording_overlay;
 mod refs;
+mod report;
 mod request;
 mod route;
 mod security;
@@ -103,6 +107,7 @@ pub use recording::*;
 pub use recording_idle::*;
 pub use recording_overlay::*;
 pub use refs::*;
+pub use report::*;
 pub use request::*;
 pub use route::*;
 pub use security::*;

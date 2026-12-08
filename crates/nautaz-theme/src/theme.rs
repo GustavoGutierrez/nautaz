@@ -229,9 +229,44 @@ pub mod density {
     pub const LIST_ROW_HEIGHT: f32 = 48.0;
 }
 
+/// Spec 044-A: palette of the portable evidence report for one theme (light by default,
+/// dark through `prefers-color-scheme`). Status colors reuse the semantic roles: pass =
+/// action, fail = danger, review = warning, not evaluated = info; chart magnitude bars use
+/// a neutral ink (Abisal in light, muted text in dark), never a status color.
+pub fn report_palette(theme: &Theme) -> nautaz_protocol::ReportPalette {
+    nautaz_protocol::ReportPalette {
+        primary: theme.action,
+        on_primary: theme.on_action,
+        accent: theme.accent,
+        text: theme.text,
+        text_muted: theme.text_muted,
+        background: theme.background,
+        surface: theme.surface,
+        surface_muted: theme.surface_muted,
+        border: theme.border,
+        danger: theme.danger,
+        warning: theme.warning,
+        info: theme.info,
+        series: if *theme == LIGHT {
+            ABISAL
+        } else {
+            theme.text_muted
+        },
+        pass: theme.action,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s044_report_palettes_pass_the_report_contrast_pairs() {
+        for theme in [&LIGHT, &DARK] {
+            nautaz_protocol::validate_report_palette(&report_palette(theme)).unwrap();
+        }
+        assert_eq!(report_palette(&LIGHT).series, ABISAL);
+    }
 
     fn close(actual: f32, expected: f32) {
         assert!(

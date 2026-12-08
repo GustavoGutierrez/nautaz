@@ -570,6 +570,15 @@ impl ArtifactRegistry {
         next.version = 1;
         let changed = match query.action {
             ArtifactsAction::Dirs | ArtifactsAction::UploadLimits => return Ok(self.view()),
+            ArtifactsAction::ReportBrands
+            | ArtifactsAction::ReportBrand
+            | ArtifactsAction::PreviewReportBrand
+            | ArtifactsAction::SetReportBrand
+            | ArtifactsAction::DeleteReportBrand
+            | ArtifactsAction::SetDefaultReportBrand
+            | ArtifactsAction::ResetReportBrand => {
+                return crate::report_brands::execute(query);
+            }
             ArtifactsAction::SetDirs => {
                 let mut checked = Vec::new();
                 for (kind, dir) in query.dirs() {
@@ -686,6 +695,11 @@ pub fn view() -> Value {
 
 /// `artifacts` command on this process.
 pub fn execute(query: &ArtifactsQuery) -> Result<Value, CommandError> {
+    // Spec 044-A: brand actions never touch the folder registry (or its lock).
+    if query.action.is_report_brand() {
+        query.validate()?;
+        return crate::report_brands::execute(query);
+    }
     registry().write().unwrap().execute(query)
 }
 

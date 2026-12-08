@@ -82,9 +82,27 @@ pub fn evidence_result_data(op: &str, result: &Value) -> Option<Value> {
             ("encrypted", "encrypted"),
             ("keyId", "keyId"),
         ])),
+        // Spec 044-A: audit findings feed the portable report (bounded; no page HTML).
+        "audit" => {
+            let mut data = pick(&[("summary", "summary"), ("viewport", "viewport")]);
+            let findings: Vec<Value> = result["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(MAX_EVIDENCE_AUDIT_FINDINGS)
+                .cloned()
+                .collect();
+            let eligible = result["eligible"].as_u64().unwrap_or(findings.len() as u64);
+            data["findingsOmitted"] = json!(eligible.saturating_sub(findings.len() as u64));
+            data["findings"] = json!(findings);
+            Some(data)
+        }
         _ => None,
     }
 }
+
+/// Spec 044-A: audit findings kept per `audit` entry of the timeline.
+pub const MAX_EVIDENCE_AUDIT_FINDINGS: usize = 50;
 
 /// Spec 027: longest `evaluate` code kept in the timeline (cut, never dropped wholesale).
 const MAX_EVIDENCE_CODE_BYTES: usize = 2_048;
@@ -132,9 +150,12 @@ pub fn validate_evidence(
     max_frames: Option<u32>,
     max_frame_bytes: Option<u64>,
 ) -> Result<(), CommandError> {
-    if !matches!(action, "start" | "stop" | "status" | "export") {
+    if !matches!(
+        action,
+        "start" | "stop" | "status" | "export" | "exportPreview"
+    ) {
         return Err(CommandError::invalid_argument(format!(
-            "evidence action must be start, stop, status or export; got {action:?}"
+            "evidence action must be start, stop, status, export or exportPreview; got {action:?}"
         )));
     }
     let configured = capture_frames

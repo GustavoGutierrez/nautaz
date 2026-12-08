@@ -1304,6 +1304,55 @@ F19 plan that never runs automatically: secrets appear as `${secret_N}` with an 
 `portable:false` (re-resolve them with a fresh snapshot). Errors: `NO_EVIDENCE`,
 `EVIDENCE_ACTIVE`, `EVIDENCE_NOT_ACTIVE`.
 
+#### Portable report (spec 044-A)
+
+Every `export` also writes a self-contained QA report for people who do not have Nautaz:
+`report.html` (opens offline with a double click: summary, conditions, steps, assertions with
+visual diffs, findings, console, network, frames, charts with a table view, filters) and
+`ctrf-report.json` (CTRF 0.3.0), in the same session folder. `exportPreview` (no lease, writes
+nothing) returns the manifest of what the export would contain, so you or the user can check it
+first. Options (only with `export`/`exportPreview`):
+
+- `format` `html`/`zip`/`auto` (auto): above `maxHtmlBytes` (64 KiB–1 GiB, 20 MiB) `auto`
+  writes `report.zip` (`index.html`, `data/<id>.png`, `ctrf-report.json`).
+- `profile` `share` (default: also hides file names and local paths) or `full`.
+- `locale` `en`/`es` (parameter > brand > `en`).
+- `exclude`: manifest item ids to leave out (a frame whose pixels show something private:
+  **text is redacted, pixels are not**). `sections`: `{"frames":false,…}` hides `conditions`,
+  `charts`, `steps`, `assertions`, `findings`, `console`, `network` or `frames`.
+- `expect`: the preview's `manifestHash`; if anything changed (new evidence, files or options)
+  the export fails with `EXPORT_CHANGED` instead of writing something else. Preview with the
+  **same options** you will export with (they are part of the hash).
+- `brand`: a saved brand id (see `artifacts` report brands) or an inline brand object
+  (`nautaz.report-brand/v1`, example in `assets/report-brand.example.json`). Without it the
+  saved default brand applies, else the built-in Nautaz brand.
+
+```json
+{"method":"evidence","params":{"space":"SP","action":"exportPreview","format":"html","locale":"es"}}
+{"method":"evidence","params":{"space":"SP","action":"export","format":"html","locale":"es","expect":"a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1","exclude":["frame-000003"]}}
+{"method":"evidence","params":{"space":"SP","action":"export","brand":"acme","sections":{"network":false}}}
+```
+
+```jsonc
+// exportPreview
+{"schema":"nautaz.report-export/v1","manifestHash":"3f9c…","format":"html","profile":"share","locale":"es",
+ "brand":{"id":"nautaz","source":"builtin","warnings":[]},
+ "summary":{"steps":15,"failedSteps":2,"assertions":2,"findings":1,"consoleErrors":1,"attachments":14},
+ "redaction":{"count":24},
+ "items":[{"id":"frame-000001","kind":"frame","seq":1,"bytes":4367,"sha256":"e807…","included":true,
+           "note":"visualContentNotRedacted"},{"id":"diff-000010","kind":"diff",…}]}
+// export: the 038 fields plus
+{"report":{"format":"html","path":"/…/evidence/<session>/report.html","bytes":512345,"sha256":"…",
+  "ctrf":"/…/evidence/<session>/ctrf-report.json","manifestHash":"3f9c…","redactions":24,
+  "locale":"es","profile":"share","brand":{"id":"nautaz","source":"builtin","warnings":[]}}}
+```
+
+The report page has a strict CSP (one hashed script, images as `data:`), never loads anything
+from the network and never re-runs the session. Report statuses: `pass`, `fail`, `review` (a
+person decides; accessibility follows WCAG-EM: an automated pass is not a conformance claim),
+`unsupported`, `skipped`; severities `critical`/`serious`/`moderate`/`minor`/`info`. A plain
+`export` that cannot build the report still succeeds and returns `reportError`.
+
 ### `record` (lease; needs a build with `--features cef-engine,recording`)
 
 `action` `start`/`stop`/`status`; with `start` only: `fps` 1–30 (10), `format` `webm`/`mp4`
@@ -1402,6 +1451,47 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
   "ignoredEnv":[],"totalRaised":false,"min":1048576,"max":68719476736},
  "perCommandPaths":false,"changed":["recordings"]}
 ```
+
+#### Report brands (spec 044-A)
+
+Named brands for the evidence report, saved in `<config>/report-brands.json` (logos copied
+by content to `<config>/report-brand/`, shared between brands). Ids `[a-z0-9-]{1,40}`, at most
+32; `nautaz` is the built-in brand (read-only, always listed first). Actions:
+`reportBrands`; `reportBrand` `id`; `previewReportBrand` `brand` (+ `id`; writes nothing);
+`setReportBrand` `id` + partial `brand` (`name`, `issuer` and `recipient` `{name, url?, logo?}`,
+`colors` (`primary`, `accent`, `text`, `background`, `surface`, `border`, `danger`, `warning`,
+`info` as `#RRGGBB`), `footer`, `locale`; `null` removes a field); `deleteReportBrand` `id`;
+`setDefaultReportBrand` `id` (`null` or `"nautaz"` = built-in); `resetReportBrand` `id` +
+`fields?`. Logos: PNG/JPEG/WebP/SVG ≤ 512 KiB, absolute paths, or names in the uploads folder
+with `logoRoot:"uploads"`. Colors without enough contrast are adjusted and reported as
+`brandingWarning`; the "Generated with Nautaz Browser" credit always stays. Change brands only
+when the user asks.
+
+```json
+{"method":"artifacts","params":{"action":"reportBrands"}}
+{"method":"artifacts","params":{"action":"previewReportBrand","brand":{"name":"Acme QA","colors":{"primary":"#0055AA"}}}}
+{"method":"artifacts","params":{"action":"setReportBrand","id":"acme","brand":{"name":"Acme QA","issuer":{"name":"Acme Corp","url":"https://acme.example"},"colors":{"primary":"#0055AA"},"footer":"Confidential","locale":"en"}}}
+{"method":"artifacts","params":{"action":"setDefaultReportBrand","id":"acme"}}
+{"method":"artifacts","params":{"action":"reportBrand","id":"acme"}}
+{"method":"artifacts","params":{"action":"resetReportBrand","id":"acme","fields":["footer"]}}
+{"method":"artifacts","params":{"action":"setDefaultReportBrand","id":null}}
+{"method":"artifacts","params":{"action":"deleteReportBrand","id":"acme"}}
+```
+
+```jsonc
+// setReportBrand with a logo from the uploads folder
+{"action":"setReportBrand","id":"globex","logoRoot":"uploads",
+ "brand":{"name":"Globex","issuer":{"name":"Globex Inc","logo":"globex.png"}}}
+// reportBrand
+{"id":"acme","name":"Acme QA","readOnly":false,"default":true,
+ "fields":{"issuer":{"source":"saved","name":"Acme Corp","logo":{"mime":"image/png","bytes":2048,"sha256":"…"}},
+           "colors":{"primary":{"source":"saved","requested":"#0055AA","used":"#0055AA"},…}},
+ "warnings":[]}
+```
+
+Errors: `BRAND_NOT_FOUND` (also an unknown `brand` id on export: no silent fallback),
+`BRAND_READ_ONLY`, `BRAND_LIMIT`, `BRAND_STORE_INVALID`, `BRAND_LOGO_NOT_FOUND`,
+`BRAND_LOGO_INVALID`, `PATH_NOT_ALLOWED`.
 
 Upload limits: global (not per space), each limit 1 MiB–64 GiB and the total ≥ the per-file
 limit (`INVALID_ARGUMENT` otherwise; a missing field keeps its saved/default value). Precedence

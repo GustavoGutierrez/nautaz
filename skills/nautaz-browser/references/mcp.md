@@ -238,7 +238,7 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `metrics` | `space`, `scope` (default `all`), `since`, `limit` | `metrics` |
 | `memory` | `space?` | `memory` (app total + per-space process RAM) |
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
-| `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
+| `evidence` | `space`, `evidenceAction` (sent as `action`: `start`/`stop`/`status`/`export`/`exportPreview`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease`, `report` (object, spec 044-A: `format`, `profile`, `locale`, `exclude`, `sections`, `expect`, `maxHtmlBytes`, `brand` — over MCP `brand` is only a saved brand id; an inline brand object is refused with `-32602`) | `evidence` |
 | `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `style`, `align` (also with `assert`), `compare`, `ruler list`, `draw list`) | `canopy` (no lease) |
 | `cookies` | `space?`, `cookies` (object: cookies `action` + parameters) — only reads (`sources`, `default`, `list`) | `cookies` (no lease) |
 | `route` | `space`, `route` (object: `{"action":"list"}`) | `route` (no lease) |
@@ -246,7 +246,7 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `har` | `space`, `har?` (object: `since`, `urlContains`, `resourceType`) | `har` (file path; no bodies) |
 | `trace` | `space`, `lease`, `trace` (object: `action` `start`/`stop`/`status`, `categories`) | `trace` (one per process) |
 | `storage` | `space`, `storage` (object: `action` `list`/`get` + `keys`/`indexedDb`, `origin?`, `area?`, `cursor?`, `limit?`) | `storage` (no lease; sensitive values `[redacted]`) |
-| `artifacts` | — | `artifacts` `action:"dirs"` (spec 019: effective output folders and the default recording format; read-only — changing them is the user's call, through the CLI/socket `artifacts` command) |
+| `artifacts` | `brand?` | `artifacts` `action:"dirs"` (spec 019: effective output folders and the default recording format; read-only — changing them is the user's call, through the CLI/socket `artifacts` command). Spec 044-A: `brand:"*"` lists the saved report brands (`reportBrands`), `brand:"<id>"` reads one (`reportBrand`). Creating, changing, deleting or choosing the default brand is not in MCP (CLI/socket only) |
 
 A Canopy read sent to `act`, or an overlay change sent to `inspect`, is rejected with `-32602`
 before the daemon is called; `space`/`lease` inside the `canopy` object are rejected too. In a
@@ -289,6 +289,8 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
 {"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"memory"}}}
 {"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"artifacts"}}}
+{"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"artifacts","brand":"*"}}}
+{"jsonrpc":"2.0","id":39,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"exportPreview","report":{"format":"html","locale":"es","brand":"nautaz"}}}}
 {"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"activity","space":"SP","kinds":["command","navigation"],"limit":20}}}
 {"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"}}}}}
 {"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"act","arguments":{"action":"canopy","space":"SP","canopy":{"action":"highlight","selector":"h1","step":1,"label":"Title"}}}}

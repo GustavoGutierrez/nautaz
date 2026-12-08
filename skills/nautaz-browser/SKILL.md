@@ -72,6 +72,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
 | Inspect a specific HTML block | `html` with `selector` + `strip` |
 | SEO / head / metadata | `meta` (issues + sections), recipe in `references/recipes.md` |
+| QA report to share (HTML/ZIP, CTRF) | `evidence` `exportPreview` then `export` (`expect`, `exclude`, `brand`); recipe 27 |
 | Save the page as a document (print CSS, every page) | `pdf` (`paper`, `landscape`, `margins`, `pageRanges`, `media:"screen"`; lease-gated); MCP `observe` `action:"pdf"`; plan step `{"op":"pdf"}` |
 | Read or write `localStorage`/`sessionStorage` (feature flags, a cart, a setting) | `storage` `list` (keys and sizes) / `get` `keys` (values; sensitive ones `[redacted]`) / `set` `items` / `remove` / `clear` (writes need the lease), `area:"session"`; `indexedDb` lists databases, stores and counts (no values). Only origins loaded in the space. MCP `inspect`/`act` `action:"storage"` |
 | Save a logged-in session and reuse it later | `state save` `{name:"tienda.json", domains:[…]}` (state folder) or `{path:"/abs/…/tienda.json"}` (CLI only; the path is the user's choice); 0600, cookies + `localStorage`, spec 017 policy, `encrypt:true` if the user wants it encrypted; later a **new** space + `state load` with the same `domains` before navigating (`cookies clear` `session:ID` undoes it). MCP: `act` `action:"state"` with `name` only |
@@ -248,5 +249,5 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 - `references/gherkin.md` — typed ES/EN step vocabulary (Cucumber Expressions), aliases (`--steps`), `@shared-space`, `--step-timeout`, DataTables/DocStrings, `--dry-run`/`--list-steps`/`suggest`, tags, secrets, JSON/JUnit/NDJSON reports, worked features
 - `references/testing.md` — E2E with waits/plans, evidence, repo E2E scripts and gates
 - `references/errors.md` — every error code and what to do
-- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression
+- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression, shareable QA report
 - `scripts/` — `nautaz_client.py`, `demo_fixture.py`, `check_examples.py`; `assets/` — demo features and `steps.nautaz.json` (alias example)

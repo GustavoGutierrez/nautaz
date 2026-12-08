@@ -1,0 +1,32 @@
+<!-- nautaz.report/v1 · reusable fragments. Each part starts with <!--part:NAME--> and ends
+     with <!--/part-->; the renderer fills its {{placeholders}} (text escaped). -->
+<!--part:section-->
+<section id="{{id}}" aria-labelledby="h-{{id}}">
+  <h2 id="h-{{id}}">{{title}}</h2>
+  {{body}}
+</section>
+<!--/part-->
+<!--part:toc_item--><li><a href="#{{id}}">{{title}}</a></li><!--/part-->
+<!--part:tile--><div class="tile"><div class="label">{{label}}</div><div class="value">{{value}}</div><div class="delta">{{detail}}</div></div><!--/part-->
+<!--part:mark--><span class="mark"><img class="sym-light" src="{{light}}" alt="Nautaz" width="48" height="48">{{dark}}</span><!--/part-->
+<!--part:mark_dark--><img class="sym-dark" src="{{src}}" alt="Nautaz" width="48" height="48"><!--/part-->
+<!--part:logo--><span class="logo"><img src="{{src}}" alt="{{alt}}"></span><!--/part-->
+<!--part:recipient--><div class="recipient"><div class="sub">{{label}}</div>{{logo}}<div><strong>{{name}}</strong></div></div><!--/part-->
+<!--part:issuer_line--><span>{{label}} <strong>{{name}}</strong>{{url}}</span><!--/part-->
+<!--part:option--><option value="{{value}}">{{label}}</option><!--/part-->
+<!--part:badge--><span class="badge s-{{status}}"><span class="ico" aria-hidden="true">{{icon}}</span>{{label}}</span><!--/part-->
+<!--part:sev--><span class="sev">{{label}}</span><!--/part-->
+<!--part:notice--><p class="notice" role="note">{{text}}</p><!--/part-->
+<!--part:note_item--><li>{{text}}</li><!--/part-->
+<!--part:empty--><p class="empty">{{text}}</p><!--/part-->
+<!--part:table--><div class="table-wrap"><table><thead><tr>{{head}}</tr></thead><tbody>{{rows}}</tbody></table></div><!--/part-->
+<!--part:th--><th scope="col" class="{{class}}">{{text}}</th><!--/part-->
+<!--part:td--><td class="{{class}}">{{body}}</td><!--/part-->
+<!--part:row--><tr id="{{id}}" class="{{class}}" tabindex="-1" data-filterable data-space="{{space}}" data-severity="{{severity}}" data-type="{{type}}">{{cells}}</tr><!--/part-->
+<!--part:plain_row--><tr>{{cells}}</tr><!--/part-->
+<!--part:frame_link--><a href="#att-{{id}}">{{label}}</a><!--/part-->
+<!--part:figure--><figure class="chart" aria-labelledby="cap-{{id}}"><figcaption id="cap-{{id}}">{{title}}</figcaption>{{svg}}{{legend}}{{note}}<details class="tv"><summary>{{table_label}}</summary>{{table}}</details></figure><!--/part-->
+<!--part:legend_item--><li><span class="sw m-{{status}}" aria-hidden="true"></span>{{label}}</li><!--/part-->
+<!--part:card--><article class="card" data-filterable data-space="{{space}}" data-severity="{{severity}}" data-type="assertion"><h3>{{title}}</h3>{{badge}} <span class="sub">#{{seq}} · {{reason}}</span><div class="table-wrap"><table><tbody>{{rows}}</tbody></table></div><div class="images">{{images}}</div></article><!--/part-->
+<!--part:image--><figure id="att-{{id}}"><img class="shot" src="{{src}}" alt="{{caption}}" loading="lazy"><figcaption>{{caption}}</figcaption></figure><!--/part-->
+<!--part:missing_image--><figure id="att-{{id}}"><figcaption>{{caption}} · {{missing}}</figcaption></figure><!--/part-->
