@@ -27,6 +27,7 @@ pub fn layer_label(tool: CanopyTool) -> Key {
         CanopyTool::Rulers => Key::CanopyRulers,
         CanopyTool::Drawings => Key::CanopyDrawings,
         CanopyTool::Marks => Key::CanopyMarks,
+        CanopyTool::Reference => Key::CanopyReference,
     }
 }
 
@@ -34,7 +35,7 @@ pub fn layer_label(tool: CanopyTool) -> Key {
 pub fn is_content_layer(tool: CanopyTool) -> bool {
     matches!(
         tool,
-        CanopyTool::Rulers | CanopyTool::Drawings | CanopyTool::Marks
+        CanopyTool::Rulers | CanopyTool::Drawings | CanopyTool::Marks | CanopyTool::Reference
     )
 }
 
@@ -460,7 +461,26 @@ mod tests {
         let names: Vec<_> = content.iter().map(|r| r.tool).collect();
         assert_eq!(
             names,
-            [CanopyTool::Rulers, CanopyTool::Drawings, CanopyTool::Marks]
+            [
+                CanopyTool::Rulers,
+                CanopyTool::Drawings,
+                CanopyTool::Marks,
+                CanopyTool::Reference
+            ]
+        );
+        // Spec 049 R10: annotations live in the drawings layer; the mockup overlay is its
+        // own content layer, named in both languages.
+        assert_eq!(
+            tr(Locale::Es, layer_label(CanopyTool::Drawings)),
+            "Dibujos y anotaciones"
+        );
+        assert_eq!(
+            tr(Locale::En, layer_label(CanopyTool::Reference)),
+            "Reference (mockup)"
+        );
+        assert_eq!(
+            tr(Locale::Es, layer_label(CanopyTool::Reference)),
+            "Referencia (maqueta)"
         );
         // Active content: checked, no hint. Inactive content: empty or hidden.
         let drawings = &content[1];
