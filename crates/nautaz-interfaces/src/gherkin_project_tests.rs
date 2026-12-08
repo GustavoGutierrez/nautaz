@@ -119,6 +119,15 @@ fn e04_invalid_profiles_name_the_field_before_any_browser() {
     assert!(with(r#"{"viewports": ["mobile", "mobile"]}"#).contains("duplicate"));
     assert!(with(r#"{"artifactsDir": "../out"}"#).starts_with("artifactsDir"));
     assert!(with(r#"{"artifactsDir": "/tmp/out"}"#).starts_with("artifactsDir"));
+    if cfg!(windows) {
+        // Not absolute on Windows, yet outside the profile's folder.
+        assert!(with(r#"{"artifactsDir": "\\tmp\\out"}"#).starts_with("artifactsDir"));
+        assert!(with(r#"{"artifactsDir": "C:out"}"#).starts_with("artifactsDir"));
+        assert!(
+            with(r#"{"suites": [{"id": "a", "features": ["/features/smoke.feature"]}]}"#)
+                .starts_with("suites[0].features[0]")
+        );
+    }
     assert!(with(r#"{"suites": []}"#).starts_with("suites"));
     assert!(
         with(r#"{"suites": [{"id": "a", "features": ["features/missing.feature"]}]}"#)

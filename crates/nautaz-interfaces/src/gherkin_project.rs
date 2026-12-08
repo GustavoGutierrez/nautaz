@@ -136,14 +136,17 @@ fn check_keys(
 }
 
 /// A path of the profile, relative to its folder; never absolute or with `..` (the
-/// profile is versioned with the repository and must not reach outside it).
+/// profile is versioned with the repository and must not reach outside it). Only plain
+/// names count: on Windows `/tmp/out` (drive root) and `C:out` (drive) are not absolute
+/// yet still leave the folder.
 fn profile_path(base: &Path, raw: &str, field: &str) -> Result<PathBuf, CommandError> {
     let path = Path::new(raw);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    if !path.components().all(|c| {
+        matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
         return Err(invalid(
             field,
             "must be relative to the profile, without `..`",

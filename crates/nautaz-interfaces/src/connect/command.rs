@@ -827,9 +827,15 @@ mod tests {
                 mode: Mode::Revert { expect: None }
             }
         );
+        // `--socket` is a named pipe on Windows and a socket path elsewhere.
+        let socket = if cfg!(windows) {
+            r"\\.\pipe\nautaz-n"
+        } else {
+            "/tmp/n.sock"
+        };
         assert_eq!(
-            parse_ok(&["generic", "--manual", "--socket", "/tmp/n.sock"]).socket,
-            PathBuf::from("/tmp/n.sock")
+            parse_ok(&["generic", "--manual", "--socket", socket]).socket,
+            PathBuf::from(socket)
         );
         for bad in [
             &["vim"][..],

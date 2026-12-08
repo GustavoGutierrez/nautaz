@@ -285,23 +285,41 @@ mod tests {
 
     fn joined(path: Option<PathBuf>) -> Option<Vec<String>> {
         path.map(|p| {
+            // The root reads "\\" on a Windows host: spell it "/" so one expectation fits both.
             p.components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .map(|c| match c {
+                    std::path::Component::RootDir => "/".to_string(),
+                    c => c.as_os_str().to_string_lossy().into_owned(),
+                })
                 .collect()
         })
     }
 
     #[test]
     fn s042c_c06_user_data_dirs_per_platform() {
-        let get = env(&[
+        // `XDG_CONFIG_HOME` only counts when absolute, and "/x" has no drive on a Windows
+        // host: use a path that is absolute where the test runs.
+        const XDG: &str = if cfg!(windows) { r"C:\x" } else { "/x" };
+        static VARS: [(&str, &str); 3] = [
             ("HOME", "/h"),
             ("LOCALAPPDATA", "/lad"),
-            ("XDG_CONFIG_HOME", "/x"),
-        ]);
+            ("XDG_CONFIG_HOME", XDG),
+        ];
+        let get = env(&VARS);
         assert_eq!(
-            joined(user_data_dir(Platform::Linux, BrowserKind::Brave, &get)).unwrap(),
-            ["/", "x", "BraveSoftware", "Brave-Browser"]
+            joined(user_data_dir(Platform::Linux, BrowserKind::Brave, &get)),
+            joined(Some(
+                PathBuf::from(XDG)
+                    .join("BraveSoftware")
+                    .join("Brave-Browser")
+            ))
         );
+        if cfg!(unix) {
+            assert_eq!(
+                joined(user_data_dir(Platform::Linux, BrowserKind::Brave, &get)).unwrap(),
+                ["/", "x", "BraveSoftware", "Brave-Browser"]
+            );
+        }
         assert_eq!(
             joined(user_data_dir(Platform::MacOs, BrowserKind::Chrome, &get)).unwrap(),
             [
