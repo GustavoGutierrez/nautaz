@@ -11,7 +11,7 @@
 //! spaces. `seq` is the order in which an entry was recorded (the cursor); `atMs` is the
 //! time of the fact itself (Unix milliseconds).
 
-use crate::CommandError;
+use crate::{CommandError, Provenance, Via};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -82,6 +82,11 @@ pub enum ActivityDetail {
         code: Option<String>,
         duration_ms: f64,
         source: ActivitySource,
+        /// Spec 042-B: who sent it (`user`, a client name or `local`); attribution only.
+        client: String,
+        via: Via,
+        /// Session id of a tagged client (`connections`), else `null`.
+        connection: Option<String>,
     },
     Navigation {
         navigation_id: u64,
@@ -148,6 +153,8 @@ pub struct ActivityQuery {
     pub since: Option<u64>,
     /// `None`: every kind.
     pub kinds: Option<Vec<String>>,
+    /// Spec 042-B: `None`: every sender.
+    pub from: Option<Vec<String>>,
 }
 
 impl ActivityQuery {
@@ -179,15 +186,55 @@ impl ActivityQuery {
             limit,
             since,
             kinds,
+            from: None,
         })
     }
 
+    /// Spec 042-B: keep only commands whose label, channel or connection id is in `from`
+    /// (page events have no sender and drop out).
+    pub fn with_from(mut self, from: Option<Vec<String>>) -> Result<Self, CommandError> {
+        if let Some(from) = &from {
+            if from.is_empty() || from.len() > MAX_ACTIVITY_FROM {
+                return Err(CommandError::invalid_argument(format!(
+                    "activity from must list 1..={MAX_ACTIVITY_FROM} labels, channels or connection ids"
+                )));
+            }
+            if from
+                .iter()
+                .any(|value| value.is_empty() || value.len() > crate::CLIENT_ID_MAX)
+            {
+                return Err(CommandError::invalid_argument(format!(
+                    "activity from values must be 1..={} characters",
+                    crate::CLIENT_ID_MAX
+                )));
+            }
+        }
+        self.from = from;
+        Ok(self)
+    }
+
     fn accepts(&self, entry: &ActivityEntry) -> bool {
-        self.kinds
+        let kind = self
+            .kinds
             .as_ref()
-            .is_none_or(|kinds| kinds.iter().any(|k| k == entry.detail.kind()))
+            .is_none_or(|kinds| kinds.iter().any(|k| k == entry.detail.kind()));
+        let from = self.from.as_ref().is_none_or(|from| match &entry.detail {
+            ActivityDetail::Command {
+                client,
+                via,
+                connection,
+                ..
+            } => from.iter().any(|value| {
+                value == client || value == via.as_str() || connection.as_ref() == Some(value)
+            }),
+            _ => false,
+        });
+        kind && from
     }
 }
+
+/// Values of `activity` `from` at once.
+pub const MAX_ACTIVITY_FROM: usize = 16;
 
 /// Page event streams of the `status` view: (array key, dropped key).
 const EVENT_STREAMS: [(&str, &str); 4] = [
@@ -340,6 +387,32 @@ impl ActivityLog {
         code: Option<&str>,
         duration_ms: f64,
     ) {
+        let provenance = crate::provenance(source, None);
+        self.record_command_from(
+            space,
+            at_ms,
+            source,
+            &provenance,
+            method,
+            ok,
+            code,
+            duration_ms,
+        );
+    }
+
+    /// Spec 042-B: [`Self::record_command`] with the sender of the command.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_command_from(
+        &mut self,
+        space: &str,
+        at_ms: u64,
+        source: ActivitySource,
+        provenance: &Provenance,
+        method: &str,
+        ok: bool,
+        code: Option<&str>,
+        duration_ms: f64,
+    ) {
         if ACTIVITY_UNRECORDED.contains(&method) {
             return;
         }
@@ -353,6 +426,9 @@ impl ActivityLog {
                 code: code.map(str::to_owned),
                 duration_ms,
                 source,
+                client: provenance.client.clone(),
+                via: provenance.via,
+                connection: provenance.connection.clone(),
             },
         );
     }
@@ -512,6 +588,7 @@ impl ActivityLog {
             "eventsMissed": log.map_or(0, |l| l.missed),
             "capacity": {"commands": MAX_ACTIVITY_COMMANDS, "events": MAX_ACTIVITY_EVENTS},
             "kinds": query.kinds.clone().unwrap_or_else(|| ACTIVITY_KINDS.iter().map(|k| (*k).to_owned()).collect()),
+            "from": query.from,
             "redaction": "no parameters, typed text, error messages, dialog texts, file names or consent texts; URLs redacted as in status",
         })
     }
@@ -520,6 +597,7 @@ impl ActivityLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CLIENT_ID_MAX, ClientTag, provenance};
 
     fn all() -> ActivityQuery {
         ActivityQuery::new(Some(MAX_ACTIVITY_LIMIT), None, None).unwrap()
@@ -580,7 +658,8 @@ mod tests {
         assert_eq!(
             entry,
             json!({"seq": 1, "atMs": 10, "kind": "command", "method": "navigate", "ok": true,
-                   "code": null, "durationMs": 3.5, "source": "socket"})
+                   "code": null, "durationMs": 3.5, "source": "socket",
+                   "client": "local", "via": "socket", "connection": null})
         );
         let (b, _) = log.entries("b", &all());
         assert_eq!(b[0].detail.kind(), "command");
@@ -610,6 +689,103 @@ mod tests {
         assert!(log.entries("a", &all()).0.is_empty());
         assert_eq!(log.last_seq("a"), 0);
         assert!(log.last_seq("b") > 0);
+    }
+
+    #[test]
+    fn s042b_c04_activity_records_provenance_and_filters_by_it() {
+        let mut log = ActivityLog::default();
+        let claude = ClientTag {
+            id: "m-1".into(),
+            kind: "mcp".into(),
+            name: Some("claude-code".into()),
+            version: None,
+        }
+        .sanitize()
+        .unwrap();
+        let codex = ClientTag {
+            id: "m-2".into(),
+            kind: "mcp".into(),
+            name: Some("codex-mcp-client".into()),
+            version: None,
+        }
+        .sanitize()
+        .unwrap();
+        let a = provenance(ActivitySource::Socket, Some(&claude));
+        let b = provenance(ActivitySource::Socket, Some(&codex));
+        let user = provenance(ActivitySource::Ui, None);
+        log.record_command_from(
+            "s",
+            1,
+            ActivitySource::Socket,
+            &a,
+            "navigate",
+            true,
+            None,
+            1.0,
+        );
+        log.record_command_from("s", 2, ActivitySource::Socket, &b, "click", true, None, 1.0);
+        log.record_command_from("s", 3, ActivitySource::Ui, &user, "type", true, None, 1.0);
+        log.harvest(
+            "s",
+            &status_with(json!({"navigationEvents": [{"navigationId": 1, "type": "start", "url": "https://a.test/", "atMs": 4}]})),
+            0,
+            0,
+        );
+        let (all_entries, _) = log.entries("s", &all());
+        let entry = serde_json::to_value(&all_entries[0]).unwrap();
+        assert_eq!(entry["client"], "claude-code");
+        assert_eq!(entry["via"], "mcp");
+        assert_eq!(entry["connection"], "m-1");
+        assert_eq!(entry["source"], "socket");
+        let labels: std::collections::BTreeSet<String> = all_entries
+            .iter()
+            .filter_map(|e| match &e.detail {
+                ActivityDetail::Command { client, .. } => Some(client.clone()),
+                _ => None,
+            })
+            .collect();
+        // Two agents and the person: three distinct provenances.
+        assert_eq!(labels.len(), 3);
+        // `from` matches a label, a channel or a connection id; page events drop out.
+        let from = |values: &[&str]| {
+            ActivityQuery::new(None, None, None)
+                .unwrap()
+                .with_from(Some(values.iter().map(|v| (*v).to_owned()).collect()))
+                .unwrap()
+        };
+        let methods = |q: &ActivityQuery| -> Vec<String> {
+            log.entries("s", q)
+                .0
+                .iter()
+                .map(|e| match &e.detail {
+                    ActivityDetail::Command { method, .. } => method.clone(),
+                    other => other.kind().to_owned(),
+                })
+                .collect()
+        };
+        assert_eq!(methods(&from(&["claude-code"])), ["navigate"]);
+        assert_eq!(methods(&from(&["m-2"])), ["click"]);
+        assert_eq!(methods(&from(&["user"])), ["type"]);
+        assert_eq!(methods(&from(&["mcp"])), ["navigate", "click"]);
+        assert_eq!(methods(&from(&["user", "m-1"])), ["navigate", "type"]);
+        assert_eq!(methods(&all()).len(), 4);
+        assert_eq!(
+            ActivityQuery::new(None, None, None)
+                .unwrap()
+                .with_from(Some(vec![]))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        let too_long = "x".repeat(CLIENT_ID_MAX + 1);
+        assert!(
+            ActivityQuery::new(None, None, None)
+                .unwrap()
+                .with_from(Some(vec![too_long]))
+                .is_err()
+        );
+        let result = log.query("s", &from(&["user"]));
+        assert_eq!(result["from"], json!(["user"]));
     }
 
     #[test]

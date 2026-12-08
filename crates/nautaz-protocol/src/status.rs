@@ -54,6 +54,9 @@ pub struct StatusView {
     pub consent_events_dropped: u64,
     /// Spec 017: cookie imports into this space (source, domains, counts; never values).
     pub cookie_sessions: Vec<CookieSession>,
+    /// Spec 042-B: the QA profile the space was opened on (absent = ephemeral).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub cursor: Option<(i32, i32)>,
     pub dialog: Option<PendingDialog>,
     pub dialog_events: Vec<DialogEvent>,

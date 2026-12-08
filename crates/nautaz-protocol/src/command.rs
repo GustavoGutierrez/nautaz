@@ -37,6 +37,9 @@ pub enum Command {
     Create {
         #[serde(default)]
         viewport: Viewport,
+        /// Spec 042-B (C05): open the space on a named persistent QA profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     #[serde(rename = "space.close")]
     Close {
@@ -304,6 +307,9 @@ pub enum Command {
         since: Option<u64>,
         #[serde(default)]
         kinds: Option<Vec<String>>,
+        /// Spec 042-B: only commands sent by these labels, channels or connection ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Vec<String>>,
     },
     /// Spec 011: memory of the app process tree and of each space (read-only).
     #[serde(rename = "memory")]
@@ -561,6 +567,13 @@ pub enum Command {
     /// recording format, read and changed at runtime (host-level, no space, no lease).
     #[serde(rename = "artifacts")]
     Artifacts(Box<ArtifactsQuery>),
+    /// Spec 042-B (C04): connections seen by the host; pause, resume or revoke one
+    /// (host-level, no space, no lease; never over MCP).
+    #[serde(rename = "connections")]
+    Connections(Box<ConnectionsQuery>),
+    /// Spec 042-B (C05): named persistent QA profiles (host-level: list, create, delete).
+    #[serde(rename = "profiles")]
+    Profiles(Box<ProfilesQuery>),
     /// Spec 026: per-space network interception rules (opt-in by `policy.routes`).
     #[serde(rename = "route")]
     Route(Box<RouteQuery>),
@@ -706,7 +719,13 @@ impl Command {
 
     pub fn validate(&self) -> Result<(), CommandError> {
         match self {
-            Self::Create { viewport } | Self::Resize { viewport, .. } => viewport.validate()?,
+            Self::Create { viewport, profile } => {
+                viewport.validate()?;
+                if let Some(profile) = profile {
+                    validate_qa_profile_name(profile)?;
+                }
+            }
+            Self::Resize { viewport, .. } => viewport.validate()?,
             Self::Navigate { url, .. } => validate_navigation_url(url)?,
             Self::Type {
                 text,
@@ -900,6 +919,8 @@ impl Command {
             Self::Group(query) => query.validate()?,
             Self::Cookies(query) => query.validate()?,
             Self::Artifacts(query) => query.validate()?,
+            Self::Connections(query) => query.validate()?,
+            Self::Profiles(query) => query.validate()?,
             Self::Route(query) => query.validate()?,
             Self::Har(query) => query.validate()?,
             Self::Trace(query) => query.validate()?,
@@ -959,13 +980,14 @@ impl Command {
                 limit,
                 since,
                 kinds,
+                from,
             } => {
                 if space.is_empty() || space.len() > 128 {
                     return Err(CommandError::invalid_argument(
                         "activity space must be 1-128 characters",
                     ));
                 }
-                ActivityQuery::new(*limit, *since, kinds.clone())?;
+                ActivityQuery::new(*limit, *since, kinds.clone())?.with_from(from.clone())?;
             }
             Self::Memory { space: Some(space) } if space.is_empty() || space.len() > 128 => {
                 return Err(CommandError::invalid_argument(
@@ -1363,6 +1385,8 @@ impl Command {
                 | Self::Memory { .. }
                 | Self::Activity { .. }
                 | Self::Artifacts(_)
+                | Self::Connections(_)
+                | Self::Profiles(_)
                 | Self::Metrics { .. }
                 | Self::Resources { .. }
                 | Self::Console { .. }

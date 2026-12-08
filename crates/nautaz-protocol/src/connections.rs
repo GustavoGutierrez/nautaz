@@ -1,0 +1,862 @@
+//! Spec 042-B (C04): who acts on a space, and pausing or revoking a connection.
+//!
+//! A socket client may tag each request with `client` (`{id, kind, name?, version?}`):
+//! `nautaz mcp` sends one id per server process (an MCP session) and the host's
+//! `clientInfo`, `nautaz cli` and `nautaz gherkin` their own kind. The host keeps a bounded
+//! registry of those connections and derives a **provenance** for every command: a label
+//! (`claude-code`, `local`, `user`), the channel (`mcp`, `cli`, `gherkin`, `socket`,
+//! `stdin`, `ui`) and the connection id.
+//!
+//! The tag is self-reported and spoofable: it is attribution and a convenience to stop an
+//! agent, never authority. Leases stay the only authorization; a label never skips one,
+//! and the reserved labels (`user`, `local`) cannot be claimed by a client.
+//!
+//! Pausing a connection rejects its new mutations with `CONNECTION_PAUSED` before they
+//! reach the engine (reads still work); resuming is an explicit `connections resume`.
+//! Revoking rejects every new request of that connection with `CONNECTION_REVOKED` until
+//! the client reconnects (a new MCP session is a new connection). A command already
+//! running is never interrupted: it ends, or `cancel` stops it as always.
+
+use super::*;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// Connections kept at once (the least recently seen active one is evicted first).
+pub const MAX_CONNECTIONS: usize = 64;
+/// Spaces remembered per connection (most recent last).
+pub const MAX_CONNECTION_SPACES: usize = 8;
+pub const CLIENT_ID_MAX: usize = 64;
+const CLIENT_NAME_MAX: usize = 64;
+const CLIENT_VERSION_MAX: usize = 32;
+/// Labels only the host gives: the person at the window and an unidentified client.
+pub const LABEL_USER: &str = "user";
+pub const LABEL_LOCAL: &str = "local";
+/// Client names that map to [`LABEL_LOCAL`] (never impersonate the window or the host).
+pub const RESERVED_CLIENT_NAMES: [&str; 6] = ["user", "local", "ui", "stdin", "window", "nautaz"];
+pub const CONNECTION_ACTIONS: [&str; 4] = ["list", "pause", "resume", "revoke"];
+
+/// The `client` member of a request envelope, as sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientTag {
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// How a command reached the host, with the client kind when it said one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    Mcp,
+    Cli,
+    Gherkin,
+    /// A socket client that did not tag its requests.
+    Socket,
+    Stdin,
+    Ui,
+}
+
+impl Via {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::Cli => "cli",
+            Self::Gherkin => "gherkin",
+            Self::Socket => "socket",
+            Self::Stdin => "stdin",
+            Self::Ui => "ui",
+        }
+    }
+}
+
+/// A validated, sanitized client tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    pub id: String,
+    pub via: Via,
+    /// Sanitized name; `None` when absent, empty or reserved.
+    pub name: Option<String>,
+    pub version: Option<String>,
+}
+
+/// Who sent one command: label, channel and connection (tagged clients only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Provenance {
+    /// `user` (the window), the client's name, or `local`.
+    pub client: String,
+    pub via: Via,
+    pub connection: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionState {
+    Active,
+    Paused,
+    Revoked,
+}
+
+impl ConnectionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Revoked => "revoked",
+        }
+    }
+}
+
+fn sanitize(raw: &str, max: usize) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'))
+        .take(max)
+        .collect();
+    let trimmed = kept.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+impl ClientTag {
+    /// Checks the id and kind and sanitizes the name and version (`[A-Za-z0-9._ -]`).
+    pub fn sanitize(&self) -> Result<Client, CommandError> {
+        let id_ok = !self.id.is_empty()
+            && self.id.len() <= CLIENT_ID_MAX
+            && self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !id_ok {
+            return Err(CommandError::invalid_argument(format!(
+                "client.id must be 1..={CLIENT_ID_MAX} characters of [A-Za-z0-9._-]"
+            )));
+        }
+        let via = match self.kind.as_str() {
+            "mcp" => Via::Mcp,
+            "cli" => Via::Cli,
+            "gherkin" => Via::Gherkin,
+            other => {
+                return Err(CommandError::invalid_argument(format!(
+                    "client.kind {other:?} is not mcp, cli or gherkin"
+                )));
+            }
+        };
+        let name = self
+            .name
+            .as_deref()
+            .and_then(|raw| sanitize(raw, CLIENT_NAME_MAX))
+            .filter(|name| {
+                !RESERVED_CLIENT_NAMES
+                    .iter()
+                    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            });
+        Ok(Client {
+            id: self.id.clone(),
+            via,
+            name,
+            version: self
+                .version
+                .as_deref()
+                .and_then(|raw| sanitize(raw, CLIENT_VERSION_MAX)),
+        })
+    }
+}
+
+/// Provenance of a command from its source and (socket) client.
+pub fn provenance(source: ActivitySource, client: Option<&Client>) -> Provenance {
+    let local = |via| Provenance {
+        client: LABEL_LOCAL.into(),
+        via,
+        connection: None,
+    };
+    match (source, client) {
+        (_, Some(client)) => Provenance {
+            client: client.name.clone().unwrap_or_else(|| LABEL_LOCAL.into()),
+            via: client.via,
+            connection: Some(client.id.clone()),
+        },
+        (ActivitySource::Ui, None) => Provenance {
+            client: LABEL_USER.into(),
+            via: Via::Ui,
+            connection: None,
+        },
+        (ActivitySource::Stdin, None) => local(Via::Stdin),
+        (ActivitySource::Socket, None) => local(Via::Socket),
+    }
+}
+
+/// Commands a paused connection may not send: everything with a side effect. Reads,
+/// `wait`, `cancel`, `space.release` and `connections` itself stay available.
+pub fn is_mutation(command: &Command) -> bool {
+    match command {
+        Command::Connections(_) | Command::Release { .. } | Command::Cancel { .. } => false,
+        Command::Create { .. } | Command::Claim { .. } | Command::Shutdown => true,
+        Command::Profiles(query) => query.action != "list",
+        // Host settings changed by a client count as side effects too.
+        Command::Artifacts(query) => !matches!(
+            query.action,
+            ArtifactsAction::Dirs
+                | ArtifactsAction::UploadLimits
+                | ArtifactsAction::ReportBrands
+                | ArtifactsAction::ReportBrand
+                | ArtifactsAction::PreviewReportBrand
+        ),
+        Command::Cookies(query) => matches!(
+            query.action,
+            CookiesAction::SetDefault | CookiesAction::Import | CookiesAction::Clear
+        ),
+        other => other.requires_lease(),
+    }
+}
+
+/// One connection seen by the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    pub id: String,
+    pub via: Via,
+    pub label: String,
+    pub version: Option<String>,
+    pub state: ConnectionState,
+    pub first_seen_ms: u64,
+    pub last_seen_ms: u64,
+    pub requests: u64,
+    pub rejected: u64,
+    /// Spaces it sent commands to, most recent last.
+    pub spaces: Vec<String>,
+    pub changed_ms: Option<u64>,
+}
+
+impl Connection {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "client": self.label,
+            "via": self.via,
+            "version": self.version,
+            "state": self.state,
+            "firstSeenAt": self.first_seen_ms,
+            "lastSeenAt": self.last_seen_ms,
+            "requests": self.requests,
+            "rejected": self.rejected,
+            "spaces": self.spaces,
+            "changedAt": self.changed_ms,
+        })
+    }
+}
+
+/// The last mutation of a space: who and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceActor {
+    pub provenance: Provenance,
+    pub at_ms: u64,
+}
+
+/// Connections and the last actor of each space, owned by the host.
+#[derive(Debug, Default)]
+pub struct ConnectionRegistry {
+    connections: BTreeMap<String, Connection>,
+    actors: BTreeMap<String, SpaceActor>,
+}
+
+impl ConnectionRegistry {
+    /// Notes a request of `client` and decides whether it may run: revoked → every request
+    /// is refused; paused → mutations are refused. `connections` is never refused, so the
+    /// person can always resume. A label never grants anything here or anywhere else.
+    pub fn admit(
+        &mut self,
+        client: &Client,
+        command: &Command,
+        now_ms: u64,
+    ) -> Result<(), CommandError> {
+        if !self.connections.contains_key(&client.id) {
+            self.evict_for_new();
+        }
+        let connection = self
+            .connections
+            .entry(client.id.clone())
+            .or_insert_with(|| Connection {
+                id: client.id.clone(),
+                via: client.via,
+                label: LABEL_LOCAL.into(),
+                version: None,
+                state: ConnectionState::Active,
+                first_seen_ms: now_ms,
+                last_seen_ms: now_ms,
+                requests: 0,
+                rejected: 0,
+                spaces: Vec::new(),
+                changed_ms: None,
+            });
+        // The label follows the latest `clientInfo`; the state belongs to the session id.
+        connection.label = client.name.clone().unwrap_or_else(|| LABEL_LOCAL.into());
+        if client.version.is_some() {
+            connection.version = client.version.clone();
+        }
+        connection.via = client.via;
+        connection.last_seen_ms = now_ms;
+        connection.requests += 1;
+        let refused = match connection.state {
+            ConnectionState::Revoked => Some(CommandError::new(
+                "CONNECTION_REVOKED",
+                format!(
+                    "Connection {} was revoked in Nautaz; nothing was run. Reconnect the client to start a new session",
+                    connection.id
+                ),
+            )),
+            ConnectionState::Paused if is_mutation(command) => Some(CommandError::new(
+                "CONNECTION_PAUSED",
+                format!(
+                    "Connection {} is paused in Nautaz; nothing was run. Reads still work; the person resumes it",
+                    connection.id
+                ),
+            )),
+            _ => None,
+        };
+        match refused {
+            Some(error) => {
+                connection.rejected += 1;
+                Err(error)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Makes room for one more connection: the least recently seen active one goes first,
+    /// then paused, then revoked (a revoked session is kept as long as possible).
+    fn evict_for_new(&mut self) {
+        if self.connections.len() < MAX_CONNECTIONS {
+            return;
+        }
+        let rank = |state: ConnectionState| match state {
+            ConnectionState::Active => 0,
+            ConnectionState::Paused => 1,
+            ConnectionState::Revoked => 2,
+        };
+        if let Some(victim) = self
+            .connections
+            .values()
+            .min_by_key(|c| (rank(c.state), c.last_seen_ms))
+            .map(|c| c.id.clone())
+        {
+            self.connections.remove(&victim);
+        }
+    }
+
+    /// Records that `provenance` sent a command to `space` (its actor when `mutation`).
+    pub fn note_space(
+        &mut self,
+        space: &str,
+        provenance: &Provenance,
+        mutation: bool,
+        now_ms: u64,
+    ) {
+        if let Some(id) = &provenance.connection
+            && let Some(connection) = self.connections.get_mut(id)
+        {
+            connection.spaces.retain(|s| s != space);
+            connection.spaces.push(space.to_owned());
+            if connection.spaces.len() > MAX_CONNECTION_SPACES {
+                connection.spaces.remove(0);
+            }
+        }
+        if mutation {
+            self.actors.insert(
+                space.to_owned(),
+                SpaceActor {
+                    provenance: provenance.clone(),
+                    at_ms: now_ms,
+                },
+            );
+        }
+    }
+
+    pub fn forget_space(&mut self, space: &str) {
+        self.actors.remove(space);
+    }
+
+    pub fn actor(&self, space: &str) -> Option<&SpaceActor> {
+        self.actors.get(space)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Connection> {
+        self.connections.get(id)
+    }
+
+    pub fn state(&self, id: &str) -> Option<ConnectionState> {
+        self.connections.get(id).map(|c| c.state)
+    }
+
+    /// Connections, most recently seen first.
+    pub fn connections(&self) -> Vec<&Connection> {
+        let mut all: Vec<&Connection> = self.connections.values().collect();
+        all.sort_by(|a, b| b.last_seen_ms.cmp(&a.last_seen_ms).then(a.id.cmp(&b.id)));
+        all
+    }
+
+    /// `pause`, `resume` or `revoke` one connection.
+    pub fn set_state(
+        &mut self,
+        id: &str,
+        action: &str,
+        now_ms: u64,
+    ) -> Result<Value, CommandError> {
+        let Some(connection) = self.connections.get_mut(id) else {
+            return Err(CommandError::new(
+                "CONNECTION_NOT_FOUND",
+                format!("No connection {id:?}; list them with connections"),
+            ));
+        };
+        if connection.state == ConnectionState::Revoked {
+            return Err(CommandError::new(
+                "CONNECTION_REVOKED",
+                format!("Connection {id} was revoked; the client reconnects as a new session"),
+            ));
+        }
+        let next = match action {
+            "pause" => ConnectionState::Paused,
+            "resume" => ConnectionState::Active,
+            "revoke" => ConnectionState::Revoked,
+            other => {
+                return Err(CommandError::invalid_argument(format!(
+                    "unknown connections action {other:?}"
+                )));
+            }
+        };
+        if connection.state != next {
+            connection.state = next;
+            connection.changed_ms = Some(now_ms);
+        }
+        Ok(connection.to_json())
+    }
+
+    /// `connections` result.
+    pub fn execute(
+        &mut self,
+        query: &ConnectionsQuery,
+        now_ms: u64,
+    ) -> Result<Value, CommandError> {
+        query.validate()?;
+        let mut result = match (query.action.as_str(), &query.connection) {
+            (_, Some(id)) => json!({"connection": self.set_state(id, &query.action, now_ms)?}),
+            _ => json!({
+                "connections": self.connections().iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+            }),
+        };
+        result["authority"] = json!("attribution only; leases are the only authorization");
+        Ok(result)
+    }
+}
+
+/// `connections` parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionsQuery {
+    #[serde(default = "default_connections_action")]
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+}
+
+fn default_connections_action() -> String {
+    "list".into()
+}
+
+impl ConnectionsQuery {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        if !CONNECTION_ACTIONS.contains(&self.action.as_str()) {
+            return Err(CommandError::invalid_argument(format!(
+                "connections action must be one of {}",
+                CONNECTION_ACTIONS.join(", ")
+            )));
+        }
+        match (self.action.as_str(), &self.connection) {
+            ("list", Some(_)) => Err(CommandError::invalid_argument(
+                "connections list takes no connection",
+            )),
+            ("list", None) => Ok(()),
+            (_, None) => Err(CommandError::invalid_argument(
+                "connection is required (an id from connections list)",
+            )),
+            (_, Some(id)) if id.is_empty() || id.len() > CLIENT_ID_MAX => Err(
+                CommandError::invalid_argument("connection must be a connection id"),
+            ),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `capabilities.connections`.
+pub fn connections_capability() -> Value {
+    json!({
+        "command": "connections",
+        "actions": CONNECTION_ACTIONS,
+        "envelope": "client {id, kind: mcp|cli|gherkin, name?, version?}",
+        "labels": {"window": LABEL_USER, "unidentified": LABEL_LOCAL, "reserved": RESERVED_CLIENT_NAMES},
+        "maxConnections": MAX_CONNECTIONS,
+        "paused": "CONNECTION_PAUSED on mutations; reads, wait, cancel, space.release and connections still run",
+        "revoked": "CONNECTION_REVOKED on every request until the client reconnects",
+        "authority": "attribution only; leases are the only authorization",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tag(id: &str, kind: &str, name: Option<&str>) -> ClientTag {
+        ClientTag {
+            id: id.into(),
+            kind: kind.into(),
+            name: name.map(str::to_owned),
+            version: Some("2.1.0".into()),
+        }
+    }
+
+    fn command(value: Value) -> Command {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn navigate() -> Command {
+        command(json!({"method":"navigate","params":{"space":"s1","url":"https://a.test/"}}))
+    }
+
+    fn status() -> Command {
+        command(json!({"method":"status","params":{"space":"s1"}}))
+    }
+
+    #[test]
+    fn s042b_c04_client_tags_are_validated_and_sanitized() {
+        let client = tag("m-1a2b", "mcp", Some("claude-code\u{1b}[31m"))
+            .sanitize()
+            .unwrap();
+        assert_eq!(client.via, Via::Mcp);
+        assert_eq!(client.name.as_deref(), Some("claude-code31m"));
+        assert_eq!(client.version.as_deref(), Some("2.1.0"));
+        for kind in ["cli", "gherkin"] {
+            assert!(tag("x", kind, None).sanitize().is_ok());
+        }
+        // The window and stdin are host channels, never a client kind.
+        for kind in ["ui", "stdin", "socket", "", "MCP"] {
+            assert_eq!(
+                tag("x", kind, None).sanitize().unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{kind}"
+            );
+        }
+        let long = "a".repeat(CLIENT_ID_MAX + 1);
+        for id in ["", "has space", "a/b", long.as_str()] {
+            assert_eq!(
+                tag(id, "mcp", None).sanitize().unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{id:?}"
+            );
+        }
+        assert!(
+            tag(&"a".repeat(CLIENT_ID_MAX), "mcp", None)
+                .sanitize()
+                .is_ok()
+        );
+        // Reserved or empty names are no name: the client shows as `local`.
+        for name in ["user", "USER", " local ", "nautaz", "ui", "", "\u{1b}"] {
+            assert_eq!(
+                tag("x", "mcp", Some(name)).sanitize().unwrap().name,
+                None,
+                "{name:?}"
+            );
+        }
+        let unknown =
+            serde_json::from_value::<ClientTag>(json!({"id":"x","kind":"mcp","admin":true}));
+        assert!(unknown.is_err());
+    }
+
+    #[test]
+    fn s042b_c04_request_envelope_carries_an_optional_client_tag() {
+        let tagged: Request = serde_json::from_value(json!({
+            "id": "1", "method": "status", "params": {"space": "s"},
+            "client": {"id": "m-1", "kind": "mcp", "name": "claude-code", "version": "2.1"}
+        }))
+        .unwrap();
+        assert_eq!(tagged.client.unwrap().name.as_deref(), Some("claude-code"));
+        assert!(matches!(tagged.command, Command::Status { .. }));
+        let plain: Request =
+            serde_json::from_value(json!({"id": "2", "method": "capabilities"})).unwrap();
+        assert!(plain.client.is_none());
+        // Unknown members stay rejected, in the envelope and in the tag.
+        assert!(
+            serde_json::from_value::<Request>(
+                json!({"id": "3", "method": "capabilities", "owner": "x"})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<Request>(json!({
+                "id": "4", "method": "capabilities", "client": {"id": "m", "kind": "mcp", "role": "admin"}
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn s042b_c04_provenance_labels_three_distinct_origins() {
+        let claude = tag("m-1", "mcp", Some("claude-code")).sanitize().unwrap();
+        let anon = tag("m-2", "mcp", None).sanitize().unwrap();
+        let cli = tag("cli", "cli", None).sanitize().unwrap();
+        let p = provenance(ActivitySource::Socket, Some(&claude));
+        assert_eq!(
+            (p.client.as_str(), p.via, p.connection.as_deref()),
+            ("claude-code", Via::Mcp, Some("m-1"))
+        );
+        let p = provenance(ActivitySource::Socket, Some(&anon));
+        assert_eq!((p.client.as_str(), p.via), (LABEL_LOCAL, Via::Mcp));
+        let p = provenance(ActivitySource::Socket, Some(&cli));
+        assert_eq!((p.client.as_str(), p.via), (LABEL_LOCAL, Via::Cli));
+        let p = provenance(ActivitySource::Socket, None);
+        assert_eq!(
+            (p.client.as_str(), p.via, p.connection),
+            (LABEL_LOCAL, Via::Socket, None)
+        );
+        let p = provenance(ActivitySource::Stdin, None);
+        assert_eq!((p.client.as_str(), p.via), (LABEL_LOCAL, Via::Stdin));
+        let p = provenance(ActivitySource::Ui, None);
+        assert_eq!((p.client.as_str(), p.via), (LABEL_USER, Via::Ui));
+        // A client tag never turns into the window, even on the stdin/ui channels.
+        let fake_user = tag("m-3", "mcp", Some("user")).sanitize().unwrap();
+        assert_eq!(
+            provenance(ActivitySource::Socket, Some(&fake_user)).client,
+            LABEL_LOCAL
+        );
+    }
+
+    #[test]
+    fn s042b_c04_mutations_are_classified() {
+        for value in [
+            json!({"method":"navigate","params":{"space":"s","url":"https://a.test/"}}),
+            json!({"method":"click","params":{"space":"s","x":1,"y":1}}),
+            json!({"method":"space.create","params":{}}),
+            json!({"method":"space.close","params":{"space":"s"}}),
+            json!({"method":"space.claim","params":{"space":"s","owner":"a"}}),
+            json!({"method":"shutdown"}),
+            json!({"method":"plan","params":{"space":"s","steps":[{"op":"navigate","url":"https://a.test/"}]}}),
+            json!({"method":"artifacts","params":{"action":"setDirs","pdf":"/tmp/x"}}),
+            json!({"method":"cookies","params":{"action":"setDefault","reset":true}}),
+        ] {
+            assert!(is_mutation(&command(value.clone())), "{value}");
+        }
+        for value in [
+            json!({"method":"status","params":{"space":"s"}}),
+            json!({"method":"capabilities"}),
+            json!({"method":"space.list"}),
+            json!({"method":"snapshot","params":{"space":"s"}}),
+            json!({"method":"wait","params":{"space":"s","condition":{"kind":"load"}}}),
+            json!({"method":"cancel","params":{}}),
+            json!({"method":"space.release","params":{"space":"s","lease":"t"}}),
+            json!({"method":"activity","params":{"space":"s"}}),
+            json!({"method":"artifacts","params":{"action":"dirs"}}),
+            json!({"method":"connections","params":{"action":"resume","connection":"m-1"}}),
+        ] {
+            assert!(!is_mutation(&command(value.clone())), "{value}");
+        }
+    }
+
+    #[test]
+    fn s042b_c04_pause_refuses_mutations_without_side_effects_and_resume_is_explicit() {
+        let mut registry = ConnectionRegistry::default();
+        let a = tag("m-a", "mcp", Some("claude-code")).sanitize().unwrap();
+        assert!(registry.admit(&a, &navigate(), 10).is_ok());
+        assert_eq!(registry.state("m-a"), Some(ConnectionState::Active));
+        let paused = registry.set_state("m-a", "pause", 20).unwrap();
+        assert_eq!(paused["state"], "paused");
+        let error = registry.admit(&a, &navigate(), 30).unwrap_err();
+        assert_eq!(error.code, "CONNECTION_PAUSED");
+        // Reads still run while paused; so does `connections`.
+        assert!(registry.admit(&a, &status(), 31).is_ok());
+        let resume = command(
+            json!({"method":"connections","params":{"action":"resume","connection":"m-a"}}),
+        );
+        assert!(registry.admit(&a, &resume, 32).is_ok());
+        let seen = registry.get("m-a").unwrap();
+        assert_eq!((seen.requests, seen.rejected), (4, 1));
+        // Pausing twice is idempotent; resuming brings mutations back.
+        assert_eq!(
+            registry.set_state("m-a", "pause", 40).unwrap()["state"],
+            "paused"
+        );
+        assert_eq!(
+            registry.set_state("m-a", "resume", 41).unwrap()["state"],
+            "active"
+        );
+        assert!(registry.admit(&a, &navigate(), 42).is_ok());
+        // Another connection is not affected by A's pause.
+        registry.set_state("m-a", "pause", 50).unwrap();
+        let b = tag("m-b", "mcp", Some("codex-mcp-client"))
+            .sanitize()
+            .unwrap();
+        assert!(registry.admit(&b, &navigate(), 51).is_ok());
+        assert_eq!(
+            registry.set_state("nope", "pause", 52).unwrap_err().code,
+            "CONNECTION_NOT_FOUND"
+        );
+    }
+
+    #[test]
+    fn s042b_c04_revoke_refuses_everything_until_a_new_session() {
+        let mut registry = ConnectionRegistry::default();
+        let a = tag("m-a", "mcp", Some("claude-code")).sanitize().unwrap();
+        registry.admit(&a, &navigate(), 1).unwrap();
+        registry.set_state("m-a", "revoke", 2).unwrap();
+        assert_eq!(
+            registry.admit(&a, &navigate(), 3).unwrap_err().code,
+            "CONNECTION_REVOKED"
+        );
+        assert_eq!(
+            registry.admit(&a, &status(), 4).unwrap_err().code,
+            "CONNECTION_REVOKED"
+        );
+        // Revocation is final for the session: no resume.
+        assert_eq!(
+            registry.set_state("m-a", "resume", 5).unwrap_err().code,
+            "CONNECTION_REVOKED"
+        );
+        assert_eq!(
+            registry.set_state("m-a", "pause", 6).unwrap_err().code,
+            "CONNECTION_REVOKED"
+        );
+        // The same host reconnecting is a new session with a new id.
+        let again = tag("m-a2", "mcp", Some("claude-code")).sanitize().unwrap();
+        assert!(registry.admit(&again, &navigate(), 7).is_ok());
+    }
+
+    #[test]
+    fn s042b_c04_a_label_never_grants_a_pass() {
+        let mut registry = ConnectionRegistry::default();
+        // A client pretending to be the window is still a tagged connection: pausable,
+        // labelled `local`, and nothing in the registry depends on its name.
+        let fake = tag("m-x", "mcp", Some("user")).sanitize().unwrap();
+        registry.admit(&fake, &navigate(), 1).unwrap();
+        registry.set_state("m-x", "pause", 2).unwrap();
+        assert_eq!(
+            registry.admit(&fake, &navigate(), 3).unwrap_err().code,
+            "CONNECTION_PAUSED"
+        );
+        assert_eq!(registry.get("m-x").unwrap().label, LABEL_LOCAL);
+        // Changing the name mid-session does not escape the pause either.
+        let renamed = tag("m-x", "mcp", Some("claude-code")).sanitize().unwrap();
+        assert_eq!(
+            registry.admit(&renamed, &navigate(), 4).unwrap_err().code,
+            "CONNECTION_PAUSED"
+        );
+        assert_eq!(registry.get("m-x").unwrap().label, "claude-code");
+    }
+
+    #[test]
+    fn s042b_c04_registry_is_bounded_and_keeps_paused_and_revoked_longest() {
+        let mut registry = ConnectionRegistry::default();
+        let first = tag("keep-paused", "mcp", None).sanitize().unwrap();
+        registry.admit(&first, &status(), 0).unwrap();
+        registry.set_state("keep-paused", "pause", 0).unwrap();
+        for i in 0..(MAX_CONNECTIONS + 5) {
+            let client = tag(&format!("c{i}"), "cli", None).sanitize().unwrap();
+            registry.admit(&client, &status(), 10 + i as u64).unwrap();
+        }
+        assert_eq!(registry.connections().len(), MAX_CONNECTIONS);
+        assert_eq!(registry.state("keep-paused"), Some(ConnectionState::Paused));
+        assert!(registry.get("c0").is_none());
+        assert!(registry.get(&format!("c{}", MAX_CONNECTIONS + 4)).is_some());
+        // Most recently seen first.
+        assert_eq!(
+            registry.connections()[0].id,
+            format!("c{}", MAX_CONNECTIONS + 4)
+        );
+    }
+
+    #[test]
+    fn s042b_c04_space_actor_follows_mutations_and_connections_remember_spaces() {
+        let mut registry = ConnectionRegistry::default();
+        let a = tag("m-a", "mcp", Some("claude-code")).sanitize().unwrap();
+        let pa = provenance(ActivitySource::Socket, Some(&a));
+        registry.admit(&a, &navigate(), 1).unwrap();
+        registry.note_space("s1", &pa, true, 1);
+        assert_eq!(
+            registry.actor("s1").unwrap().provenance.client,
+            "claude-code"
+        );
+        // A read does not take the space over.
+        let user = provenance(ActivitySource::Ui, None);
+        registry.note_space("s1", &user, false, 2);
+        assert_eq!(
+            registry.actor("s1").unwrap().provenance.client,
+            "claude-code"
+        );
+        registry.note_space("s1", &user, true, 3);
+        let actor = registry.actor("s1").unwrap();
+        assert_eq!(
+            (actor.provenance.client.as_str(), actor.at_ms),
+            (LABEL_USER, 3)
+        );
+        for i in 0..(MAX_CONNECTION_SPACES + 2) {
+            registry.note_space(&format!("x{i}"), &pa, false, 4);
+        }
+        registry.note_space("x0", &pa, false, 5);
+        let spaces = &registry.get("m-a").unwrap().spaces;
+        assert_eq!(spaces.len(), MAX_CONNECTION_SPACES);
+        assert_eq!(spaces.last().map(String::as_str), Some("x0"));
+        registry.forget_space("s1");
+        assert!(registry.actor("s1").is_none());
+    }
+
+    #[test]
+    fn s042b_c04_connections_query_validates_and_lists() {
+        let ok = |v: Value| {
+            serde_json::from_value::<ConnectionsQuery>(v)
+                .unwrap()
+                .validate()
+        };
+        assert!(ok(json!({})).is_ok());
+        assert!(ok(json!({"action":"list"})).is_ok());
+        assert!(ok(json!({"action":"pause","connection":"m-1"})).is_ok());
+        assert_eq!(
+            ok(json!({"action":"pause"})).unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            ok(json!({"action":"list","connection":"m-1"}))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            ok(json!({"action":"kick","connection":"m"}))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        let mut registry = ConnectionRegistry::default();
+        let a = tag("m-a", "mcp", Some("claude-code")).sanitize().unwrap();
+        registry.admit(&a, &navigate(), 1).unwrap();
+        let list = registry
+            .execute(&serde_json::from_value(json!({})).unwrap(), 2)
+            .unwrap();
+        let first = &list["connections"][0];
+        assert_eq!(first["id"], "m-a");
+        assert_eq!(first["client"], "claude-code");
+        assert_eq!(first["via"], "mcp");
+        assert_eq!(first["state"], "active");
+        assert_eq!(
+            list["authority"],
+            "attribution only; leases are the only authorization"
+        );
+        let paused = registry
+            .execute(
+                &serde_json::from_value(json!({"action":"pause","connection":"m-a"})).unwrap(),
+                3,
+            )
+            .unwrap();
+        assert_eq!(paused["connection"]["state"], "paused");
+        assert_eq!(paused["connection"]["changedAt"], 3);
+    }
+}
