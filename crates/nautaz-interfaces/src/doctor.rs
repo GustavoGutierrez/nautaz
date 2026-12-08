@@ -816,11 +816,17 @@ mod tests {
 
     #[test]
     fn s042_c03_doctor_arguments() {
+        // `--socket` is a named pipe on Windows and a socket path elsewhere.
+        let socket = if cfg!(windows) {
+            r"\\.\pipe\nautaz-a b"
+        } else {
+            "/tmp/a b.sock"
+        };
         let options = parse(
             &args(&[
                 "--json",
                 "--socket",
-                "/tmp/a b.sock",
+                socket,
                 "--client",
                 "codex",
                 "--no-isolated",
@@ -831,7 +837,7 @@ mod tests {
         )
         .unwrap();
         assert!(options.json && !options.isolated);
-        assert_eq!(options.socket, PathBuf::from("/tmp/a b.sock"));
+        assert_eq!(options.socket, PathBuf::from(socket));
         assert_eq!(options.client, Some(Client::Codex));
         assert_eq!(options.connect_timeout, Some(Duration::from_secs(3)));
         let defaults = parse(&[], Some(Path::new("/run/user/1")), Some("u")).unwrap();

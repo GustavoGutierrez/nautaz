@@ -773,6 +773,11 @@ mod tests {
         }
     }
 
+    /// `dir` joined with `file` as the host prints it (`/home/u/.claude.json` on Unix).
+    fn shown(dir: &str, file: &str) -> String {
+        Path::new(dir).join(file).display().to_string()
+    }
+
     #[test]
     fn s042_c02_targets_per_client_and_scope() {
         let env = env("/home/u");
@@ -786,7 +791,7 @@ mod tests {
         let t = target(Client::ClaudeCode, Scope::User, project, &env).unwrap();
         assert_eq!(
             (t.method, t.key()),
-            (Method::Cli, "/home/u/.claude.json".to_string())
+            (Method::Cli, shown("/home/u", ".claude.json"))
         );
         let with_dir = HostEnv {
             claude_config_dir: Some(PathBuf::from("/cfg")),
@@ -796,7 +801,7 @@ mod tests {
             target(Client::ClaudeCode, Scope::User, project, &with_dir)
                 .unwrap()
                 .key(),
-            "/cfg/.claude.json"
+            shown("/cfg", ".claude.json")
         );
         let t = target(Client::Cursor, Scope::User, project, &env).unwrap();
         assert_eq!(t.location, Some(PathBuf::from("/home/u/.cursor/mcp.json")));
