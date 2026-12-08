@@ -202,7 +202,12 @@ def shoot(app, path, out, scheme="light", width=1200, mode="fullPage"):
     app.call("navigate", {"space": space, "url": report_url(path)})
     app.call("wait", {"space": space, "condition": {"kind": "load"}, "timeoutMs": 30000}, timeout=40)
     time.sleep(0.6)
-    shot = app.call("screenshot", {"space": space, "mode": mode}, timeout=90)
+    shot = app.raw("screenshot", {"space": space, "mode": mode}, timeout=90)
+    if not shot.get("ok") and shot.get("error", {}).get("code") == "CAPTURE_TOO_LARGE":
+        # Since 044-C the diagnostics section can make the page taller than one capture.
+        shot = app.raw("screenshot", {"space": space, "mode": "viewport"}, timeout=90)
+    assert shot.get("ok"), shot
+    shot = shot["result"]
     if out:
         shutil.copy(shot["path"], out)
     console = app.call("console", {"space": space, "level": "error"})
@@ -325,9 +330,12 @@ def run(app, base, r, work, binary, env, shots):
             names = z.namelist()
             data = {n: z.read(n) for n in names}
         hashes = {i["id"]: i["sha256"] for i in preview["items"] if i["included"]}
+        # Since 044-C a session with audit findings also carries report.sarif at the end.
+        tail = [n for n in names[1:] if not n.startswith("data/")]
         r.check("R6 ZIP: index.html first, data/<id>.png, ctrf-report.json, safe names",
                 names[0] == "index.html" and "ctrf-report.json" in names
-                and all(n.startswith("data/") and n.endswith(".png") for n in names[1:-1])
+                and set(tail) <= {"ctrf-report.json", "report.sarif"}
+                and all(n.endswith(".png") for n in names if n.startswith("data/"))
                 and not any(".." in n or n.startswith("/") for n in names), names)
         r.check("R6 ZIP images match the manifest sha256",
                 all(hashlib.sha256(data[f"data/{i}.png"]).hexdigest() == h for i, h in hashes.items()), hashes)
