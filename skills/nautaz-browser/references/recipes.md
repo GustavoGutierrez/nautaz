@@ -624,3 +624,27 @@ NAUTAZ_BIN=nautaz STAGING_URL=https://staging.example.com NAUTAZ_SECRET_PASSWORD
 Exit codes: 0 pass (flaky included), 1 assertion, 2 usage, 3 infrastructure (also staging not
 ready), 4 timeout, 5 cancelled. Secrets come from the CI secret store as
 `NAUTAZ_SECRET_<NAME>`; never print them.
+
+## 30. Turn a review finding into a repeatable check
+
+Audit, keep the finding's `check`, and run it in a plan before and after the fix.
+
+```json
+{"method":"audit","params":{"space":"SP","rules":["img.alt","contrast.text"]}}
+{"method":"plan","params":{"space":"SP","steps":[{"op":"audit","rules":["img.alt"],"scope":{"selector":"img.hero"},"assert":true}]}}
+{"method":"canopy","params":{"space":"SP","action":"style","selector":".cta","properties":["color","font-size"]}}
+{"method":"plan","params":{"space":"SP","steps":[{"op":"canopy","action":"style","selector":".cta","properties":["color","font-size"],"expect":{"color":"rgb(35, 111, 122)","font-size":"16px"}}]}}
+{"method":"emulation","params":{"space":"SP","colorScheme":"dark","forcedColors":"active"}}
+{"method":"emulation","params":{"space":"SP","clear":["forcedColors"]}}
+```
+
+- Copy `findings[].check` (audit) or `proposedCheck` (`canopy style`/`align`) as is; while the
+  defect is there the step fails with `EXPECT_FAILED` (`auditFailed`, `styleMismatch`,
+  `misaligned`) and once fixed it passes. A removed element fails with `ELEMENT_NOT_FOUND` or
+  `NO_MATCH`, never as a pass.
+- Re-audit with simulations on (dark scheme, forced colors, contrast): `sitePreference`
+  simulations only change what the site's `@media` rules declare; `forcedColors` and
+  `visionDeficiency` change the painted page. Remove each with `clear`.
+- In the desktop window the inspector's «Accesibilidad» tab does the same per space (filters,
+  highlight, «Proponer comprobación», «Abrir evidencia») and «Comparar» runs `canopy compare`
+  across the review group.

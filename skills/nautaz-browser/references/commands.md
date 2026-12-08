@@ -297,6 +297,8 @@ again with `"exact":false`:
 | `limit` | 50 | 1–200 findings listed (the summary counts every result) |
 | `includePasses` | false | also list `pass` results |
 | `crossOriginFrames` | false | also audit inside cross-origin iframes; otherwise they are listed in `coverage.frames.uncovered` |
+| `assert` | false | spec 043 R06: fail with `EXPECT_FAILED` (`reason:"auditFailed"`, `expected:{fail:0}`, `actual` = the summary, `failing` ≤ 5 findings) when any result is `fail`; `review`/`unsupported` never fail it |
+| `as` | — | plan step only: store the result as a variable |
 
 Local rules (`capabilities.audit.rules`):
 
@@ -348,6 +350,18 @@ viewport is another finding. `findingId` is `ruleId:` + 12 hex of the fingerprin
 when two elements share a locator). Findings are listed `fail` first, then `review`,
 `unsupported` (and `pass` with `includePasses`). Audit each viewport in its own space
 (`space.create` + `emulation` `dpr`/`touch`), then compare fingerprints.
+
+**Finding → check (spec 043 R06).** A non-pass finding whose locator is persistent carries
+`check`: `{"op":"audit","rules":[RULE],"scope":{role,name}|{selector},"assert":true}`
+(`overflow.document` has no scope). It is a plan step (`{"op":"audit",…}`): it fails with
+`EXPECT_FAILED` while the defect is there and passes once fixed; if the element is gone the
+scope gives `ELEMENT_NOT_FOUND`, never a pass. Findings inside a frame or a shadow root, or
+located only by ref, have no `check`.
+
+```json
+{"method":"audit","params":{"space":"SP","rules":["img.alt"],"scope":{"selector":"img.hero"},"assert":true}}
+{"method":"plan","params":{"space":"SP","steps":[{"op":"navigate","url":"http://127.0.0.1:8765/shop"},{"op":"audit","rules":["img.alt"],"scope":{"selector":"img.hero"},"assert":true}]}}
+```
 
 ### `text` (no lease) — full visible text, paged
 
@@ -771,7 +785,8 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `pdf` | same params as the command (no `space`/`lease`: the plan's are used) |
 | `expect` | `assert`, `not?`, `timeoutMs?` (capped by the remaining deadline), `pollMs?`; `${name}` in texts, URLs, locators; `updateBaseline` only with the plan lease |
 | `route` | `action` (`add`/`remove`/`clear`; not `list`), `rule`, `id` (spec 032). `${name}` only in `rule.url`/`urlRegex` and header values, never in bodies. Needs `policy {routes:"allow"}` first (otherwise the step fails with `POLICY_DENY`) |
-| `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032) |
+| `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency`, `clear`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032, 043) |
+| `audit` | the `audit` params (no `space`): `rules`, `scope`, `limit`, `includePasses`, `crossOriginFrames`, `assert` (spec 043; a finding's `check` is this step) |
 | `evaluate` | `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?` (spec 027). Only with `allowEvaluate:true` on the plan (otherwise `INVALID_ARGUMENT`) **and** both evaluate keys on; the code is never interpolated (`${…}` is JavaScript). Not available in MCP `run` |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
@@ -814,7 +829,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
-| `emulation` | any of `dpr` (0.5–4), `userAgent` (1–1024 bytes), `acceptLanguage` (≤ 200), `timezone` (≤ 100), `colorScheme` (`light`/`dark`), `reducedMotion` (`reduce`/`no-preference`), `touch` (bool), `network`, `cpuThrottling`, `geolocation`, `permissions` (spec 026, below); or `reset:true` alone | yes | `{accepted, emulation}` |
+| `emulation` | any of `dpr` (0.5–4), `userAgent` (1–1024 bytes), `acceptLanguage` (≤ 200), `timezone` (≤ 100), `colorScheme` (`light`/`dark`), `reducedMotion` (`reduce`/`no-preference`), `forcedColors` (`active`/`none`), `contrast` (`more`/`less`/`custom`/`no-preference`), `reducedTransparency` (`reduce`/`no-preference`), `visionDeficiency` (`blurredVision`/`reducedContrast`/`achromatopsia`/`deuteranopia`/`protanopia`/`tritanopia`), `touch` (bool), `network`, `cpuThrottling`, `geolocation`, `permissions` (spec 026, below); `clear:[field…]` removes those simulations and keeps the rest; or `reset:true` alone | yes | `{accepted, emulation}` |
 
 ```json
 {"method":"policy","params":{"space":"SP","dialogs":"manual","dialogTimeoutMs":30000,"popups":"child"}}
@@ -828,7 +843,16 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 {"method":"emulation","params":{"space":"SP","dpr":2.0,"userAgent":"Mozilla/5.0 (Linux; Android 14) Mobile","touch":true}}
 {"method":"emulation","params":{"space":"SP","timezone":"America/New_York","acceptLanguage":"es-ES,es;q=0.9","colorScheme":"dark","reducedMotion":"reduce"}}
 {"method":"emulation","params":{"space":"SP","reset":true}}
+{"method":"emulation","params":{"space":"SP","forcedColors":"active","visionDeficiency":"deuteranopia"}}
+{"method":"emulation","params":{"space":"SP","clear":["visionDeficiency"]}}
 ```
+
+**Review simulations (spec 043 R05).** `colorScheme`, `reducedMotion`, `contrast` and
+`reducedTransparency` only change what the site declares (`@media`/`matchMedia`):
+`capabilities.emulation.simulations[].kind:"sitePreference"`. `forcedColors` also makes
+Chromium repaint with the system palette (author backgrounds replaced, measured) and
+`visionDeficiency` is a paint filter on the whole page: `kind:"rendering"`. All are per space and
+in memory: `clear` removes one without touching the others or the profile.
 
 - Dialogs: with `manual` a JS dialog blocks the page (`status.dialog`), DOM probes fail with
   `DIALOG_OPEN` until `dialog` answers it or the timeout dismisses it.
@@ -1704,7 +1728,7 @@ with `pointer-events:none`.
 | `draw` | `verb` `add` (default) + `shape` (below); `list`; `remove` `id`; `undo`; `clear` | `{shape}` / `{shapes,count}` / `{removed,count}` |
 | `highlight` | `ref` or `selector` (or `x`,`y`,`width`,`height`), `label?`, `step?` (1–999), `color?`, `persist?` | `{shape}` (kind `highlight`, follows its element) |
 | `laser` | `x`, `y`, `durationMs?` (1500, 100–10000) | transient pointer, not kept in state |
-| `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via,transitions,transitionsFinished,transitionsFinishedAfter,runningAnimations}}` |
+| `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100); `expect?` (spec 043: `{property: value}`, see below) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via,transitions,transitionsFinished,transitionsFinishedAfter,runningAnimations},proposedCheck?}` |
 | `align` | `from`, `to` (each one of `ref`/`selector`/`text`/`role`+`name?`), `axis` (`x`\|`y`, required), `mode?` (`center` default, `start`, `end`), `tolerance?` (px, 0–1000), `limit?` (50, ≤200 pairs), `assert?` (needs `tolerance`) | `{align:{axis,mode,pairing,pairs:[{from:{ref,coordinate},to:{ref,coordinate},delta}],total,truncated,summary:{pairs,maxAbsDelta,minDelta,maxDelta,meanDelta,tolerance?,withinTolerance?,allWithinTolerance?}},finding?,proposedCheck?}` |
 | `compare` | `spaces` (1–3 other spaces), `read` (`style`\|`align`) + that read's fields (no `ref`) | `{read,base,spaces:[{space,status,viewport,…}],comparable,differences:[{field,values:{space:value}}],same}` |
 
@@ -1778,6 +1802,14 @@ when both sides use `selector`/`text`/`role`+`name` (not refs), `proposedCheck`:
 with `EXPECT_FAILED` (`reason:"misaligned"`, `expected`, `actual`, `outOfTolerance` pairs,
 `finding`) when a pair is out of tolerance; a missing element is still `NO_MATCH`, never a
 measurement failure. Keep the check in a plan: it fails on the defect and passes once fixed.
+
+**`style` as a check (spec 043 R06).** One visible match, explicit `properties` and a
+persistent locator (not a ref) → `proposedCheck`: the same read with `expect` = the values read
+now (`{"op":"canopy","action":"style",…,"expect":{…}}`). With `expect` (its keys become the
+properties when `properties` is omitted; otherwise each key must be listed) the read is an
+assertion: every match must have those values (whitespace-normalized) or it fails with
+`EXPECT_FAILED` (`reason:"styleMismatch"`, `actual` = the first mismatching match,
+`mismatches`); nothing matched → `NO_MATCH`.
 
 **`compare` (spec 043 R03).** Runs one `style` or `align` read in `space` and in each of
 `spaces` (2–4 in total, e.g. the mobile, tablet and desktop spaces of the same page) and diffs
