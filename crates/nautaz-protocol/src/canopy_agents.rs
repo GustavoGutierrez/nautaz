@@ -676,8 +676,10 @@ pub struct SpacingItem {
     pub rect: CanopyRect,
 }
 
+/// The text of a chip: one decimal is all a drawn label needs (`3.99` reads as `4`); the
+/// report keeps two.
 fn px_text(value: f64) -> String {
-    let rounded = r2(value);
+    let rounded = (value * 10.0).round() / 10.0;
     if rounded.fract() == 0.0 {
         format!("{}", rounded as i64)
     } else {
@@ -822,7 +824,11 @@ pub fn spacing_report(
             _ => end,
         }
     };
+    // In a column the start edge is the line the eye follows: when most items share it, an
+    // item off that line is the defect even if another edge happens to agree (a block item
+    // indented by a margin is narrower, so every right edge still matches).
     let mut best: Option<(usize, usize, Vec<Value>)> = None;
+    let mut leading: Option<(usize, usize, Vec<Value>)> = None;
     for edge in 0..3 {
         let mut agreement = 0usize;
         let mut outliers = Vec::new();
@@ -839,10 +845,14 @@ pub fn spacing_report(
                 }
             }
         }
+        if edge == 0 && axis == AlignAxis::Y && agreement * 2 > items.len() {
+            leading = Some((edge, agreement, outliers.clone()));
+        }
         if best.as_ref().is_none_or(|(_, top, _)| agreement > *top) {
             best = Some((edge, agreement, outliers));
         }
     }
+    let best = leading.or(best);
     let alignment = best.map_or(Value::Null, |(edge, _, outliers)| {
         for outlier in &outliers {
             issues.push(json!({
@@ -1093,28 +1103,112 @@ struct Declaration<'a> {
     source: Value,
     media: Option<String>,
     layer: Option<String>,
+    /// The authored shorthand that set this longhand, and its value as written.
+    via: Option<(String, String)>,
     /// The style block it comes from (to find the authored shorthand).
     style: &'a Value,
     /// Identity of that block inside one owner.
     block: usize,
 }
 
-fn property_line(style: &Value, property: &Value, name: &str) -> Option<u64> {
-    if let Some(line) = property["range"]["startLine"].as_u64() {
-        return Some(line);
-    }
-    // A longhand expanded from a shorthand has no range: use the shorthand's.
+fn authored(property: &Value) -> bool {
+    property["range"].is_object()
+}
+
+fn live(property: &Value) -> bool {
+    property["disabled"] != json!(true) && property["parsedOk"] != json!(false)
+}
+
+/// The authored shorthand of the block that sets the longhand `name`.
+fn covering_shorthand<'a>(style: &'a Value, name: &str) -> Option<&'a Value> {
     style["cssProperties"]
         .as_array()?
         .iter()
-        .filter(|candidate| candidate["range"].is_object())
+        .rev()
+        .filter(|candidate| authored(candidate) && live(candidate))
         .find(|candidate| {
-            candidate["name"]
-                .as_str()
-                .and_then(style_shorthand)
-                .is_some_and(|longhands| longhands.iter().any(|longhand| longhand == name))
+            let listed = candidate["longhandProperties"]
+                .as_array()
+                .is_some_and(|longhands| {
+                    longhands.iter().any(|l| l["name"].as_str() == Some(name))
+                });
+            listed
+                || candidate["name"]
+                    .as_str()
+                    .and_then(style_shorthand)
+                    .is_some_and(|longhands| longhands.iter().any(|longhand| longhand == name))
         })
-        .and_then(|candidate| candidate["range"]["startLine"].as_u64())
+}
+
+/// What one style block declares for `name`: `(value, important, line, via)`.
+///
+/// DevTools lists the declarations of the source (with a `range`) and then the CSSOM view of
+/// the same block (no `range`): shorthands expanded to longhands, values resolved, and a
+/// shorthand written with `var()` leaving its longhands empty. The authored declaration is
+/// the one reported; a longhand set through a shorthand is reported with that shorthand.
+type BlockDeclaration = (String, bool, Option<u64>, Option<(String, String)>);
+
+fn block_declaration(style: &Value, name: &str) -> Option<BlockDeclaration> {
+    let properties = style["cssProperties"].as_array()?;
+    let important_of = |property: &Value| {
+        property["important"] == json!(true)
+            || property["value"]
+                .as_str()
+                .is_some_and(|value| value.trim_end().ends_with("!important"))
+    };
+    let text = |property: &Value| {
+        property["value"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let named = |property: &&Value| property["name"].as_str() == Some(name) && live(property);
+    if let Some(own) = properties.iter().rev().filter(named).find(|p| authored(p)) {
+        if text(own).is_empty() {
+            return None;
+        }
+        return Some((
+            text(own),
+            important_of(own),
+            own["range"]["startLine"].as_u64(),
+            None,
+        ));
+    }
+    let copy = properties.iter().rev().find(named);
+    let shorthand = covering_shorthand(style, name);
+    match (copy, shorthand) {
+        (copy, Some(shorthand)) => {
+            let listed = shorthand["longhandProperties"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|longhand| longhand["name"].as_str() == Some(name))
+                .map(text);
+            let value = copy
+                .map(text)
+                .filter(|value| !value.is_empty())
+                .or(listed.filter(|value| !value.is_empty() && value != "initial"))
+                .unwrap_or_else(|| text(shorthand));
+            if value.is_empty() {
+                return None;
+            }
+            let via = (
+                shorthand["name"].as_str().unwrap_or_default().to_string(),
+                css_value(&text(shorthand)),
+            );
+            Some((
+                value,
+                important_of(shorthand) || copy.is_some_and(important_of),
+                shorthand["range"]["startLine"].as_u64(),
+                Some(via),
+            ))
+        }
+        (Some(copy), None) if !text(copy).is_empty() => {
+            Some((text(copy), important_of(copy), None, None))
+        }
+        _ => None,
+    }
 }
 
 fn rule_source(rule: &Value, line: Option<u64>, sheets: &BTreeMap<String, CascadeSheet>) -> Value {
@@ -1156,18 +1250,10 @@ fn declarations<'a>(
                     rule: Option<&'a Value>,
                     out: &mut Vec<Declaration<'a>>| {
         block += 1;
-        for property in style["cssProperties"].as_array().into_iter().flatten() {
-            let value = property["value"].as_str().unwrap_or_default();
-            if property["name"].as_str() != Some(name)
-                || property["disabled"] == json!(true)
-                || property["parsedOk"] == json!(false)
-                || value.trim().is_empty()
-            {
-                continue;
-            }
-            let important =
-                property["important"] == json!(true) || value.trim_end().ends_with("!important");
-            let line = property_line(style, property, name);
+        {
+            let Some((value, important, line, via)) = block_declaration(style, name) else {
+                return;
+            };
             let (source, media, layer) = match rule {
                 Some(rule) => {
                     let media: Vec<&str> = rule["media"]
@@ -1192,8 +1278,9 @@ fn declarations<'a>(
                 None => (json!({"sheet": selector}), None, None),
             };
             out.push(Declaration {
-                value: css_value(value),
+                value: css_value(&value),
                 important,
+                via,
                 selector: selector.clone(),
                 origin,
                 source,
@@ -1343,6 +1430,26 @@ fn computed_value(input: &CascadeInput<'_>, name: &str) -> Value {
         .map_or(Value::Null, |value| json!(css_value(value)))
 }
 
+fn beaten_json(declaration: &Declaration<'_>, folded: Option<&str>) -> Value {
+    let (value, via) = match (&declaration.via, folded) {
+        // Folding a shorthand: the beaten shorthand is reported as it was written.
+        (Some((shorthand, authored)), Some(name)) if shorthand == name => (authored.clone(), None),
+        (via, _) => (
+            declaration.value.clone(),
+            via.as_ref().map(|(name, _)| name),
+        ),
+    };
+    let mut item = json!({"value": value, "selector": declaration.selector,
+                          "source": declaration.source});
+    if let Some(via) = via {
+        item["via"] = json!(via);
+    }
+    if declaration.important {
+        item["important"] = json!(true);
+    }
+    item
+}
+
 fn property_entry(input: &CascadeInput<'_>, name: &str, layered: &mut bool) -> Value {
     let mut entry = json!({"property": name, "computed": computed_value(input, name)});
     let Some(found) = lookup(input, name) else {
@@ -1354,7 +1461,17 @@ fn property_entry(input: &CascadeInput<'_>, name: &str, layered: &mut bool) -> V
         .iter()
         .any(|declaration| declaration.layer.is_some());
     let winner = &found.ranked[0];
-    entry["value"] = json!(winner.value);
+    // A longhand whose shorthand was written with var(): the shorthand is the declaration.
+    let value = match &winner.via {
+        Some((_, authored)) if winner.value.contains("var(") || authored.contains("var(") => {
+            authored.clone()
+        }
+        _ => winner.value.clone(),
+    };
+    entry["value"] = json!(value);
+    if let Some((shorthand, _)) = &winner.via {
+        entry["via"] = json!(shorthand);
+    }
     if winner.important {
         entry["important"] = json!(true);
     }
@@ -1374,25 +1491,24 @@ fn property_entry(input: &CascadeInput<'_>, name: &str, layered: &mut bool) -> V
     if let Some(layer) = &winner.layer {
         entry["layer"] = json!(layer);
     }
-    if found.from.is_none() && found.ranked.len() > 1 {
-        let beaten: Vec<Value> = found.ranked[1..]
+    // The browser's own defaults are not what an author is fighting: they are listed only
+    // when the winner is itself a browser default.
+    let rivals: Vec<&Declaration<'_>> = found.ranked[1..]
+        .iter()
+        .filter(|declaration| winner.origin == "user-agent" || declaration.origin != "user-agent")
+        .collect();
+    if found.from.is_none() && !rivals.is_empty() {
+        let beaten: Vec<Value> = rivals
             .iter()
             .take(CASCADE_OVERRIDDEN)
-            .map(|declaration| {
-                let mut item = json!({"value": declaration.value, "selector": declaration.selector,
-                                      "source": declaration.source});
-                if declaration.important {
-                    item["important"] = json!(true);
-                }
-                item
-            })
+            .map(|declaration| beaten_json(declaration, None))
             .collect();
-        if found.ranked.len() - 1 > CASCADE_OVERRIDDEN {
-            entry["overriddenCount"] = json!(found.ranked.len() - 1);
+        if rivals.len() > CASCADE_OVERRIDDEN {
+            entry["overriddenCount"] = json!(rivals.len());
         }
         entry["overridden"] = json!(beaten);
     }
-    let resolved = variables(input, &winner.value);
+    let resolved = variables(input, &value);
     if !resolved.is_empty() {
         entry["variables"] = json!(resolved);
     }
@@ -1406,12 +1522,21 @@ fn folded_entry(input: &CascadeInput<'_>, property: &CascadeProperty) -> Option<
         return None;
     }
     let mut winners = Vec::new();
-    for longhand in &property.longhands {
+    let mut beaten: Vec<Value> = Vec::new();
+    for (index, longhand) in property.longhands.iter().enumerate() {
         let found = lookup(input, longhand)?;
         if found.from.is_some() {
             return None;
         }
-        winners.push(found.ranked.into_iter().next()?);
+        let mut ranked = found.ranked.into_iter();
+        winners.push(ranked.next()?);
+        if index == 0 {
+            beaten = ranked
+                .filter(|declaration| declaration.origin != "user-agent")
+                .take(CASCADE_OVERRIDDEN)
+                .map(|declaration| beaten_json(&declaration, Some(&property.name)))
+                .collect();
+        }
     }
     let first = &winners[0];
     let same = winners.iter().all(|winner| {
@@ -1454,6 +1579,9 @@ fn folded_entry(input: &CascadeInput<'_>, property: &CascadeProperty) -> Option<
     }
     if let Some(layer) = &first.layer {
         entry["layer"] = json!(layer);
+    }
+    if !beaten.is_empty() {
+        entry["overridden"] = json!(beaten);
     }
     let resolved = variables(input, &value);
     if !resolved.is_empty() {

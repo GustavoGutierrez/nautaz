@@ -442,6 +442,16 @@ fn s049_r02_vertical_stack_finds_the_odd_gap_and_the_misaligned_item() {
         json!({"x1": 140.0, "y1": 40.0, "x2": 140.0, "y2": 56.0, "label": "16", "outlier": false})
     );
     assert_eq!(segments[1]["outlier"], true);
+    // Sub-pixel layout noise stays in the numbers, not in the drawn chips.
+    let items = [
+        item(1, rect(0.0, 0.0, 101.66, 34.0)),
+        item(2, rect(105.65, 0.0, 101.66, 34.0)),
+        item(3, rect(211.82, 0.0, 101.66, 34.0)),
+    ];
+    let report = spacing_report(&items, None, DEFAULT_SPACING_TOLERANCE, None);
+    assert_eq!(report["gaps"][0]["px"], 3.99);
+    assert_eq!(report["segments"][0]["label"], "4");
+    assert_eq!(report["segments"][1]["label"], "4.5");
 }
 
 #[test]
@@ -632,9 +642,9 @@ fn s049_r03_the_last_matching_rule_wins_and_the_beaten_ones_are_listed() {
         json!([
             {"value": "black", "selector": ".btn",
              "source": {"url": "https://cdn.example/app.css?token=%5Bredacted%5D", "line": 13}},
-            {"value": "buttontext", "selector": "button", "source": {"sheet": "user-agent"}},
         ])
     );
+    // The browser default it also beat is not a rival worth the tokens.
 }
 
 #[test]
@@ -938,4 +948,127 @@ fn s049_r08_diff_regions_are_connected_tight_and_ordered() {
     let (limited, total) = diff_regions(&mask, width, height, 8, 1);
     assert_eq!((limited.len(), total), (1, 3));
     assert_eq!(diff_regions(&vec![false; 64], 8, 8, 8, 4), (Vec::new(), 0));
+}
+
+#[test]
+fn s049_r02_an_edge_most_items_share_flags_the_one_that_does_not() {
+    // Five block items; the fourth is indented by a margin, so it is narrower: every right
+    // edge agrees and only the left edges show the defect.
+    let stack = |boxes: &[(f64, f64)]| -> Vec<SpacingItem> {
+        boxes
+            .iter()
+            .enumerate()
+            .map(|(i, (x, width))| item(i + 1, rect(*x, i as f64 * 44.0, *width, 28.0)))
+            .collect()
+    };
+    let items = stack(&[
+        (24.0, 240.0),
+        (24.0, 240.0),
+        (24.0, 240.0),
+        (30.0, 234.0),
+        (24.0, 240.0),
+    ]);
+    let report = spacing_report(&items, None, DEFAULT_SPACING_TOLERANCE, None);
+    assert_eq!(
+        report["alignment"],
+        json!({"edge": "left", "consistent": false, "outliers": [{"index": 4, "delta": 6.0}]})
+    );
+    assert_eq!(report["issues"][0]["code"], "misaligned");
+    // Three items, one indented the same way.
+    let items = stack(&[(24.0, 240.0), (30.0, 234.0), (24.0, 240.0)]);
+    let report = spacing_report(&items, None, DEFAULT_SPACING_TOLERANCE, None);
+    assert_eq!(report["alignment"]["edge"], "left");
+    assert_eq!(
+        report["alignment"]["outliers"],
+        json!([{"index": 2, "delta": 6.0}])
+    );
+    // Left-aligned labels of different widths are not misaligned on the right.
+    let items = stack(&[
+        (24.0, 80.0),
+        (24.0, 120.0),
+        (24.0, 95.0),
+        (24.0, 140.0),
+        (24.0, 60.0),
+    ]);
+    let report = spacing_report(&items, None, DEFAULT_SPACING_TOLERANCE, None);
+    assert_eq!(
+        report["alignment"],
+        json!({"edge": "left", "consistent": true, "outliers": []})
+    );
+    assert_eq!(report["issues"], json!([]));
+}
+
+/// What Blink really sends: the declarations of the source and then the CSSOM view of the
+/// same block (no `range`), where shorthands are expanded and a shorthand with `var()`
+/// leaves its longhands empty.
+#[test]
+fn s049_r03_cssom_copies_are_not_second_declarations() {
+    let copy = |name: &str, value: &str| json!({"name": name, "value": value, "range": null});
+    let matched = json!({
+        "matchedCSSRules": [
+            // A browser default is beaten too, but it is not reported as a rival.
+            rule("ua", "button", "user-agent", 0, json!([copy("color", "buttontext")])),
+            rule("app", ".btn", "regular", 3, json!([
+                {"name": "color", "value": "red"},
+                {"name": "padding", "value": "6px 14px"},
+                {"name": "background", "value": "#e7eef0"},
+                copy("color", "red"),
+                copy("padding-top", "6px"), copy("padding-right", "14px"),
+                copy("padding-bottom", "6px"), copy("padding-left", "14px"),
+                copy("background-color", "rgb(231, 238, 240)"),
+            ])),
+            rule("app", ".btn.primary", "regular", 6, json!([
+                {"name": "color", "value": "#ffffff !important", "important": true},
+                {"name": "background", "value": "var(--brand)"},
+                copy("background-color", ""),
+                {"name": "color", "value": "rgb(255, 255, 255) !important", "important": true, "range": null},
+            ])),
+        ],
+        "inlineStyle": {"cssProperties": [
+            {"name": "padding", "value": "8px 18px", "range": {"startLine": 0, "startColumn": 0}},
+            copy("padding-top", "8px"), copy("padding-right", "18px"),
+            copy("padding-bottom", "8px"), copy("padding-left", "18px"),
+        ]},
+        "inherited": [
+            {"matchedCSSRules": []},
+            {"matchedCSSRules": []},
+            {"matchedCSSRules": [rule("app", ":root", "regular", 1, json!([
+                {"name": "--brand", "value": "#1f6f7a"}, copy("--brand", "#1f6f7a"),
+            ]))]},
+        ],
+    });
+    let computed = json!({"color": "rgb(255, 255, 255)", "background-color": "rgb(31, 111, 122)",
+        "padding-top": "8px", "padding-right": "18px", "padding-bottom": "8px", "padding-left": "18px"});
+    let report = cascade(matched, computed, &["color", "background-color", "padding"]);
+    let properties = report["properties"].as_array().unwrap();
+    assert_eq!(properties.len(), 3);
+    let color = &properties[0];
+    assert_eq!(color["value"], "#ffffff");
+    assert_eq!(color["important"], true);
+    assert_eq!(color["source"]["line"], 8);
+    let beaten = color["overridden"].as_array().unwrap();
+    assert_eq!(beaten.len(), 1, "{beaten:?}");
+    assert_eq!(beaten[0]["value"], "red");
+    assert_eq!(beaten[0]["source"]["line"], 5);
+    // The longhand of a var() shorthand: the authored shorthand is the declaration.
+    let background = &properties[1];
+    assert_eq!(background["value"], "var(--brand)");
+    assert_eq!(background["via"], "background");
+    assert_eq!(background["selector"], ".btn.primary");
+    assert_eq!(background["source"]["line"], 9);
+    assert_eq!(background["variables"][0]["name"], "--brand");
+    assert_eq!(background["variables"][0]["value"], "#1f6f7a");
+    assert_eq!(background["variables"][0]["from"], "html");
+    assert_eq!(background["overridden"][0]["value"], "rgb(231, 238, 240)");
+    assert_eq!(background["overridden"][0]["via"], "background");
+    // A folded shorthand lists the shorthand declarations it beat.
+    let padding = &properties[2];
+    assert_eq!(padding["property"], "padding");
+    assert_eq!(padding["value"], "8px 18px");
+    assert_eq!(padding["origin"], "inline");
+    assert_eq!(
+        padding["overridden"],
+        json!([{"value": "6px 14px", "selector": ".btn",
+                "source": {"url": "https://cdn.example/app.css?token=%5Bredacted%5D", "line": 6}}])
+    );
 }
