@@ -146,7 +146,7 @@ impl Page<'_> {
             ("ph-connection", ReportKey::PhaseConnection),
             ("ph-waiting", ReportKey::PhaseWaiting),
             ("ph-download", ReportKey::PhaseDownload),
-            ("series", ReportKey::PhaseTotal),
+            ("nophase", ReportKey::PhaseTotal),
             ("open", ReportKey::PhaseOpen),
         ] {
             legend.push(&fill(

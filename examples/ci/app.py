@@ -10,7 +10,7 @@ on purpose.
 Spec 044-C: `/diag?variant=base|change` is the diagnostics fixture — a render-blocking slow
 script (`/asset/slow.js?ms=N`, 300 ms in `base`, 900 ms in `change`), an image from another
 origin without `Timing-Allow-Origin` (`http://localhost:<port>/pixel.png`, so the browser hides
-its network phases: the expected partial case), a «Break» button that logs a JS error and
+its network phases: the expected partial case), an input without a label (an `audit` finding), a «Break» button that logs a JS error and
 fetches a missing API (404), and in `change` a banner inserted late that shifts the layout.
 `/flaky` says «Ready to ship» only from the second visit of each viewport width (the page
 asks `/flaky/hit?w=<innerWidth>`): with `retries` it passes on the second attempt (flaky).
@@ -57,6 +57,7 @@ DIAG = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Diagnostic
 <p id="intro">A page with a slow script, a cross-origin image and a broken button.</p>
 <img src="http://localhost:{port}/pixel.png" alt="Pixel" width="40" height="40">
 <button type="button" id="break">Break</button>
+<input type="text" id="coupon" placeholder="">
 <p id="out">Ready</p>
 <script src="/asset/slow.js?ms={ms}"></script>
 <script>

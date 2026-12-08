@@ -170,7 +170,7 @@ pub fn ctrf_report(
                         .into_iter()
                         .flatten()
                         .map(|step| json!({
-                            "name": format!("{}{}", step["keyword"].as_str().unwrap_or(""), step["text"].as_str().unwrap_or("")),
+                            "name": format!("{} {}", step["keyword"].as_str().unwrap_or("").trim_end(), step["text"].as_str().unwrap_or("")),
                             "status": ctrf_status(step["status"].as_str().unwrap_or("")),
                         }))
                         .collect::<Vec<_>>());

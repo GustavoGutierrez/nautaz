@@ -595,8 +595,8 @@ fn en(key: ReportKey) -> &'static str {
         Compared => "compared",
         NoRequests => "No requests were recorded in this run.",
         LinkAfter => "after",
-        ReasonNotMeasured => "not measured: no metrics call in this run",
-        ReasonNoTrace => "not measured: no trace in this run",
+        ReasonNotMeasured => "not measured: no metrics call",
+        ReasonNoTrace => "not measured: no trace was recorded",
         ReasonNotReported => "the browser did not report it",
         ReasonNoInteraction => "no interaction to measure",
         ReasonCrossOrigin => {
@@ -872,8 +872,8 @@ fn es(key: ReportKey) -> &'static str {
         Compared => "comparada",
         NoRequests => "No se registraron peticiones en esta ejecución.",
         LinkAfter => "después de",
-        ReasonNotMeasured => "sin medir: ninguna llamada a metrics en esta ejecución",
-        ReasonNoTrace => "sin medir: ningún trace en esta ejecución",
+        ReasonNotMeasured => "sin medir: ninguna llamada a metrics",
+        ReasonNoTrace => "sin medir: no se grabó ninguna traza",
         ReasonNotReported => "el navegador no lo informó",
         ReasonNoInteraction => "no hubo interacción que medir",
         ReasonCrossOrigin => {

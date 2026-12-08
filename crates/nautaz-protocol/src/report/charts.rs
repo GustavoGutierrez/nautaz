@@ -328,7 +328,7 @@ pub fn waterfall_chart(rows: &[WaterfallRow], locale: ReportLocale) -> SafeHtml 
             let class = match (row.duration_ms, row.failed) {
                 (None, _) => "wf-open",
                 (_, true) => "m-fail",
-                _ => "m-series",
+                _ => "m-nophase",
             };
             svg.push_str(&format!(
                 "<rect class=\"{class}\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"3\"><title>{title}</title></rect>",

@@ -715,10 +715,11 @@ impl Page<'_> {
                 .into_iter()
                 .flatten()
                 .map(|st| {
+                    // The runner's JSON trims the keyword; Cucumber's keeps its space.
                     format!(
-                        "{} {}{}",
+                        "{} {} {}",
                         status_icon(st["status"].as_str().unwrap_or("")),
-                        st["keyword"].as_str().unwrap_or(""),
+                        st["keyword"].as_str().unwrap_or("").trim_end(),
                         st["text"].as_str().unwrap_or("")
                     )
                 })

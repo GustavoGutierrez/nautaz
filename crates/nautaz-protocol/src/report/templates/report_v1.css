@@ -127,6 +127,8 @@ svg [class^=m-ph-]{stroke:var(--surface);stroke-width:1}
 svg .wf-track{fill:var(--text-muted)}
 svg .wf-open{fill:none;stroke:var(--text-muted);stroke-width:1.5;stroke-dasharray:4 3}
 .sw.m-series{background:var(--series)}
+svg .m-nophase{fill:var(--info)}
+.sw.m-nophase{background:var(--info)}
 .sw.m-ph-connection{background:color-mix(in srgb,var(--series) 40%,var(--surface))}
 .sw.m-ph-waiting{background:color-mix(in srgb,var(--series) 70%,var(--surface))}
 .sw.m-ph-download{background:var(--series)}
