@@ -10,6 +10,8 @@ an isolated HOME/XDG/config, local fixtures only, and checks through `ui.view` a
   - W2 the inspector's Actividad tab lists the provenances and filters by one.
   - W3 «Agentes»: rows with Pausar/Revocar; pause refuses the client with no effect and
        the chip says so; resume; revoke asks first, then refuses everything.
+  - W3b a plan running when its client is paused ends (never interrupted) and the row
+       says what it applied («aplicado en parte», steps N of M).
   - W4 «Perfiles de QA»: create, open a space on it (chip), busy for a second space,
        manual control input recorded as «user», close frees it, delete.
 Screenshots (`--shots DIR`) in dark/light and es/en; look at them.
@@ -189,10 +191,40 @@ def main():
         rows = {c["id"]: c for c in sup()["result"]["connections"]}
         r.check("W3 a revoked row has no buttons", rows["mcp-b1"]["actions"] == [], rows["mcp-b1"])
 
+        # W3b a plan in flight when the person pauses its client.
+        C = {"id": "mcp-c1", "kind": "mcp", "name": "claude-code", "version": "2.1"}
+        outcome = {}
+
+        def run_plan():
+            outcome["plan"] = tagged(app.sock, "plan", {"space": s1, "stopOnError": True, "steps": [
+                {"op": "navigate", "url": base + "/tienda?plan"},
+                {"op": "wait", "condition": {"kind": "selector", "selector": "#never"}, "timeoutMs": 3000},
+                {"op": "navigate", "url": base + "/tienda?after"}]}, C)
+
+        runner = threading.Thread(target=run_plan)
+        runner.start()
+        time.sleep(0.8)  # the plan is now in its 3 s wait step
+        sup({"connection": {"id": "mcp-c1", "action": "pause"}})
+        during = {c["id"]: c for c in sup()["result"]["connections"]}.get("mcp-c1", {})
+        r.check("W3b a paused row says its plan still runs and is not interrupted",
+                "pausar no la interrumpe" in (during.get("notice") or ""), during)
+        runner.join(timeout=30)
+        plan = (outcome.get("plan") or {}).get("result", {})
+        r.check("W3b the plan admitted before the pause ended on its own (stopped at the wait)",
+                plan.get("stoppedAt") == 1, outcome.get("plan"))
+        row = {c["id"]: c for c in sup()["result"]["connections"]}.get("mcp-c1", {})
+        r.check("W3b the row says the plan was applied in part",
+                (row.get("notice") or "").startswith("plan en curso al pausar · aplicado en parte · pasos: 1 de 3"),
+                row)
+        capture("042b-agents-after-pause-dark-es.png")
+
         # Same section in light / English.
         settings("light", "en")
         time.sleep(0.5)
         capture("042b-agents-light-en.png")
+        sup({"connection": {"id": "mcp-c1", "action": "resume"}})
+        row = {c["id"]: c for c in sup()["result"]["connections"]}.get("mcp-c1", {})
+        r.check("W3b resuming clears the notice", row.get("notice") is None, row)
         view({"prefs": {"open": False}})
         actors = view()["actors"]
         r.check("W1 English: local client label", (actors.get(s1) or {}).get("label") == "claude-code", actors)

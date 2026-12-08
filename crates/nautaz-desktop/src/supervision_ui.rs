@@ -483,6 +483,9 @@ impl Viewer {
                     ui.set_width((ui.available_width() - buttons).max(120.0));
                     row_title(ui, &row.label, palette);
                     small(ui, &row.detail, muted);
+                    if let Some(notice) = &row.notice {
+                        crate::session_ui::warning_line(ui, notice, palette);
+                    }
                     small(ui, &tr_n(locale, Key::ConnectionsId, &row.id), muted);
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -753,6 +756,7 @@ impl Viewer {
                         "id": row.id,
                         "label": row.label,
                         "detail": row.detail,
+                        "notice": row.notice,
                         "state": row.state,
                         "actions": row.actions.iter().map(|a| a.action()).collect::<Vec<_>>(),
                     })

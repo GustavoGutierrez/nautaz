@@ -925,7 +925,31 @@ impl<E: BrowserEngine> HostEngine<E> {
         let mut command = command;
         let checked = self.check(&mut command);
         let reached_engine = checked.is_ok();
+        // Spec 042-B: a mutation of a tagged connection is in flight until it ends; if the
+        // person pauses or revokes the connection meanwhile, it still ends (never
+        // interrupted) and the registry keeps what it applied, for the window to show.
+        let plan_steps = match &command {
+            Command::Plan { steps, .. } => Some(steps.len()),
+            _ => None,
+        };
+        let flight = match (&provenance.connection, mutation && reached_engine) {
+            (Some(id), true) => self.connections.lock().ok().and_then(|mut registry| {
+                registry.begin(
+                    id,
+                    &method,
+                    space.as_deref(),
+                    nautaz_protocol::unix_time_ms(),
+                )
+            }),
+            _ => None,
+        };
         let mut result = checked.and_then(|()| self.execute_checked(command));
+        if let Some(token) = flight
+            && let Ok(mut registry) = self.connections.lock()
+        {
+            let outcome = nautaz_protocol::applied_outcome(&method, plan_steps, &result);
+            registry.finish(token, outcome, nautaz_protocol::unix_time_ms());
+        }
         let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
         // `space.create` names its space in the result.
         let space = space.or_else(|| {
@@ -1377,6 +1401,58 @@ mod tests {
         });
         let root = std::env::temp_dir().join(format!("nautaz-host-{}", uuid::Uuid::new_v4()));
         (HostEngine::new(fake, QuotaPolicy::default(), root), seen)
+    }
+
+    #[test]
+    fn s042b_c04_host_reports_a_plan_running_when_its_connection_was_paused() {
+        type Registry = std::sync::Arc<std::sync::Mutex<ConnectionRegistry>>;
+        let handle: std::sync::Arc<std::sync::OnceLock<Registry>> = Default::default();
+        let inner = handle.clone();
+        let fake = FakeEngine::new(move |command| match command {
+            Command::Create { .. } => Ok(json!({"space": "s1"})),
+            Command::Plan { .. } => {
+                // The person pauses the connection from the window while the plan runs.
+                inner
+                    .get()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .set_state("m-a", "pause", 5)
+                    .unwrap();
+                Ok(json!({"completed": false, "stoppedAt": 1, "failedSteps": 1,
+                    "steps": [{"ok": true}, {"ok": false}]}))
+            }
+            _ => Ok(json!({})),
+        });
+        let root = std::env::temp_dir().join(format!("nautaz-host-{}", uuid::Uuid::new_v4()));
+        let mut host = HostEngine::new(fake, QuotaPolicy::default(), root);
+        handle.set(host.connections_handle()).ok().unwrap();
+        let a = tag("m-a", "claude-code");
+        host.execute_tagged(
+            command(json!({"method":"space.create","params":{}})),
+            ActivitySource::Socket,
+            Some(&a),
+        )
+        .unwrap();
+        let plan = command(json!({"method":"plan","params":{"space":"s1","steps":[
+            {"op":"navigate","url":"https://a.test/"},
+            {"op":"click","x":10,"y":10},
+            {"op":"press","key":"Enter"}]}}));
+        // The plan was admitted before the pause: it ends and its result is unchanged.
+        let result = host
+            .execute_tagged(plan, ActivitySource::Socket, Some(&a))
+            .unwrap();
+        assert_eq!(result["stoppedAt"], 1);
+        let registry = host.connections_handle();
+        let registry = registry.lock().unwrap();
+        let row = registry.get("m-a").unwrap().to_json();
+        assert_eq!(row["state"], "paused");
+        assert_eq!(row["inFlight"], json!([]));
+        assert_eq!(row["afterPause"]["method"], "plan");
+        assert_eq!(row["afterPause"]["applied"], "partial");
+        assert_eq!(row["afterPause"]["completedSteps"], 1);
+        assert_eq!(row["afterPause"]["totalSteps"], 3);
+        assert_eq!(row["afterPause"]["space"], "s1");
     }
 
     #[test]

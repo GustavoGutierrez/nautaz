@@ -181,6 +181,23 @@ impl Runner {
     }
 }
 
+/// A `ui.supervision` line that only reports or presses a connection button.
+fn immediate_supervision(line: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        return false;
+    };
+    if value["method"] != "ui.supervision" {
+        return false;
+    }
+    match value.get("params") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(params)) => {
+            params.is_empty() || (params.len() == 1 && params.contains_key("connection"))
+        }
+        Some(_) => false,
+    }
+}
+
 /// For a protocol request job (socket or a parsable stdin line): its space and whether the
 /// side lane accepts its command.
 fn request_target(job: &Job) -> Option<(Option<String>, bool)> {
@@ -487,6 +504,16 @@ impl Viewer {
                 Ok(line) => {
                     if let Some(request) = stdin_cancel(&line) {
                         self.answer_stdin_cancel(request);
+                        continue;
+                    }
+                    // Spec 042-B: the «Agentes» buttons change the connection registry
+                    // right away, even while a task holds the engine; so do their hook and
+                    // its report (neither touches the engine).
+                    if immediate_supervision(&line)
+                        && let Some(crate::supervision_ui::SupervisionHook::Reply(reply)) =
+                            self.ui_supervision_command(&line, Instant::now())
+                    {
+                        print_reply(&reply);
                         continue;
                     }
                     if let Some(Job::Stdin(line)) = self.runner.submit(Job::Stdin(line)) {

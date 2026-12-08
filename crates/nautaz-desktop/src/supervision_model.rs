@@ -7,7 +7,7 @@
 
 use crate::i18n::{Key, Locale, tr, tr_n};
 use crate::inspector_model::client_label;
-use nautaz_protocol::{Connection, ConnectionState, SpaceActor, Via};
+use nautaz_protocol::{AfterPause, Applied, Connection, ConnectionState, SpaceActor, Via};
 use serde_json::Value;
 
 /// The chip of a space header: who changed it last.
@@ -135,6 +135,56 @@ pub struct ConnectionRow {
     pub detail: String,
     pub state: ConnectionState,
     pub actions: Vec<RowAction>,
+    /// What a command running at pause (or revoke) time did, or that one still runs.
+    pub notice: Option<String>,
+}
+
+/// The line under a paused or revoked connection: the command that was running when the
+/// person paused it and how much it applied (a plan counts its steps). Pausing never
+/// interrupts a command already started.
+pub fn after_pause_notice(locale: Locale, after: &AfterPause) -> String {
+    let mut parts = vec![tr_n(
+        locale,
+        if after.state == ConnectionState::Revoked {
+            Key::AgentsAfterRevoke
+        } else {
+            Key::AgentsAfterPause
+        },
+        &after.method,
+    )];
+    parts.push(
+        tr(
+            locale,
+            match after.applied {
+                Applied::Full => Key::AppliedFull,
+                Applied::Partial => Key::AppliedPartial,
+                Applied::None => Key::AppliedNone,
+            },
+        )
+        .to_owned(),
+    );
+    if let (Some(done), Some(total)) = (after.completed_steps, after.total_steps) {
+        parts.push(
+            tr(locale, Key::AppliedSteps)
+                .replace("{n}", &done.to_string())
+                .replace("{m}", &total.to_string()),
+        );
+    }
+    if let Some(space) = &after.space {
+        parts.push(tr_n(locale, Key::AppliedSpace, space));
+    }
+    parts.join(" · ")
+}
+
+fn row_notice(locale: Locale, c: &Connection) -> Option<String> {
+    if c.state != ConnectionState::Active
+        && let Some(running) = c.in_flight.first()
+    {
+        return Some(tr_n(locale, Key::AgentsInFlight, &running.method));
+    }
+    c.after_pause
+        .as_ref()
+        .map(|after| after_pause_notice(locale, after))
 }
 
 /// Rows of the «Agentes» section (most recent first, as the registry lists them).
@@ -175,6 +225,7 @@ pub fn connection_rows(
                 detail: detail.join(" · "),
                 state: c.state,
                 actions,
+                notice: row_notice(locale, c),
             }
         })
         .collect()
@@ -255,7 +306,7 @@ pub fn page_point(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nautaz_protocol::Provenance;
+    use nautaz_protocol::{InFlight, Provenance};
 
     fn actor(client: &str, via: Via, at: u64) -> SpaceActor {
         SpaceActor {
@@ -281,6 +332,9 @@ mod tests {
             rejected: 1,
             spaces: vec![],
             changed_ms: None,
+            in_flight: vec![],
+            after_pause: None,
+            epoch: 0,
         }
     }
 
@@ -348,6 +402,58 @@ mod tests {
         );
         assert_eq!(RowAction::parse("revoke"), Some(RowAction::Revoke));
         assert_eq!(RowAction::parse("delete"), None);
+    }
+
+    #[test]
+    fn s042b_c04_rows_say_what_a_command_running_at_pause_time_applied() {
+        let mut paused = connection("a", "claude-code", ConnectionState::Paused);
+        assert_eq!(connection_rows(Locale::Es, &[&paused], 0)[0].notice, None);
+        paused.after_pause = Some(AfterPause {
+            method: "plan".into(),
+            space: Some("s1".into()),
+            state: ConnectionState::Paused,
+            applied: Applied::Partial,
+            completed_steps: Some(3),
+            total_steps: Some(5),
+            started_ms: 0,
+            finished_ms: 0,
+        });
+        let notice =
+            |c: &Connection, locale| connection_rows(locale, &[c], 0)[0].notice.clone().unwrap();
+        assert_eq!(
+            notice(&paused, Locale::Es),
+            "plan en curso al pausar · aplicado en parte · pasos: 3 de 5 · espacio s1"
+        );
+        assert_eq!(
+            notice(&paused, Locale::En),
+            "plan running when paused · partly applied · steps: 3 of 5 · space s1"
+        );
+        let after = paused.after_pause.as_mut().unwrap();
+        after.method = "navigate".into();
+        after.applied = Applied::Full;
+        after.completed_steps = None;
+        after.total_steps = None;
+        after.state = ConnectionState::Revoked;
+        after.space = None;
+        assert_eq!(
+            notice(&paused, Locale::Es),
+            "navigate en curso al revocar · aplicado entero"
+        );
+        // While a command still runs on a paused connection, the row says so.
+        let mut running = connection("b", "codex", ConnectionState::Paused);
+        running.in_flight = vec![InFlight {
+            token: 1,
+            method: "plan".into(),
+            space: Some("s2".into()),
+            started_ms: 0,
+            epoch: 0,
+        }];
+        assert_eq!(
+            connection_rows(Locale::Es, &[&running], 0)[0]
+                .notice
+                .as_deref(),
+            Some("plan en curso: pausar no la interrumpe, termina sola")
+        );
     }
 
     #[test]

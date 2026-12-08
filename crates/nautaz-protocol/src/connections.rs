@@ -245,6 +245,14 @@ pub struct Connection {
     /// Spaces it sent commands to, most recent last.
     pub spaces: Vec<String>,
     pub changed_ms: Option<u64>,
+    /// Mutations of this connection that the host is running now (a paused connection
+    /// can still have one: pausing never interrupts a command already started).
+    pub in_flight: Vec<InFlight>,
+    /// The last command that was running when the connection was paused or revoked, and
+    /// what it applied. Cleared when the person resumes the connection.
+    pub after_pause: Option<AfterPause>,
+    /// Bumped on every state change; a command that ends on another epoch saw one.
+    pub epoch: u64,
 }
 
 impl Connection {
@@ -261,6 +269,141 @@ impl Connection {
             "rejected": self.rejected,
             "spaces": self.spaces,
             "changedAt": self.changed_ms,
+            "inFlight": self.in_flight.iter().map(|f| json!({
+                "method": f.method,
+                "space": f.space,
+                "startedAt": f.started_ms,
+            })).collect::<Vec<_>>(),
+            "afterPause": self.after_pause.as_ref().map(AfterPause::to_json),
+        })
+    }
+}
+
+/// How much of a command took effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Applied {
+    Full,
+    Partial,
+    None,
+}
+
+impl Applied {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Partial => "partial",
+            Self::None => "none",
+        }
+    }
+}
+
+/// What a finished command applied (plans count their steps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppliedOutcome {
+    pub applied: Applied,
+    pub completed_steps: Option<usize>,
+    pub total_steps: Option<usize>,
+}
+
+impl AppliedOutcome {
+    pub fn full() -> Self {
+        Self {
+            applied: Applied::Full,
+            completed_steps: None,
+            total_steps: None,
+        }
+    }
+}
+
+/// Reads what a command applied from its result: a plan by its steps (`steps[].ok`, or
+/// `completedSteps` of a plan that failed as a whole), anything else by success or by
+/// `actionApplied`/`effectsMayHaveApplied` of its error.
+pub fn applied_outcome(
+    method: &str,
+    total_steps: Option<usize>,
+    result: &Result<Value, CommandError>,
+) -> AppliedOutcome {
+    let plan = method == "plan";
+    let completed = match result {
+        Ok(value) if plan => value["steps"]
+            .as_array()
+            .map(|steps| steps.iter().filter(|s| s["ok"] == json!(true)).count()),
+        Err(error) if plan => error
+            .details
+            .as_ref()
+            .and_then(|d| d["completedSteps"].as_u64())
+            .map(|n| n as usize),
+        _ => None,
+    };
+    let applied = match (result, plan) {
+        (Ok(value), true) => match completed {
+            Some(0) => Applied::None,
+            _ if value["completed"] == json!(true) => Applied::Full,
+            _ => Applied::Partial,
+        },
+        (Err(_), true) => match completed {
+            Some(n) if n > 0 => Applied::Partial,
+            _ => Applied::None,
+        },
+        (Ok(_), false) => Applied::Full,
+        (Err(error), false) => {
+            let flag = |name: &str| {
+                error
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d[name] == json!(true))
+            };
+            if flag("actionApplied") || flag("effectsMayHaveApplied") {
+                Applied::Partial
+            } else {
+                Applied::None
+            }
+        }
+    };
+    AppliedOutcome {
+        applied,
+        completed_steps: completed,
+        total_steps: if plan { total_steps } else { None },
+    }
+}
+
+/// A mutation the host is running for a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InFlight {
+    pub token: u64,
+    pub method: String,
+    pub space: Option<String>,
+    pub started_ms: u64,
+    /// The connection's state epoch when it started.
+    pub epoch: u64,
+}
+
+/// A command that was running when its connection was paused or revoked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfterPause {
+    pub method: String,
+    pub space: Option<String>,
+    /// The connection state when the command ended.
+    pub state: ConnectionState,
+    pub applied: Applied,
+    pub completed_steps: Option<usize>,
+    pub total_steps: Option<usize>,
+    pub started_ms: u64,
+    pub finished_ms: u64,
+}
+
+impl AfterPause {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "method": self.method,
+            "space": self.space,
+            "state": self.state,
+            "applied": self.applied,
+            "completedSteps": self.completed_steps,
+            "totalSteps": self.total_steps,
+            "startedAt": self.started_ms,
+            "finishedAt": self.finished_ms,
         })
     }
 }
@@ -277,6 +420,7 @@ pub struct SpaceActor {
 pub struct ConnectionRegistry {
     connections: BTreeMap<String, Connection>,
     actors: BTreeMap<String, SpaceActor>,
+    next_token: u64,
 }
 
 impl ConnectionRegistry {
@@ -307,6 +451,9 @@ impl ConnectionRegistry {
                 rejected: 0,
                 spaces: Vec::new(),
                 changed_ms: None,
+                in_flight: Vec::new(),
+                after_pause: None,
+                epoch: 0,
             });
         // The label follows the latest `clientInfo`; the state belongs to the session id.
         connection.label = client.name.clone().unwrap_or_else(|| LABEL_LOCAL.into());
@@ -446,8 +593,66 @@ impl ConnectionRegistry {
         if connection.state != next {
             connection.state = next;
             connection.changed_ms = Some(now_ms);
+            connection.epoch += 1;
+            if next == ConnectionState::Active {
+                // The person resumed it: the notice of what ran during the pause is read.
+                connection.after_pause = None;
+            }
         }
         Ok(connection.to_json())
+    }
+
+    /// Notes that the host starts running a mutation of connection `id` (admitted).
+    /// Returns a token for [`Self::finish`]; `None` for an unknown connection.
+    pub fn begin(
+        &mut self,
+        id: &str,
+        method: &str,
+        space: Option<&str>,
+        now_ms: u64,
+    ) -> Option<u64> {
+        let connection = self.connections.get_mut(id)?;
+        self.next_token += 1;
+        let token = self.next_token;
+        connection.in_flight.push(InFlight {
+            token,
+            method: method.to_owned(),
+            space: space.map(str::to_owned),
+            started_ms: now_ms,
+            epoch: connection.epoch,
+        });
+        Some(token)
+    }
+
+    /// The command of `token` ended. When its connection was paused or revoked while it
+    /// ran, the connection keeps what it applied (`afterPause`) and it is returned.
+    pub fn finish(
+        &mut self,
+        token: u64,
+        outcome: AppliedOutcome,
+        now_ms: u64,
+    ) -> Option<AfterPause> {
+        let connection = self
+            .connections
+            .values_mut()
+            .find(|c| c.in_flight.iter().any(|f| f.token == token))?;
+        let index = connection.in_flight.iter().position(|f| f.token == token)?;
+        let flight = connection.in_flight.remove(index);
+        if flight.epoch == connection.epoch || connection.state == ConnectionState::Active {
+            return None;
+        }
+        let after = AfterPause {
+            method: flight.method,
+            space: flight.space,
+            state: connection.state,
+            applied: outcome.applied,
+            completed_steps: outcome.completed_steps,
+            total_steps: outcome.total_steps,
+            started_ms: flight.started_ms,
+            finished_ms: now_ms,
+        };
+        connection.after_pause = Some(after.clone());
+        Some(after)
     }
 
     /// `connections` result.
@@ -738,6 +943,121 @@ mod tests {
             registry.set_state("nope", "pause", 52).unwrap_err().code,
             "CONNECTION_NOT_FOUND"
         );
+    }
+
+    fn ok(value: Value) -> Result<Value, CommandError> {
+        Ok(value)
+    }
+
+    #[test]
+    fn s042b_c04_applied_outcome_classifies_plan_and_command_results() {
+        let full = applied_outcome(
+            "plan",
+            Some(3),
+            &ok(json!({"completed":true,
+            "steps":[{"ok":true},{"ok":true},{"ok":true}],"failedSteps":0})),
+        );
+        assert_eq!(
+            (full.applied, full.completed_steps, full.total_steps),
+            (Applied::Full, Some(3), Some(3))
+        );
+        let partial = applied_outcome(
+            "plan",
+            Some(5),
+            &ok(json!({"completed":false,
+            "stoppedAt":2,"steps":[{"ok":true},{"ok":true},{"ok":false}],"failedSteps":1})),
+        );
+        assert_eq!(
+            (
+                partial.applied,
+                partial.completed_steps,
+                partial.total_steps
+            ),
+            (Applied::Partial, Some(2), Some(5))
+        );
+        let none = applied_outcome(
+            "plan",
+            Some(2),
+            &ok(json!({"completed":false,
+            "stoppedAt":0,"steps":[{"ok":false}],"failedSteps":1})),
+        );
+        assert_eq!(none.applied, Applied::None);
+        // A plan that failed as a whole after some steps (deadline, cancel) is partial.
+        let timed_out = applied_outcome(
+            "plan",
+            Some(4),
+            &Err(CommandError::new("PLAN_TIMEOUT", "t")
+                .with_details(json!({"completedSteps":1,"effectsMayHaveApplied":true}))),
+        );
+        assert_eq!(
+            (timed_out.applied, timed_out.completed_steps),
+            (Applied::Partial, Some(1))
+        );
+        assert_eq!(
+            applied_outcome("plan", Some(4), &Err(CommandError::new("LEASE_BUSY", "x"))).applied,
+            Applied::None
+        );
+        assert_eq!(
+            applied_outcome("navigate", None, &ok(json!({}))).applied,
+            Applied::Full
+        );
+        let mut after_input = CommandError::new("ACT_TIMEOUT", "x");
+        after_input = after_input.with_details(json!({"actionApplied": true}));
+        assert_eq!(
+            applied_outcome("act", None, &Err(after_input)).applied,
+            Applied::Partial
+        );
+        assert_eq!(
+            applied_outcome("click", None, &Err(CommandError::new("NO_TARGET", "x"))).applied,
+            Applied::None
+        );
+    }
+
+    #[test]
+    fn s042b_c04_a_command_in_flight_when_paused_reports_what_it_applied() {
+        let mut registry = ConnectionRegistry::default();
+        let a = tag("m-a", "mcp", Some("claude-code")).sanitize().unwrap();
+        registry.admit(&a, &navigate(), 10).unwrap();
+        // Finished with no state change in between: nothing to report.
+        let quiet = registry.begin("m-a", "navigate", Some("s1"), 11).unwrap();
+        assert!(registry.finish(quiet, AppliedOutcome::full(), 12).is_none());
+        assert!(registry.get("m-a").unwrap().to_json()["afterPause"].is_null());
+        // A plan starts, the person pauses, the plan ends half applied.
+        let token = registry.begin("m-a", "plan", Some("s1"), 20).unwrap();
+        let running = registry.get("m-a").unwrap().to_json();
+        assert_eq!(
+            running["inFlight"],
+            json!([{"method":"plan","space":"s1","startedAt":20}])
+        );
+        registry.set_state("m-a", "pause", 21).unwrap();
+        let outcome = AppliedOutcome {
+            applied: Applied::Partial,
+            completed_steps: Some(3),
+            total_steps: Some(5),
+        };
+        let after = registry.finish(token, outcome, 30).unwrap();
+        assert_eq!(after.state, ConnectionState::Paused);
+        let row = registry.get("m-a").unwrap().to_json();
+        assert_eq!(row["inFlight"], json!([]));
+        assert_eq!(
+            row["afterPause"],
+            json!({"method":"plan","space":"s1","state":"paused","applied":"partial",
+                   "completedSteps":3,"totalSteps":5,"startedAt":20,"finishedAt":30})
+        );
+        // Resuming clears the notice: the person has seen it and acted.
+        registry.set_state("m-a", "resume", 40).unwrap();
+        assert!(registry.get("m-a").unwrap().to_json()["afterPause"].is_null());
+        // A revoke during a command is reported the same way.
+        let token = registry.begin("m-a", "navigate", Some("s2"), 50).unwrap();
+        registry.set_state("m-a", "revoke", 51).unwrap();
+        let after = registry.finish(token, AppliedOutcome::full(), 52).unwrap();
+        assert_eq!(
+            (after.state, after.applied),
+            (ConnectionState::Revoked, Applied::Full)
+        );
+        // Unknown connections and stale tokens are ignored.
+        assert!(registry.begin("nope", "plan", None, 60).is_none());
+        assert!(registry.finish(token, AppliedOutcome::full(), 61).is_none());
     }
 
     #[test]
