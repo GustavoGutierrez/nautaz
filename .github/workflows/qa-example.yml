@@ -85,3 +85,38 @@ jobs:
               state = bad.tag + f" ({bad.get('type', '')})" if bad is not None else ('flaky' if flaky else 'passed')
               print(f"- {case.get('name')}: {state}")
           PY
+
+  # Spec 044-C E04: the versioned project profile (suites x viewports in parallel cells, one
+  # retry, evidence on failure). Needs a release with `nautaz gherkin --project` (0.7.0+).
+  project:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nautaz (latest release .deb)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "${{ github.repository }}" --pattern 'nautaz_*_amd64.deb' --dir /tmp/nautaz
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends /tmp/nautaz/nautaz_*_amd64.deb
+
+      - name: Run the project profile
+        env:
+          NAUTAZ_BIN: nautaz
+          STAGING_URL: ${{ inputs.staging_url }}
+          QA_OUT: qa-out/project
+          NAUTAZ_SECRET_PASSWORD: fixture-password
+        run: examples/ci/run-qa.sh --project examples/ci/nautaz.project.json
+
+      - name: Upload the run folder (summary, CTRF, suite report, cells)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-project
+          path: |
+            qa-out/project/shop/
+            qa-out/project/*.log
+          if-no-files-found: warn
+          retention-days: 14
