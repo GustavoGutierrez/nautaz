@@ -15,7 +15,7 @@ use cef::{
     WrapCookieVisitor, WrapSetCookieCallback, rc::Rc as _, wrap_completion_callback,
     wrap_cookie_visitor, wrap_set_cookie_callback,
 };
-use nautaz_import::{ImportedCookie, Priority, SameSite, SecretService, SystemCatalog};
+use nautaz_import::{ImportedCookie, Priority, SameSite, SystemCatalog, SystemKeyring};
 use nautaz_protocol::{
     BrowserKind, COOKIE_COMMAND_TIMEOUT_MS, CookieKey, CookieSession, CookiesAction, CookiesQuery,
     ImportSource, MAX_COOKIE_DOMAINS, MAX_COOKIE_SESSIONS, MAX_IMPORT_COOKIES, MAX_IMPORTED_NAMES,
@@ -300,8 +300,16 @@ impl Engine {
             Ok(None) => json!({"source": null, "via": "auto"}),
             Err(error) => json!({"source": null, "via": null, "error": error.code}),
         };
+        // Spec 042-C: import runs where it is verified (Linux) or as an opt-in preview;
+        // `list`/`clear` of a space's sessions run everywhere.
+        let availability = nautaz_import::availability();
+        let platform = nautaz_import::platform::Platform::current();
         capabilities["cookies"] = json!({
-            "import": nautaz_import::supported(),
+            "import": availability.import,
+            "importVerified": availability.verified,
+            "importAvailability": availability.to_json(),
+            "previewPlatforms": nautaz_import::PREVIEW_PLATFORMS,
+            "previewEnv": nautaz_import::platform::ENV_IMPORT_PREVIEW,
             "actions": ["sources", "default", "setDefault", "import", "list", "clear"],
             "platforms": nautaz_import::PLATFORMS,
             "browsers": BrowserKind::ALL,
@@ -331,8 +339,10 @@ impl Engine {
             "maxImportCookies": MAX_IMPORT_COOKIES,
             "partitioned": "skipped",
             "sensitive": policy_capabilities(),
-            "keyring": "secret-service",
-            "encryption": ["v10", "v11"],
+            "keyring": platform.map(|p| p.keyring()),
+            "encryption": platform.map(|p| p.encryption()),
+            // Windows app-bound cookies (`v20`) only open inside the browser: skipped.
+            "unsupportedEncryption": {"v20": "appBound"},
             "sessions": {"status": "cookieSessions", "max": MAX_COOKIE_SESSIONS, "clearBySession": true, "replaceSameSource": true},
             "defaultSource": {
                 "precedence": ["explicit", "flag", "env", "config", "auto"],
@@ -346,7 +356,15 @@ impl Engine {
     }
 
     pub(super) fn execute_cookies(&mut self, query: CookiesQuery) -> Result<Value, CommandError> {
-        nautaz_import::require_supported()?;
+        // Spec 042-C: discovery where the layout is known, import only where available,
+        // a space's sessions (list/clear) everywhere.
+        match query.action {
+            CookiesAction::Import => nautaz_import::require_supported()?,
+            CookiesAction::Sources | CookiesAction::Default | CookiesAction::SetDefault => {
+                nautaz_import::require_discovery()?
+            }
+            CookiesAction::List | CookiesAction::Clear => {}
+        }
         let flag = self.cookie_flag.clone();
         let inputs = move || nautaz_import::inputs(flag.as_ref(), &env);
         match query.action {
@@ -370,7 +388,7 @@ impl Engine {
                         &query,
                         &inputs(),
                         &SystemCatalog::process(),
-                        &SecretService,
+                        &SystemKeyring,
                     )
                 })?;
                 self.cookies_import(&space, &query, prepared)
