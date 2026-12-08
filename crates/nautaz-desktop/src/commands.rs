@@ -818,6 +818,7 @@ impl Viewer {
             .or_else(|| self.ui_canopy_command(line, start))
             .or_else(|| self.ui_view_command(line, start))
             .or_else(|| self.ui_command(ctx, line, start))
+            .or_else(|| self.ui_connect_command(ctx, line, start))
     }
 
     fn finish_job(&mut self, ctx: &egui::Context, done: Done) {

@@ -452,6 +452,9 @@ impl Viewer {
     /// Settings «Agentes».
     pub(crate) fn agents_section(&mut self, ui: &mut Ui, locale: Locale, palette: &theme::Theme) {
         let muted = fill(palette.text_muted);
+        // Spec 042-A: «Conectar mi agente» and the per-host summary come first.
+        self.agents_connect_block(ui, locale, palette);
+        crate::prefs_ui::subheading(ui, tr(locale, Key::SettingsNavAgents), palette);
         small(ui, tr(locale, Key::AgentsHint), muted);
         ui.add_space(8.0);
         let rows = match self.engine_view.connections.as_ref() {

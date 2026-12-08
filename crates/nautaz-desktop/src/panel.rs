@@ -444,9 +444,9 @@ impl Viewer {
         response.on_hover_text(name);
     }
 
-    fn empty_state(&self, ui: &mut Ui, area: Rect, locale: Locale, palette: &theme::Theme) {
+    fn empty_state(&mut self, ui: &mut Ui, area: Rect, locale: Locale, palette: &theme::Theme) {
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.add_space((area.height() / 2.0 - 90.0).max(16.0));
+            ui.add_space((area.height() / 2.0 - 130.0).max(16.0));
             ui.vertical_centered(|ui| {
                 ui.add(egui::Image::new((self.logo_large.id(), vec2(64.0, 64.0))));
                 ui.add_space(16.0);
@@ -462,6 +462,24 @@ impl Viewer {
                         .size(14.0)
                         .family(family(FAMILY_REGULAR))
                         .color(fill(palette.text_muted)),
+                );
+                // Spec 042-A: the first step for a new user is connecting an agent.
+                ui.add_space(20.0);
+                let label = crate::i18n::tr_connect(locale, crate::i18n::ConnectKey::Title);
+                if crate::shell::tool_button(ui, None, label, true, true, label, palette, true)
+                    .clicked()
+                {
+                    self.connect.request_open = true;
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(crate::i18n::tr_connect(
+                        locale,
+                        crate::i18n::ConnectKey::EmptyConnectHint,
+                    ))
+                    .size(12.0)
+                    .family(family(FAMILY_REGULAR))
+                    .color(fill(palette.text_muted)),
                 );
             });
         });

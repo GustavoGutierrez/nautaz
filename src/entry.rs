@@ -133,6 +133,16 @@ fn run_native(args: &[String], xdg: Option<&std::path::Path>, user: Option<&str>
         }
     }
     nautaz_desktop::set_version(env!("CARGO_PKG_VERSION"));
+    // Spec 042-A: «Conectar mi agente» writes entries that point to this window's socket
+    // (or the default endpoint when the window serves none) and checks against it.
+    if let Some(endpoint) = socket
+        .clone()
+        .or_else(|| nautaz_interfaces::client::default_socket_path().ok())
+    {
+        nautaz_desktop::connect_port::install(Box::new(crate::agent_connect::InterfacesConnect {
+            socket: endpoint,
+        }));
+    }
     match nautaz_cef::run_with_desktop(nautaz_desktop::run, socket) {
         Ok(()) => 0,
         Err(e) => fail(e, 1),

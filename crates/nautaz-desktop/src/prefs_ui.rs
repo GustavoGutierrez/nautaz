@@ -550,7 +550,7 @@ fn nav_item(
     }
 }
 
-fn veil(color: Color32) -> Color32 {
+pub(crate) fn veil(color: Color32) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 210)
 }
 

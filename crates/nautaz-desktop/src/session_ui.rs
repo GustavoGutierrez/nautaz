@@ -113,7 +113,7 @@ fn paint_link_glyph(painter: &egui::Painter, center: egui::Pos2, ink: Color32) {
 }
 
 /// Small warning triangle, 12 × 12.
-fn paint_warning_glyph(painter: &egui::Painter, rect: Rect, ink: Color32) {
+pub(crate) fn paint_warning_glyph(painter: &egui::Painter, rect: Rect, ink: Color32) {
     let c = rect.center();
     let points = vec![
         pos2(c.x, c.y - 5.0),

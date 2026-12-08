@@ -29,6 +29,9 @@ pub mod artifacts_model;
 mod artifacts_ui;
 pub mod canopy_ui;
 mod commands;
+pub mod connect_port;
+pub mod connect_wizard_model;
+mod connect_wizard_ui;
 mod favicon_ui;
 mod file_chooser;
 pub mod file_chooser_model;
@@ -216,6 +219,8 @@ struct Viewer {
     supervision: supervision_ui::SupervisionUi,
     /// Spec 044-A: the «Informes» section (saved report brands) and its eyedropper.
     brands: report_brands_ui::BrandsUi,
+    /// Spec 042-A: the «Conectar mi agente» assistant and the «Agentes» summary.
+    connect: connect_wizard_ui::ConnectUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -1064,6 +1069,8 @@ impl eframe::App for Viewer {
 
         let palette = active_palette(ctx);
         let locale = self.prefs.locale();
+        // Spec 042-A: answers of the assistant's workers (never waited for).
+        self.connect_tick(ctx, locale);
         let surfaces = self.engine_view.surfaces.clone();
         let now_ms = nautaz_protocol::unix_time_ms();
         let app_memory = self
@@ -1135,7 +1142,10 @@ impl eframe::App for Viewer {
         }
         // Spec 015: while a modal (Settings or About) is open, Esc and the shortcuts
         // belong to it (the settings modal handles its own Esc, focus back to the gear).
-        let modal = self.view.about_open || self.view.prefs_open || self.brands.armed();
+        let modal = self.view.about_open
+            || self.view.prefs_open
+            || self.brands.armed()
+            || self.connect.is_open();
         // Spec 042-B: the manual control loses its space when it closes; its keys go first
         // (Esc leaves the mode before it restores the grid).
         if self
@@ -1321,6 +1331,7 @@ impl eframe::App for Viewer {
             }
         }
         self.settings_modal(ctx, locale);
+        self.connect_modal(ctx, locale);
         self.report_brands_overlays(ctx, locale);
         self.about_modal(ctx, locale);
         self.run_pending_layout();
@@ -1935,6 +1946,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 groups: group_ui::GroupUi::default(),
                 supervision: supervision_ui::SupervisionUi::default(),
                 brands: report_brands_ui::BrandsUi::with_parent(x11_window(cc)),
+                connect: connect_wizard_ui::ConnectUi::with_parent(x11_window(cc)),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,
