@@ -50,7 +50,7 @@ Nautaz is a Rust host that embeds Chromium through [CEF](https://bitbucket.org/c
   </tr>
   <tr>
     <td><b>Performance.</b> Lab Core Web Vitals rated with web.dev thresholds; INP shows "Not available" until a real interaction.</td>
-    <td><b>Settings.</b> Theme, language (ES/EN), opening monitor, layout and keyboard shortcuts.</td>
+    <td><b>Settings.</b> Theme, language (ES/EN), opening monitor, layout, report brands («Reports»: logos, colors with an eyedropper and a contrast check) and keyboard shortcuts.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/canopy-measure-en.png" alt="Canopy overlays on rust-lang.org: 12-column grid, page rulers, breakpoints, a measured distance between links and a box model"></td>

@@ -60,7 +60,11 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   `deleteReportBrand`, `resetReportBrand`, `previewReportBrand`). Se exporta con `brand` (un id
   o una marca en línea), si no con la marca por defecto guardada y si no con la integrada de
   Nautaz. Los colores sin contraste suficiente se ajustan y se avisa. Por MCP se leen las
-  marcas y se exporta por id.
+  marcas y se exporta por id. En la ventana, Ajustes tiene la sección «Informes»: la lista de
+  marcas (añadir, duplicar, eliminar con confirmación, usar por defecto, volver a Nautaz), un
+  editor con logos por ruta y miniatura, un selector de color opaco con cuentagotas que toma el
+  color de una página del mosaico, el contraste en vivo («Se verá como #…» si se ajusta) y una
+  tarjeta de vista previa.
 - Grupos de revisión (spec 043, corte A): `group` abre de 2 a 4 espacios a la vez con
   viewports guardados (móvil 390×844 DPR 3 táctil, tableta 820×1180 DPR 2 táctil, escritorio
   1440×900 DPR 1; editables, en `viewports.json`), con un conductor y sincronización opcional

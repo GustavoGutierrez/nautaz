@@ -1513,7 +1513,8 @@ by content to `<config>/report-brand/`, shared between brands). Ids `[a-z0-9-]{1
 `fields?`. Logos: PNG/JPEG/WebP/SVG ≤ 512 KiB, absolute paths, or names in the uploads folder
 with `logoRoot:"uploads"`. Colors without enough contrast are adjusted and reported as
 `brandingWarning`; the "Generated with Nautaz Browser" credit always stays. Change brands only
-when the user asks.
+when the user asks. The user can also manage them in the window («Ajustes → Informes»: list,
+editor, color picker with an eyedropper, contrast check); it uses these same actions.
 
 ```json
 {"method":"artifacts","params":{"action":"reportBrands"}}

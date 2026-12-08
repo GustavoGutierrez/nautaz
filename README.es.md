@@ -50,7 +50,7 @@ Nautaz es un host en Rust que integra Chromium mediante [CEF](https://bitbucket.
   </tr>
   <tr>
     <td><b>Rendimiento.</b> Core Web Vitals de laboratorio con los umbrales de web.dev; INP «No disponible» hasta una interacción real.</td>
-    <td><b>Ajustes.</b> Tema, idioma (ES/EN), monitor de apertura, distribución y atajos de teclado.</td>
+    <td><b>Ajustes.</b> Tema, idioma (ES/EN), monitor de apertura, distribución, marcas de los informes («Informes»: logos, colores con cuentagotas y comprobación de contraste) y atajos de teclado.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/canopy-measure-es.png" alt="Superposiciones Canopy en rust-lang.org: rejilla de 12 columnas, reglas de página, breakpoints, distancia medida entre enlaces y modelo de caja"></td>

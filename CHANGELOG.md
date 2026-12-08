@@ -54,7 +54,11 @@ Guided agent connection from the command line (spec 042, slice A), supervision o
   language (`artifacts` `reportBrands`, `setReportBrand`, `setDefaultReportBrand`,
   `deleteReportBrand`, `resetReportBrand`, `previewReportBrand`). Export with `brand` (an id or
   an inline brand), else the saved default, else the built-in Nautaz brand. Colors without
-  enough contrast are adjusted and reported. MCP reads brands and exports by brand id.
+  enough contrast are adjusted and reported. MCP reads brands and exports by brand id. In the
+  window, Settings has a new «Reports» section: the brand list (add, duplicate, delete with a
+  confirmation, use as default, back to Nautaz), an editor with logos by path and a thumbnail,
+  an opaque color picker with an eyedropper that takes a color from a page in the mosaic, the
+  live contrast check («Will look like #…» for adjusted colors) and a preview card.
 - Review groups (spec 043, slice A): `group` opens 2–4 spaces at once with saved viewport
   presets (mobile 390×844 DPR 3 touch, tablet 820×1180 DPR 2 touch, desktop 1440×900 DPR 1;
   editable, kept in `viewports.json`), with a leader and opt-in scroll sync (same section and
