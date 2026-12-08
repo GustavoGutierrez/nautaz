@@ -79,6 +79,15 @@ claude mcp list
 }
 ```
 
+Hosts that start MCP servers with a scrubbed environment (Codex passes neither
+`XDG_RUNTIME_DIR` nor `USER`): on Linux `nautaz mcp` still finds the default socket through
+`/run/user/<uid>` (Nautaz 0.7.0+). If `doctor` warns `ENDPOINT_ENV_DEPENDENT` (Nautaz listens on
+a socket such a host would not find, e.g. a custom `XDG_RUNTIME_DIR`), run `nautaz connect`
+again (it then writes `--socket`) or forward the variable (Codex:
+`env_vars = ["XDG_RUNTIME_DIR"]` under `[mcp_servers.nautaz]`). Codex `exec` also asks to
+approve each MCP tool call; for an unattended run allow them in Codex's own configuration for
+that run (`default_tools_approval_mode="approve"`): that is host behavior, not a Nautaz error.
+
 Generic clients: launch `nautaz mcp --socket <path>` as a stdio server. A 2025-11-25 client sends
 `initialize`, then `notifications/initialized`, then `tools/list` / `tools/call`. A 2026-07-28
 client sends no handshake: every request carries its version and capabilities in `_meta`

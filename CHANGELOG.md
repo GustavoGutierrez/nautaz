@@ -103,6 +103,13 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   «Agents». The name is self-reported and spoofable: it grants nothing, leases stay the only
   authority. Over MCP, `inspect connections` only lists: an agent never pauses or revokes
   another agent.
+- The window shows each agent by its mark and product name instead of the raw `clientInfo`
+  id: «Claude Code» with the Claude mark, «Codex» with the OpenAI mark, «Cursor», the MCP mark
+  for other hosts, a terminal for the CLI and Gherkin and the Nautaz mark for you and group
+  sync. It is used in the «who acts» chip, Settings › Agents, the Activity filter and the
+  «Connect my agent» cards and summary; the name always goes with the mark and the tooltip
+  keeps the raw `clientInfo` and version. Marks are the vendors' official files, used only to
+  identify the client (sources in `crates/nautaz-desktop/assets/agents/NOTICE.md`).
 - Named QA profiles (spec 042, slice B): `profiles` creates, lists and deletes (with
   `confirm`) profiles with their own cookies and storage that survive restarts, and
   `space.create {profile}` opens a space on one. Sign in once from the window (Settings «QA
@@ -198,6 +205,13 @@ Guided agent connection from the command line and the window (spec 042, slice A)
 
 ### Fixed
 
+- `nautaz mcp` found no Nautaz when an agent host started it with a scrubbed environment:
+  Codex launches MCP servers without `XDG_RUNTIME_DIR` or `USER`, so the default socket became
+  `/tmp/nautaz-user/nautaz.sock` instead of the window's `/run/user/<uid>/nautaz/nautaz.sock`.
+  On Linux the default endpoint now falls back to `/run/user/<uid>` (owned by you, mode 0700)
+  and names the `/tmp` fallback after your account instead of `$USER`. `nautaz doctor` and the
+  assistant's Verify step report the endpoint such a host would use and warn when it differs,
+  and `nautaz connect` pins `--socket` in that case.
 - The portable report's network section and the new waterfall are filled again: since 044-A the
   export filtered resource records by the session's wall-clock start while the records use the
   process's monotonic clock, so most requests were left out.

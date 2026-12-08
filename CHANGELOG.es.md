@@ -111,6 +111,14 @@ compartir con reproducción, sesiones convertidas en pruebas repetibles un ejemp
   desde la nueva sección «Agentes» de Ajustes. El nombre lo declara el cliente y se puede
   falsear: no da permisos; los leases siguen siendo la única autoridad. Por MCP,
   `inspect connections` solo lista: un agente nunca pausa ni revoca a otro.
+- La ventana muestra cada agente con su marca y su nombre de producto en lugar del id crudo de
+  `clientInfo`: «Claude Code» con la marca de Claude, «Codex» con la de OpenAI, «Cursor», la
+  marca de MCP para otros hosts, una terminal para la CLI y Gherkin y la marca de Nautaz para ti
+  y la sincronización de grupos. Aparece en el distintivo «quién actúa», Ajustes › Agentes, el
+  filtro de Actividad y las tarjetas y el resumen de «Conectar mi agente»; el nombre siempre
+  acompaña a la marca y la descripción emergente conserva el `clientInfo` crudo y su versión.
+  Las marcas son los archivos oficiales de cada empresa, usados solo para identificar al
+  cliente (orígenes en `crates/nautaz-desktop/assets/agents/NOTICE.md`).
 - Perfiles de QA con nombre (spec 042, corte B): `profiles` crea, lista y borra (con `confirm`)
   perfiles con sus propias cookies y almacenamiento que sobreviven a los reinicios, y
   `space.create {profile}` abre un espacio sobre uno. Se inicia sesión una vez desde la ventana
@@ -213,6 +221,13 @@ compartir con reproducción, sesiones convertidas en pruebas repetibles un ejemp
 
 ### Corregido
 
+- `nautaz mcp` no encontraba Nautaz cuando un host de agentes lo arrancaba con el entorno
+  limpio: Codex lanza los servidores MCP sin `XDG_RUNTIME_DIR` ni `USER`, así que el socket por
+  defecto pasaba a `/tmp/nautaz-user/nautaz.sock` en lugar del de la ventana,
+  `/run/user/<uid>/nautaz/nautaz.sock`. En Linux el endpoint por defecto recurre ahora a
+  `/run/user/<uid>` (tuyo y con modo 0700) y nombra la alternativa de `/tmp` con tu cuenta en
+  lugar de `$USER`. `nautaz doctor` y el paso «Comprobar» del asistente dicen qué endpoint usaría
+  ese host y avisan si no coincide, y `nautaz connect` fija `--socket` en ese caso.
 - La sección de red del informe portátil y la nueva cascada vuelven a llenarse: desde 044-A la
   exportación filtraba los registros de recursos por el inicio de la sesión en reloj de pared,
   pero esos registros usan el reloj monotónico del proceso, así que faltaban casi todas las
