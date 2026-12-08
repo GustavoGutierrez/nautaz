@@ -643,6 +643,9 @@ pub enum Command {
         max_html_bytes: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brand: Option<serde_json::Value>,
+        /// Spec 044-C: compare lab metrics with this earlier exported evidence session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare: Option<String>,
     },
     #[serde(rename = "wait")]
     Wait {
@@ -714,6 +717,7 @@ impl Command {
                 expect,
                 max_html_bytes,
                 brand,
+                compare,
                 ..
             } => Some(ReportExportRequest {
                 format: format.clone(),
@@ -724,6 +728,7 @@ impl Command {
                 expect: expect.clone(),
                 max_html_bytes: *max_html_bytes,
                 brand: brand.clone(),
+                compare: compare.clone(),
             }),
             _ => None,
         }
@@ -1122,7 +1127,7 @@ impl Command {
                 let request = self.report_export_request().unwrap_or_default();
                 if !request.is_empty() && !matches!(action.as_str(), "export" | "exportPreview") {
                     return Err(CommandError::invalid_argument(
-                        "format/profile/locale/exclude/sections/expect/maxHtmlBytes/brand are only valid with export or exportPreview",
+                        "format/profile/locale/exclude/sections/expect/maxHtmlBytes/brand/compare are only valid with export or exportPreview",
                     ));
                 }
                 if matches!(action.as_str(), "export" | "exportPreview") {

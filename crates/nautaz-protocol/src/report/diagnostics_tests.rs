@@ -234,3 +234,36 @@ fn e06_an_old_timeline_compares_with_unknown_conditions() {
     let cmp = compare_runs(&side, &side);
     assert_eq!(cmp["conditionsKnown"], false);
 }
+
+#[test]
+fn e06_evidence_keeps_metrics_samples_timings_and_trace_summaries_bounded() {
+    let result = json!({
+        "scope": "all", "lab": true,
+        "metrics": [{"name": "lcp", "value": 900.0, "unit": "ms", "source": "x", "window": "page",
+                     "available": true, "valid": true}],
+        "resources": {"timeOrigin": 1.0e12, "entries": (0..250).map(|i| json!({
+            "name": format!("http://a.test/{i}"), "startTime": i, "requestStart": 1.0,
+            "responseStart": 2.0, "responseEnd": 3.0, "transferSize": 10, "initiatorType": "img"
+        })).collect::<Vec<_>>()}
+    });
+    let data = crate::evidence_result_data("metrics", &result).unwrap();
+    assert_eq!(data["metrics"][0]["name"], "lcp");
+    assert!(data["metrics"][0].get("source").is_none());
+    assert_eq!(
+        data["resourceTiming"].as_array().unwrap().len(),
+        crate::MAX_EVIDENCE_RESOURCE_TIMINGS
+    );
+    assert!(data["resourceTiming"][0].get("transferSize").is_none());
+    assert_eq!(data["timeOrigin"], 1.0e12);
+    // The sample feeds the lab series directly.
+    let t = json!({"entries": [{"seq": 1, "kind": "command", "op": "metrics", "data": data}]});
+    assert_eq!(lab_series(&t)["metrics"][2]["median"], 900.0);
+    let trace = json!({"durationMs": 1200, "truncated": false, "path": "/tmp/x.json",
+                       "summary": {"longTaskCount": 1, "totalBlockingTimeMs": 30.0, "layoutShifts": 0,
+                                   "longTasks": [{"startMs": 1, "durationMs": 80, "url": "http://a.test/x.js"}]}});
+    let kept = crate::evidence_result_data("trace", &trace).unwrap();
+    assert_eq!(kept["summary"]["longTaskCount"], 1);
+    assert!(kept.get("path").is_none());
+    assert!(kept["summary"].get("longTasks").is_none());
+    assert!(crate::evidence_result_data("trace", &json!({"state": "recording"})).is_none());
+}

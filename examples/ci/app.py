@@ -7,6 +7,12 @@ app is ready (the readiness wait polls it); `READY_DELAY` seconds delay that on 
 wait is exercised. The checkout never confirms the order: `known-failure.feature` fails on it
 on purpose.
 
+Spec 044-C: `/diag?variant=base|change` is the diagnostics fixture — a render-blocking slow
+script (`/asset/slow.js?ms=N`, 300 ms in `base`, 900 ms in `change`), an image from another
+origin without `Timing-Allow-Origin` (`http://localhost:<port>/pixel.png`, so the browser hides
+its network phases: the expected partial case), a «Break» button that logs a JS error and
+fetches a missing API (404), and in `change` a banner inserted late that shifts the layout.
+
 Usage: python3 examples/ci/app.py [--port 8765] [--ready-delay 1]
 """
 import argparse
@@ -43,6 +49,47 @@ document.getElementById('pay').addEventListener('click', () => {
 
 ROUTES = {"/": LOGIN, "/login": LOGIN, "/cart": CART, "/checkout": CHECKOUT}
 
+DIAG = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Diagnostics</title>
+<style>body{{font-family:system-ui,sans-serif;margin:32px;max-width:640px}}#banner{{height:120px;background:#ddd}}</style>
+<h1>Diagnostics</h1>
+<p id="intro">A page with a slow script, a cross-origin image and a broken button.</p>
+<img src="http://localhost:{port}/pixel.png" alt="Pixel" width="40" height="40">
+<button type="button" id="break">Break</button>
+<p id="out">Ready</p>
+<script src="/asset/slow.js?ms={ms}"></script>
+<script>
+document.getElementById('break').addEventListener('click', () => {{
+  fetch('/api/missing').catch(() => {{}});
+  document.getElementById('out').textContent = 'Broken';
+  undefinedFunctionCall();
+}});
+{shift}
+</script></html>"""
+
+SHIFT = """setTimeout(() => {
+  const banner = document.createElement('div');
+  banner.id = 'banner';
+  banner.textContent = 'Late banner';
+  document.body.insertBefore(banner, document.getElementById('intro'));
+}, 400);"""
+
+PIXEL = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000d4944415478da63f8cfc0f01f0005000201a5d1e7cd0000000049454e44ae426082")
+
+
+def query_ms(raw_path, default):
+    """`ms=N` of a query string (bounded to 5 s)."""
+    query = raw_path.split("?", 1)[1] if "?" in raw_path else ""
+    for part in query.split("&"):
+        key, _, value = part.partition("=")
+        if key == "ms":
+            try:
+                return min(int(value), 5000)
+            except ValueError:
+                return default
+    return default
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -59,11 +106,21 @@ def main():
                 self.send(200 if ready else 503, "ok" if ready else "starting", "text/plain")
             elif path in ROUTES:
                 self.send(200, ROUTES[path], "text/html; charset=utf-8")
+            elif path == "/diag":
+                change = "variant=change" in self.path
+                body = DIAG.format(port=args.port, ms=900 if change else 300,
+                                   shift=SHIFT if change else "")
+                self.send(200, body, "text/html; charset=utf-8")
+            elif path == "/asset/slow.js":
+                time.sleep(query_ms(self.path, 300) / 1000)
+                self.send(200, "window.slowLoaded = true;", "application/javascript")
+            elif path == "/pixel.png":
+                self.send(200, PIXEL, "image/png")
             else:
                 self.send(404, "not found", "text/plain")
 
         def send(self, code, body, content_type):
-            data = body.encode()
+            data = body if isinstance(body, bytes) else body.encode()
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))

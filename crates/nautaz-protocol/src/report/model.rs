@@ -45,6 +45,9 @@ pub struct ReportExportRequest {
     pub max_html_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brand: Option<Value>,
+    /// Spec 044-C: id of an earlier exported evidence session to compare lab metrics with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +60,7 @@ pub struct ReportExportOptions {
     pub expect: Option<String>,
     pub max_html_bytes: u64,
     pub brand: Option<Value>,
+    pub compare: Option<String>,
 }
 
 /// Sections the export can hide. The summary and the coverage notes always stay.
@@ -200,6 +204,15 @@ pub fn parse_report_export_options(
             ));
         }
     }
+    if let Some(id) = &request.compare
+        && (id.is_empty()
+            || id.len() > 64
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    {
+        return Err(invalid(format!(
+            "compare takes the id of an exported evidence session; got {id:?}"
+        )));
+    }
     Ok(ReportExportOptions {
         format,
         profile,
@@ -209,6 +222,7 @@ pub fn parse_report_export_options(
         expect: request.expect.clone(),
         max_html_bytes,
         brand: request.brand.clone(),
+        compare: request.compare.clone(),
     })
 }
 

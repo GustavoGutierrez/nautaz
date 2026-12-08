@@ -1331,8 +1331,16 @@ payload.resource = performance.getEntriesByType('resource').map((entry) => ({
   decodedBodySize: entry.decodedBodySize,
   initiatorType: entry.initiatorType,
   nextHopProtocol: entry.nextHopProtocol,
-  renderBlockingStatus: entry.renderBlockingStatus || null
+  renderBlockingStatus: entry.renderBlockingStatus || null,
+  domainLookupStart: entry.domainLookupStart,
+  connectStart: entry.connectStart,
+  secureConnectionStart: entry.secureConnectionStart,
+  connectEnd: entry.connectEnd,
+  requestStart: entry.requestStart,
+  responseStart: entry.responseStart,
+  responseEnd: entry.responseEnd
 }));
+payload.timeOrigin = performance.timeOrigin;
 let lcp = null;
 let cls = 0;
 let clsObserved = false;
@@ -5141,6 +5149,8 @@ fn take_metrics(
         let (entries, total, truncated) = bound_resource_entries(filtered, limit);
         Some(json!({
             "summary": summary,
+            // Spec 044-C: wall clock of startTime 0 (to line entries up with requests).
+            "timeOrigin": value.get("timeOrigin").cloned().unwrap_or(Value::Null),
             "entries": entries,
             "count": entries.len(),
             "total": total,

@@ -10,9 +10,10 @@ use super::{CommandError, Engine, evidence_dir, unix_time_ms};
 use nautaz_protocol::{
     ArtifactKind, CTRF_FILE_NAME, CtrfAssets, ReportAssets, ReportAttachment,
     ReportAttachmentLocation, ReportExportRequest, ReportFormat, ReportInputs, ReportLocale,
-    ReportRender, ResourceQuery, apply_report_profile, build_report, check_report_expectation,
-    ctrf_report, parse_report_export_options, render_report_html, report_asset_path,
-    report_attachment_sources, report_manifest, resolve_report_format, select_report, sha256_hex,
+    ReportRender, ResourceQuery, SARIF_FILE_NAME, apply_report_profile, build_report,
+    check_report_expectation, compare_runs, comparison_side, ctrf_report, diagnostics_document,
+    parse_report_export_options, render_report_html, report_asset_path, report_attachment_sources,
+    report_manifest, resolve_report_format, sarif_report, select_report, sha256_hex,
     write_stored_zip,
 };
 use serde_json::{Value, json};
@@ -132,6 +133,7 @@ impl Engine {
             )
         })?;
         let dir = evidence_dir(&recorder.id);
+        let (mono_start, unix_start) = recorder.clocks();
         let mut timeline = recorder.timeline_document();
         let page = self.pages.get(space).ok_or("Unknown space")?;
         let (conditions, network) = {
@@ -153,7 +155,9 @@ impl Engine {
                 "network": emulation["network"],
                 "cpuThrottling": emulation["cpuThrottling"],
             });
-            let since = timeline["startedAt"].as_u64();
+            // Resource records use the process-monotonic clock (spec 044-C fix: the
+            // session start on that clock, then wall clock for the report's time axis).
+            let since = Some(mono_start);
             let mut records = Vec::new();
             let mut cursor = 0u32;
             let mut summary = Value::Null;
@@ -179,6 +183,11 @@ impl Engine {
                         break;
                     }
                     None => break,
+                }
+            }
+            for record in &mut records {
+                if let Some(mono) = record["startedAtMs"].as_u64() {
+                    record["startedAtMs"] = json!(unix_start + mono.saturating_sub(mono_start));
                 }
             }
             let mut network = json!({"summary": summary, "records": records, "nextCursor": next});
@@ -228,6 +237,30 @@ impl Engine {
             attachments,
         };
         let mut report = build_report(&inputs);
+        // Spec 044-C (E06): compare the lab metrics with an earlier exported session.
+        if let Some(id) = &options.compare {
+            let base_dir = evidence_dir(id);
+            let read = |name: &str| -> Option<Value> {
+                let bytes = std::fs::read(base_dir.join(name)).ok()?;
+                serde_json::from_slice(&bytes).ok()
+            };
+            let base = read("diagnostics.json")
+                .or_else(|| read("timeline.json"))
+                .ok_or_else(|| {
+                    CommandError::new(
+                        "COMPARE_NOT_FOUND",
+                        format!(
+                            "no exported evidence session {id:?} to compare with (export it first)"
+                        ),
+                    )
+                })?;
+            let change = json!({
+                "runId": report["runId"],
+                "conditions": report["conditions"],
+                "lab": report["diagnostics"]["lab"],
+            });
+            report["diagnostics"]["comparison"] = compare_runs(&comparison_side(&base), &change);
+        }
         apply_report_profile(&mut report, options.profile);
         let (mut selected, items) = select_report(&report, &options)?;
         page.shared
@@ -289,6 +322,9 @@ impl Engine {
             html.len() as u64,
             p.options.max_html_bytes,
         )?;
+        let has_findings = p.selected["findings"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty());
         std::fs::create_dir_all(&p.dir)
             .map_err(|e| CommandError::new("REPORT_EXPORT_FAILED", e.to_string()))?;
         let mut out = json!({
@@ -319,6 +355,12 @@ impl Engine {
                     CTRF_FILE_NAME.to_string(),
                     serde_json::to_vec_pretty(&ctrf).unwrap_or_default(),
                 ));
+                if has_findings {
+                    entries.push((
+                        SARIF_FILE_NAME.to_string(),
+                        serde_json::to_vec_pretty(&sarif_report(&p.selected)).unwrap_or_default(),
+                    ));
+                }
                 let zip = write_stored_zip(&entries)?;
                 let path = p.dir.join("report.zip");
                 write_private(&path, &zip)?;
@@ -338,8 +380,28 @@ impl Engine {
                 out["bytes"] = json!(html.len());
                 out["sha256"] = json!(sha256_hex(html.as_bytes()));
                 out["ctrf"] = json!(ctrf_path);
+                if has_findings {
+                    let sarif_path = p.dir.join(SARIF_FILE_NAME);
+                    let bytes =
+                        serde_json::to_vec_pretty(&sarif_report(&p.selected)).unwrap_or_default();
+                    write_private(&sarif_path, &bytes)?;
+                    out["sarif"] = json!(sarif_path);
+                }
             }
         }
+        // Spec 044-C: what a later export compares against (`compare`).
+        let diagnostics = diagnostics_document(&p.selected);
+        if diagnostics["lab"].is_object() {
+            write_private(
+                &p.dir.join("diagnostics.json"),
+                &serde_json::to_vec_pretty(&diagnostics).unwrap_or_default(),
+            )?;
+        }
+        out["diagnostics"] = json!({
+            "requests": p.selected["diagnostics"]["waterfall"]["total"],
+            "withPhases": p.selected["diagnostics"]["waterfall"]["withPhases"],
+            "compared": p.selected["diagnostics"]["comparison"].is_object(),
+        });
         Ok(out)
     }
 }
