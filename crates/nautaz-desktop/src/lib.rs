@@ -31,6 +31,8 @@ pub mod canopy_ui;
 mod commands;
 mod favicon_ui;
 pub mod frame_rate;
+pub mod group_model;
+mod group_ui;
 pub mod i18n;
 pub mod insights;
 mod insights_ui;
@@ -202,6 +204,8 @@ struct Viewer {
     sessions: session_ui::SessionUi,
     /// Spec 019: the «Grabaciones y capturas» preferences section.
     artifacts: artifacts_ui::ArtifactsUi,
+    /// Spec 043-A: review groups (bar, panel badges) and the «Viewports» section.
+    groups: group_ui::GroupUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -466,7 +470,7 @@ impl Viewer {
     /// per drawn panel). Toggling a layer is `ui.canopy` (same function as the menu).
     ///
     /// Settings modal: `"prefs":{"open":bool,"keyboard":bool,"key":"Escape",
-    /// "clickAt":[x,y],"section":"appearance|window|sessions|recordings|data|shortcuts",
+    /// "clickAt":[x,y],"section":"appearance|window|viewports|sessions|recordings|data|shortcuts",
     /// "search":"text"}`; the report's `prefs` has `open`, `rect` (the modal),
     /// `focusInPanel`, `section`, `search` and `sections` (visible navigation ids).
     fn ui_view_command(
@@ -1046,6 +1050,18 @@ impl eframe::App for Viewer {
                 view
             })
             .collect();
+        // Spec 043-A: the members of a review group sit together in the mosaic.
+        self.refresh_groups();
+        let (spaces, surfaces) = {
+            let order = group_model::mosaic_order(
+                &spaces.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+                &self.groups.current,
+            );
+            let mut pairs: Vec<(SpaceView, nautaz_cef::Shared)> =
+                spaces.into_iter().zip(surfaces).collect();
+            pairs.sort_by_key(|(space, _)| order.iter().position(|id| *id == space.id));
+            pairs.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()
+        };
         let ids: Vec<String> = spaces.iter().map(|s| s.id.clone()).collect();
         self.textures.retain(&ids);
         self.favicons.retain(|id, _| ids.contains(id));
@@ -1177,6 +1193,8 @@ impl eframe::App for Viewer {
                     mixed_possible,
                 ));
                 ui.add_space(4.0);
+                // Spec 043-A: one bar per review group (sync toggles, mode, ungroup).
+                self.group_bar(ui, locale, &palette);
                 // Spec 012 §10: the inspector docks below the workspace.
                 let full = ui.available_rect_before_wrap();
                 let gap = density::PANEL_GAP;
@@ -1847,6 +1865,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 profile: profile.clone(),
                 sessions: session_ui::SessionUi::default(),
                 artifacts: artifacts_ui::ArtifactsUi::default(),
+                groups: group_ui::GroupUi::default(),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,

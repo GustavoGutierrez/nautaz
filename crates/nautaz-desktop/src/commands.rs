@@ -68,6 +68,12 @@ pub(crate) enum UiJob {
         request: crate::artifacts_ui::ArtifactsRequest,
         reply: Option<String>,
     },
+    /// Spec 043-A: a `group` action of the group bar, the toolbar or «Viewports»;
+    /// `reply` = id of the `ui.group` hook line to answer when it finishes.
+    Group {
+        query: Box<nautaz_protocol::GroupQuery>,
+        reply: Option<String>,
+    },
     /// A read-only inspector read (`meta` for SEO, `metrics` for Rendimiento).
     Observe {
         seo: bool,
@@ -178,7 +184,9 @@ fn request_target(job: &Job) -> Option<(Option<String>, bool)> {
 /// space-less commands and window layout actions are global.
 fn job_scope(job: &Job) -> (Scope, bool) {
     match job {
-        Job::Ui(UiJob::Layout { .. }) | Job::Ui(UiJob::Artifacts { .. }) => (Scope::Global, false),
+        Job::Ui(UiJob::Layout { .. })
+        | Job::Ui(UiJob::Artifacts { .. })
+        | Job::Ui(UiJob::Group { .. }) => (Scope::Global, false),
         Job::Ui(UiJob::Canopy { space, .. }) | Job::Ui(UiJob::Observe { space, .. }) => {
             (Scope::Space(space.clone()), false)
         }
@@ -201,10 +209,15 @@ pub(crate) struct EngineView {
     pub canopy: HashMap<String, Vec<CanopyTool>>,
     /// Spec 016 D1b: side lanes of the spaces that may use one (no evidence).
     pub lanes: HashMap<String, InputLane>,
+    /// Spec 043-A: the host's review groups (`ReviewGroup::view`) and presets.
+    pub groups: Vec<Value>,
+    pub presets: Value,
 }
 
 impl EngineView {
     pub(crate) fn refresh(&mut self, engine: &HostEngine<Engine>) {
+        self.groups = engine.groups().groups().iter().map(|g| g.view()).collect();
+        self.presets = engine.presets().view();
         let inner = engine.inner();
         self.surfaces = inner.surfaces();
         self.app_memory = Some(inner.app_memory().clone());
@@ -327,6 +340,10 @@ fn job_work(engine: SharedEngine, job: Job) -> Box<dyn FnOnce() -> Done> {
                             engine.execute_from(Command::Capabilities, ActivitySource::Ui)
                         }
                     },
+                    // Spec 043-A: host-level, same path as an agent's `group`.
+                    UiJob::Group { query, .. } => {
+                        engine.execute_from(Command::Group(query.clone()), ActivitySource::Ui)
+                    }
                     // The inspector reads are not recorded (Actividad, evidence).
                     UiJob::Observe { command, .. } => {
                         engine.inner_mut().execute_observe(command.clone())
@@ -360,6 +377,7 @@ fn job_method(job: &Job) -> String {
                 crate::artifacts_ui::ArtifactsRequest::Capabilities => "ui.capabilities".into(),
             };
         }
+        Job::Ui(UiJob::Group { query, .. }) => return format!("ui.group.{}", query.action),
         Job::Ui(UiJob::Observe { seo, .. }) => {
             return if *seo { "ui.meta" } else { "ui.metrics" }.into();
         }
@@ -605,6 +623,24 @@ impl Viewer {
                             None => {}
                         }
                     }
+                    // Spec 043-A: `ui.group` presses run as a task like the buttons do.
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_group_command(line, Instant::now()) {
+                            Some(crate::group_ui::GroupHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::group_ui::GroupHook::Run(query, id)) => {
+                                job = Job::Ui(UiJob::Group {
+                                    query,
+                                    reply: Some(id),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
                     if let Job::Stdin(line) = &job {
                         // Desktop `ui.*` hooks run here, in order, with the engine free.
                         if let Some(reply) = self.stdin_hook(ctx, line) {
@@ -640,6 +676,14 @@ impl Viewer {
             for (space, method, source, result, duration) in self.runner.activity.drain(..) {
                 engine.record_external(&space, &method, source, &result, duration);
             }
+            // Spec 043-A: spaces the window closed on the engine leave their group.
+            let live: Vec<String> = engine
+                .inner()
+                .surfaces()
+                .iter()
+                .map(|shared| shared.lock().unwrap().state.id.clone())
+                .collect();
+            engine.retain_group_spaces(&live);
             self.engine_view.refresh(&engine);
         }
     }
@@ -698,6 +742,7 @@ impl Viewer {
             UiJob::Artifacts { request, reply } => {
                 self.finish_artifacts(request, reply, result, took_ms)
             }
+            UiJob::Group { query, reply } => self.finish_group(query, reply, result, took_ms),
             UiJob::Observe {
                 seo, space, stamp, ..
             } => self.finish_observe(seo, &space, stamp, took_ms, result),

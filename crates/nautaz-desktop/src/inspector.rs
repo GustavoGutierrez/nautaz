@@ -214,6 +214,7 @@ fn channel_key(source: ActivitySource) -> Key {
         ActivitySource::Socket => Key::ChannelSocket,
         ActivitySource::Stdin => Key::ChannelStdin,
         ActivitySource::Ui => Key::ChannelWindow,
+        ActivitySource::Group => Key::ChannelGroup,
     }
 }
 

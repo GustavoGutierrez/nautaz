@@ -25,6 +25,8 @@ pub enum Section {
     #[default]
     Appearance,
     Window,
+    /// Spec 043-A: the viewport presets of «Grupo responsive».
+    Viewports,
     Sessions,
     Recordings,
     Data,
@@ -33,9 +35,10 @@ pub enum Section {
 
 impl Section {
     /// Navigation order (groups are contiguous).
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Appearance,
         Section::Window,
+        Section::Viewports,
         Section::Sessions,
         Section::Recordings,
         Section::Data,
@@ -47,6 +50,7 @@ impl Section {
         match self {
             Section::Appearance => "appearance",
             Section::Window => "window",
+            Section::Viewports => "viewports",
             Section::Sessions => "sessions",
             Section::Recordings => "recordings",
             Section::Data => "data",
@@ -61,7 +65,7 @@ impl Section {
     /// Navigation group; a divider separates consecutive groups.
     pub fn group(self) -> u8 {
         match self {
-            Section::Appearance | Section::Window => 0,
+            Section::Appearance | Section::Window | Section::Viewports => 0,
             Section::Sessions | Section::Recordings | Section::Data => 1,
             Section::Shortcuts => 2,
         }
@@ -71,6 +75,7 @@ impl Section {
         match self {
             Section::Appearance => Key::PrefsAppearance,
             Section::Window => Key::SettingsNavWindow,
+            Section::Viewports => Key::SettingsNavViewports,
             Section::Sessions => Key::SettingsNavSessions,
             Section::Recordings => Key::ArtifactsSection,
             Section::Data => Key::SettingsNavData,
@@ -97,6 +102,15 @@ impl Section {
                 Key::DistributionGrid,
                 Key::DistributionMixed,
                 Key::PrefsSidebarCollapsed,
+            ],
+            Section::Viewports => &[
+                Key::GroupCreate,
+                Key::PresetMobile,
+                Key::PresetTablet,
+                Key::PresetDesktop,
+                Key::ViewportsWidth,
+                Key::ViewportsHeight,
+                Key::ViewportsTouch,
             ],
             Section::Sessions => &[
                 Key::PrefsCookieDefault,
@@ -222,6 +236,7 @@ mod tests {
             [
                 "appearance",
                 "window",
+                "viewports",
                 "sessions",
                 "recordings",
                 "data",
@@ -233,7 +248,7 @@ mod tests {
         }
         assert_eq!(Section::parse("agents"), None);
         let groups: Vec<u8> = Section::ALL.iter().map(|s| s.group()).collect();
-        assert_eq!(groups, [0, 0, 1, 1, 1, 2]);
+        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 2]);
         // Groups are contiguous (one divider between consecutive groups).
         assert!(groups.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(Section::default(), Section::Appearance);

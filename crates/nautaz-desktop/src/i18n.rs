@@ -267,6 +267,7 @@ pub enum Key {
     ChannelSocket,
     ChannelStdin,
     ChannelWindow,
+    ChannelGroup,
     NavStart,
     NavCommit,
     NavFinish,
@@ -569,10 +570,47 @@ pub enum Key {
     SettingsDistributionHint,
     SettingsSidebarHint,
     SettingsCookieHint,
+    // Spec 043-A: review groups and viewport presets.
+    GroupCreate,
+    GroupCreateTooltip,
+    GroupCreateNoRoom,
+    GroupCreating,
+    GroupError,
+    GroupLabel,
+    GroupLeader,
+    GroupLeaderTooltip,
+    GroupMemberTooltip,
+    GroupScrollOn,
+    GroupScrollOff,
+    GroupScrollTooltip,
+    GroupNavOn,
+    GroupNavOff,
+    GroupNavTooltip,
+    GroupMode,
+    GroupModeSynced,
+    GroupModeIndependent,
+    GroupModeTooltip,
+    GroupDissolve,
+    GroupDissolveTooltip,
+    PresetMobile,
+    PresetTablet,
+    PresetDesktop,
+    SettingsNavViewports,
+    ViewportsIntro,
+    ViewportsWidth,
+    ViewportsHeight,
+    ViewportsDpr,
+    ViewportsTouch,
+    ViewportsSaved,
+    ViewportsDefault,
+    ViewportsInvalid,
+    ViewportsApplyTooltip,
+    ViewportsResetTooltip,
+    ViewportsResetNothing,
 }
 
 impl Key {
-    pub const ALL: [Key; 499] = [
+    pub const ALL: [Key; 536] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -773,6 +811,7 @@ impl Key {
         Key::ChannelSocket,
         Key::ChannelStdin,
         Key::ChannelWindow,
+        Key::ChannelGroup,
         Key::NavStart,
         Key::NavCommit,
         Key::NavFinish,
@@ -1072,6 +1111,42 @@ impl Key {
         Key::SettingsDistributionHint,
         Key::SettingsSidebarHint,
         Key::SettingsCookieHint,
+        Key::GroupCreate,
+        Key::GroupCreateTooltip,
+        Key::GroupCreateNoRoom,
+        Key::GroupCreating,
+        Key::GroupError,
+        Key::GroupLabel,
+        Key::GroupLeader,
+        Key::GroupLeaderTooltip,
+        Key::GroupMemberTooltip,
+        Key::GroupScrollOn,
+        Key::GroupScrollOff,
+        Key::GroupScrollTooltip,
+        Key::GroupNavOn,
+        Key::GroupNavOff,
+        Key::GroupNavTooltip,
+        Key::GroupMode,
+        Key::GroupModeSynced,
+        Key::GroupModeIndependent,
+        Key::GroupModeTooltip,
+        Key::GroupDissolve,
+        Key::GroupDissolveTooltip,
+        Key::PresetMobile,
+        Key::PresetTablet,
+        Key::PresetDesktop,
+        Key::SettingsNavViewports,
+        Key::ViewportsIntro,
+        Key::ViewportsWidth,
+        Key::ViewportsHeight,
+        Key::ViewportsDpr,
+        Key::ViewportsTouch,
+        Key::ViewportsSaved,
+        Key::ViewportsDefault,
+        Key::ViewportsInvalid,
+        Key::ViewportsApplyTooltip,
+        Key::ViewportsResetTooltip,
+        Key::ViewportsResetNothing,
     ];
 }
 
@@ -1383,6 +1458,7 @@ fn es(key: Key) -> &'static str {
         Key::ChannelSocket => "socket",
         Key::ChannelStdin => "stdin",
         Key::ChannelWindow => "ventana",
+        Key::ChannelGroup => "grupo",
         Key::NavStart => "inicio",
         Key::NavCommit => "confirmada",
         Key::NavFinish => "completada",
@@ -1748,6 +1824,54 @@ fn es(key: Key) -> &'static str {
         Key::SettingsCookieHint => {
             "Navegador y perfil desde los que se importa la sesión al conectar."
         }
+        Key::GroupCreate => "Grupo responsive",
+        Key::GroupCreateTooltip => {
+            "Abre tres espacios (móvil, tableta y escritorio) con los viewports guardados y los agrupa."
+        }
+        Key::GroupCreateNoRoom => "No caben tres espacios más: cierra {n} para crear el grupo.",
+        Key::GroupCreating => "Creando el grupo…",
+        Key::GroupError => "No se pudo crear el grupo: {n}",
+        Key::GroupLabel => "Grupo",
+        Key::GroupLeader => "Conductor",
+        Key::GroupLeaderTooltip => {
+            "Espacio conductor: si varios miembros se mueven a la vez, los demás siguen a este."
+        }
+        Key::GroupMemberTooltip => "Miembro del grupo {n}.",
+        Key::GroupScrollOn => "Desplazamiento sincronizado",
+        Key::GroupScrollOff => "Desplazamiento independiente",
+        Key::GroupScrollTooltip => {
+            "Al desplazar un miembro, los demás le siguen por un elemento ancla o, si no lo hay, en proporción. Solo el documento principal."
+        }
+        Key::GroupNavOn => "URL sincronizada",
+        Key::GroupNavOff => "URL independiente",
+        Key::GroupNavTooltip => {
+            "Una navegación en un miembro se repite en los demás (respetando sus leases). Clics y texto se quedan en su espacio."
+        }
+        Key::GroupMode => "Modo",
+        Key::GroupModeSynced => "Sincronizado",
+        Key::GroupModeIndependent => "Independiente",
+        Key::GroupModeTooltip => {
+            "Sincronizado enciende el desplazamiento y la URL; Independiente devuelve el control a cada espacio."
+        }
+        Key::GroupDissolve => "Desagrupar",
+        Key::GroupDissolveTooltip => "Deshace el grupo. Los espacios siguen abiertos.",
+        Key::PresetMobile => "Móvil",
+        Key::PresetTablet => "Tableta",
+        Key::PresetDesktop => "Escritorio",
+        Key::SettingsNavViewports => "Viewports",
+        Key::ViewportsIntro => {
+            "Medidas con las que «Grupo responsive» abre cada espacio. Se guardan para este usuario y valen también para los agentes."
+        }
+        Key::ViewportsWidth => "Ancho",
+        Key::ViewportsHeight => "Alto",
+        Key::ViewportsDpr => "DPR",
+        Key::ViewportsTouch => "Táctil",
+        Key::ViewportsSaved => "Guardado",
+        Key::ViewportsDefault => "Por defecto: {n}",
+        Key::ViewportsInvalid => "Ancho 240–3840, alto 200–2160 y DPR entre 0,5 y 4.",
+        Key::ViewportsApplyTooltip => "Guarda estas medidas para los grupos nuevos.",
+        Key::ViewportsResetTooltip => "Vuelve a las medidas por defecto de los tres viewports.",
+        Key::ViewportsResetNothing => "Ya son las medidas por defecto.",
     }
 }
 
@@ -1997,6 +2121,7 @@ fn en(key: Key) -> &'static str {
         Key::ChannelSocket => "socket",
         Key::ChannelStdin => "stdin",
         Key::ChannelWindow => "window",
+        Key::ChannelGroup => "group",
         Key::NavStart => "start",
         Key::NavCommit => "commit",
         Key::NavFinish => "finished",
@@ -2356,6 +2481,54 @@ fn en(key: Key) -> &'static str {
         Key::SettingsCookieHint => {
             "Browser and profile the session is imported from when you connect."
         }
+        Key::GroupCreate => "Responsive group",
+        Key::GroupCreateTooltip => {
+            "Opens three spaces (mobile, tablet and desktop) with the saved viewports and groups them."
+        }
+        Key::GroupCreateNoRoom => "Three more spaces do not fit: close {n} to create the group.",
+        Key::GroupCreating => "Creating the group…",
+        Key::GroupError => "Could not create the group: {n}",
+        Key::GroupLabel => "Group",
+        Key::GroupLeader => "Leader",
+        Key::GroupLeaderTooltip => {
+            "Leading space: when several members move at once, the others follow this one."
+        }
+        Key::GroupMemberTooltip => "Member of group {n}.",
+        Key::GroupScrollOn => "Scroll synced",
+        Key::GroupScrollOff => "Scroll independent",
+        Key::GroupScrollTooltip => {
+            "Scrolling one member scrolls the others, by an anchor element or, without one, proportionally. Top document only."
+        }
+        Key::GroupNavOn => "URL synced",
+        Key::GroupNavOff => "URL independent",
+        Key::GroupNavTooltip => {
+            "A navigation in one member is repeated in the others (their leases apply). Clicks and typing stay in their space."
+        }
+        Key::GroupMode => "Mode",
+        Key::GroupModeSynced => "Synced",
+        Key::GroupModeIndependent => "Independent",
+        Key::GroupModeTooltip => {
+            "Synced turns scroll and URL sync on; Independent gives each space its own control back."
+        }
+        Key::GroupDissolve => "Ungroup",
+        Key::GroupDissolveTooltip => "Dissolves the group. The spaces stay open.",
+        Key::PresetMobile => "Mobile",
+        Key::PresetTablet => "Tablet",
+        Key::PresetDesktop => "Desktop",
+        Key::SettingsNavViewports => "Viewports",
+        Key::ViewportsIntro => {
+            "Sizes «Responsive group» opens each space with. Saved for this user; agents use them too."
+        }
+        Key::ViewportsWidth => "Width",
+        Key::ViewportsHeight => "Height",
+        Key::ViewportsDpr => "DPR",
+        Key::ViewportsTouch => "Touch",
+        Key::ViewportsSaved => "Saved",
+        Key::ViewportsDefault => "Default: {n}",
+        Key::ViewportsInvalid => "Width 240–3840, height 200–2160 and DPR between 0.5 and 4.",
+        Key::ViewportsApplyTooltip => "Saves these sizes for new groups.",
+        Key::ViewportsResetTooltip => "Back to the default sizes of the three viewports.",
+        Key::ViewportsResetNothing => "These are already the default sizes.",
     }
 }
 

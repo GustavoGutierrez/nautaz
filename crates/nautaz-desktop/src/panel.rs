@@ -81,7 +81,11 @@ impl Viewer {
         let gap = density::PANEL_GAP;
         let distribution = self.prefs.settings().workspace.distribution;
         let mut placed: Vec<(usize, Rect)> = Vec::new();
-        if workspace::use_mixed(distribution, &viewports) {
+        if workspace::use_mixed_with_groups(
+            distribution,
+            &viewports,
+            !self.groups.current.is_empty(),
+        ) {
             let (main, side) = workspace::mixed_partition(&viewports).unwrap_or_default();
             let side_vps: Vec<(u32, u32)> = side.iter().map(|i| viewports[*i]).collect();
             let default_side = workspace::side_fraction(&side_vps, area.size(), gap);
@@ -835,6 +839,23 @@ impl Viewer {
                 right_limit,
                 mid,
                 &shown,
+                palette,
+            );
+            right_limit = chip.left() - 8.0;
+        }
+        // Spec 043-A: review group member (preset) and the «Conductor» marker.
+        if let Some(badge) =
+            crate::group_model::member_badge(locale, &space.id, &self.groups.current)
+        {
+            let full = crate::group_ui::badge_width(ui, &badge, locale);
+            let compact = right_limit - (row.left() + 34.0) - full < 120.0;
+            let chip = crate::group_ui::paint_member_badge(
+                ui,
+                base.with("group-chip"),
+                pos2(right_limit, mid),
+                &badge,
+                compact,
+                locale,
                 palette,
             );
             right_limit = chip.left() - 8.0;

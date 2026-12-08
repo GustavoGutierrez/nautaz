@@ -151,6 +151,11 @@ pub(crate) enum Icon {
     Keyboard,
     Info,
     Search,
+    /// Spec 043-A: phone + monitor («Grupo responsive»), chain links (a sync on) and
+    /// broken links (a sync off).
+    Devices,
+    Linked,
+    Unlinked,
 }
 
 /// Line icons in a 16 × 16 box centered at `center`.
@@ -423,6 +428,25 @@ pub(crate) fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon
         Icon::Dots => {
             for dx in [-5.0, 0.0, 5.0] {
                 painter.circle_filled(center + vec2(dx, 0.0), 1.6, ink);
+            }
+        }
+        Icon::Devices => {
+            // Monitor (left, with its stand) and a phone beside it.
+            let screen = Rect::from_min_max(center + vec2(-7.5, -6.0), center + vec2(1.0, 2.5));
+            painter.rect_stroke(screen, 1.0, stroke, egui::StrokeKind::Middle);
+            painter.line_segment([center + vec2(-5.5, 5.5), center + vec2(-1.0, 5.5)], stroke);
+            let phone = Rect::from_min_max(center + vec2(2.5, -2.5), center + vec2(7.5, 6.5));
+            painter.rect_stroke(phone, 1.5, stroke, egui::StrokeKind::Middle);
+        }
+        Icon::Linked | Icon::Unlinked => {
+            let gap = if icon == Icon::Linked { 0.0 } else { 2.0 };
+            for side in [-1.0_f32, 1.0] {
+                let link =
+                    Rect::from_center_size(center + vec2(side * (3.0 + gap), 0.0), vec2(8.0, 5.0));
+                painter.rect_stroke(link, 2.5, stroke, egui::StrokeKind::Middle);
+            }
+            if icon == Icon::Unlinked {
+                painter.line_segment([center + vec2(-1.5, -6.5), center + vec2(1.5, 6.5)], stroke);
             }
         }
     }
@@ -1211,6 +1235,9 @@ impl Viewer {
                     self.view.zoom = zoom;
                 }
             }
+            // Spec 043-A: one click opens a mobile/tablet/desktop review group.
+            vertical_divider(ui, fill(palette.border), 20.0);
+            self.group_create_button(ui, locale, palette, spaces.len());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let open = self.view.inspector.open;
                 if tool_button(
