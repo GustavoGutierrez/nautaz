@@ -151,7 +151,7 @@ fn elapsed_ms(started: Instant) -> u64 {
 /// `<iframe>` (what makes `f<n>:r<m>` refs actionable). Frames still unbound are bound
 /// once through the F24 snapshot machinery; `tried` remembers which set was already tried
 /// so a frame that cannot be hosted does not cost a snapshot per attempt.
-fn bound_cross_origin_frames(page: &Page, tried: &mut Option<Vec<u32>>) -> Vec<u32> {
+pub(super) fn bound_cross_origin_frames(page: &Page, tried: &mut Option<Vec<u32>>) -> Vec<u32> {
     let entries = enumerate_frames(page);
     let cross: Vec<&super::FrameEntry> = entries
         .iter()

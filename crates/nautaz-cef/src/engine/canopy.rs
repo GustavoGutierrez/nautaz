@@ -15,10 +15,11 @@ use cef::{ImplBrowser, ImplBrowserHost};
 use nautaz_protocol::{
     AlignElement, CanopyEffect, CanopyElements, CanopyPalette, CanopyQuery, CanopyRect,
     CanopyRequest, CanopyRgba, CanopyState, CanopyTarget, CanopyTool, Command, FindElementsQuery,
-    FontFaceInfo, PaletteSample, SnapshotMode, TechFingerprint, align_pairs, canopy_capability,
-    collapse_style, contrast_report, detect_technologies, font_match_report_for_text, font_request,
-    frame_pixel, measure_rects, palette_summary, parse_face_stretch, parse_face_style,
-    parse_face_weight, parse_unicode_range, redact_url, summarize_breakpoints,
+    FontFaceInfo, PaletteSample, SnapshotMode, TechFingerprint, align_assertion, align_finding,
+    align_pairs, canopy_capability, collapse_style, compare_canopy, contrast_report,
+    detect_technologies, font_match_report_for_text, font_request, frame_pixel, measure_rects,
+    palette_summary, parse_face_stretch, parse_face_style, parse_face_weight, parse_unicode_range,
+    redact_url, summarize_breakpoints,
 };
 use nautaz_theme as theme;
 use serde_json::{Value, json};
@@ -513,6 +514,9 @@ impl Engine {
     pub(super) fn execute_canopy(&mut self, query: CanopyQuery) -> Result<Value, CommandError> {
         let space = query.space.clone();
         let request = query.parse()?;
+        if let CanopyRequest::Compare { spaces, .. } = request {
+            return self.canopy_compare(&query, spaces);
+        }
         {
             let page = self.pages.get(&space).ok_or("Unknown space")?;
             if request.is_mutating() {
@@ -552,6 +556,30 @@ impl Engine {
             Some(effect) => self.canopy_effect(&space, &request, effect)?,
             None => self.canopy_page_request(&space, &request)?,
         };
+        // Spec 043 R06: an alignment with a tolerance is also a structured finding with
+        // the re-runnable check; `assert:true` turns an out-of-tolerance result into
+        // `EXPECT_FAILED` (a missing side already failed above with `NO_MATCH`).
+        if let CanopyRequest::Align { assert, .. } = &request {
+            let page = self.pages.get(&space).ok_or("Unknown space")?;
+            let profile = super::audit::viewport_profile(page);
+            if let Some((finding, check)) = align_finding(&space, profile, &query, &result["align"])
+            {
+                result["finding"] = json!(finding);
+                if let Some(check) = check {
+                    result["proposedCheck"] = check;
+                } else {
+                    result["proposedCheckNote"] =
+                        json!("refs are ephemeral: pass selector, text or role (+ name)");
+                }
+            }
+            if *assert {
+                align_assertion(&result["align"]).map_err(|error| {
+                    let mut details = error.details.clone().unwrap_or(Value::Null);
+                    details["finding"] = result["finding"].clone();
+                    error.with_details(details)
+                })?;
+            }
+        }
         if let Some(object) = result.as_object_mut() {
             object.insert("action".into(), json!(query.action));
             object.insert(
@@ -565,6 +593,41 @@ impl Engine {
             );
         }
         Ok(result)
+    }
+
+    /// Spec 043 R03: run one `style`/`align` read in each space (base first) and diff
+    /// them. Read-only; every space answers on its own (`ok`, `notFound`, `ambiguous` with
+    /// the matches, or `error`).
+    fn canopy_compare(
+        &mut self,
+        query: &CanopyQuery,
+        spaces: Vec<String>,
+    ) -> Result<Value, CommandError> {
+        for space in &spaces {
+            if !self.pages.contains_key(space) {
+                return Err(CommandError::new(
+                    "UNKNOWN_SPACE",
+                    format!("compare: unknown space {space:?}"),
+                ));
+            }
+        }
+        let read = query.read.clone().unwrap_or_default();
+        let mut results = Vec::new();
+        let mut profiles = Vec::new();
+        for space in &spaces {
+            let result = self.execute_canopy(query.compare_read_query(space));
+            let page = self.pages.get(space).ok_or("Unknown space")?;
+            profiles.push(super::audit::viewport_profile(page));
+            results.push((space.clone(), result));
+        }
+        let mut report = compare_canopy(&read, &results);
+        if let Some(entries) = report["spaces"].as_array_mut() {
+            for (entry, profile) in entries.iter_mut().zip(profiles) {
+                entry["viewport"] = json!(profile);
+            }
+        }
+        report["action"] = json!("compare");
+        Ok(report)
     }
 
     fn canopy_effect(
@@ -879,6 +942,7 @@ impl Engine {
                 mode,
                 tolerance,
                 limit,
+                ..
             } => {
                 let mut sides = Vec::new();
                 for elements in [from, to] {
