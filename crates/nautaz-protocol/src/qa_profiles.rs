@@ -252,12 +252,11 @@ mod tests {
             serde_json::from_value(json!({"method":"space.create","params":{}})).unwrap();
         assert!(matches!(plain, Command::Create { profile: None, .. }));
         // Without a profile the wire shape is unchanged.
-        assert_eq!(
-            serde_json::to_value(&plain).unwrap()["params"]
+        assert!(
+            !serde_json::to_value(&plain).unwrap()["params"]
                 .as_object()
                 .unwrap()
-                .contains_key("profile"),
-            false
+                .contains_key("profile")
         );
     }
 }

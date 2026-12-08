@@ -6708,7 +6708,7 @@ impl Engine {
                 let root = nautaz_runtime::qa_profiles::browser_root().ok_or_else(|| {
                     CommandError::new("PROFILE_UNAVAILABLE", "no browser root for QA profiles")
                 })?;
-                let path = nautaz_runtime::qa_profiles::working_dir(&root, name);
+                let path = nautaz_runtime::qa_profiles::working_dir(root, name);
                 RequestContextSettings {
                     cache_path: CefString::from(path.to_string_lossy().as_ref()),
                     // Sign-in cookies are often session cookies: keep them too.
