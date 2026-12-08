@@ -8,7 +8,39 @@ CEF and never needs a display. stdout carries only JSON-RPC; logs go to stderr. 
 
 ## Client configuration
 
-The daemon must already run (`nautaz serve --headless`, or the Nautaz window when the user
+Guided (spec 042): `nautaz connect` writes or shows the `nautaz` entry for a client, with the
+canonical executable path (and `LD_LIBRARY_PATH` for a source build). It only touches the
+`nautaz` entry; any other server in the file is left byte for byte.
+
+```bash
+nautaz connect list                                   # clients detected, scopes, current state
+nautaz connect claude-code --scope project --project DIR   # preview: plan + fingerprint, writes nothing
+nautaz connect claude-code --scope project --project DIR --apply --expect <fingerprint>
+nautaz connect codex --apply                          # user scope, through `codex mcp add`
+nautaz connect cursor --scope user --apply            # ~/.cursor/mcp.json
+nautaz connect generic --manual                       # command + args + JSON to paste
+nautaz connect cursor --scope user --revert           # removes only the entry Nautaz wrote
+```
+
+Clients: `claude-code` (project = `.mcp.json` edited by Nautaz; user = `claude mcp add-json -s
+user`), `codex` (user scope only, through `codex mcp add|get|remove`; project scope =
+`SCOPE_UNSUPPORTED` with the manual alternative), `cursor` (`~/.cursor/mcp.json` or
+`<project>/.cursor/mcp.json`), `generic` (manual only). A second `--apply` is `unchanged`. A
+`nautaz` entry Nautaz did not write is a `CONFLICT` and stays untouched; invalid JSON is
+`CONFIG_INVALID`; a file changed since the preview is `CONFIG_CHANGED`; `--revert` refuses an
+entry edited by hand (`REVERT_CONFLICT`). Add `--json` for one JSON object. Exit 0 ok, 1 failed,
+2 usage.
+
+`nautaz doctor [--json] [--socket PATH] [--client NAME] [--no-isolated]` checks, in order:
+`executable`, `endpoint` (a running window or `serve` on the socket), `mcp` (starts `nautaz mcp`,
+handshake, five tools) and `isolated` (opens a temporary space, loads a local fixture, reads a
+marker, always closes the space). Per client it reports `configured`, `serverVerified` and
+`agentConnected`; the last one is true only after the real host called `nautaz mcp` (its
+`clientInfo` is recorded, name and version only; real names: `claude-code`, `codex-mcp-client`).
+Each failed stage has `code`, `message` and `action`. Exit 0 all checked stages pass, 1 a stage
+failed.
+
+Manual configuration: the daemon must already run (`nautaz serve --headless`, or the Nautaz window when the user
 wants to watch: then the tools act on the visible window; see `cli-and-daemon.md`). With a source
 build every `nautaz` process, including `mcp`, needs `LD_LIBRARY_PATH` pointing at the directory
 with `libcef.so`; the packaged launcher (`bin/nautaz`) sets it itself.

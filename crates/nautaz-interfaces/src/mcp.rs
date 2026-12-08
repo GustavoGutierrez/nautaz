@@ -148,11 +148,23 @@ fn finish_call(era: Era, shape: Shape, result: Result<Value, ToolError>) -> Valu
 pub struct Server {
     socket: PathBuf,
     next_id: u64,
+    /// Spec 042 C03: where observed hosts are recorded (`<config>`), and the state.
+    observer: Option<(PathBuf, crate::connect::observed::Observer)>,
 }
 
 impl Server {
     pub fn new(socket: PathBuf) -> Self {
-        Self { socket, next_id: 0 }
+        Self {
+            socket,
+            next_id: 0,
+            observer: None,
+        }
+    }
+
+    /// Record the calling host (`clientInfo`) under `config_dir/mcp-clients/`.
+    pub fn observing(mut self, config_dir: PathBuf) -> Self {
+        self.observer = Some((config_dir, Default::default()));
+        self
     }
 
     pub fn handle(&mut self, message: Value) -> Option<Value> {
@@ -202,6 +214,13 @@ impl Server {
                 }
             }
         };
+
+        if let Some((dir, observer)) = self.observer.as_mut() {
+            let now = crate::connect::now_ms();
+            if let Some(touch) = observer.note(method, params.as_ref(), era == Era::Modern, now) {
+                crate::connect::observed::record(dir, &touch, now);
+            }
+        }
 
         let result = match (era, method) {
             (Era::Legacy, "initialize") => json!({
@@ -392,6 +411,12 @@ pub fn run(socket: PathBuf) -> Result<(), String> {
         let stdin = std::io::stdin();
         let mut stdout = std::io::stdout().lock();
         let mut server = Server::new(socket);
+        let observe = std::env::var(crate::connect::observed::ENV_OBSERVE).ok();
+        if crate::connect::observed::enabled(observe.as_deref())
+            && let Some(dir) = crate::connect::command::config_dir()
+        {
+            server = server.observing(dir);
+        }
         for line in stdin.lock().lines() {
             let line = line.map_err(|error| format!("MCP_STDIN: {error}"))?;
             if line.trim().is_empty() {
@@ -2745,5 +2770,45 @@ mod tests {
         set_version("9.9.9-test");
         assert_eq!(server_version(), "9.9.9-test");
         assert_eq!(server_info()["version"], "9.9.9-test");
+    }
+
+    #[test]
+    fn s042_c03_observed_host_is_recorded_without_changing_responses() {
+        let dir = std::env::temp_dir().join(format!("nautaz-s042-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"claude-code","version":"2.1.0","secret":"x"}}});
+        let plain = Server::new(PathBuf::from("/nonexistent.sock")).handle(init.clone());
+        let mut observing = Server::new(PathBuf::from("/nonexistent.sock")).observing(dir.clone());
+        assert_eq!(
+            observing.handle(init),
+            plain,
+            "responses stay byte for byte"
+        );
+        let path = dir.join("mcp-clients").join("claude-code.json");
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["name"], "claude-code");
+        assert_eq!(saved["version"], "2.1.0");
+        assert_eq!(saved["era"], "2025-11-25");
+        assert!(saved["lastToolCallAt"].is_null());
+        assert!(saved.get("secret").is_none());
+        let keys: Vec<&String> = saved.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 6);
+        // A tools/call (here refused before the daemon) updates lastToolCallAt, never arguments.
+        observing.handle(
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"workspace-secret","arguments":{"action":"list"}}}),
+        );
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved["lastToolCallAt"].is_u64());
+        assert!(!saved.to_string().contains("workspace"));
+        // Plain servers (tests, NAUTAZ_MCP_OBSERVE=0) never write.
+        let other =
+            std::env::temp_dir().join(format!("nautaz-s042-mcp-none-{}", std::process::id()));
+        assert!(!other.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(crate::connect::observed::enabled(None));
+        assert!(!crate::connect::observed::enabled(Some("0")));
     }
 }

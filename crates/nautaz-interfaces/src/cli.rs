@@ -20,6 +20,10 @@ pub enum Invocation {
     Gherkin(GherkinOptions),
     /// F47: `artifacts usage|prune` (offline, opt-in retention).
     Artifacts(crate::artifacts::ArtifactsOptions),
+    /// Spec 042: `connect list|<client>` (guided MCP setup).
+    Connect(crate::connect::ConnectOptions),
+    /// Spec 042: `doctor` (staged diagnosis).
+    Doctor(crate::doctor::DoctorOptions),
     /// Legacy `--service` stdin mode or desktop mode.
     Native,
 }
@@ -436,6 +440,12 @@ pub fn parse_invocation(
             }))
         }
         Some("artifacts") => crate::artifacts::parse(&args[1..]).map(Invocation::Artifacts),
+        Some("connect") => {
+            crate::connect::parse(&args[1..], xdg_runtime, user).map(Invocation::Connect)
+        }
+        Some("doctor") => {
+            crate::doctor::parse(&args[1..], xdg_runtime, user).map(Invocation::Doctor)
+        }
         Some("cli") => {
             let mut socket = None;
             let mut connect_timeout = None;

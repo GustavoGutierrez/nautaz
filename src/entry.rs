@@ -71,6 +71,8 @@ pub fn run() -> i32 {
             Err(error) => fail(error, 2),
         },
         Invocation::Artifacts(options) => crate::artifacts::run(&options),
+        Invocation::Connect(options) => crate::connect::run(&options),
+        Invocation::Doctor(options) => crate::doctor::run(&options),
         Invocation::Gherkin(options) => crate::gherkin_runner::run(&options),
         Invocation::Mcp(options) => {
             crate::mcp::set_version(env!("CARGO_PKG_VERSION"));

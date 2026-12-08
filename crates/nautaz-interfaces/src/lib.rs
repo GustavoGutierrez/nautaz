@@ -3,6 +3,8 @@
 pub mod artifacts;
 pub mod cli;
 pub mod client;
+pub mod connect;
+pub mod doctor;
 
 #[cfg(feature = "mcp")]
 pub mod mcp;

@@ -13,7 +13,9 @@ gherkin = ["dep:gherkin", "dep:url", "dep:cucumber-expressions", "dep:regex"]
 [dependencies]
 nautaz-protocol = { path = "../nautaz-protocol" }
 nautaz-runtime = { path = "../nautaz-runtime" }
+serde = "1"
 serde_json = "1"
+sha2 = "0.10"
 gherkin = { version = "0.16", optional = true }
 url = { version = "2", optional = true }
 # Spec 025: Cucumber Expressions -> anchored regex, behind `gherkin/expr.rs` (one module, so a

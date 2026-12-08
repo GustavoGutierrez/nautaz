@@ -66,6 +66,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Need | Use |
 | --- | --- |
 | Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`; MCP 2025-11-25 and 2026-07-28; snapshot/status compact by default, `detail:"full"` for the raw JSON; screenshot `inline:true` returns the image) |
+| Set up or repair the MCP connection of a host | `nautaz connect list`, then `nautaz connect <claude-code\|codex\|cursor\|generic>` (preview) and `--apply`; `nautaz doctor --json` says which stage fails and what to do (`references/mcp.md`). Never edit the user's client config by hand when `connect` can do it |
 | `consent accept`, `crux`, `cancel`, F54 `act` | not in MCP: `nautaz cli` on the same daemon (`policy`, `emulation`, `route` and `consent` **reject** are MCP `act`; leases are MCP `workspace` `claim`/`release`; `record`, `har`, `trace` and `route list` are MCP `inspect`, params in an object named after the command) |
 | Shell only | `nautaz cli METHOD 'PARAMS'` (`references/commands.md`) |
 | Read long text (articles, docs) | `text` with `scope`, `format:"markdown"`, `exclude`; page with `cursor` |
