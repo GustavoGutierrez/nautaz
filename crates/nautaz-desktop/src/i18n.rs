@@ -3556,6 +3556,7 @@ pub enum ConnectKey {
     DetailTools,
     DetailMarker,
     DetailMarkerClosed,
+    DetailEndpointEnv,
     SkipNoBrowser,
     SkipEndpoint,
     SkipEarlier,
@@ -3579,7 +3580,7 @@ pub enum ConnectKey {
 }
 
 impl ConnectKey {
-    pub const ALL: [ConnectKey; 130] = [
+    pub const ALL: [ConnectKey; 131] = [
         ConnectKey::Title,
         ConnectKey::StepOf,
         ConnectKey::StepChoose,
@@ -3690,6 +3691,7 @@ impl ConnectKey {
         ConnectKey::DetailTools,
         ConnectKey::DetailMarker,
         ConnectKey::DetailMarkerClosed,
+        ConnectKey::DetailEndpointEnv,
         ConnectKey::SkipNoBrowser,
         ConnectKey::SkipEndpoint,
         ConnectKey::SkipEarlier,
@@ -3873,6 +3875,9 @@ fn connect_es(key: ConnectKey) -> &'static str {
         ConnectKey::DetailTools => "{n} herramientas",
         ConnectKey::DetailMarker => "Marcador leído en {n} ms.",
         ConnectKey::DetailMarkerClosed => "Marcador leído en {n} ms; espacio de prueba cerrado.",
+        ConnectKey::DetailEndpointEnv => {
+            "un agente que arranque Nautaz sin XDG_RUNTIME_DIR buscaría otro socket; vuelve a aplicar la conexión para fijarlo con --socket."
+        }
         ConnectKey::SkipNoBrowser => "Esta compilación no tiene navegador.",
         ConnectKey::SkipEndpoint => "Nautaz no responde en su socket.",
         ConnectKey::SkipEarlier => "Falló una etapa anterior.",
@@ -4054,6 +4059,9 @@ fn connect_en(key: ConnectKey) -> &'static str {
         ConnectKey::DetailTools => "{n} tools",
         ConnectKey::DetailMarker => "Marker read in {n} ms.",
         ConnectKey::DetailMarkerClosed => "Marker read in {n} ms; test space closed.",
+        ConnectKey::DetailEndpointEnv => {
+            "an agent that starts Nautaz without XDG_RUNTIME_DIR would look for another socket; apply the connection again to pin it with --socket."
+        }
         ConnectKey::SkipNoBrowser => "This build has no browser.",
         ConnectKey::SkipEndpoint => "Nautaz does not answer on its socket.",
         ConnectKey::SkipEarlier => "An earlier stage failed.",

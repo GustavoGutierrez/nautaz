@@ -624,7 +624,13 @@ pub fn stage_state(locale: Locale, stage: &str, value: &Value) -> StageState {
     match value["status"].as_str() {
         Some("pass") => StageState::Pass(match stage {
             "executable" => value["path"].as_str().map(str::to_owned),
-            "endpoint" => value["socket"].as_str().map(str::to_owned),
+            "endpoint" => value["socket"].as_str().map(|socket| {
+                if value["warning"]["code"] == "ENDPOINT_ENV_DEPENDENT" {
+                    format!("{socket} · {}", tr_connect(locale, K::DetailEndpointEnv))
+                } else {
+                    socket.to_owned()
+                }
+            }),
             "mcp" => value["tools"]
                 .as_array()
                 .map(|tools| tr_connect_n(locale, K::DetailTools, tools.len())),
@@ -1675,6 +1681,18 @@ mod tests {
                 "Marcador leído en 339 ms; espacio de prueba cerrado.".into()
             ))
         );
+        // Spec 042: a host with a scrubbed environment would look elsewhere.
+        let endpoint = stage_state(
+            Locale::Es,
+            "endpoint",
+            &json!({"status": "pass", "socket": "/rt/nautaz/nautaz.sock",
+                "warning": {"code": "ENDPOINT_ENV_DEPENDENT"}}),
+        );
+        let StageState::Pass(Some(detail)) = endpoint else {
+            panic!("endpoint detail")
+        };
+        assert!(detail.starts_with("/rt/nautaz/nautaz.sock"));
+        assert!(detail.contains("XDG_RUNTIME_DIR"));
     }
 
     #[test]
