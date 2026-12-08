@@ -6435,6 +6435,11 @@ impl Engine {
         }
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
+        // Spec 042-B: popups running on this space's QA profile context close first (the
+        // profile's working copy is saved and removed once its space closes).
+        for child in self.profile_popups_of(space) {
+            let _ = self.close_page(&child);
+        }
         self.flush_profile_cookies(space);
         self.trace_space_closed(space);
         self.sw_routes.remove(space);
@@ -6460,6 +6465,25 @@ impl Engine {
         self.closing.push(p);
         self.memory.request_now();
         Ok(json!({"closing":true}))
+    }
+    /// Popup children of `space` that share its QA profile context.
+    fn profile_popups_of(&self, space: &str) -> Vec<String> {
+        let opener_has_profile = self
+            .pages
+            .get(space)
+            .is_some_and(|page| page.shared.lock().unwrap().state.profile.is_some());
+        if !opener_has_profile {
+            return Vec::new();
+        }
+        self.pages
+            .iter()
+            .filter(|(_, page)| {
+                let surface = page.shared.lock().unwrap();
+                surface.state.opener_space.as_deref() == Some(space)
+                    && surface.state.profile.is_some()
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
     fn run_plan(
         &mut self,
@@ -6689,12 +6713,42 @@ impl Engine {
         self.create_space_on(viewport, None)
     }
 
+    /// Spec 042-B: a popup child of a space opened on a QA profile runs on the opener's
+    /// request context (same cookies and storage, so a sign-in popup sees the session);
+    /// it is not a second claim of the profile and it closes with its opener.
+    fn create_popup_space(
+        &mut self,
+        viewport: Viewport,
+        opener: &str,
+    ) -> Result<String, CommandError> {
+        let inherited = self.pages.get(opener).and_then(|page| {
+            let profile = page.shared.lock().unwrap().state.profile.clone()?;
+            Some((profile, page.context.clone()))
+        });
+        match inherited {
+            Some((profile, context)) => {
+                self.create_space_with(viewport, Some(&profile), Some(context))
+            }
+            None => self.create_space(viewport),
+        }
+    }
+
     /// Spec 042-B: `profile` = a QA profile opened by the host (its lock is held there);
     /// the request context runs on its working copy `<root>/qa-profile-<name>`.
     fn create_space_on(
         &mut self,
         viewport: Viewport,
         profile: Option<&str>,
+    ) -> Result<String, CommandError> {
+        self.create_space_with(viewport, profile, None)
+    }
+
+    /// `inherited` = an existing request context to run on (a profile popup's opener's).
+    fn create_space_with(
+        &mut self,
+        viewport: Viewport,
+        profile: Option<&str>,
+        inherited: Option<RequestContext>,
     ) -> Result<String, CommandError> {
         if self.pages.len() + self.closing.len() >= MAX_SPACES {
             return Err("Maximum 8 live/closing spaces".into());
@@ -6742,18 +6796,22 @@ impl Engine {
             LifeHandler::new(shared.clone()),
             shared.clone(),
         );
-        let initialized = Arc::new(std::sync::atomic::AtomicBool::new(profile.is_none()));
+        let fresh_profile = profile.is_some() && inherited.is_none();
+        let initialized = Arc::new(std::sync::atomic::AtomicBool::new(!fresh_profile));
         let mut handler = ContextReady::new(initialized.clone());
         // Spec 042-B: a context on disk makes Chromium create a profile, which records a
         // `StackTrace` by walking frame pointers to the thread's stack bounds; on a
         // cooperative task's stack that walk read past it (SIGSEGV). Run it on the thread's.
-        let mut context = nautaz_runtime::cooperative::on_thread_stack(|| {
-            request_context_create_context(
-                Some(&context_settings),
-                profile.is_some().then_some(&mut handler),
-            )
-        })
-        .ok_or("Request context creation failed")?;
+        let mut context = match inherited {
+            Some(context) => context,
+            None => nautaz_runtime::cooperative::on_thread_stack(|| {
+                request_context_create_context(
+                    Some(&context_settings),
+                    fresh_profile.then_some(&mut handler),
+                )
+            })
+            .ok_or("Request context creation failed")?,
+        };
         // Spec 042-B: a context on disk is a Chrome profile, created asynchronously; a
         // browser on it before `on_request_context_initialized` fails.
         let started = Instant::now();
@@ -6818,7 +6876,7 @@ impl Engine {
             let live = self.pages.len() + self.closing.len();
             let (result, child_space, reason) =
                 match decide_popup(policies.popups, &request.url, live, MAX_SPACES) {
-                    PopupDecision::Child => match self.create_space(viewport) {
+                    PopupDecision::Child => match self.create_popup_space(viewport, &opener) {
                         Ok(child) => {
                             let page = &self.pages[&child];
                             {

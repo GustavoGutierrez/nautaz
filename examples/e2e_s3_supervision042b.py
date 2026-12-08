@@ -16,6 +16,9 @@ or browser profiles) and local fixtures only (127.0.0.1), and checks:
   - S7 QA profiles: create/list (folder 0700), one space at a time (`PROFILE_BUSY`, also from
        a second Nautaz process), freed on close, delete needs `confirm` and fails while open,
        and sign-in cookies persist across a restart of the daemon.
+  - S8 a popup of a profile space runs on the opener's profile (sees its sign-in, reports
+       the profile and its opener) and closes with it; after a renderer crash the space
+       keeps its profile claim and its sign-in once `navigate` recovers it.
 
 Usage:
   export LD_LIBRARY_PATH=$PWD/target/debug
@@ -27,6 +30,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -61,6 +65,16 @@ def serve_fixtures():
             cookie = self.headers.get("Cookie") or "none"
             names = ",".join(sorted(part.split("=")[0].strip() for part in cookie.split(";"))) \
                 if cookie != "none" else "none"
+            if path == "/opener":
+                body = (b'<!doctype html><title>opener</title><button id="open" '
+                        b'style="position:absolute;left:20px;top:20px;width:160px;height:40px" '
+                        b'onclick="window.open(\'/whoami\')">open</button>')
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self.send_response(200 if path in ("/a", "/b", "/login", "/whoami") else 404)
             if path == "/login":
                 # A persistent and a session cookie, as a real sign-in often sets both.
@@ -162,6 +176,31 @@ class Mcp:
             self.process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.process.kill()
+
+
+def renderer_pids(root):
+    """Renderer processes of the daemon `root`: browser -> zygote -> sandboxed init ->
+    renderer (they keep the zygote's argv, so they are found by position)."""
+    children = {}
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            ppid = int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(ppid, []).append(int(entry.name))
+    found = []
+    for zygote in children.get(root, []):
+        try:
+            argv = pathlib.Path(f"/proc/{zygote}/cmdline").read_bytes()
+        except OSError:
+            continue
+        if b"--type=zygote" not in argv or b"--no-zygote-sandbox" in argv:
+            continue
+        for init in children.get(zygote, []):
+            found.extend(children.get(init, []))
+    return found
 
 
 def error_code(body):
@@ -392,6 +431,77 @@ def main():
                 "cookies:none" in json.dumps(text), text)
         daemon.cli("space.close", {"space": s3})
         time.sleep(0.5)
+
+        # S8 popups and renderer crashes keep the profile semantics
+        daemon.cli("profiles", {"action": "create", "name": "qa-pop"})
+        _, opened = daemon.cli("space.create", {"profile": "qa-pop"})
+        sp = opened.get("result", {}).get("space")
+        for path in ("/login", "/opener"):
+            daemon.cli("navigate", {"space": sp, "url": base + path})
+            daemon.cli("wait", {"space": sp, "condition": {"kind": "load"}, "timeoutMs": 10000})
+        daemon.cli("click", {"space": sp, "locator": {"selector": "#open"}})
+        child = None
+        deadline = time.time() + 10
+        while time.time() < deadline and not child:
+            _, st = daemon.cli("status", {"space": sp})
+            events = st.get("result", {}).get("popupEvents", [])
+            child = next((e.get("childSpace") for e in events if e.get("childSpace")), None)
+            time.sleep(0.3)
+        r.check("S8 the profile space opened a popup child", bool(child), st)
+        if child:
+            daemon.cli("wait", {"space": child, "condition": {"kind": "load"}, "timeoutMs": 10000})
+            _, text = daemon.cli("text", {"space": child})
+            r.check("S8 the popup sees the profile's sign-in (shared context)",
+                    "sid" in json.dumps(text) and "sess" in json.dumps(text), text)
+            _, cst = daemon.cli("status", {"space": child})
+            cst = cst.get("result", {})
+            r.check("S8 the popup reports the opener's profile and its opener",
+                    cst.get("profile") == "qa-pop" and cst.get("openerSpace") == sp, cst)
+            _, plist = daemon.cli("profiles", {})
+            entry = next((p for p in plist.get("result", {}).get("profiles", [])
+                          if p.get("name") == "qa-pop"), {})
+            r.check("S8 the popup is no second claim: the opener still holds the profile",
+                    entry.get("space") == sp, plist)
+        _, busy = daemon.cli("space.create", {"profile": "qa-pop"})
+        r.check("S8 another space still gets PROFILE_BUSY",
+                (busy.get("error") or {}).get("code") == "PROFILE_BUSY", busy)
+        # Renderer crash: the claim and the sign-in survive the recovery.
+        crashed = None
+        for pid in renderer_pids(daemon.process.pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                continue
+            time.sleep(1.0)
+            _, st = daemon.cli("status", {"space": sp})
+            if st.get("result", {}).get("phase") == "crashed":
+                crashed = st
+                break
+        r.check("S8 the profile space crashed (its renderer killed)", crashed is not None,
+                st.get("result", {}).get("phase"))
+        _, busy = daemon.cli("space.create", {"profile": "qa-pop"})
+        r.check("S8 a crashed space keeps its profile claim",
+                (busy.get("error") or {}).get("code") == "PROFILE_BUSY", busy)
+        daemon.cli("navigate", {"space": sp, "url": base + "/whoami"})
+        daemon.cli("wait", {"space": sp, "condition": {"kind": "load"}, "timeoutMs": 15000})
+        _, st = daemon.cli("status", {"space": sp})
+        _, text = daemon.cli("text", {"space": sp})
+        r.check("S8 navigate recovers the space on its profile (sign-in intact)",
+                st.get("result", {}).get("phase") == "loaded"
+                and st.get("result", {}).get("profile") == "qa-pop"
+                and "sid" in json.dumps(text), (st.get("result", {}).get("phase"), text))
+        daemon.cli("space.close", {"space": sp})
+        time.sleep(0.5)
+        _, listed = daemon.cli("space.list")
+        ids = {s.get("space") or s.get("id") for s in listed.get("result") or []}
+        r.check("S8 closing the opener closes its profile popup", child not in ids, listed)
+        _, again = daemon.cli("space.create", {"profile": "qa-pop"})
+        r.check("S8 the profile is free again after the opener closed",
+                again.get("ok") is True, again)
+        daemon.cli("space.close", {"space": again.get("result", {}).get("space")})
+        time.sleep(0.5)
+        _, deleted = daemon.cli("profiles", {"action": "delete", "name": "qa-pop", "confirm": True})
+        r.check("S8 delete the popup profile", deleted.get("ok") is True, deleted)
         _, deleted = daemon.cli("profiles", {"action": "delete", "name": "qa-shop", "confirm": True})
         r.check("S7 delete with confirm", deleted.get("ok") is True and not folder.exists(), deleted)
     finally:
