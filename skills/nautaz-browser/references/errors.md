@@ -56,6 +56,12 @@ timed-out mutation as possibly applied (inspect the page).
 | `LEASE_REQUIRED` ✓ | Space is claimed; no `lease` sent | Send your token, or wait for the owner |
 | `LEASE_MISMATCH` | Wrong token | Use the token from your own `space.claim` |
 | `LEASE_BUSY` | Another owner holds the lease | Use another space or wait for expiry |
+| `CONNECTION_PAUSED` | The user paused this client (spec 042-B): the mutation was refused before reaching the page (nothing sent); reads still work | Stop mutating and tell the user; only they resume it (`connections resume`) |
+| `CONNECTION_REVOKED` | The user revoked this client: every request is refused until it reconnects | Stop; tell the user. Do not reconnect to get around it |
+| `CONNECTION_NOT_FOUND` | `connections` with an unknown id | `connections list` |
+| `PROFILE_EXISTS` / `PROFILE_NOT_FOUND` / `PROFILE_LIMIT` | `profiles create` of an existing name, an unknown name, or past 32 profiles | `profiles list` |
+| `PROFILE_CONFIRM_REQUIRED` | `profiles delete` without `confirm:true` (erases its sign-in) | Never add `confirm` on your own: only the user deletes a profile |
+| `PROFILE_UNAVAILABLE` | The QA profile's browser context did not start (10 s) | Retry once; check the store folder |
 
 ## Captures
 
@@ -157,7 +163,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `CLI_INVALID_RESPONSE` | Empty/non-JSON daemon reply | Check daemon stderr (`NAUTAZ_LOG=info`) |
 | `DAEMON_ERROR` | Error without a code (fallback) | Read the message |
 | `DISPLAY_REQUIRED` | Display mode or desktop window without `DISPLAY` | Use `--headless` / `serve` |
-| `PROFILE_BUSY` | Persistent profile locked by a live process | Use another profile or the running daemon |
+| `PROFILE_BUSY` | Persistent profile locked by a live process, or (spec 042-B) a QA profile already open in another space of this or another Nautaz process | Close that space, or use another profile or the running daemon |
 | `PROFILE_INVALID` | Bad profile directory | Fix `--profile`/`NAUTAZ_PROFILE` |
 
 ## MCP (JSON-RPC level and tool text)

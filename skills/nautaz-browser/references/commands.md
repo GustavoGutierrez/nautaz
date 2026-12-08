@@ -29,6 +29,12 @@ Response (one JSON line):
 - **Lease** column: when a lease is active on the space (see `space.claim`) the command must carry
   `"lease":"TOKEN"`, otherwise `LEASE_REQUIRED`/`LEASE_MISMATCH`. Without a lease nothing changes.
 - Coordinates are viewport CSS pixels, `x,y >= 0`; points outside the viewport give `OUT_OF_VIEWPORT`.
+- Optional `client` member (spec 042-B), set by `nautaz mcp`/`cli`/`gherkin` for you:
+  `{"id":"…","method":"…","params":{…},"client":{"id":"mcp-1a2b","kind":"mcp","name":"claude-code","version":"2.1"}}`
+  (`kind` `mcp`/`cli`/`gherkin`; `id` ≤ 64 bytes; unknown members → `COMMAND_ERROR`). It is
+  **self-reported and spoofable**: attribution in `activity` and in the window, and a handle to pause
+  or revoke that client (`connections`), never authority. Leases stay the only authorization.
+  `nautaz cli` uses id `cli` or `NAUTAZ_CLIENT_ID`, name `NAUTAZ_CLIENT_NAME`.
 
 ## Limits
 
@@ -59,7 +65,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
 | `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `window` (`present`, `control`, `socket.{path,status,error}`; status `listening`/`busy`/`disabled`/`error` in the desktop window; desktop also `monitors[]` `{name,x,y,width,height,primary}` and `monitor` `{requested,source:flag\|env\|saved\|cursor,saved,placed,placement,fallback,backend,detectError,focus}`), `maxSpaces`, `protocol` |
-| `space.create` | `viewport` {width,height} (default 1280×800) | no | `{space}` |
+| `space.create` | `viewport` {width,height} (default 1280×800), `profile?` (QA profile name, spec 042-B) | no | `{space}` (`status.profile` names the profile) |
 | `space.list` | none | no | array of status objects |
 | `space.close` | `space`, `lease?` | yes | `{closing:true}` |
 | `status` | `space` | no | see below |
@@ -98,6 +104,46 @@ URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
 `wait`/`act`/`plan` abort with `CANCELLED`/`PLAN_CANCELLED`; later operations run normally.
 It does not release a lease. In `serve` a listener thread answers it even while the UI thread is
 busy; in `--service` stdin mode it is best-effort.
+
+## Connections and QA profiles (spec 042-B; no space, no lease)
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `connections` | `action` `list` (default) / `pause` / `resume` / `revoke`, `connection` (id, not with `list`) | `{connections:[{id, client, via, version, state, firstSeenAt, lastSeenAt, requests, rejected, spaces, changedAt}], authority}` or `{connection:{…}, authority}` |
+| `profiles` | `action` `list` (default) / `create` / `delete`, `name` (`[a-z0-9][a-z0-9_-]{0,39}`), `confirm:true` for `delete` | `{profiles:[{name, createdAt, lastUsedAt, busy, space?}], max:32, created?\|deleted?}` |
+
+```json
+{"method":"connections","params":{}}
+{"method":"connections","params":{"action":"pause","connection":"mcp-1a2b"}}
+{"method":"connections","params":{"action":"resume","connection":"mcp-1a2b"}}
+{"method":"connections","params":{"action":"revoke","connection":"mcp-1a2b"}}
+{"method":"profiles","params":{"action":"create","name":"qa-shop"}}
+{"method":"space.create","params":{"profile":"qa-shop"}}
+{"method":"profiles","params":{"action":"delete","name":"qa-shop","confirm":true}}
+```
+
+- `client` is the label shown everywhere: the MCP host's `clientInfo` name, `local` for a client
+  without identity («Cliente local» in the window) and `user` for the person at the window. Those
+  two labels are reserved (`user`, `local`, `ui`, `stdin`, `window`, `nautaz` map to `local`).
+  `via` = `mcp`/`cli`/`gherkin`/`socket`/`stdin`/`ui`. At most 64 connections are remembered.
+- **Pause**: new mutations of that connection get `CONNECTION_PAUSED` before reaching the engine
+  (nothing happens); reads, `wait`, `cancel`, `space.release` and `connections` still run. Resume is
+  explicit. **Revoke**: every new request of that connection gets `CONNECTION_REVOKED` until the
+  client reconnects (a new MCP session = a new connection id). A command already running is never
+  interrupted: it ends, or `cancel` stops it. Never pause or revoke another agent on your own: it is
+  the user's control.
+- **QA profiles**: a browser data folder of its own (cookies, storage) kept between restarts, in
+  `NAUTAZ_QA_PROFILES_DIR` > `$XDG_DATA_HOME/nautaz/qa-profiles` > `~/.local/share/nautaz/qa-profiles`
+  (0700). The user signs in once in the window («Ajustes → Perfiles de QA → Abrir espacio», then
+  «Control manual» in the space menu), closes the space, and any later `space.create {profile}`
+  reuses that session. One profile is open in one space at a time, across processes too
+  (`PROFILE_BUSY`). The space works on a copy that is saved back when it closes (also at
+  `shutdown`); a process killed with the space open keeps the profile as it was when opened.
+  Session cookies (no expiry) are kept as cookies that expire 30 days after the space closes
+  (Chromium would drop them at the next opening). A space without `profile` stays ephemeral and never sees a profile's data. Popup child spaces run
+  without the profile. Never delete a profile on your own (`PROFILE_CONFIRM_REQUIRED`).
+- Not over MCP yet: use `nautaz cli connections '{}'` / `nautaz cli profiles '{}'` (MCP
+  `workspace create` has no `profile`).
 
 ## Navigation
 
@@ -947,7 +993,7 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 | `assets` | `space` | `{inlineScripts{count,bytes,types}, inlineStyles, stylesheetLinks, inlineCssImports, totalInlineBytes, derivation}` |
 | `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?, emulation:{throttled, network, cpuThrottling}}` |
 | `memory` | `space?` (1–128; unknown space → error) | `{app, spaces:[{space, memory}], intervalMs, staleAfterMs}` |
-| `activity` | `space`, `limit` 1–500 (100), `since?` (cursor = `seq`), `kinds?` (`command`, `navigation`, `dialog`, `popup`, `download`, `fileChooser`, `consent`) | `{space, entries:[{seq, atMs, kind, …}], nextCursor, more, total, commandsDropped, eventsDropped, eventsMissed, capacity, kinds, redaction}` |
+| `activity` | `space`, `limit` 1–500 (100), `since?` (cursor = `seq`), `kinds?` (`command`, `navigation`, `dialog`, `popup`, `download`, `fileChooser`, `consent`), `from?` (provenance labels, e.g. `["claude-code","user"]`; spec 042-B) | `{space, entries:[{seq, atMs, kind, …}], nextCursor, more, total, commandsDropped, eventsDropped, eventsMissed, capacity, kinds, redaction}` |
 | `crux` | exactly one of `url`/`origin`; `formFactor` `PHONE`/`DESKTOP`/`TABLET` (PHONE); `metrics` (≤ 20 snake_case names); `allowInternal` (false) | `{fieldData:true, source:"crux", cached, collectionPeriod, record:{metrics}}` |
 
 ```json
@@ -963,6 +1009,7 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 {"method":"memory","params":{"space":"SP"}}
 {"method":"activity","params":{"space":"SP","limit":50}}
 {"method":"activity","params":{"space":"SP","since":42,"kinds":["command","navigation"]}}
+{"method":"activity","params":{"space":"SP","from":["user"]}}
 {"method":"crux","params":{"url":"https://example.com/page","formFactor":"PHONE","metrics":["largest_contentful_paint"]}}
 {"method":"crux","params":{"origin":"https://example.com","formFactor":"DESKTOP"}}
 ```

@@ -37,6 +37,10 @@ handshake, five tools) and `isolated` (opens a temporary space, loads a local fi
 marker, always closes the space). Per client it reports `configured`, `serverVerified` and
 `agentConnected`; the last one is true only after the real host called `nautaz mcp` (its
 `clientInfo` is recorded, name and version only; real names: `claude-code`, `codex-mcp-client`).
+Every request it forwards carries that name as its `client` tag (one id per `nautaz mcp`
+process), so the window and `activity` show which agent acted, and the user can pause or revoke
+this session (`CONNECTION_PAUSED`/`CONNECTION_REVOKED`). The name is self-reported: it grants
+nothing.
 Each failed stage has `code`, `message` and `action`. Exit 0 all checked stages pass, 1 a stage
 failed.
 
@@ -259,7 +263,8 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 in `run` plans, `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
 cannot open evaluate for itself), `act` (F54 composite), `consent accept` (accepting cookies and
 marketing is the user's decision; `reject` is available), `crux` (needs a key from the environment
-and external network), `cancel` (the MCP server is sequential and does not read stdin during a
+and external network), `connections` and `profiles` (spec 042-B; also no `profile` in `workspace create`: the catalog is at
+its size budget, pending), `cancel` (the MCP server is sequential and does not read stdin during a
 call, so a cancel tool could never run in time), `shutdown`, and resource record listings. Use
 `nautaz cli` (or the socket) for those; they work on the same spaces because both talk to the
 same daemon.
