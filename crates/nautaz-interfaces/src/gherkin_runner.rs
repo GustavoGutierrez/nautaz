@@ -1497,10 +1497,13 @@ fn select_scenarios(scenarios: Vec<ExpandedScenario>, filter: &TagFilter) -> Vec
 }
 
 fn load(options: &GherkinOptions) -> Result<Loaded, CommandError> {
-    let source = read_feature(&options.feature)?;
+    load_source(read_feature(&options.feature)?, &options.tags)
+}
+
+fn load_source(source: String, tags: &[String]) -> Result<Loaded, CommandError> {
     let (feature, language) = parse_feature_with_language(&source)?;
     let scenarios = expand_feature(&feature)?;
-    let filter = TagFilter::parse(&options.tags)?;
+    let filter = TagFilter::parse(tags)?;
     let scenarios = select_scenarios(scenarios, &filter);
     Ok(Loaded {
         source,
@@ -1595,9 +1598,27 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
 /// Spec 025 `--dry-run`: resolve every selected step without the daemon. Secrets are
 /// checked by name only; output text is redacted with the `--secret` values given.
 pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> {
-    let registry = registry_for(options.steps.as_deref())?;
-    let loaded = load(options)?;
-    let secrets = SecretStore::from_cli(&options.secrets)?;
+    let source = read_feature(&options.feature)?;
+    dry_run_source(
+        source,
+        &options.feature.display().to_string(),
+        options.steps.as_deref(),
+        &options.tags,
+        &options.secrets,
+    )
+}
+
+/// [`dry_run`] on feature text (spec 044-B: validates a promoted case before writing it).
+pub fn dry_run_source(
+    source: String,
+    path: &str,
+    steps: Option<&Path>,
+    tags: &[String],
+    secret_specs: &[String],
+) -> Result<(Value, bool), CommandError> {
+    let registry = registry_for(steps)?;
+    let loaded = load_source(source, tags)?;
+    let secrets = SecretStore::from_cli(secret_specs)?;
     let mut ok = true;
     let scenarios: Vec<Value> = loaded
         .scenarios
@@ -1664,7 +1685,7 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
     Ok((
         json!({
             "feature": secrets.redact(&loaded.feature.name),
-            "path": options.feature.display().to_string(),
+            "path": path,
             "status": if ok { "resolved" } else { "unresolved" },
             "scenarios": scenarios,
         }),
@@ -1749,6 +1770,7 @@ pub fn run(options: &GherkinOptions) -> i32 {
                 2
             }
         },
+        GherkinMode::Promote(args) => crate::gherkin_promote::run(args, options.steps.as_deref()),
         GherkinMode::Run => run_feature(options),
     }
 }
@@ -2316,6 +2338,10 @@ Feature: Messages <demo>
             connect_timeout: None,
             steps: None,
             step_timeout_ms: crate::gherkin::params::DEFAULT_STEP_TIMEOUT_MS,
+            ctrf_report: None,
+            retries: 0,
+            evidence: false,
+            report_locale: None,
         };
         let (value, ok) = dry_run(&options).unwrap();
         std::fs::remove_file(&path).ok();

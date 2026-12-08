@@ -34,8 +34,13 @@ pub struct PromoteOptions {
 
 /// Gherkin step ids of the runner registry used here, with their phrases. The interfaces
 /// crate checks every phrase against its registry (`--dry-run`).
-pub const CASE_PHRASES: [(&str, &str, &str); 16] = [
+pub const CASE_PHRASES: [(&str, &str, &str); 17] = [
     ("navigate", "I navigate to {string}", "navego a {string}"),
+    (
+        "upload",
+        "I upload {string} to {string}",
+        "adjunto {string} en {string}",
+    ),
     (
         "fill.secret",
         "I fill {string} with secret {secret}",
@@ -879,7 +884,7 @@ fn resolve_until(
 fn one_line(text: &str) -> String {
     let flat: String = text
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if c.is_control() || c == '#' { ' ' } else { c })
         .collect();
     let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
     flat.chars().take(120).collect()
@@ -982,7 +987,7 @@ pub fn promote_case(timeline: &Value, options: &PromoteOptions) -> Result<Value,
                 f["ruleId"].as_str().unwrap_or("finding"),
                 f["summary"].as_str().unwrap_or("")
             )),
-            None => format!("Evidence {} #{first}–#{until}", short_id(session)),
+            None => format!("Evidence {} {first}–{until}", short_id(session)),
         });
     let deadline = b
         .duration_ms

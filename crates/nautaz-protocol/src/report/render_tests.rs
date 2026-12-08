@@ -177,7 +177,7 @@ fn e03_case_section_shows_localized_gherkin_plan_and_review_list() {
     let en = render(ReportLocale::En, ReportAssets::Inline(&images));
     assert!(en.contains("id=\"case\""));
     assert!(
-        en.contains("Feature: Evidence 11111111 #1–#6"),
+        en.contains("Feature: Evidence 11111111 1–6"),
         "case up to the failed expect"
     );
     assert!(en.contains("# UNSUPPORTED #1 navigate: the URL was redacted"));
