@@ -18,7 +18,8 @@ confirmation (warning flag), sensitive categories as unticked checkboxes (all of
 "Todos los dominios"; skipped unless ticked, with a summary of what was left out), import/clear through the protocol (`cookieSessions`, the page
 receives and stops receiving the cookies, activity `source:"ui"`), the panel chip (one
 session, several), the `SOURCE_SIGNOUT_RISK` warning of a confirmed Google import, the
-default profile in Preferences (`setDefault` / reset) and window screenshots.
+default profile in Preferences (`setDefault` / reset), window screenshots and (spec 042-C) the
+section on a platform where importing is not verified (simulated by the debug build).
 
 Usage:
   export LD_LIBRARY_PATH=$PWD/target/debug
@@ -227,6 +228,29 @@ def main():
 
         # R07: the window kept painting (no command blocks; checked by the task path).
         r.check("U8 the window is still responsive", app.raw("capabilities", timeout=10).get("ok"))
+    finally:
+        app.stop()
+
+    # Spec 042-C: on a platform where importing is not verified (simulated by the debug
+    # build), the section explains why and offers the QA profiles; no form is shown.
+    env_off = dict(env, NAUTAZ_TEST_COOKIE_PLATFORM="windows")
+    app = App(binary, work, env_off, window=True, monitor=options.monitor)
+    try:
+        if r.check("C06 window ready (simulated unverified platform)", app.wait_ready()):
+            wid = own_window(app.process.pid) if shots else None
+            space = app.call("space.create", {"viewport": {"width": 1100, "height": 700}})["space"]
+            session({"space": space, "open": True})
+            report = wait_for(lambda: (lambda s: s if s["sources"]["loaded"] and s["open"] else None)(section(space)), 20)
+            report = report or section(space)
+            r.check("C06 the section says import is not verified here and blocks Conectar with the alternative",
+                    report["sources"]["importUnavailable"] == "unverified-platform" and not report["connectEnabled"]
+                    and "perfil de QA" in (report["blocker"] or ""), report["sources"].get("importUnavailable"))
+            e = session({"space": space, "connect": {"domains": "app.localhost"}})
+            r.check("C06 connect -> CONNECT_DISABLED, nothing imported",
+                    (e.get("error") or {}).get("code") == "CONNECT_DISABLED"
+                    and app.call("status", {"space": space}).get("cookieSessions", []) == [], e)
+            capture("042c-session-import-unverified-es.png")
+            session({"space": space, "open": False})
     finally:
         app.stop()
         fx.close()
