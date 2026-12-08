@@ -124,3 +124,44 @@ Línea JSON-RPC completa: 14 771 → 14 502 B (2025-11-25) y 15 091 → 14 822 B
   usuario). Siguen en la CLI, el socket y la ventana.
 - **Anotaciones:** `workspace` pasa a `openWorldHint:true` (`group create` con `url` carga
   páginas); el resto no cambia. Iguales en las dos eras.
+
+## Catálogo tras las specs 043 y 044-B (2026-12-08)
+
+Medido igual que la tabla anterior. El tope sigue en 14 750 B: no hizo falta subirlo.
+
+| Herramienta | Con 042-B/043-A | Con 043/044-B |
+| --- | --- | --- |
+| `workspace` | 1 476 | 1 473 |
+| `observe` | 4 320 | 4 363 |
+| `act` | 3 996 | 3 990 |
+| `run` | 2 233 | 2 435 |
+| `inspect` | 2 431 | 2 428 |
+| **`tools/list`** | **14 472** | **14 705** |
+
+Línea JSON-RPC completa: 14 502 → 14 739 B (2025-11-25) y 14 822 → 15 059 B (2026-07-28, con
+`outputSchema`). Con el marco del E2E (`json.dumps` escapa lo que no es ASCII): 14 733 B antes de
+quitar los `§` del catálogo, 14 705 B después (el catálogo ya es ASCII).
+
+- **Superficie nueva (+245 B), sin herramienta ni acción nueva:** las simulaciones de revisión
+  (`forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency`) y `clear` ya llegaban
+  por `act` `emulation` (el objeto pasa entero y se valida con el `Command` del protocolo); lo
+  nuevo es declararlas como campos de paso en `run` (sus pasos tienen
+  `additionalProperties:false`). `observe` `audit` admite `assert` (booleano; el mismo campo
+  sigue siendo el objeto de `expect`, por eso su tipo es `["object","boolean"]` y el mapeo
+  rechaza el tipo equivocado de cada acción). `run` añade el paso `audit` y los campos `rules`,
+  `includePasses`, `crossOriginFrames`, `pseudo`, `state`, `properties` y `expect`, para que el
+  `check` de un hallazgo y el de una lectura `canopy style` se ejecuten tal como los devuelve el
+  daemon. `canopy style` con `expect` es una lectura: va por `inspect` (por `act`, `-32602`).
+  Las opciones de `report` de `evidence` (`sections` con `replay`/`case` incluidas) se validan
+  ya en el servidor MCP con `parse_report_export_options`, así que una sección desconocida o que
+  no se puede ocultar es un error de argumentos en las dos eras.
+- **Compactación (12 B):** `commands.md#canopy`/`#group` en lugar de `commands.md § …` (cuatro
+  apariciones; el `§` además ocupa seis bytes cuando un cliente escapa lo que no es ASCII).
+- **Fuera de MCP a propósito:** `nautaz gherkin promote`. No es un comando del daemon (cada
+  llamada MCP se traduce a uno solo), lee una línea de tiempo desde una ruta y escribe
+  `case.feature`/`case.plan.json` en una carpeta; exponerlo exigiría un comando nuevo con
+  escritura de archivos. El agente ya recibe el caso promovido dentro del informe exportado
+  (sección `case`, que `sections` puede ocultar) y convertir un caso en una ejecución es una
+  decisión del usuario.
+- **Anotaciones:** sin cambios (`audit` con `assert` sigue siendo una lectura de `observe`).
+  Iguales en las dos eras.

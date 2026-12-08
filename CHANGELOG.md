@@ -138,6 +138,13 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   always a `${secret_…}` placeholder. `nautaz gherkin promote <timeline|evidence folder>`
   writes `case.feature` and `case.plan.json` (`--until`, `--finding`, `--locale`,
   `--base-url`) and validates both, offline; it never runs them.
+- Review tools over MCP (specs 043 and 044, slice B), no new tool: the simulations and
+  `clear` through `act` `emulation` and as `run` steps, `observe` `audit` with `assert:true`,
+  `audit` steps in `run` (a finding's `check` runs as returned), `canopy style` with `expect`
+  through `inspect` and as a `run` step, and the report `sections` `replay` and `case`, now
+  checked before the daemon. `nautaz gherkin promote` stays in the CLI: it is not a daemon
+  command, it reads and writes files by path, and the case already reaches the agent inside
+  the exported report.
 - Gherkin runner for CI (spec 044, slice B): every failed scenario is classified as an
   assertion, a timeout, a cancellation or an infrastructure failure, in the exit code (1, 4, 5,
   3), in JUnit (`<failure type>`, `<error type>`, `<skipped>`) and in the new CTRF output
@@ -155,7 +162,7 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   1. 0, 1 (assertion) and 2 (usage, files, parse) keep their meaning; the summary line adds
   `skipped`.
 - MCP tool catalog compacted from 14 739 to 13 750 bytes before adding the review groups, QA
-  profiles and connections (14 472 bytes now, same 14 750 cap): tighter descriptions, the
+  profiles, connections and the review tools (14 705 bytes now, same 14 750 cap): tighter descriptions, the
   Canopy action list split between `inspect` (reads) and `act` (overlay changes), and default
   hints left out. `workspace` is marked open world (`group create` loads pages). Same tools,
   same arguments; the old `inspect` `profile` alias still works but is no longer listed.

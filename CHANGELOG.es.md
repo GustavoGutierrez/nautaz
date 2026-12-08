@@ -147,6 +147,13 @@ compartir con reproducción, sesiones convertidas en pruebas repetibles y un eje
   un marcador `${secret_…}`. `nautaz gherkin promote <timeline|carpeta de evidencia>` escribe
   `case.feature` y `case.plan.json` (`--until`, `--finding`, `--locale`, `--base-url`) y valida
   los dos sin conexión; nunca los ejecuta.
+- Herramientas de revisión por MCP (specs 043 y 044, corte B), sin herramienta nueva: las
+  simulaciones y `clear` por `act` `emulation` y como pasos de `run`, `observe` `audit` con
+  `assert:true`, pasos `audit` en `run` (el `check` de un hallazgo se ejecuta tal como llega),
+  `canopy style` con `expect` por `inspect` y como paso de `run`, y las `sections` `replay` y
+  `case` del informe, que ahora se validan antes del daemon. `nautaz gherkin promote` sigue en la
+  CLI: no es un comando del daemon, lee y escribe archivos por ruta y el caso ya llega al agente
+  dentro del informe exportado.
 - Runner Gherkin para CI (spec 044, corte B): cada escenario fallido se clasifica como aserción,
   timeout, cancelación o fallo de infraestructura, en el código de salida (1, 4, 5, 3), en JUnit
   (`<failure type>`, `<error type>`, `<skipped>`) y en la nueva salida CTRF (`--ctrf FILE`).
@@ -165,7 +172,7 @@ compartir con reproducción, sesiones convertidas en pruebas repetibles y un eje
   1. 0, 1 (aserción) y 2 (uso, archivos, parseo) no cambian; la línea de resumen añade
   `skipped`.
 - Catálogo de herramientas MCP compactado de 14 739 a 13 750 bytes antes de añadir los grupos
-  de revisión, los perfiles de QA y las conexiones (ahora 14 472 bytes, mismo tope de 14 750):
+  de revisión, los perfiles de QA, las conexiones y las herramientas de revisión (ahora 14 705 bytes, mismo tope de 14 750):
   descripciones más ajustadas, la lista de acciones de Canopy repartida entre `inspect`
   (lecturas) y `act` (cambios de la superposición) y sin las anotaciones con su valor por
   defecto. `workspace` se marca como de mundo abierto (`group create` carga páginas). Mismas

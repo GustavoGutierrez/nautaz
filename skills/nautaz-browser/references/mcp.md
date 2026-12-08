@@ -195,7 +195,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
 | `pdf` | `space`, `media`, `paper`, `paperWidth`, `paperHeight`, `landscape`, `preferCssPageSize`, `margins`, `scale`, `printBackground`, `pageRanges`, `headerFooter`, `tagged`, `outline`, `lease` | `pdf` |
 | `expect` | `space`, `assert` (required object, see `commands.md` § expect), `not`, `timeoutMs`, `pollMs`, `crossOriginFrames`, `lease` (only `updateBaseline`) | `expect` |
-| `audit` | `space`, `rules`, `limit`, `includePasses`, `crossOriginFrames`, scope as one of `scopeRef`, `selector`, `role`+`name`, `text` (they become `scope`) | `audit` (no lease) |
+| `audit` | `space`, `rules`, `limit`, `includePasses`, `crossOriginFrames`, `assert` (boolean: `true` turns any `fail` into `EXPECT_FAILED` with `reason:"auditFailed"`; an object is refused with `-32602`), scope as one of `scopeRef`, `selector`, `role`+`name`, `text` (they become `scope`) | `audit` (no lease). Each non-pass finding carries `check`, a `run` step that reproduces it |
 
 ### `act` (direct commands, not the F54 `act` command)
 
@@ -220,7 +220,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `upload` | `files` (array, ≤ 8) | `upload` |
 | `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, and `inspect`/`find`/`measure`/`breakpoints` with `highlight`/`draw`) | `canopy` |
 | `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); `import` takes `include` (`cookies`/`localStorage`/`sessionStorage`) and `origins` (spec 040, fresh space); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
-| `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, … or `reset:true` | `emulation` |
+| `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, the review simulations `forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency` (spec 043), `clear:[field…]` (removes those simulations, keeps the rest), … or `reset:true` | `emulation` |
 | `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate` and `state` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI) | `policy` |
 | `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
 | `consent` | `consent` (object: `action:"reject"` + one target `selector`/`text`/`ref`) — **reject only** (spec 032). `accept` (or `acceptMarketing`) is refused with `CONSENT_REJECT_ONLY` (`-32602` in 2025-11-25): accepting cookies is the user's decision, with the CLI `consent` command | `consent` |
@@ -237,9 +237,12 @@ are rejected inside it. The arguments are validated like the daemon does before 
 ### `run`
 
 `space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
-only) → `plan`. Same step ops as `commands.md` § plan (including `expect`, and `route`/`emulation`
-since spec 032), except `evaluate`: a `run` with an `evaluate` step (or `allowEvaluate`) is
-rejected with `-32602`.
+only) → `plan`. Same step ops as `commands.md` § plan (including `expect`, `route`/`emulation`
+since spec 032 — with the simulations and `clear` since spec 043 — and `audit` with `assert`),
+except `evaluate`: a `run` with an `evaluate` step (or `allowEvaluate`) is rejected with `-32602`.
+The `check` of an audit finding (`{"op":"audit","rules":[…],"scope":{…},"assert":true}`) and of a
+`canopy style` read (`{"op":"canopy","action":"style",…,"expect":{…}}`) is a step as returned:
+it fails while the defect is there and passes once it is fixed.
 
 A failed `expect` (`EXPECT_FAILED`, `EXPECT_BASELINE_*`) is `isError:true` and its text keeps
 the details: `{"error":{"code","message","details":{"reason","expected","actual","candidates"?…}}}`.
@@ -257,8 +260,8 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `memory` | `space?` | `memory` (app total + per-space process RAM) |
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
 | `connections` | — | `connections` `action:"list"` (spec 042-B: the daemon's clients with `client`, `via`, `state`, counters; this session is the row whose `client` is your host's name). List only |
-| `evidence` | `space`, `evidenceAction` (sent as `action`: `start`/`stop`/`status`/`export`/`exportPreview`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease`, `report` (object, spec 044-A: `format`, `profile`, `locale`, `exclude`, `sections`, `expect`, `maxHtmlBytes`, `brand` — over MCP `brand` is only a saved brand id; an inline brand object is refused with `-32602`) | `evidence` |
-| `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `style`, `align` (also with `assert`), `compare`, `ruler list`, `draw list`) | `canopy` (no lease) |
+| `evidence` | `space`, `evidenceAction` (sent as `action`: `start`/`stop`/`status`/`export`/`exportPreview`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease`, `report` (object, spec 044-A: `format`, `profile`, `locale`, `exclude`, `sections`, `expect`, `maxHtmlBytes`, `brand` — over MCP `brand` is only a saved brand id; an inline brand object is refused with `-32602`). `sections` hides sections by name, `replay` and `case` included (spec 044-B: `{"replay":false,"case":false}`); the options are checked before the daemon, so an unknown or unhideable section is `-32602` | `evidence` |
+| `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `style` (also with `expect`: `EXPECT_FAILED` `reason:"styleMismatch"`), `align` (also with `assert`), `compare`, `ruler list`, `draw list`) | `canopy` (no lease) |
 | `cookies` | `space?`, `cookies` (object: cookies `action` + parameters) — only reads (`sources`, `default`, `list`) | `cookies` (no lease) |
 | `route` | `space`, `route` (object: `{"action":"list"}`) | `route` (no lease) |
 | `record` | `space`, `lease`, `record` (object: `action` `start`/`stop`/`status` + options) | `record` (like `evidence`: an artifact, the page is untouched) |
@@ -283,7 +286,10 @@ disable another agent, or lift a pause the user set on itself; only the list is 
 `profiles` `create`/`delete` (the user signs in and owns the QA profiles; delete needs their
 confirmation), `group` `setPreset`/`resetPresets` (the user's saved viewport presets), `cancel`
 (the MCP server is sequential and does not read stdin during a call, so a cancel tool could
-never run in time), `shutdown`, and resource record listings. Use
+never run in time), `shutdown`, resource record listings, and `nautaz gherkin promote`
+(spec 044-B: it is not a daemon command but an offline CLI that reads a timeline from a path and
+writes `case.feature`/`case.plan.json` to a folder; the promoted case already reaches the agent
+inside the exported report, section `case`, and turning a case into a run stays a user decision). Use
 `nautaz cli` (or the socket) for those; they work on the same spaces because both talk to the
 same daemon.
 
@@ -304,6 +310,9 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","mode":"ax","interactiveOnly":true}}}
 {"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"observe","arguments":{"action":"find","space":"SP","role":"button","name":"Search"}}}
 {"jsonrpc":"2.0","id":39,"method":"tools/call","params":{"name":"observe","arguments":{"action":"audit","space":"SP","rules":["contrast.text","form.label"]}}}
+{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"observe","arguments":{"action":"audit","space":"SP","rules":["img.alt"],"selector":"img.hero","assert":true}}}
+{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"style","selector":".cta","properties":["color"],"expect":{"color":"rgb(255, 255, 255)"}}}}}
+{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","stopOnError":false,"steps":[{"op":"emulation","forcedColors":"active"},{"op":"audit","rules":["contrast.text"],"assert":true},{"op":"emulation","clear":["forcedColors"]}]}}}
 {"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"compare","spaces":["SP2"],"read":"style","selector":".cta","properties":["font-size"]}}}}
 {"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","deadlineMs":10000,"steps":[{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/login"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}}
 {"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"act","arguments":{"action":"dialog","space":"SP","dialogAction":"accept","promptText":"Ada"}}}
@@ -314,6 +323,7 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"artifacts"}}}
 {"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"artifacts","brand":"*"}}}
 {"jsonrpc":"2.0","id":39,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"exportPreview","report":{"format":"html","locale":"es","brand":"nautaz"}}}}
+{"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"exportPreview","report":{"format":"html","sections":{"replay":false,"case":false}}}}}
 {"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"activity","space":"SP","kinds":["command","navigation"],"limit":20}}}
 {"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"}}}}}
 {"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"act","arguments":{"action":"canopy","space":"SP","canopy":{"action":"highlight","selector":"h1","step":1,"label":"Title"}}}}
@@ -337,6 +347,8 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"group","group":{"action":"dissolve","group":"g1","close":true}}}}
 {"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"geolocation":{"latitude":35.6762,"longitude":139.6503},"permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo","acceptLanguage":"ja-JP"}}}}
 {"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"network":"slow3g","cpuThrottling":4}}}}
+{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"visionDeficiency":"deuteranopia","contrast":"more"}}}}
+{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"clear":["visionDeficiency","contrast"]}}}}
 {"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"har","space":"SP","har":{"urlContains":"/api/"}}}}
 {"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"trace","space":"SP","trace":{"action":"start"}}}}
 {"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"trace","space":"SP","trace":{"action":"stop"}}}}
