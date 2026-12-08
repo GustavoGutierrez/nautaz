@@ -6144,6 +6144,7 @@ mod devtools;
 mod evaluate;
 mod expect;
 mod find;
+mod group;
 mod layout;
 mod network;
 mod report;
@@ -7492,6 +7493,11 @@ impl Engine {
                 "UNSUPPORTED_ACTION",
                 "activity is answered by the host engine",
             )),
+            // Spec 043-A: review groups are host state too.
+            Command::Group(_) => Err(CommandError::new(
+                "UNSUPPORTED_ACTION",
+                "group is answered by the host engine",
+            )),
             command => {
                 let space = match &command {
                     Command::Navigate { space, .. }
@@ -7837,5 +7843,20 @@ impl nautaz_runtime::BrowserEngine for Engine {
         let page = self.pages.get(space).ok_or("Unknown space")?;
         let surface = page.shared.lock().unwrap();
         Ok(surface.state.to_json(surface.frame.generation))
+    }
+
+    fn sync_sample(
+        &mut self,
+        space: &str,
+        scroll: bool,
+    ) -> Result<nautaz_runtime::SyncSample, CommandError> {
+        self.group_sync_sample(space, scroll)
+    }
+
+    fn scroll_follow(
+        &mut self,
+        apply: &nautaz_protocol::ScrollApply,
+    ) -> Result<nautaz_runtime::ScrollFollow, CommandError> {
+        self.group_scroll_follow(apply)
     }
 }
