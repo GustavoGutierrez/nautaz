@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), responsive review groups and accessibility and layout audits per viewport (spec 043, slices A and B), a portable QA report to share (spec 044, slice A) and a new Settings window.
+Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), responsive review groups and accessibility and layout audits per viewport (spec 043, slices A and B), a portable QA report to share (spec 044, slice A) and a new Settings window.
 
 ### Added
 
@@ -32,6 +32,14 @@ Guided agent connection from the command line (spec 042, slice A), supervision o
   the last one needs a real call from the host. Each failed stage says what to do.
 - `nautaz mcp` records the host's `clientInfo` (name and version only) so `doctor` can tell
   that the agent really connected.
+- «Connect my agent» in the window: a three-step assistant (choose agent, configure, verify)
+  from the empty workspace and Settings › Agents, which also summarises each client. It runs
+  the same `nautaz connect`/`nautaz doctor` code off the UI thread, shows the exact change as
+  a diff of the `nautaz` entry only (other servers are just counted, never shown), applies
+  with the preview's fingerprint, offers the manual alternative to copy and a revert of its
+  own change, picks the project folder with the system chooser, runs the doctor stages with
+  progress and marks «agent connected» only after the host's first call. Closing writes
+  nothing.
 - `audit` (spec 043, slice B, no UI yet): per-viewport accessibility and layout findings for
   missing accessible names, image `alt`, form labels, horizontal overflow and computable text
   contrast, each `pass`/`fail`/`review`/`unsupported` with rule, stable locator, reason,

@@ -13,7 +13,7 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [0.7.0] - 2026-12-08
 
-Conexión guiada de agentes desde la línea de órdenes (spec 042, corte A), supervisión de quién
+Conexión guiada de agentes desde la línea de órdenes y la ventana (spec 042, corte A), supervisión de quién
 actúa y perfiles de QA con nombre (spec 042, corte B), grupos de revisión
 responsive y auditorías de accesibilidad y maquetación por viewport (spec 043, cortes A y B), un informe de QA portátil para
 compartir (spec 044, corte A) y una ventana de Ajustes nueva.
@@ -36,6 +36,14 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   hacer.
 - `nautaz mcp` registra el `clientInfo` del host (solo nombre y versión) para que `doctor`
   sepa que el agente se conectó de verdad.
+- «Conectar mi agente» en la ventana: asistente de tres pasos (elegir agente, configurar,
+  verificar) desde el espacio vacío y Ajustes › Agentes, que además resume cada cliente. Usa el
+  mismo código de `nautaz connect`/`nautaz doctor` fuera del hilo de la interfaz, muestra el
+  cambio exacto como diff de la entrada `nautaz` (los demás servidores solo se cuentan, nunca
+  se muestran), aplica con la huella de la vista previa, ofrece la alternativa manual para
+  copiar y revertir su propio cambio, elige la carpeta del proyecto con el selector del
+  sistema, ejecuta las etapas del doctor con progreso y marca «agente conectado» solo tras la
+  primera llamada del host. Cerrar no escribe nada.
 - `audit` (spec 043, corte B, aún sin UI): hallazgos de accesibilidad y maquetación por
   viewport para nombre accesible ausente, `alt` de imágenes, labels de formulario, overflow
   horizontal y contraste de texto calculable, cada uno `pass`/`fail`/`review`/`unsupported` con
