@@ -2838,6 +2838,19 @@ pub enum BrandKey {
     LogoStored,
     LogoNoPreview,
     LogoUnreadable,
+    Browse,
+    BrowseTooltip,
+    BrowseOpen,
+    BrowseChecking,
+    BrowseUnavailable,
+    BrowseNotLocal,
+    BrowseNotUtf8,
+    BrowseFailed,
+    BrowseTitleIssuer,
+    BrowseTitleRecipient,
+    BrowseAccept,
+    BrowseFilterImages,
+    BrowseFilterAll,
     FieldFooter,
     FooterHint,
     FieldLocale,
@@ -2879,7 +2892,7 @@ pub enum BrandKey {
 }
 
 impl BrandKey {
-    pub const ALL: [BrandKey; 120] = [
+    pub const ALL: [BrandKey; 133] = [
         BrandKey::NewBrandName,
         BrandKey::CopySuffix,
         BrandKey::ErrNameRequired,
@@ -2962,6 +2975,19 @@ impl BrandKey {
         BrandKey::LogoStored,
         BrandKey::LogoNoPreview,
         BrandKey::LogoUnreadable,
+        BrandKey::Browse,
+        BrandKey::BrowseTooltip,
+        BrandKey::BrowseOpen,
+        BrandKey::BrowseChecking,
+        BrandKey::BrowseUnavailable,
+        BrandKey::BrowseNotLocal,
+        BrandKey::BrowseNotUtf8,
+        BrandKey::BrowseFailed,
+        BrandKey::BrowseTitleIssuer,
+        BrandKey::BrowseTitleRecipient,
+        BrandKey::BrowseAccept,
+        BrandKey::BrowseFilterImages,
+        BrandKey::BrowseFilterAll,
         BrandKey::FieldFooter,
         BrandKey::FooterHint,
         BrandKey::FieldLocale,
@@ -3119,6 +3145,23 @@ fn brand_es(key: BrandKey) -> &'static str {
         BrandKey::LogoStored => "Guardado · {n}",
         BrandKey::LogoNoPreview => "Sin vista previa en la ventana ({n})",
         BrandKey::LogoUnreadable => "No se puede leer el archivo.",
+        BrandKey::Browse => "Buscar…",
+        BrandKey::BrowseTooltip => "Elegir la imagen con el selector de archivos del sistema",
+        BrandKey::BrowseOpen => "El selector de archivos está abierto; elige la imagen o ciérralo.",
+        BrandKey::BrowseChecking => "Comprobando el selector de archivos del sistema…",
+        BrandKey::BrowseUnavailable => "No hay selector de archivos del sistema; escribe la ruta.",
+        BrandKey::BrowseNotLocal => {
+            "Ese archivo no está en este equipo ({n}). Elige un archivo local."
+        }
+        BrandKey::BrowseNotUtf8 => {
+            "El nombre del archivo no es texto válido; renómbralo o escribe la ruta."
+        }
+        BrandKey::BrowseFailed => "No se pudo usar el selector de archivos ({n}); escribe la ruta.",
+        BrandKey::BrowseTitleIssuer => "Elegir el logotipo del emisor",
+        BrandKey::BrowseTitleRecipient => "Elegir el logotipo del destinatario",
+        BrandKey::BrowseAccept => "Elegir",
+        BrandKey::BrowseFilterImages => "Imágenes (PNG, JPEG, WebP, SVG)",
+        BrandKey::BrowseFilterAll => "Todos los archivos",
         BrandKey::FieldFooter => "Pie de página",
         BrandKey::FooterHint => "Texto breve al final del informe, por ejemplo «Confidencial».",
         BrandKey::FieldLocale => "Idioma del informe",
@@ -3270,6 +3313,19 @@ fn brand_en(key: BrandKey) -> &'static str {
         BrandKey::LogoStored => "Stored · {n}",
         BrandKey::LogoNoPreview => "No preview in the window ({n})",
         BrandKey::LogoUnreadable => "The file cannot be read.",
+        BrandKey::Browse => "Browse…",
+        BrandKey::BrowseTooltip => "Choose the image with the system file chooser",
+        BrandKey::BrowseOpen => "The file chooser is open; pick the image or close it.",
+        BrandKey::BrowseChecking => "Checking for the system file chooser…",
+        BrandKey::BrowseUnavailable => "No system file chooser; type the path.",
+        BrandKey::BrowseNotLocal => "That file is not on this computer ({n}). Choose a local file.",
+        BrandKey::BrowseNotUtf8 => "The file name is not valid text; rename it or type the path.",
+        BrandKey::BrowseFailed => "The file chooser could not be used ({n}); type the path.",
+        BrandKey::BrowseTitleIssuer => "Choose the issuer logo",
+        BrandKey::BrowseTitleRecipient => "Choose the recipient logo",
+        BrandKey::BrowseAccept => "Choose",
+        BrandKey::BrowseFilterImages => "Images (PNG, JPEG, WebP, SVG)",
+        BrandKey::BrowseFilterAll => "All files",
         BrandKey::FieldFooter => "Footer",
         BrandKey::FooterHint => {
             "Short text at the end of the report, for example \"Confidential\"."

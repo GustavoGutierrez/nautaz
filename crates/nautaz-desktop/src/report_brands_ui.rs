@@ -19,6 +19,8 @@
 //! in the mosaic reads that pixel of the space's OSR frame (what the panel shows); Esc
 //! or «Cancelar» gives up. Pure decisions live in [`crate::report_brands_model`] (TDD).
 
+use crate::file_chooser::{self, Chooser};
+use crate::file_chooser_model::{self as chooser_model, Outcome};
 use crate::i18n::{BrandKey, Locale, tr_brand, tr_brand_n};
 use crate::prefs_ui::{row_divider, subheading};
 use crate::report_brands_model::{
@@ -92,6 +94,11 @@ pub(crate) struct BrandsUi {
     /// Test hook: scroll this part (`preview`, `colors`, `contrast`) to the top once.
     reveal: Option<String>,
     thumbs: HashMap<String, Thumb>,
+    /// «Buscar…»: the system file chooser of the logo fields, the Nautaz window it is
+    /// attached to (X11 id) and the last problem: (field, message key, detail).
+    chooser: Chooser,
+    parent_xid: Option<u32>,
+    browse_note: Option<(String, BrandKey, String)>,
 }
 
 impl std::fmt::Debug for BrandsUi {
@@ -104,6 +111,13 @@ impl std::fmt::Debug for BrandsUi {
 }
 
 impl BrandsUi {
+    pub(crate) fn with_parent(parent_xid: Option<u32>) -> Self {
+        Self {
+            parent_xid,
+            ..Self::default()
+        }
+    }
+
     fn loaded(&self) -> Option<&BrandList> {
         self.list.as_ref().and_then(|l| l.as_ref().ok())
     }
@@ -846,6 +860,9 @@ impl Viewer {
             egui::Popup::close_all(ctx);
         }
         self.tick_brand_preview(ctx);
+        if let Some(answer) = self.brands.chooser.poll() {
+            self.apply_browse(&answer.field, answer.brand.as_deref(), answer.outcome);
+        }
         if let Some(key) = self.brands.eyedropper.clone() {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 self.finish_eyedropper(None);
@@ -854,6 +871,73 @@ impl Viewer {
             }
         }
         self.delete_confirmation(ctx, locale, &palette);
+    }
+
+    /// «Buscar…»: opens the system file chooser for a logo field (`issuer`/`recipient`)
+    /// on a worker thread; the answer arrives in [`Self::report_brands_overlays`].
+    fn browse_logo(&mut self, ctx: &egui::Context, field: &str) -> bool {
+        let locale = self.prefs.locale();
+        let data = &mut self.brands;
+        let Some(form) = &data.form else {
+            return false;
+        };
+        let current = if field == "recipient" {
+            form.recipient.logo.text()
+        } else {
+            form.issuer.logo.text()
+        };
+        let request = chooser_model::Request {
+            title: tr_brand(
+                locale,
+                if field == "recipient" {
+                    BrandKey::BrowseTitleRecipient
+                } else {
+                    BrandKey::BrowseTitleIssuer
+                },
+            )
+            .to_owned(),
+            accept: tr_brand(locale, BrandKey::BrowseAccept).to_owned(),
+            images: tr_brand(locale, BrandKey::BrowseFilterImages).to_owned(),
+            all: tr_brand(locale, BrandKey::BrowseFilterAll).to_owned(),
+            start: file_chooser::start_folder(&current),
+            parent_xid: data.parent_xid,
+        };
+        let brand = data.selected.clone();
+        let opened = data.chooser.open(ctx, field, brand, request);
+        if opened {
+            data.browse_note = None;
+        }
+        opened
+    }
+
+    /// A chooser answer: a local path fills the field as if typed (the preview and the
+    /// checks follow); a cancel leaves it; anything else is a note under the field.
+    fn apply_browse(&mut self, field: &str, brand: Option<&str>, outcome: Outcome) {
+        let data = &mut self.brands;
+        let selected = data.selected.clone();
+        let Some(form) = data.form.as_mut() else {
+            return;
+        };
+        if !chooser_model::applies_to(brand, selected.as_deref(), form.id == BUILTIN_BRAND_ID) {
+            return;
+        }
+        let note = |key: BrandKey, detail: String| Some((field.to_owned(), key, detail));
+        match outcome {
+            Outcome::Picked(path) => {
+                let party = if field == "recipient" {
+                    &mut form.recipient
+                } else {
+                    &mut form.issuer
+                };
+                party.logo = LogoField::Path(path);
+                data.browse_note = None;
+                data.edited();
+            }
+            Outcome::Cancelled => {}
+            Outcome::NotLocal(scheme) => data.browse_note = note(BrandKey::BrowseNotLocal, scheme),
+            Outcome::NotUtf8 => data.browse_note = note(BrandKey::BrowseNotUtf8, String::new()),
+            Outcome::Failed(reason) => data.browse_note = note(BrandKey::BrowseFailed, reason),
+        }
     }
 
     fn tick_brand_preview(&mut self, ctx: &egui::Context) {
@@ -1188,6 +1272,7 @@ impl Viewer {
     /// Settings «Informes»: the brand list, the editor, the preview and the contrast.
     pub(crate) fn reports_section(&mut self, ui: &mut Ui, locale: Locale, palette: &theme::Theme) {
         self.refresh_brands();
+        self.brands.chooser.probe(ui.ctx());
         let muted = fill(palette.text_muted);
         small(ui, tr_brand(locale, BrandKey::Intro), muted);
         let list = match &self.brands.list {
@@ -1703,6 +1788,9 @@ impl Viewer {
             ),
         ] {
             let field = if recipient { "recipient" } else { "issuer" };
+            if !recipient {
+                self.reveal_here(ui, "logos");
+            }
             subheading(ui, tr_brand(locale, heading), palette);
             small(ui, tr_brand(locale, hint), fill(palette.text_muted));
             let mut party = if recipient {
@@ -1886,6 +1974,12 @@ impl Viewer {
         ui.add_space(6.0);
         label(ui, tr_brand(locale, BrandKey::PartyLogo), palette);
         let ctx = ui.ctx().clone();
+        let backend = self.brands.chooser.backend();
+        let open_field = self.brands.chooser.open_field().map(str::to_owned);
+        let open_field = open_field.as_deref();
+        let note = self.brands.browse_note.clone();
+        let mut browse = false;
+        let mut typed = false;
         let (thumb_key, path) = match &party.logo {
             LogoField::Stored { sha256, .. } => {
                 let dir = self.brands.loaded().and_then(BrandList::logo_dir);
@@ -1934,25 +2028,88 @@ impl Viewer {
             }
             ui.vertical(|ui| {
                 let mut text = party.logo.text();
-                let response = ui.add_enabled(
-                    enabled,
-                    egui::TextEdit::singleline(&mut text)
-                        .id_salt((field, "logo"))
-                        .hint_text("/home/…/logo.png")
-                        .desired_width((ui.available_width() - 40.0).max(120.0))
-                        .margin(egui::Margin::symmetric(8, 6)),
-                );
-                let name = format!("{} ({field})", tr_brand(locale, BrandKey::PartyLogo));
-                let value = text.clone();
-                response.widget_info(|| {
-                    egui::WidgetInfo::text_edit(enabled, String::new(), value.clone(), &name)
-                });
-                if response.changed() {
-                    party.logo = if text.trim().is_empty() {
-                        LogoField::None
-                    } else {
-                        LogoField::Path(text)
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let browse_label = tr_brand(locale, BrandKey::Browse);
+                    let browse_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            browse_label.to_owned(),
+                            FontId::new(13.0, family(FAMILY_SEMIBOLD)),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                        + 42.0;
+                    let response = ui.add_enabled(
+                        enabled,
+                        egui::TextEdit::singleline(&mut text)
+                            .id_salt((field, "logo"))
+                            .hint_text("/home/…/logo.png")
+                            .desired_width((ui.available_width() - browse_width - 46.0).max(120.0))
+                            .margin(egui::Margin::symmetric(8, 6)),
+                    );
+                    let name = format!("{} ({field})", tr_brand(locale, BrandKey::PartyLogo));
+                    let value = text.clone();
+                    response.widget_info(|| {
+                        egui::WidgetInfo::text_edit(enabled, String::new(), value.clone(), &name)
+                    });
+                    if response.changed() {
+                        typed = true;
+                        party.logo = if text.trim().is_empty() {
+                            LogoField::None
+                        } else {
+                            LogoField::Path(text.clone())
+                        };
+                    }
+                    let (can_browse, tip) = match (backend, open_field) {
+                        (None, _) => (false, BrandKey::BrowseChecking),
+                        (Some(None), _) => (false, BrandKey::BrowseUnavailable),
+                        (Some(Some(_)), Some(_)) => (false, BrandKey::BrowseOpen),
+                        (Some(Some(_)), None) => (enabled, BrandKey::BrowseTooltip),
                     };
+                    let clicked = ui
+                        .push_id((field, "browse"), |ui| {
+                            tool_button(
+                                ui,
+                                Some(Icon::Folder),
+                                browse_label,
+                                false,
+                                can_browse,
+                                tr_brand(locale, tip),
+                                palette,
+                                false,
+                            )
+                        })
+                        .inner
+                        .clicked();
+                    if clicked && can_browse {
+                        browse = true;
+                    }
+                });
+                if open_field == Some(field) {
+                    icon_line(
+                        ui,
+                        Icon::Info,
+                        tr_brand(locale, BrandKey::BrowseOpen),
+                        fill(palette.text_muted),
+                    );
+                } else if backend == Some(None) {
+                    small(
+                        ui,
+                        tr_brand(locale, BrandKey::BrowseUnavailable),
+                        fill(palette.text_muted),
+                    );
+                }
+                if let Some((note_field, key, detail)) = &note
+                    && note_field == field
+                {
+                    icon_line(
+                        ui,
+                        Icon::Warning,
+                        &tr_brand_n(locale, *key, detail),
+                        fill(palette.danger),
+                    );
                 }
                 match (&party.logo, caption) {
                     (
@@ -2011,6 +2168,18 @@ impl Viewer {
         }
         if let Some(error) = error {
             icon_line(ui, Icon::Warning, error, fill(palette.danger));
+        }
+        if typed
+            && self
+                .brands
+                .browse_note
+                .as_ref()
+                .is_some_and(|(f, _, _)| f == field)
+        {
+            self.brands.browse_note = None;
+        }
+        if browse {
+            self.browse_logo(&ctx, field);
         }
     }
 
@@ -2458,7 +2627,18 @@ impl Viewer {
                 "logo": match &p.logo {
                     LogoField::None => Value::Null,
                     LogoField::Stored { sha256, mime, bytes, .. } => json!({"stored": sha256, "contentType": mime, "bytes": bytes}),
-                    LogoField::Path(path) => json!({"path": path}),
+                    LogoField::Path(path) => {
+                        // The thumbnail the field shows (absolute paths only).
+                        let thumb = path.starts_with('/').then(|| {
+                            let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+                            data.thumbs.get(&format!("path:{path}:{mtime:?}"))
+                        }).flatten();
+                        json!({
+                            "path": path,
+                            "thumbnail": thumb.is_some_and(|t| t.texture.is_some()),
+                            "thumbError": thumb.filter(|t| t.error).map(|t| t.label.clone()),
+                        })
+                    }
                 },
             })
         };
@@ -2521,6 +2701,12 @@ impl Viewer {
             "eyedropper": data.eyedropper,
             "eyedropperNote": data.eyedropper_note,
             "popup": data.popup_shown.map(|i| BRAND_COLOR_KEYS[i]),
+            "chooserAvailable": data.chooser.backend().map(|b| b.is_some()),
+            "chooser": data.chooser.backend().flatten().map(|b| b.as_str()),
+            "browsing": data.chooser.open_field(),
+            "browseNote": data.browse_note.as_ref().map(|(field, key, detail)| json!({
+                "field": field, "text": tr_brand_n(locale, *key, detail),
+            })),
         })
     }
 
@@ -2529,17 +2715,21 @@ impl Viewer {
     /// «Informes»; `{select:id}` selects a brand; `{add:true}` / `{duplicate:true}` press
     /// those buttons; `{set:{name?, id?, issuer?:{name?,url?,logo?}, recipient?:…,
     /// footer?, locale?:"en"|"es"|null, colors?:{key:hex|""}}}` types into the editor
-    /// (`""` clears a field); `{popup:key|null}` opens a color popup; `{reveal:"preview"|"colors"|"contrast"}`
+    /// (`""` clears a field); `{popup:key|null}` opens a color popup; `{reveal:"preview"|"colors"|"contrast"|"logos"}`
     /// scrolls that part to the top; `{eyedropper:key}`
     /// arms the eyedropper (`"cancel"` gives up), `{pick:{space,x,y}}` picks at page
     /// coordinates (CSS px) of a space as a click there would; `{save:true}`,
     /// `{discard:true}`, `{resetField:field}`, `{delete:true}` (opens the confirmation),
-    /// `{confirmDelete:true|false}` and `{setDefault:id}` press those controls. Engine
+    /// `{confirmDelete:true|false}` and `{setDefault:id}` press those controls.
+    /// `{browse:{field:"issuer"|"recipient", result:"/path"|"file://…"|"cancel"}}`
+    /// answers as the system file chooser would (no dialog); `{browse:{field, real:true}}`
+    /// really opens it and `{browseClose:true}` closes it (its answer is a cancel). Engine
     /// actions run as tasks with `source:"ui"`; their reply (the `artifacts` result plus
     /// `section`) is printed when they finish. Everything else replies at once with
     /// `section`.
     pub(crate) fn ui_report_brands_command(
         &mut self,
+        ctx: &egui::Context,
         line: &[u8],
         start: Instant,
     ) -> Option<BrandsHook> {
@@ -2663,12 +2853,73 @@ impl Viewer {
             self.brands.form = Some(form);
             self.brands.edited();
         }
-        if let Some(part) = params.get("reveal").and_then(Value::as_str) {
-            if !matches!(part, "preview" | "colors" | "contrast") {
+        if let Some(browse) = params.get("browse") {
+            let field = browse
+                .get("field")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !matches!(field, "issuer" | "recipient") {
                 return reply(
                     self,
                     id,
-                    invalid("reveal must be preview, colors or contrast"),
+                    invalid("browse.field must be issuer or recipient"),
+                );
+            }
+            let Some(form) = &self.brands.form else {
+                return reply(self, id, invalid("no brand in the editor"));
+            };
+            if form.id == BUILTIN_BRAND_ID {
+                return reply(self, id, invalid("the built-in brand is read-only"));
+            }
+            if let Some(result) = browse.get("result").and_then(Value::as_str) {
+                // Simulated answer: the same path a real chooser's answer takes.
+                let brand = self.brands.selected.clone();
+                self.apply_browse(
+                    field,
+                    brand.as_deref(),
+                    chooser_model::simulated_outcome(result),
+                );
+            } else if browse.get("real").and_then(Value::as_bool) == Some(true) {
+                let error = match self.brands.chooser.backend() {
+                    None => Some("the file chooser is still being checked"),
+                    Some(None) => Some("no system file chooser"),
+                    Some(Some(_)) if self.brands.chooser.open_field().is_some() => {
+                        Some("a file chooser is already open")
+                    }
+                    Some(Some(_)) => None,
+                };
+                if let Some(message) = error {
+                    return reply(
+                        self,
+                        id,
+                        Err(CommandError::new("CHOOSER_UNAVAILABLE", message)),
+                    );
+                }
+                if !self.browse_logo(ctx, field) {
+                    return reply(
+                        self,
+                        id,
+                        Err(CommandError::new(
+                            "CHOOSER_UNAVAILABLE",
+                            "the chooser did not start",
+                        )),
+                    );
+                }
+            } else {
+                return reply(self, id, invalid("browse needs result or real:true"));
+            }
+        }
+        if params.get("browseClose").and_then(Value::as_bool) == Some(true)
+            && !self.brands.chooser.close()
+        {
+            return reply(self, id, invalid("no file chooser is open"));
+        }
+        if let Some(part) = params.get("reveal").and_then(Value::as_str) {
+            if !matches!(part, "preview" | "colors" | "contrast" | "logos") {
+                return reply(
+                    self,
+                    id,
+                    invalid("reveal must be preview, colors, contrast or logos"),
                 );
             }
             self.brands.reveal = Some(part.to_owned());

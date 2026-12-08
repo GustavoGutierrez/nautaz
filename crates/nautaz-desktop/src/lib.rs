@@ -30,6 +30,8 @@ mod artifacts_ui;
 pub mod canopy_ui;
 mod commands;
 mod favicon_ui;
+mod file_chooser;
+pub mod file_chooser_model;
 pub mod frame_rate;
 pub mod group_model;
 mod group_ui;
@@ -1770,11 +1772,8 @@ fn detect_monitors(_: Backend) -> (Result<Vec<monitor::MonitorInfo>, String>, f6
 /// Spec 013: tell the window manager not to activate the (still hidden) window.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn suppress_activation(cc: &eframe::CreationContext<'_>) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let window = match cc.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Xlib(handle)) => handle.window as u32,
-        Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
-        _ => return,
+    let Some(window) = x11_window(cc) else {
+        return;
     };
     if let Err(error) = monitor_x11::suppress_activation(window) {
         eprintln!("nautaz desktop: warning: cannot set _NET_WM_USER_TIME: {error}");
@@ -1783,6 +1782,22 @@ fn suppress_activation(cc: &eframe::CreationContext<'_>) {
 
 #[cfg(not(all(unix, not(target_os = "macos"))))]
 fn suppress_activation(_: &eframe::CreationContext<'_>) {}
+
+/// X11 id of the window (`None` on Wayland): the parent of the system file chooser.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn x11_window(cc: &eframe::CreationContext<'_>) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Xlib(handle)) => Some(handle.window as u32),
+        Ok(RawWindowHandle::Xcb(handle)) => Some(handle.window.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn x11_window(_: &eframe::CreationContext<'_>) -> Option<u32> {
+    None
+}
 
 pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), String> {
     let DesktopInputs { stdin: rx, socket } = inputs;
@@ -1919,7 +1934,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 artifacts: artifacts_ui::ArtifactsUi::default(),
                 groups: group_ui::GroupUi::default(),
                 supervision: supervision_ui::SupervisionUi::default(),
-                brands: report_brands_ui::BrandsUi::default(),
+                brands: report_brands_ui::BrandsUi::with_parent(x11_window(cc)),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,

@@ -19,3 +19,7 @@ png = "0.18"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 raw-window-handle = "0.6"
+# Spec 044-A «Informes»: «Buscar…» asks the XDG Desktop Portal for a logo over D-Bus.
+# Same zbus 6 and features nautaz-import already links; futures-core comes with it.
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+futures-core = "0.3"

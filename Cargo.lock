@@ -2224,6 +2224,7 @@ name = "nautaz-desktop"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "futures-core",
  "nautaz-cef",
  "nautaz-protocol",
  "nautaz-theme",
@@ -2232,6 +2233,7 @@ dependencies = [
  "serde_json",
  "wgpu",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]

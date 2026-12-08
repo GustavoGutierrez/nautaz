@@ -17,6 +17,12 @@
       coordinates does the same; Esc cancels.
   B8  «Restablecer» of one color uses `resetReportBrand`; «Volver a Nautaz» resets the
       default and the next export uses the built-in brand.
+  B9  «Buscar…» next to each logo field: the system file chooser is detected
+      (`chooserAvailable`); a simulated answer (`browse:{field,result}`, no dialog) fills
+      the field as if typed (thumbnail and preview follow), a `file://` URI is decoded,
+      a cancel leaves the field, a non-local URI is refused with a translated note.
+      `--real-chooser` also opens the real chooser once (portal/zenity/kdialog), takes a
+      root screenshot after ~2 s and closes it (`browseClose`); nothing is left open.
   Screenshots (--shots DIR): list, editor, color popup, contrast warning, preview card,
   delete confirmation and eyedropper bar, light ES and dark EN.
 
@@ -71,6 +77,8 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("--shots", default=None)
     parser.add_argument("--monitor", default=None)
+    parser.add_argument("--real-chooser", action="store_true",
+                        help="also open the real system file chooser once (and close it)")
     options = parser.parse_args()
     binary = str(pathlib.Path(options.binary).resolve())
     shots = pathlib.Path(options.shots) if options.shots else None
@@ -92,6 +100,10 @@ def main():
     logos.mkdir()
     logo = logos / "acme.png"
     logo.write_bytes(png(96, 48, (10, 92, 54), (214, 174, 96)))
+    second = logos / "cliente dos.png"
+    second.write_bytes(png(64, 64, (40, 63, 153), (246, 248, 247)))
+    not_image = logos / "notas.txt"
+    not_image.write_text("not an image\n")
     server = serve()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     r = Results()
@@ -264,11 +276,68 @@ def main():
                 reply.get("ok") and "accent" not in saved_colors and reply["result"]["section"]["form"]["colors"]["accent"] == "",
                 (reply.get("error"), saved_colors))
 
+        # B9: «Buscar…» (system file chooser), simulated answers.
+        sec = settled(lambda s: s["chooserAvailable"] is not None, 10)
+        r.check("B9 the system file chooser is detected for «Buscar…»",
+                bool(sec) and sec["chooserAvailable"] is True and sec["chooser"] in ("portal", "zenity", "kdialog")
+                and sec["browsing"] is None, sec and (sec["chooserAvailable"], sec["chooser"]))
+        before = section()["form"]["issuer"]["logo"]
+        sec = hook({"browse": {"field": "issuer", "result": "cancel"}})["result"]["section"]
+        r.check("B9 a cancelled chooser leaves the field as it was",
+                sec["form"]["issuer"]["logo"] == before and not sec["dirty"] and sec["browseNote"] is None, sec["form"]["issuer"])
+        sec = hook({"browse": {"field": "recipient", "result": str(second)}})["result"]["section"]
+        r.check("B9 a chosen file fills the field as if typed",
+                sec["form"]["recipient"]["logo"].get("path") == str(second) and sec["dirty"], sec["form"]["recipient"])
+        sec = settled(lambda s: s["form"]["recipient"]["logo"].get("thumbnail")
+                      and s["preview"] and s["preview"].get("current") and not s["previewPending"], 15)
+        r.check("B9 the logo thumbnail and the preview follow the chosen file",
+                bool(sec) and not sec["problems"] and "error" not in sec["preview"], section()["form"]["recipient"])
+        uri = "file://" + str(second).replace(" ", "%20")
+        sec = hook({"browse": {"field": "issuer", "result": uri}})["result"]["section"]
+        r.check("B9 a file:// URI is decoded to the local path (%20 → space)",
+                sec["form"]["issuer"]["logo"].get("path") == str(second), sec["form"]["issuer"])
+        settled(lambda s: s["form"]["issuer"]["logo"].get("thumbnail"), 10)
+        hook({"reveal": "logos"})
+        capture("brands-browse-light-es.png")
+        sec = hook({"browse": {"field": "issuer", "result": str(not_image)}})["result"]["section"]
+        sec = settled(lambda s: s["form"]["issuer"]["logo"].get("thumbError"), 10)
+        r.check("B9 a file that is not an image is flagged next to the field",
+                bool(sec) and sec["form"]["issuer"]["logo"]["path"] == str(not_image), section()["form"]["issuer"])
+        sec = hook({"browse": {"field": "issuer", "result": "sftp://servidor/logo.png"}})["result"]["section"]
+        note = sec["browseNote"] or {}
+        r.check("B9 a non-local file is refused with a translated note; the field keeps its value",
+                note.get("field") == "issuer" and "no está en este equipo" in note.get("text", "")
+                and sec["form"]["issuer"]["logo"].get("path") == str(not_image), sec["browseNote"])
+        capture("brands-browse-note-light-es.png")
+        bad = hook({"browse": {"field": "footer", "result": "/tmp/x.png"}})
+        r.check("B9 browse checks the field", (bad.get("error") or {}).get("code") == "INVALID_ARGUMENT", bad)
+        if options.real_chooser:
+            opened = hook({"browse": {"field": "issuer", "real": True}})
+            ok = opened.get("ok") and opened["result"]["section"]["browsing"] == "issuer"
+            r.check("B9 real: the system chooser opens (button disabled while open)", ok, opened)
+            if ok:
+                time.sleep(2.5)
+                if shots:
+                    subprocess.run(["import", "-window", "root", str(shots / "chooser-real-root.png")], check=False)
+                    print("shot:", shots / "chooser-real-root.png", flush=True)
+                capture("brands-browse-open-light-es.png")
+                closed = hook({"browseClose": True})
+                sec = settled(lambda s: s["browsing"] is None, 15)
+                r.check("B9 real: closing the chooser is a cancel (field unchanged, nothing left open)",
+                        closed.get("ok") and bool(sec) and sec["form"]["issuer"]["logo"].get("path") == str(not_image),
+                        (closed, sec and sec["browsing"]))
+        hook({"discard": True})
+
         # Dark EN screenshots of the same states.
         app.stdin("ui.settings", {"locale": "en", "theme": "dark"})
         hook({"open": True})
         settled(lambda s: s["open"] and s["form"], 5)
         capture("brands-editor-dark-en.png")
+        hook({"browse": {"field": "issuer", "result": str(second)}})
+        settled(lambda s: s["form"]["issuer"]["logo"].get("thumbnail"), 10)
+        hook({"reveal": "logos"})
+        capture("brands-browse-dark-en.png")
+        hook({"discard": True})
         hook({"set": {"colors": {"text": "#9AD0F5"}}})
         settled(lambda s: s["preview"] and s["preview"].get("current") and not s["previewPending"], 15)
         hook({"reveal": "colors"})

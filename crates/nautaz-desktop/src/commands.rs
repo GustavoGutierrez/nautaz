@@ -718,7 +718,7 @@ impl Viewer {
                     }
                     // Spec 044-A: `ui.reportBrands` presses run as a task like the buttons do.
                     if let Job::Stdin(line) = &job {
-                        match self.ui_report_brands_command(line, Instant::now()) {
+                        match self.ui_report_brands_command(ctx, line, Instant::now()) {
                             Some(crate::report_brands_ui::BrandsHook::Reply(reply)) => {
                                 print_reply(&reply);
                                 self.runner.planner.finish_main();
