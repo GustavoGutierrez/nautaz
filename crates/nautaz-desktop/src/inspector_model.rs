@@ -337,19 +337,11 @@ pub struct ActivityItem {
 }
 
 /// Spec 042-B: how a provenance label reads in the window. `user` = the window itself,
-/// `local` = a client without an identity («Cliente local»); other labels are the
-/// self-reported client name (untrusted text, shown as text only).
+/// `local` = a client without an identity («Cliente local»); known hosts read as their
+/// product («Claude Code», «Codex»); other labels are the self-reported client name
+/// (untrusted text, shown as text only).
 pub fn client_label(locale: Locale, label: &str) -> String {
-    match (label, locale) {
-        ("user", Locale::Es) => "Tú (ventana)".into(),
-        ("user", Locale::En) => "You (window)".into(),
-        ("local", Locale::Es) => "Cliente local".into(),
-        ("local", Locale::En) => "Local client".into(),
-        // Spec 043-A: a review group's own sync (no client asked for it).
-        ("group", Locale::Es) => "Grupo (sincronización)".into(),
-        ("group", Locale::En) => "Group (sync)".into(),
-        (name, _) => name.to_owned(),
-    }
+    crate::agent_identity::agent_name(locale, label)
 }
 
 /// Spec 042-B: distinct provenance labels of the rows, in order of first appearance
@@ -662,10 +654,8 @@ mod tests {
         assert_eq!(client_label(Locale::Es, "user"), "Tú (ventana)");
         assert_eq!(client_label(Locale::Es, "group"), "Grupo (sincronización)");
         assert_eq!(client_label(Locale::En, "group"), "Group (sync)");
-        assert_eq!(
-            client_label(Locale::En, "codex-mcp-client"),
-            "codex-mcp-client"
-        );
+        assert_eq!(client_label(Locale::En, "codex-mcp-client"), "Codex");
+        assert_eq!(client_label(Locale::En, "some-host"), "some-host");
     }
 
     #[test]

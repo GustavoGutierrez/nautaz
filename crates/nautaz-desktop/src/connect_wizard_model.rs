@@ -60,6 +60,17 @@ impl Host {
         }
     }
 
+    /// Spec 042: the mark drawn before its name (the generic card is any MCP host).
+    pub fn agent_kind(self) -> crate::agent_identity::AgentKind {
+        use crate::agent_identity::AgentKind;
+        match self {
+            Host::ClaudeCode => AgentKind::Claude,
+            Host::Codex => AgentKind::Codex,
+            Host::Cursor => AgentKind::Cursor,
+            Host::Generic => AgentKind::Mcp,
+        }
+    }
+
     /// The official CLI Nautaz drives, if any.
     pub fn cli(self) -> Option<&'static str> {
         match self {
@@ -1319,6 +1330,23 @@ mod tests {
         w.choose(host);
         w.advance();
         w
+    }
+
+    #[test]
+    fn s042_cards_carry_the_mark_of_their_host() {
+        use crate::agent_identity::{AgentKind, agent_kind};
+        assert_eq!(Host::ClaudeCode.agent_kind(), AgentKind::Claude);
+        assert_eq!(Host::Codex.agent_kind(), AgentKind::Codex);
+        assert_eq!(Host::Cursor.agent_kind(), AgentKind::Cursor);
+        assert_eq!(Host::Generic.agent_kind(), AgentKind::Mcp);
+        // The card and the observed clientInfo of the same host share a mark.
+        for (host, observed) in [
+            (Host::ClaudeCode, "claude-code"),
+            (Host::Codex, "codex-mcp-client"),
+            (Host::Cursor, "cursor-vscode"),
+        ] {
+            assert_eq!(host.agent_kind(), agent_kind(observed, None));
+        }
     }
 
     #[test]

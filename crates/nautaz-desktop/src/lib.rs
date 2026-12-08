@@ -25,6 +25,8 @@ use std::{
 };
 
 pub mod about_ui;
+mod agent_icons;
+pub mod agent_identity;
 pub mod artifacts_model;
 mod artifacts_ui;
 pub mod canopy_ui;
@@ -72,7 +74,8 @@ pub mod workspace;
 
 pub use prefs_ui::set_version;
 
-const ICON_128: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
+pub(crate) const ICON_128: &[u8] =
+    include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
 const ICON_256: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-256.png");
 const MANROPE_REGULAR: &[u8] =
     include_bytes!("../../../docs/manual-marca/assets/Manrope-Regular.ttf");
@@ -279,6 +282,8 @@ struct Presentation {
     prefs_search: String,
     prefs_search_focused: bool,
     prefs_focus_first: bool,
+    /// Test hook `ui.view prefs {reveal:"agents"}`: scroll the connection rows into view.
+    prefs_reveal_agents: bool,
     prefs_focus_nav: bool,
     prefs_focus_about: bool,
     /// Spec 015: last failed Canopy menu action (shown in that space's menu).
@@ -591,6 +596,9 @@ impl Viewer {
             if prefs.get("keyboard").and_then(|v| v.as_bool()) == Some(true) {
                 self.view.prefs_keyboard = true;
             }
+            if prefs.get("reveal").and_then(|v| v.as_str()) == Some("agents") {
+                self.view.prefs_reveal_agents = true;
+            }
             if let Some(section) = prefs.get("section") {
                 match section.as_str().and_then(settings_nav::Section::parse) {
                     Some(section) => self.view.prefs_section = section,
@@ -723,7 +731,7 @@ impl Viewer {
                 "sessions": sessions,
                 // Spec 042-B: actor chip, QA profile and manual control per drawn panel.
                 "actors": self.view.placed.iter().map(|(space, _)| {
-                    (space.clone(), self.actor_chip(space, locale).map_or(serde_json::Value::Null, |c| serde_json::json!({"label": c.label, "tooltip": c.tooltip, "stopped": c.stopped})))
+                    (space.clone(), self.actor_chip(space, locale).map_or(serde_json::Value::Null, |c| serde_json::json!({"label": c.label, "kind": c.kind.id(), "tooltip": c.tooltip, "stopped": c.stopped})))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
                 "profiles": self.view.placed.iter().map(|(space, _)| {
                     let profile = self.engine_view.surfaces.iter().find_map(|shared| {

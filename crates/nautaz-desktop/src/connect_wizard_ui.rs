@@ -330,6 +330,25 @@ fn label(ui: &mut Ui, text: &str, size: f32, font: &'static str, color: Color32)
     )
 }
 
+/// Spec 042: a host's mark and product name (the name is the accessible text).
+fn host_label(
+    ui: &mut Ui,
+    host: Host,
+    locale: Locale,
+    size: f32,
+    font: &'static str,
+    color: Color32,
+) -> egui::Response {
+    crate::agent_icons::icon_label(
+        ui,
+        host.agent_kind(),
+        host.name(locale),
+        FontId::new(size, family(font)),
+        color,
+        None,
+    )
+}
+
 fn mono(ui: &mut Ui, text: &str, color: Color32) {
     ui.add(
         egui::Label::new(
@@ -797,7 +816,7 @@ impl Viewer {
                     );
                     card.spacing_mut().item_spacing.y = 4.0;
                     card.horizontal(|ui| {
-                        label(ui, host.name(locale), 15.0, FAMILY_BOLD, fill(palette.text));
+                        host_label(ui, *host, locale, 15.0, FAMILY_BOLD, fill(palette.text));
                         if selected {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -891,7 +910,7 @@ impl Viewer {
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            label(ui, host.name(locale), 15.0, FAMILY_BOLD, text);
+            host_label(ui, host, locale, 15.0, FAMILY_BOLD, text);
             if let Some(detected) = self.connect.wizard.detected(host) {
                 label(
                     ui,
@@ -1523,7 +1542,7 @@ impl Viewer {
             crate::prefs_ui::row_divider(ui, palette);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                label(ui, row.host.name(locale), 14.0, FAMILY_SEMIBOLD, text);
+                host_label(ui, row.host, locale, 14.0, FAMILY_SEMIBOLD, text);
                 label(
                     ui,
                     &format!("· {}", row.detected.label(locale)),

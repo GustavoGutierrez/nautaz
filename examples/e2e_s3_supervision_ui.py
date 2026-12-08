@@ -6,7 +6,7 @@ Opens the window briefly on the existing display (never Xephyr) with its own `--
 an isolated HOME/XDG/config, local fixtures only, and checks through `ui.view` and the
 `ui.supervision` hook (same paths as the buttons):
   - W1 two tagged clients and the CLI act on two spaces: the header chip names the last
-       actor (`claude-code`, «Cliente local»/"Local client", `codex-mcp-client`).
+       actor («Claude Code», «Cliente local»/"Local client", «Codex») with its mark.
   - W2 the inspector's Actividad tab lists the provenances and filters by one.
   - W3 «Agentes»: rows with Pausar/Revocar; pause refuses the client with no effect and
        the chip says so; resume; revoke asks first, then refuses everything.
@@ -136,14 +136,18 @@ def main():
         time.sleep(1.0)
         actors = wait_for(lambda: (lambda v: v if v["actors"].get(s1) and v["actors"].get(s2) else None)(view()), 10)
         actors = (actors or view())["actors"]
-        r.check("W1 chip names the MCP client that changed the space", (actors.get(s1) or {}).get("label") == "claude-code", actors)
+        r.check("W1 chip names the MCP client that changed the space", (actors.get(s1) or {}).get("label") == "Claude Code", actors)
+        r.check("W1 chip shows the Claude mark and keeps the raw clientInfo in the tooltip",
+                (actors.get(s1) or {}).get("kind") == "claude"
+                and "clientInfo: claude-code" in (actors.get(s1) or {}).get("tooltip", ""), actors)
+        r.check("W1 a client without identity gets the terminal mark", (actors.get(s2) or {}).get("kind") == "terminal", actors)
         r.check("W1 a client without identity shows «Cliente local»", (actors.get(s2) or {}).get("label") == "Cliente local", actors)
         r.check("W1 the chip says the name grants nothing",
                 "no da permisos" in (actors.get(s1) or {}).get("tooltip", ""), actors)
         tagged(app.sock, "navigate", {"space": s2, "url": base + "/panel?b"}, B)
         time.sleep(0.6)
         actors = view()["actors"]
-        r.check("W1 the chip follows the last actor", (actors.get(s2) or {}).get("label") == "codex-mcp-client", actors)
+        r.check("W1 the chip follows the last actor", (actors.get(s2) or {}).get("label") == "Codex" and (actors.get(s2) or {}).get("kind") == "codex", actors)
 
         # W2 Activity provenance filter.
         v = view({"select": s2, "inspector": {"open": True, "tab": "activity"}})
@@ -166,6 +170,10 @@ def main():
         rows = {c["id"]: c for c in report["connections"]}
         r.check("W3 «Agentes» lists both MCP sessions and the CLI",
                 {"mcp-a1", "mcp-b1", "cli"} <= set(rows), list(rows))
+        r.check("W3 rows name the product with its mark and the raw clientInfo with its version",
+                rows.get("mcp-a1", {}).get("label") == "Claude Code" and rows.get("mcp-a1", {}).get("kind") == "claude"
+                and rows.get("mcp-b1", {}).get("identity") == "clientInfo: codex-mcp-client 0.174"
+                and rows.get("cli", {}).get("kind") == "terminal", rows)
         r.check("W3 active rows offer Pausar and Revocar", rows.get("mcp-b1", {}).get("actions") == ["pause", "revoke"], rows.get("mcp-b1"))
         capture("042b-agents-dark-es.png")
         paused = sup({"connection": {"id": "mcp-b1", "action": "pause"}})
@@ -217,17 +225,23 @@ def main():
                 (row.get("notice") or "").startswith("plan en curso al pausar · aplicado en parte · pasos: 1 de 3"),
                 row)
         capture("042b-agents-after-pause-dark-es.png")
+        if shots and wid:
+            view({"prefs": {"reveal": "agents"}})
+            capture("042-agents-rows-dark-es.png")
 
         # Same section in light / English.
         settings("light", "en")
         time.sleep(0.5)
         capture("042b-agents-light-en.png")
+        if shots and wid:
+            view({"prefs": {"reveal": "agents"}})
+            capture("042-agents-rows-light-en.png")
         sup({"connection": {"id": "mcp-c1", "action": "resume"}})
         row = {c["id"]: c for c in sup()["result"]["connections"]}.get("mcp-c1", {})
         r.check("W3b resuming clears the notice", row.get("notice") is None, row)
         view({"prefs": {"open": False}})
         actors = view()["actors"]
-        r.check("W1 English: local client label", (actors.get(s1) or {}).get("label") == "claude-code", actors)
+        r.check("W1 English: product name for the MCP client", (actors.get(s1) or {}).get("label") == "Claude Code", actors)
         capture("042b-chips-activity-light-en.png")
 
         # W4 QA profiles.

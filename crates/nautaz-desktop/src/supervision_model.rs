@@ -5,6 +5,7 @@
 //! The client name is self-reported (MCP `clientInfo`, `NAUTAZ_CLIENT_NAME`): it is shown as
 //! text only and never decides anything; leases remain the only authority.
 
+use crate::agent_identity::{AgentKind, agent_kind, raw_identity};
 use crate::i18n::{Key, Locale, tr, tr_n};
 use crate::inspector_model::client_label;
 use nautaz_protocol::{AfterPause, Applied, Connection, ConnectionState, SpaceActor, Via};
@@ -14,6 +15,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorChip {
     pub label: String,
+    /// Spec 042: the mark drawn before the label (never the only cue).
+    pub kind: AgentKind,
     pub tooltip: String,
     /// The connection is paused or revoked (the chip says so).
     pub stopped: bool,
@@ -86,9 +89,12 @@ pub fn actor_chip(
         ),
     );
     tooltip.push('\n');
+    tooltip.push_str(&raw_identity(&actor.provenance.client, None));
+    tooltip.push('\n');
     tooltip.push_str(tr(locale, Key::ActorNoAuthority));
     Some(ActorChip {
         label,
+        kind: agent_kind(&actor.provenance.client, Some(actor.provenance.via)),
         tooltip,
         stopped,
     })
@@ -132,6 +138,9 @@ impl RowAction {
 pub struct ConnectionRow {
     pub id: String,
     pub label: String,
+    /// Spec 042: the mark before the label and the raw `clientInfo` for its tooltip.
+    pub kind: AgentKind,
+    pub identity: String,
     pub detail: String,
     pub state: ConnectionState,
     pub actions: Vec<RowAction>,
@@ -222,6 +231,8 @@ pub fn connection_rows(
             ConnectionRow {
                 id: c.id.clone(),
                 label: client_label(locale, &c.label),
+                kind: agent_kind(&c.label, Some(c.via)),
+                identity: raw_identity(&c.label, c.version.as_deref()),
                 detail: detail.join(" · "),
                 state: c.state,
                 actions,
@@ -343,7 +354,13 @@ mod tests {
         assert_eq!(actor_chip(Locale::Es, None, None, 0), None);
         let a = actor("claude-code", Via::Mcp, 1_000);
         let chip = actor_chip(Locale::Es, Some(&a), Some(ConnectionState::Active), 6_000).unwrap();
-        assert_eq!(chip.label, "claude-code");
+        assert_eq!(chip.label, "Claude Code");
+        assert_eq!(chip.kind, AgentKind::Claude);
+        assert!(
+            chip.tooltip.contains("clientInfo: claude-code"),
+            "{}",
+            chip.tooltip
+        );
         assert!(!chip.stopped);
         assert!(
             chip.tooltip.contains("MCP") && chip.tooltip.contains("5 s"),
@@ -363,7 +380,7 @@ mod tests {
             "You (window)"
         );
         let paused = actor_chip(Locale::En, Some(&a), Some(ConnectionState::Paused), 0).unwrap();
-        assert_eq!(paused.label, "claude-code · paused");
+        assert_eq!(paused.label, "Claude Code · paused");
         assert!(paused.stopped);
     }
 
@@ -380,6 +397,16 @@ mod tests {
         assert_eq!(rows[1].actions, [RowAction::Resume, RowAction::Revoke]);
         assert!(rows[2].actions.is_empty());
         assert_eq!(rows[1].label, "Cliente local");
+        assert_eq!(rows[1].kind, AgentKind::Terminal);
+        assert_eq!(rows[0].label, "Claude Code");
+        assert_eq!(rows[0].kind, AgentKind::Claude);
+        assert_eq!(rows[2].kind, AgentKind::Codex);
+        assert_eq!(rows[0].identity, "clientInfo: claude-code");
+        let mut versioned = connection("e", "codex-mcp-client", ConnectionState::Active);
+        versioned.version = Some("0.174.0".into());
+        let row = &connection_rows(Locale::En, &[&versioned], 0)[0];
+        assert_eq!(row.label, "Codex");
+        assert_eq!(row.identity, "clientInfo: codex-mcp-client 0.174.0");
         assert!(
             rows[0].detail.contains("3 órdenes") && rows[0].detail.contains("rechazadas: 1"),
             "{}",

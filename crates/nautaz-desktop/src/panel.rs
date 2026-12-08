@@ -918,7 +918,7 @@ impl Viewer {
                 (
                     a.label.clone(),
                     a.tooltip.clone(),
-                    crate::supervision_ui::ChipGlyph::Person,
+                    crate::supervision_ui::ChipGlyph::Agent(a.kind),
                     a.stopped,
                 )
             }),

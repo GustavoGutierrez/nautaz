@@ -1241,6 +1241,16 @@ impl Viewer {
                 Some(label) => model::client_label(locale, label),
                 None => tr(locale, Key::ActivityFromAll).to_owned(),
             };
+            // Spec 042: the selected client's mark before the filter (its name is in it).
+            if let Some(label) = &current {
+                let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                crate::agent_icons::paint(
+                    ui,
+                    icon,
+                    crate::agent_identity::agent_kind(label, None),
+                    fill(palette.text_muted),
+                );
+            }
             egui::ComboBox::from_id_salt("activity-from")
                 .selected_text(shown)
                 .width(180.0)
@@ -1254,11 +1264,22 @@ impl Viewer {
                         .iter()
                         .chain(current.iter().filter(|c| !sources.contains(c)))
                     {
-                        ui.selectable_value(
-                            &mut self.view.inspector.activity_from,
-                            Some(label.clone()),
-                            model::client_label(locale, label),
-                        );
+                        ui.horizontal(|ui| {
+                            let (icon, _) =
+                                ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                            crate::agent_icons::paint(
+                                ui,
+                                icon,
+                                crate::agent_identity::agent_kind(label, None),
+                                fill(palette.text_muted),
+                            );
+                            ui.selectable_value(
+                                &mut self.view.inspector.activity_from,
+                                Some(label.clone()),
+                                model::client_label(locale, label),
+                            )
+                            .on_hover_text(crate::agent_identity::raw_identity(label, None));
+                        });
                     }
                 })
                 .response

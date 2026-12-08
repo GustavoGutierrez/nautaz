@@ -7,6 +7,7 @@
 //! profile store runs as a cooperative task through the host with `source:"ui"`, so leases
 //! are honoured and the activity log says «user».
 
+use crate::agent_identity::AgentKind;
 use crate::i18n::{Key, Locale, tr, tr_n};
 use crate::shell::tool_button;
 use crate::supervision_model::{self as model, ActorChip, ProfileRow, RowAction};
@@ -121,10 +122,11 @@ pub(crate) fn chip_width(ui: &Ui, label: &str) -> f32 {
     galley.size().x + 32.0
 }
 
-/// Glyph of a header chip: a person (who acts) or a stack (QA profile).
+/// Glyph of a header chip: the mark of the client that acts (spec 042) or a stack (QA
+/// profile).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChipGlyph {
-    Person,
+    Agent(AgentKind),
     Profile,
 }
 
@@ -176,17 +178,9 @@ pub(crate) fn paint_chip(
     });
     let stroke = Stroke::new(1.3_f32, glyph_ink);
     match glyph {
-        ChipGlyph::Person => {
-            painter.circle_stroke(c + vec2(0.0, -2.5), 2.4, stroke);
-            painter.add(egui::Shape::line(
-                (0..=8)
-                    .map(|i| {
-                        let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
-                        c + vec2(4.5 * a.cos(), 5.5 + 4.0 * a.sin())
-                    })
-                    .collect(),
-                stroke,
-            ));
+        ChipGlyph::Agent(kind) => {
+            let icon = Rect::from_center_size(c, vec2(14.0, 14.0));
+            crate::agent_icons::paint(ui, icon, kind, glyph_ink);
         }
         ChipGlyph::Profile => {
             for dy in [-3.0, 0.0, 3.0] {
@@ -455,6 +449,9 @@ impl Viewer {
         // Spec 042-A: «Conectar mi agente» and the per-host summary come first.
         self.agents_connect_block(ui, locale, palette);
         crate::prefs_ui::subheading(ui, tr(locale, Key::SettingsNavAgents), palette);
+        if std::mem::take(&mut self.view.prefs_reveal_agents) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         small(ui, tr(locale, Key::AgentsHint), muted);
         ui.add_space(8.0);
         let rows = match self.engine_view.connections.as_ref() {
@@ -481,7 +478,15 @@ impl Viewer {
                 let buttons = 92.0 * row.actions.len() as f32;
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - buttons).max(120.0));
-                    row_title(ui, &row.label, palette);
+                    // Spec 042: the client's mark, its product name and the raw clientInfo.
+                    crate::agent_icons::icon_label(
+                        ui,
+                        row.kind,
+                        &row.label,
+                        FontId::new(14.0, family(FAMILY_SEMIBOLD)),
+                        fill(palette.text),
+                        Some(&row.identity),
+                    );
                     small(ui, &row.detail, muted);
                     if let Some(notice) = &row.notice {
                         crate::session_ui::warning_line(ui, notice, palette);
@@ -755,6 +760,8 @@ impl Viewer {
                     json!({
                         "id": row.id,
                         "label": row.label,
+                        "kind": row.kind.id(),
+                        "identity": row.identity,
                         "detail": row.detail,
                         "notice": row.notice,
                         "state": row.state,
