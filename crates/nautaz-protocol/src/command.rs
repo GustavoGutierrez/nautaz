@@ -549,6 +549,10 @@ pub enum Command {
     /// Spec 043: local accessibility/responsive audit of one space (read-only).
     #[serde(rename = "audit")]
     Audit(Box<AuditQuery>),
+    /// Spec 043-A: responsive review groups (presets, members, leader, scroll/URL sync).
+    /// Host-level: answered by `HostEngine`, never by the engine.
+    #[serde(rename = "group")]
+    Group(Box<GroupQuery>),
     /// Spec 017: import cookies from an installed Chromium-based browser; list/clear the
     /// space's cookies (never values) and manage the default source.
     #[serde(rename = "cookies")]
@@ -893,6 +897,7 @@ impl Command {
                 query.validate()?;
             }
             Self::Audit(query) => query.validate()?,
+            Self::Group(query) => query.validate()?,
             Self::Cookies(query) => query.validate()?,
             Self::Artifacts(query) => query.validate()?,
             Self::Route(query) => query.validate()?,
@@ -1366,6 +1371,7 @@ impl Command {
                 | Self::Snapshot { .. }
                 | Self::Find(_)
                 | Self::Audit(_)
+                | Self::Group(_)
                 | Self::Text(_)
                 | Self::Html(_)
                 | Self::Meta(_)
