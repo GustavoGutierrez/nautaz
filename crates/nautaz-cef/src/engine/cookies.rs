@@ -1014,6 +1014,9 @@ impl Engine {
     }
 }
 
+/// How long a session cookie of a QA profile is kept after its space closes.
+const PROFILE_SESSION_COOKIE_DAYS: f64 = 30.0;
+
 wrap_completion_callback! {
     struct FlushDone {
         done: Arc<AtomicBool>,
@@ -1029,12 +1032,31 @@ impl Engine {
     /// Spec 042-B: writes the cookies of a QA profile space to its folder before the space
     /// closes (Chromium batches cookie writes), so the host can save the profile. Bounded:
     /// a manager that never answers costs at most two seconds.
+    ///
+    /// Chromium drops session cookies (no expiry) when it loads a cookie store outside a
+    /// session restore, even with `persist_session_cookies`, so the sign-in of a site that
+    /// uses them would be lost at the next opening. They are kept as cookies that expire
+    /// [`PROFILE_SESSION_COOKIE_DAYS`] after the space closes (values stay in memory).
     pub(super) fn flush_profile_cookies(&self, space: &str) {
         let Some(page) = self.pages.get(space) else {
             return;
         };
         if page.shared.lock().unwrap().state.profile.is_none() {
             return;
+        }
+        if let Ok(jar) = self.state_read_jar(space) {
+            let until = unix_time_ms() as f64 / 1000.0 + PROFILE_SESSION_COOKIE_DAYS * 86_400.0;
+            let session: Vec<_> = jar
+                .into_iter()
+                .filter(|cookie| cookie.expires.is_none())
+                .map(|mut cookie| {
+                    cookie.expires = Some(until);
+                    cookie
+                })
+                .collect();
+            if !session.is_empty() {
+                let _ = self.state_set_cookies(space, &session);
+            }
         }
         let Some(manager) = page.context.cookie_manager(None) else {
             return;

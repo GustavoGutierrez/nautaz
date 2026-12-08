@@ -382,7 +382,7 @@ def main():
         _, text = daemon.cli("text", {"space": s3})
         blob = json.dumps(text)
         r.check("S7 the persistent cookie survives a restart", "sid" in blob, text)
-        r.check("S7 the session cookie survives too (persist_session_cookies)", "sess" in blob, text)
+        r.check("S7 the session cookie survives too (kept 30 days after the space closes)", "sess" in blob, text)
         _, plain = daemon.cli("space.create", {})
         s4 = plain.get("result", {}).get("space")
         daemon.cli("navigate", {"space": s4, "url": base + "/whoami"})
