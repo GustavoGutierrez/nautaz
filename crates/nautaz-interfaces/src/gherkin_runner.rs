@@ -1061,22 +1061,34 @@ impl Runner {
     /// Spec 044-B: `--evidence`: export the space's evidence and portable report.
     fn export_evidence(&self, space: &str) -> Option<Value> {
         let locale = self.evidence.as_ref()?;
-        let mut params = json!({"space": space, "action": "export"});
-        if let Some(locale) = locale {
-            params["locale"] = json!(locale);
-        }
-        match self.call("evidence", params) {
-            Ok(result) => Some(json!({
-                "dir": result["dir"],
-                "timeline": result["timeline"],
-                "report": result["report"]["path"],
-                "ctrf": result["report"]["ctrf"],
-            })),
+        let _ = self.call("evidence", json!({"space": space, "action": "stop"}));
+        // The plain export writes timeline.json and the report (English); a report option
+        // (the locale) rewrites only the report.
+        let plain = self.call("evidence", json!({"space": space, "action": "export"}));
+        let mut result = match plain {
+            Ok(result) => result,
             Err(error) => {
                 eprintln!("evidence export {space}: {}: {}", error.code, error.message);
-                None
+                return None;
+            }
+        };
+        if let Some(locale) = locale {
+            match self.call(
+                "evidence",
+                json!({"space": space, "action": "export", "locale": locale}),
+            ) {
+                Ok(localized) => result["report"] = localized["report"].clone(),
+                Err(error) => {
+                    eprintln!("evidence export {space}: {}: {}", error.code, error.message)
+                }
             }
         }
+        Some(json!({
+            "dir": result["dir"],
+            "timeline": result["timeline"],
+            "report": result["report"]["path"],
+            "ctrf": result["report"]["ctrf"],
+        }))
     }
 
     /// Close a space; the error message is redacted.

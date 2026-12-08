@@ -1113,7 +1113,7 @@ impl Page<'_> {
                     }
                     (
                         value["op"].as_str().unwrap_or("").to_string(),
-                        json_text(&value["args"]),
+                        replay_args(&value["args"]),
                         result,
                         if status == "fail" {
                             "rp-fail"
@@ -1130,7 +1130,7 @@ impl Page<'_> {
                 ),
                 _ => (
                     value["kind"].as_str().unwrap_or("").to_string(),
-                    json_text(&value["data"]),
+                    replay_event(&value["data"]),
                     SafeHtml::default(),
                     "rp-event",
                 ),
@@ -1888,6 +1888,36 @@ pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> 
         },
     )?;
     Ok(page.into_string())
+}
+
+/// Spec 044-B: a step's arguments for the replay list, without the lease token.
+fn replay_args(args: &Value) -> String {
+    let mut args = args.clone();
+    if let Some(map) = args.as_object_mut() {
+        map.remove("lease");
+        map.retain(|_, v| !v.is_null());
+    }
+    json_text(&args)
+}
+
+/// Spec 044-B: a page event in a few words (`commit · Sign in · http://…`) instead of JSON.
+fn replay_event(data: &Value) -> String {
+    let words: Vec<&str> = [
+        "type", "action", "level", "title", "url", "message", "state", "name",
+    ]
+    .iter()
+    .filter_map(|key| data[*key].as_str())
+    .filter(|text| !text.is_empty())
+    .collect();
+    if words.is_empty() {
+        let mut data = data.clone();
+        if let Some(map) = data.as_object_mut() {
+            map.remove("atMs");
+        }
+        json_text(&data)
+    } else {
+        words.join(" · ")
+    }
 }
 
 #[cfg(test)]
