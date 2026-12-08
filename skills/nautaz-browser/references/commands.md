@@ -109,7 +109,7 @@ busy; in `--service` stdin mode it is best-effort.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `connections` | `action` `list` (default) / `pause` / `resume` / `revoke`, `connection` (id, not with `list`) | `{connections:[{id, client, via, version, state, firstSeenAt, lastSeenAt, requests, rejected, spaces, changedAt}], authority}` or `{connection:{…}, authority}` |
+| `connections` | `action` `list` (default) / `pause` / `resume` / `revoke`, `connection` (id, not with `list`) | `{connections:[{id, client, via, version, state, firstSeenAt, lastSeenAt, requests, rejected, spaces, changedAt, inFlight:[{method, space, startedAt}], afterPause?}], authority}` or `{connection:{…}, authority}`. A command already running when its client is paused or revoked finishes; `afterPause` `{method, space, state, applied:full\|partial\|none, completedSteps?, totalSteps?}` says what it applied (cleared on `resume`) |
 | `profiles` | `action` `list` (default) / `create` / `delete`, `name` (`[a-z0-9][a-z0-9_-]{0,39}`), `confirm:true` for `delete` | `{profiles:[{name, createdAt, lastUsedAt, busy, space?}], max:32, created?\|deleted?}` |
 
 ```json
@@ -1060,7 +1060,13 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 
 Copy the user's logged-in session from an installed Chromium-based browser (Chrome, Brave,
 Chromium, Edge, Vivaldi, or any user data dir in that format) into a space, so the site is
-already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies by default;
+already signed in. Verified on Linux. On Windows and macOS (spec 042-C) `import` answers
+`COOKIE_UNSUPPORTED_PLATFORM` with `reason:"unverified-platform"` and `alternative:"qa-profile"`
+(sign in by hand in a QA profile instead) unless the process runs with
+`NAUTAZ_COOKIE_IMPORT_PREVIEW=1` (a preview for the manual test); `sources`/`default`/`setDefault`
+and `list`/`clear` still run. Check `capabilities.cookies.import` and `importVerified` (and
+`importAvailability`) before offering it; `sources` carries the same `import` object. Windows
+app-bound cookies (`v20`) are never opened: counted in `skipped.appBound`. Cookies by default;
 `include` adds the profile's `localStorage`/`sessionStorage` (spec 040, below).
 
 - **Values never leave the engine**: not in results, `list`, `status`, errors or evidence.
