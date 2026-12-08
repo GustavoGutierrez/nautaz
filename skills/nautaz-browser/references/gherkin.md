@@ -47,6 +47,7 @@ nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:87
 | `--ctrf FILE` | CTRF 0.3.0 results (one test per scenario; written even when scenarios fail) |
 | `--retries N` | 0–3: re-run a scenario that failed an assertion or timed out (never after a cancel or an infrastructure failure, never a `@shared-space` scenario). Passing later = flaky (still exit 0); the failed attempts stay in JUnit/CTRF/JSON |
 | `--evidence` | record each scenario's space and export its portable `report.html` (and `timeline.json`) into the daemon's evidence folder; paths in the JSON (`evidence`) and as CTRF attachments. `--report-locale en\|es` (needs `--evidence`) |
+| `--project FILE` | run a `nautaz.project/v1` profile instead of one FEATURE: suites × viewports in parallel cells, retries and evidence policy from the profile (recipe 31). With `--dry-run`, resolves every suite. Only `--socket`, `--secret`, `--tags`, `--base-url`, `--connect-timeout` and `--artifacts-dir DIR` (overrides `artifactsDir`) combine with it; an invalid profile exits 2 with `PROJECT_INVALID` before any daemon call. Each failed attempt of a retried scenario keeps its own evidence report |
 | `--dry-run` | parse, expand Outlines and resolve every step against the registry; JSON to stdout; no daemon, no browser |
 | `--list-steps` | print `{steps, parameterTypes, roles}` as JSON; takes no FEATURE |
 | `suggest TEXT` | print `{text, matches, suggestions}`: up to 3 closest definitions by edit distance |

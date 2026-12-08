@@ -133,6 +133,13 @@ down) and `.github/workflows/qa-example.yml` (uploads the reports with `if: alwa
 codes tell an assertion (1) from infrastructure (3), a timeout (4) and a cancel (5);
 `--retries N` marks a scenario that passes later as flaky (Surefire `flakyFailure`).
 
+Since 0.7.0 a **project profile** (`nautaz.project/v1`, recipe 31) keeps those settings in the
+repository: suites, tags, viewports, base URL, step timeout, concurrency, retries and evidence
+policy. `nautaz gherkin --project FILE` validates it before touching the daemon (exit 2,
+`PROJECT_INVALID` naming the field), runs suites × viewports in parallel cells and writes one
+run folder with `summary.json`, a CTRF file for the whole run and a suite `report.html` that
+links each scenario's evidence report, failed attempts of retries included.
+
 ## Cancellation in tests
 
 From another process: `nautaz cli cancel '{"space":"SP","reason":"test timeout"}'`. The running

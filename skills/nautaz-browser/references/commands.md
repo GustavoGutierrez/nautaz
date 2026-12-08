@@ -1407,11 +1407,26 @@ first. Options (only with `export`/`exportPreview`):
 - `brand`: a saved brand id (see `artifacts` report brands) or an inline brand object
   (`nautaz.report-brand/v1`, example in `assets/report-brand.example.json`). Without it the
   saved default brand applies, else the built-in Nautaz brand.
+- `compare` (since 0.7.0): the session id of an earlier export of the same flow. The report's
+  «Diagnostics» section then compares lab metrics (median of each run's samples, difference,
+  `partial` with the reason when one side has no data; a notice when viewport, network, CPU or
+  emulation differ). Unknown session: `COMPARE_NOT_FOUND`.
+
+**Diagnostics section** (since 0.7.0): a network waterfall on one time axis (connection,
+waiting and download phases from Resource Timing when a `metrics` call recorded them; else a
+start→end bar and the reason, e.g. a cross-origin response without `Timing-Allow-Origin`), each
+request and console error linked to the step that was running, a steps ↔ requests ↔ console
+table and the lab metrics of the run (every `metrics` and `trace stop` call is one sample;
+call `metrics` after loading and after the action you care about). Every export also writes
+`diagnostics.json` (what `compare` reads) and, when the session has `audit` findings,
+`report.sarif` (SARIF 2.1.0, also inside the ZIP; the export result has `report.sarif`).
+`sections:{"diagnostics":false}` hides it.
 
 ```json
 {"method":"evidence","params":{"space":"SP","action":"exportPreview","format":"html","locale":"es"}}
 {"method":"evidence","params":{"space":"SP","action":"export","format":"html","locale":"es","expect":"a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1","exclude":["frame-000003"]}}
 {"method":"evidence","params":{"space":"SP","action":"export","brand":"acme","sections":{"network":false}}}
+{"method":"evidence","params":{"space":"SP","action":"export","compare":"7d0c2f4e-5b1a-4c3e-9a77-2f1b6c0d9e11"}}
 ```
 
 ```jsonc

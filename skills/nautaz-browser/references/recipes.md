@@ -648,3 +648,35 @@ Audit, keep the finding's `check`, and run it in a plan before and after the fix
 - In the desktop window the inspector's «Accesibilidad» tab does the same per space (filters,
   highlight, «Proponer comprobación», «Abrir evidencia») and «Comparar» runs `canopy compare`
   across the review group.
+
+## 31. A QA project: suites × viewports in parallel, retries kept, one report
+
+Put a profile next to the features (paths are relative to it, never absolute or with `..`):
+
+```jsonc
+// qa/nautaz.project.json
+{"schema":"nautaz.project/v1","name":"shop","baseUrl":"http://127.0.0.1:8765",
+ "suites":[{"id":"smoke","features":["features/smoke.feature"]},
+           {"id":"release","features":["features/release.feature"],"tags":["not @wip"]}],
+ "viewports":["mobile","desktop",{"id":"wide","width":1920,"height":1080}],
+ "artifactsDir":"qa-out","stepTimeoutMs":5000,"concurrency":2,"retries":1,
+ "evidence":"onFailure","reportLocale":"en"}
+```
+
+```bash
+nautaz gherkin --project qa/nautaz.project.json --dry-run          # no daemon: profile + steps
+nautaz gherkin --project qa/nautaz.project.json --socket "$SOCK" \
+  --base-url "$STAGING_URL" --artifacts-dir "$OUT" --secret PASSWORD="$PASSWORD"
+```
+
+- Cells are `<suite>-<viewport>`; up to `concurrency` (1–4) run at once, each feature in its own
+  clean spaces at the cell's viewport (over the feature's «a clean space of W by H»).
+- Every run gets its own folder `<artifactsDir>/<name>/<runId>/` (never reused, so two runs at
+  once never mix): `summary.json` (`nautaz.project-run/v1`), `ctrf-report.json`, `report.html`
+  and one folder per cell with `<feature>.json`, `<feature>.junit.xml` and `evidence/`.
+- `evidence`: `always`, `onFailure` (failed and flaky scenarios only) or `never`. A retried
+  scenario keeps its failed attempt's report (`…-attempt1/report.html`), in JSON, CTRF and the
+  suite report.
+- Exit code: the worst cell (cancelled 5 > usage 2 > infrastructure 3 > timeout 4 >
+  assertion 1 > 0). A signal stops the cells not yet started.
+- `examples/ci/nautaz.project.json` and `run-qa.sh --project FILE` are a working example.

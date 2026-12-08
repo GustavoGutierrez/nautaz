@@ -137,6 +137,8 @@ timed-out mutation as possibly applied (inspect the page).
 | `EVIDENCE_ACTIVE` | Already recording evidence | `stop` first |
 | `EVIDENCE_NOT_ACTIVE` | Session already stopped (`stop` twice) | `export` still works |
 | `EXPORT_CHANGED` | `evidence export` `expect` differs from the current manifest (new evidence, files or options) | `exportPreview` again with the same options, review, export with the new `manifestHash` |
+| `COMPARE_NOT_FOUND` | `evidence export` `compare` names a session with no exported `diagnostics.json`/`timeline.json` in the evidence folder | export the base run first and pass its `session` id |
+| `PROJECT_INVALID` | `nautaz gherkin --project` profile is not valid JSON, misses a field, has an unknown key, a value out of range, an absolute or `..` path or a missing feature file (exit 2, before any daemon call) | fix the field named in the message; check with `--project FILE --dry-run` |
 | `BRAND_NOT_FOUND` | Unknown report brand id (`artifacts` or `evidence export` `brand`) | `artifacts` `reportBrands` |
 | `BRAND_READ_ONLY` | Tried to change or delete the built-in `nautaz` brand | Save a new id |
 | `BRAND_LIMIT` | Already 32 saved report brands | Delete one |
