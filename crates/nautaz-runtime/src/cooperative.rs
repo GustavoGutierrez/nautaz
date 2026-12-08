@@ -132,12 +132,20 @@ pub struct Task<R> {
     waiting: Option<Yield>,
     longest_run: Duration,
     busy: Duration,
+    /// The coroutine stack as `[limit, base)`, to check where code runs.
+    #[cfg(test)]
+    stack_range: (usize, usize),
 }
 
 impl<R: 'static> Task<R> {
     /// Prepares `work` to run cooperatively; it starts on the first [`Task::poll`].
     pub fn spawn(work: impl FnOnce() -> R + 'static) -> std::io::Result<Self> {
         let stack = DefaultStack::new(TASK_STACK_BYTES)?;
+        #[cfg(test)]
+        let stack_range = {
+            use corosensei::stack::Stack;
+            (stack.limit().get(), stack.base().get())
+        };
         let coroutine = Coroutine::with_stack(stack, move |yielder: &TaskYielder, ()| {
             let _restore = Restore(CURRENT.with(|c| c.replace(yielder as *const TaskYielder)));
             work()
@@ -147,6 +155,8 @@ impl<R: 'static> Task<R> {
             waiting: None,
             longest_run: Duration::ZERO,
             busy: Duration::ZERO,
+            #[cfg(test)]
+            stack_range,
         })
     }
 
@@ -496,11 +506,18 @@ mod tests {
             (inside, on_thread, nested_in_task)
         })
         .expect("task stack");
+        // Compare with the coroutine stack's real bounds: how far apart the two stacks
+        // are mapped depends on the system (CI placed them closer than one task stack).
+        let (limit, base) = task.stack_range;
+        let on_task_stack = |a: usize| (limit..base).contains(&a);
         let (inside, on_thread, nested_in_task) = drive(&mut task, 8, &mut || {});
-        let near = |a: usize, b: usize| a.abs_diff(b) < TASK_STACK_BYTES;
-        assert!(!near(inside, outside), "the task runs on its own stack");
+        assert!(on_task_stack(inside), "the task runs on its own stack");
         assert!(
-            near(on_thread, outside),
+            !on_task_stack(outside),
+            "the test thread is not on the task stack"
+        );
+        assert!(
+            !on_task_stack(on_thread),
             "the closure runs on the thread's stack"
         );
         assert!(
