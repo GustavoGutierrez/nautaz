@@ -141,6 +141,16 @@ pub(crate) enum Icon {
     Check,
     /// Mouse pointer («Donde está el cursor»).
     Pointer,
+    /// Settings modal navigation: Appearance, Window, Sessions, Recordings, Data,
+    /// Shortcuts, About, and the search field.
+    Palette,
+    Window,
+    Key,
+    Camera,
+    Folder,
+    Keyboard,
+    Info,
+    Search,
 }
 
 /// Line icons in a 16 × 16 box centered at `center`.
@@ -305,6 +315,110 @@ pub(crate) fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon
                 tip + vec2(9.0, 7.5),
             ];
             painter.add(egui::Shape::closed_line(shape, stroke));
+        }
+        Icon::Palette => {
+            // Painter's palette: a rounded blob with a thumb notch and three paint dots.
+            let points: Vec<egui::Pos2> = (0..=28)
+                .map(|i| {
+                    let t = 0.55 + i as f32 / 28.0 * (std::f32::consts::TAU - 1.1);
+                    center + vec2(7.0 * t.cos(), 6.0 * t.sin())
+                })
+                .collect();
+            let (first, last) = (points[0], *points.last().unwrap());
+            painter.add(egui::Shape::line(points, stroke));
+            let notch = center + vec2(3.0, 0.0);
+            painter.line_segment([first, notch], stroke);
+            painter.line_segment([notch, last], stroke);
+            for (dx, dy) in [(-3.5, -2.0), (0.0, -3.5), (-3.5, 2.0)] {
+                painter.circle_filled(center + vec2(dx, dy), 1.2, ink);
+            }
+        }
+        Icon::Window => {
+            let r = Rect::from_center_size(center, vec2(14.0, 12.0));
+            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            painter.line_segment(
+                [
+                    r.left_top() + vec2(0.0, 3.5),
+                    r.right_top() + vec2(0.0, 3.5),
+                ],
+                stroke,
+            );
+        }
+        Icon::Key => {
+            let ring = center + vec2(-3.0, 0.0);
+            painter.circle_stroke(ring, 3.5, stroke);
+            let shaft = ring + vec2(3.5, 0.0);
+            painter.line_segment([shaft, center + vec2(7.0, 0.0)], stroke);
+            painter.line_segment([center + vec2(4.0, 0.0), center + vec2(4.0, 3.0)], stroke);
+            painter.line_segment([center + vec2(6.5, 0.0), center + vec2(6.5, 2.5)], stroke);
+        }
+        Icon::Camera => {
+            let body = Rect::from_center_size(center + vec2(0.0, 1.0), vec2(14.0, 10.0));
+            painter.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Middle);
+            painter.line_segment(
+                [
+                    body.left_top() + vec2(4.0, 0.0),
+                    body.left_top() + vec2(5.5, -2.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    body.left_top() + vec2(5.5, -2.5),
+                    body.left_top() + vec2(8.5, -2.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    body.left_top() + vec2(8.5, -2.5),
+                    body.left_top() + vec2(10.0, 0.0),
+                ],
+                stroke,
+            );
+            painter.circle_stroke(body.center(), 2.75, stroke);
+        }
+        Icon::Folder => {
+            let l = center.x - 7.0;
+            let r = center.x + 7.0;
+            let t = center.y - 5.0;
+            let b = center.y + 5.5;
+            let shape = vec![
+                egui::pos2(l, b),
+                egui::pos2(l, t),
+                egui::pos2(l + 4.5, t),
+                egui::pos2(l + 6.0, t + 2.0),
+                egui::pos2(r, t + 2.0),
+                egui::pos2(r, b),
+            ];
+            painter.add(egui::Shape::closed_line(shape, stroke));
+        }
+        Icon::Keyboard => {
+            let r = Rect::from_center_size(center, vec2(15.0, 10.0));
+            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            for row in 0..2 {
+                for col in 0..4 {
+                    let p = r.left_top() + vec2(3.0 + col as f32 * 3.0, 3.0 + row as f32 * 2.5);
+                    painter.circle_filled(p, 0.8, ink);
+                }
+            }
+            painter.line_segment(
+                [
+                    r.left_bottom() + vec2(4.5, -2.5),
+                    r.right_bottom() + vec2(-4.5, -2.5),
+                ],
+                stroke,
+            );
+        }
+        Icon::Info => {
+            painter.circle_stroke(center, 6.5, stroke);
+            painter.circle_filled(center + vec2(0.0, -3.0), 1.1, ink);
+            painter.line_segment([center + vec2(0.0, -0.5), center + vec2(0.0, 3.5)], stroke);
+        }
+        Icon::Search => {
+            let lens = center + vec2(-1.5, -1.5);
+            painter.circle_stroke(lens, 4.5, stroke);
+            painter.line_segment([lens + vec2(3.3, 3.3), center + vec2(6.0, 6.0)], stroke);
         }
         Icon::Dots => {
             for dx in [-5.0, 0.0, 5.0] {
@@ -518,7 +632,7 @@ impl Viewer {
                         .truncate(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.settings_button(ctx, ui, locale);
+                        self.settings_button(ui, locale);
                         ui.add_space(4.0);
                         vertical_divider(ui, fill(bar.text_muted), 20.0);
                         let (label, tooltip) = control.keys();

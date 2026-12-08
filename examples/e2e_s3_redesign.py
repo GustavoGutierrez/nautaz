@@ -455,8 +455,8 @@ def spec014(window, view, create, base, results, options):
     opened = wait_until(lambda: (lambda x: x if x["prefs"]["open"] and x["prefs"]["rect"] else None)(view()), 5)
     time.sleep(0.3)
     rect = view()["prefs"]["rect"]
-    results.check("preferences panel opens (368 px wide, under the header)",
-                  opened is not None and abs(rect[2] - 368) <= 4 and rect[1] >= 44, rect)
+    results.check("settings modal opens (≤ 880 px wide, 24 px from the window edges)",
+                  opened is not None and 600 <= rect[2] <= 884 and rect[0] >= 23 and rect[1] >= 23, rect)
     focused = wait_until(lambda: view()["prefs"]["focusInPanel"], 5)
     results.check("opened from the keyboard: focus on the first control", focused, view()["prefs"])
     view({"prefs": {"key": "ArrowRight"}})
@@ -486,6 +486,13 @@ def spec014(window, view, create, base, results, options):
     view({"prefs": {"clickAt": [inside[0], inside[1]]}})
     time.sleep(0.5)
     results.check("a click inside keeps it open", view()["prefs"]["open"], view()["prefs"])
+    view({"prefs": {"section": "data", "search": "carpeta"}})
+    found = view()["prefs"]
+    results.check("search filters the sections («carpeta» → recordings, data; selection kept)",
+                  found["sections"] == ["recordings", "data"] and found["section"] == "data", found)
+    view({"prefs": {"search": "zzz"}})
+    results.check("a search without matches leaves the navigation empty", view()["prefs"]["sections"] == [], view()["prefs"])
+    view({"prefs": {"search": "", "section": "appearance"}})
     view({"prefs": {"open": False}})
     after = window.ui("ui.settings")
     results.check("the panel leaves the preferences as they were", before == after, (before, after))

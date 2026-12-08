@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(via_text(es, DirVia::Default, "X"), "Por defecto");
         assert_eq!(
             via_text(Locale::En, DirVia::Config, "X"),
-            "Saved in preferences"
+            "Saved in settings"
         );
         assert_eq!(
             via_text(es, DirVia::Env, "NAUTAZ_UPLOAD_MAX_FILE_BYTES"),

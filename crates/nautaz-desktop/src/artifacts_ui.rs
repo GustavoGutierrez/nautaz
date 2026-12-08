@@ -76,8 +76,6 @@ pub(crate) struct ArtifactsUi {
     busy: usize,
     error: Option<LastError>,
     last_open: Option<LastOpen>,
-    /// Scroll the panel to the section on the next frame (`ui.artifacts` `open`).
-    scroll_to: bool,
     /// «Archivos adjuntos»: the `uploadLimits` block, the two fields and their error.
     uploads: Option<UploadLimitsView>,
     upload_inputs: [String; 2],
@@ -579,7 +577,9 @@ impl Viewer {
             };
             self.view.prefs_request = Some(open);
             if open {
-                self.artifacts.scroll_to = true;
+                // Opens on «Grabaciones y capturas» (the search would hide it otherwise).
+                self.view.prefs_section = crate::settings_nav::Section::Recordings;
+                self.view.prefs_search.clear();
                 self.refresh_artifacts();
             }
         }
@@ -734,58 +734,55 @@ impl Viewer {
         reply(id, Ok(self.artifacts_report()))
     }
 
-    /// «Grabaciones y capturas» rows of the preferences panel.
-    pub(crate) fn artifacts_rows(&mut self, ui: &mut Ui, locale: Locale, palette: &theme::Theme) {
+    /// The loaded folders view, or a loading / error line in its place.
+    fn artifacts_view(
+        &mut self,
+        ui: &mut Ui,
+        locale: Locale,
+        palette: &theme::Theme,
+    ) -> Option<DirsView> {
         self.refresh_artifacts();
-        if std::mem::take(&mut self.artifacts.scroll_to) {
-            let rect = ui.min_rect();
-            ui.scroll_to_rect(
-                egui::Rect::from_min_size(rect.left_bottom() - vec2(0.0, 24.0), vec2(1.0, 1.0)),
-                Some(egui::Align::TOP),
-            );
-        }
-        let muted = fill(palette.text_muted);
-        let view = match &self.artifacts.view {
-            Some(Ok(view)) => view.clone(),
+        match &self.artifacts.view {
+            Some(Ok(view)) => Some(view.clone()),
             Some(Err(text)) => {
                 small(ui, text, fill(palette.danger));
-                return;
+                None
             }
             None => {
-                small(ui, tr(locale, Key::ArtifactsLoading), muted);
-                return;
+                small(
+                    ui,
+                    tr(locale, Key::ArtifactsLoading),
+                    fill(palette.text_muted),
+                );
+                None
             }
+        }
+    }
+
+    /// «Grabaciones y capturas» section of the settings modal: the default recording
+    /// format, then the screenshot and recording folders.
+    pub(crate) fn recording_rows(&mut self, ui: &mut Ui, locale: Locale, palette: &theme::Theme) {
+        crate::prefs_ui::subheading(ui, tr(locale, Key::ArtifactsFormatHeading), palette);
+        let Some(view) = self.artifacts_view(ui, locale, palette) else {
+            return;
         };
         let busy = self.artifacts.busy > 0;
-        for row in view
-            .rows
-            .iter()
-            .filter(|row| model::MEDIA_KINDS.contains(&row.kind))
-        {
-            self.artifact_dir_row(ui, locale, palette, row, busy);
-        }
-        // Default recording format.
-        ui.label(
-            RichText::new(tr(locale, Key::ArtifactsFormatHeading))
-                .size(12.0)
-                .family(family(FAMILY_SEMIBOLD))
-                .color(fill(palette.text)),
-        );
         let options = model::format_options(locale, &self.artifacts.ffmpeg());
         let mut chosen = None;
         for option in &options {
             let selected = view.defaults == option.defaults;
-            if format_row(
+            let response = format_row(
                 ui,
                 ui.id().with(("artifacts-format", option.id.as_str())),
                 option,
                 selected,
                 option.enabled && !busy,
                 palette,
-            )
-            .clicked()
-                && !selected
-            {
+            );
+            if selected {
+                self.claim_first_focus(&response);
+            }
+            if response.clicked() && !selected {
                 chosen = Some(option.defaults);
             }
         }
@@ -798,25 +795,40 @@ impl Viewer {
                 None,
             );
         }
-        // Spec 039 (R3): state files, HAR files and traces.
-        let data: Vec<model::DirRow> = view
+        crate::prefs_ui::subheading(ui, tr(locale, Key::SettingsFoldersHeading), palette);
+        self.dir_rows(ui, locale, palette, &view, &model::MEDIA_KINDS, busy);
+    }
+
+    /// Spec 039 (R3): state files, HAR files and traces («Datos y archivos»).
+    pub(crate) fn data_dir_rows(&mut self, ui: &mut Ui, locale: Locale, palette: &theme::Theme) {
+        let Some(view) = self.artifacts_view(ui, locale, palette) else {
+            return;
+        };
+        let busy = self.artifacts.busy > 0;
+        self.dir_rows(ui, locale, palette, &view, &model::DATA_KINDS, busy);
+    }
+
+    fn dir_rows(
+        &mut self,
+        ui: &mut Ui,
+        locale: Locale,
+        palette: &theme::Theme,
+        view: &DirsView,
+        kinds: &[ArtifactKind],
+        busy: bool,
+    ) {
+        let rows: Vec<model::DirRow> = view
             .rows
             .iter()
-            .filter(|row| model::DATA_KINDS.contains(&row.kind))
+            .filter(|row| kinds.contains(&row.kind))
             .cloned()
             .collect();
-        if !data.is_empty() {
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new(tr(locale, Key::ArtifactsDataHeading))
-                    .size(12.0)
-                    .family(family(FAMILY_SEMIBOLD))
-                    .color(fill(palette.text)),
-            );
-            ui.add_space(4.0);
-            for row in &data {
-                self.artifact_dir_row(ui, locale, palette, row, busy);
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                crate::prefs_ui::row_divider(ui, palette);
+                ui.add_space(8.0);
             }
+            self.artifact_dir_row(ui, locale, palette, row, busy);
         }
     }
 
@@ -872,6 +884,7 @@ impl Viewer {
                 .desired_width(f32::INFINITY)
                 .margin(Margin::symmetric(8, 5)),
         );
+        self.claim_first_focus(&field);
         if field.changed() {
             self.artifacts.edited.insert(kind);
         }

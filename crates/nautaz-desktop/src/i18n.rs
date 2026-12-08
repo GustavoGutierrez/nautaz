@@ -3,7 +3,7 @@
 //! Every string is an arm of an exhaustive `match` per locale: adding a `Key`
 //! without translating it in both `es` and `en` fails to compile.
 //! The names `Nautaz` and `Browser` are not keys on purpose. Spec 012 removed the
-//! tagline from the main screen; the descriptor stays in the preferences menu.
+//! tagline from the main screen; the descriptor stays in the settings modal.
 
 /// UI language of the Nautaz frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,10 +556,23 @@ pub enum Key {
     UploadsErrorNumber,
     UploadsErrorRange,
     UploadsErrorBelowFile,
+    SettingsNavWindow,
+    SettingsNavSessions,
+    SettingsNavData,
+    SettingsNavAbout,
+    SettingsSearch,
+    SettingsSearchLabel,
+    SettingsNoResults,
+    SettingsFoldersHeading,
+    SettingsThemeHint,
+    SettingsLanguageHint,
+    SettingsDistributionHint,
+    SettingsSidebarHint,
+    SettingsCookieHint,
 }
 
 impl Key {
-    pub const ALL: [Key; 486] = [
+    pub const ALL: [Key; 499] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -1046,6 +1059,19 @@ impl Key {
         Key::UploadsErrorNumber,
         Key::UploadsErrorRange,
         Key::UploadsErrorBelowFile,
+        Key::SettingsNavWindow,
+        Key::SettingsNavSessions,
+        Key::SettingsNavData,
+        Key::SettingsNavAbout,
+        Key::SettingsSearch,
+        Key::SettingsSearchLabel,
+        Key::SettingsNoResults,
+        Key::SettingsFoldersHeading,
+        Key::SettingsThemeHint,
+        Key::SettingsLanguageHint,
+        Key::SettingsDistributionHint,
+        Key::SettingsSidebarHint,
+        Key::SettingsCookieHint,
     ];
 }
 
@@ -1194,7 +1220,7 @@ fn es(key: Key) -> &'static str {
         Key::ControlNoneTooltip => {
             "stdin está cerrado y no hay socket: la ventana solo observa los espacios existentes."
         }
-        Key::Settings => "Preferencias",
+        Key::Settings => "Ajustes",
         Key::SettingsTheme => "Tema",
         Key::SettingsLanguage => "Idioma",
         Key::SpacesHeading => "Espacios",
@@ -1481,8 +1507,8 @@ fn es(key: Key) -> &'static str {
         Key::PerfRequests => "{n} peticiones",
         Key::PerfErrors => "{n} con error",
         Key::PerfResourcesNote => "Resumen del buffer de recursos de CEF (pestaña Red).",
-        Key::PrefsTitle => "Preferencias",
-        Key::PrefsClose => "Cerrar preferencias (Esc)",
+        Key::PrefsTitle => "Ajustes",
+        Key::PrefsClose => "Cerrar ajustes (Esc)",
         Key::PrefsAppearance => "Apariencia",
         Key::PrefsThemeTooltip => "Tema: {n}",
         Key::PrefsWindow => "Ventana · abrir en monitor",
@@ -1604,7 +1630,7 @@ fn es(key: Key) -> &'static str {
         Key::PrefsCookieNone => "Ningún navegador compatible detectado.",
         Key::SessionViaAuto => "automático",
         Key::SessionViaStateFile => "archivo de estado",
-        Key::SessionViaConfig => "guardado en Preferencias",
+        Key::SessionViaConfig => "guardado en Ajustes",
         Key::SessionViaExplicit => "elegido en la llamada",
         Key::SessionSensitiveHeading => {
             "Sitios sensibles: no se importan salvo que marques su categoría"
@@ -1658,7 +1684,7 @@ fn es(key: Key) -> &'static str {
         Key::ArtifactsDataHeading => "Otros datos",
         Key::ArtifactsViaFlag => "Opción {n}",
         Key::ArtifactsViaEnv => "Variable {n}",
-        Key::ArtifactsViaConfig => "Guardada en preferencias",
+        Key::ArtifactsViaConfig => "Guardada en ajustes",
         Key::ArtifactsViaArtifacts => "Dentro de NAUTAZ_ARTIFACTS",
         Key::ArtifactsViaDefault => "Por defecto",
         Key::ArtifactsOverridden => "{n} sustituye a la carpeta guardada mientras esté definida.",
@@ -1685,7 +1711,7 @@ fn es(key: Key) -> &'static str {
         Key::ArtifactsErrorInvalid => "Carpeta no válida: {n}",
         Key::ArtifactsErrorRefused => "Nautaz no guarda en esa carpeta: {n}",
         Key::ArtifactsErrorUnwritable => "No se puede escribir en esa carpeta: {n}",
-        Key::ArtifactsErrorConfig => "No se pudo guardar la preferencia: {n}",
+        Key::ArtifactsErrorConfig => "No se pudo guardar el ajuste: {n}",
         Key::ArtifactsErrorGeneric => "No se pudo completar: {n}",
         Key::ArtifactsErrorOpen => "No se pudo abrir la carpeta: {n}",
         Key::UploadsSection => "Archivos adjuntos",
@@ -1695,7 +1721,7 @@ fn es(key: Key) -> &'static str {
         Key::UploadsPerFile => "Por archivo",
         Key::UploadsTotal => "En total por envío",
         Key::UploadsSizeHint => "p. ej. 500 MB o 4 GB",
-        Key::UploadsViaConfig => "Guardado en preferencias",
+        Key::UploadsViaConfig => "Guardado en ajustes",
         Key::UploadsViaDefault => "Por defecto",
         Key::UploadsDefault => "Por defecto: {n} por archivo, {total} en total.",
         Key::UploadsApplyTooltip => {
@@ -1707,6 +1733,21 @@ fn es(key: Key) -> &'static str {
         Key::UploadsErrorNumber => "Escribe un tamaño, p. ej. 500 MB o 4 GB.",
         Key::UploadsErrorRange => "Escribe un tamaño entre {n} y {max}.",
         Key::UploadsErrorBelowFile => "El total no puede ser menor que el límite por archivo.",
+        Key::SettingsNavWindow => "Ventana",
+        Key::SettingsNavSessions => "Sesiones",
+        Key::SettingsNavData => "Datos y archivos",
+        Key::SettingsNavAbout => "Acerca de Nautaz",
+        Key::SettingsSearch => "Buscar",
+        Key::SettingsSearchLabel => "Buscar en ajustes",
+        Key::SettingsNoResults => "Sin resultados",
+        Key::SettingsFoldersHeading => "Carpetas",
+        Key::SettingsThemeHint => "«Sistema» sigue el tema del escritorio.",
+        Key::SettingsLanguageHint => "Idioma de los controles de Nautaz. Las páginas no cambian.",
+        Key::SettingsDistributionHint => "Cómo se reparten los espacios en la vista general.",
+        Key::SettingsSidebarHint => "Ctrl+B la pliega o la despliega en cualquier momento.",
+        Key::SettingsCookieHint => {
+            "Navegador y perfil desde los que se importa la sesión al conectar."
+        }
     }
 }
 
@@ -1805,7 +1846,7 @@ fn en(key: Key) -> &'static str {
         Key::ControlNoneTooltip => {
             "stdin is closed and there is no socket: the window only observes the existing spaces."
         }
-        Key::Settings => "Preferences",
+        Key::Settings => "Settings",
         Key::SettingsTheme => "Theme",
         Key::SettingsLanguage => "Language",
         Key::SpacesHeading => "Spaces",
@@ -2080,8 +2121,8 @@ fn en(key: Key) -> &'static str {
         Key::PerfRequests => "{n} requests",
         Key::PerfErrors => "{n} failed",
         Key::PerfResourcesNote => "Summary of the CEF resource buffer (Network tab).",
-        Key::PrefsTitle => "Preferences",
-        Key::PrefsClose => "Close preferences (Esc)",
+        Key::PrefsTitle => "Settings",
+        Key::PrefsClose => "Close settings (Esc)",
         Key::PrefsAppearance => "Appearance",
         Key::PrefsThemeTooltip => "Theme: {n}",
         Key::PrefsWindow => "Window · open on monitor",
@@ -2201,7 +2242,7 @@ fn en(key: Key) -> &'static str {
         Key::PrefsCookieNone => "No supported browser detected.",
         Key::SessionViaAuto => "automatic",
         Key::SessionViaStateFile => "state file",
-        Key::SessionViaConfig => "saved in Preferences",
+        Key::SessionViaConfig => "saved in Settings",
         Key::SessionViaExplicit => "chosen in the call",
         Key::SessionSensitiveHeading => {
             "Sensitive sites: not imported unless you tick their category"
@@ -2253,7 +2294,7 @@ fn en(key: Key) -> &'static str {
         Key::ArtifactsDataHeading => "Other data",
         Key::ArtifactsViaFlag => "Option {n}",
         Key::ArtifactsViaEnv => "Variable {n}",
-        Key::ArtifactsViaConfig => "Saved in preferences",
+        Key::ArtifactsViaConfig => "Saved in settings",
         Key::ArtifactsViaArtifacts => "Under NAUTAZ_ARTIFACTS",
         Key::ArtifactsViaDefault => "Default",
         Key::ArtifactsOverridden => "{n} overrides the saved folder while it is set.",
@@ -2278,7 +2319,7 @@ fn en(key: Key) -> &'static str {
         Key::ArtifactsErrorInvalid => "Invalid folder: {n}",
         Key::ArtifactsErrorRefused => "Nautaz does not save in that folder: {n}",
         Key::ArtifactsErrorUnwritable => "Cannot write to that folder: {n}",
-        Key::ArtifactsErrorConfig => "Could not save the preference: {n}",
+        Key::ArtifactsErrorConfig => "Could not save the setting: {n}",
         Key::ArtifactsErrorGeneric => "Could not complete: {n}",
         Key::ArtifactsErrorOpen => "Could not open the folder: {n}",
         Key::UploadsSection => "Attachments",
@@ -2288,7 +2329,7 @@ fn en(key: Key) -> &'static str {
         Key::UploadsPerFile => "Per file",
         Key::UploadsTotal => "Total per upload",
         Key::UploadsSizeHint => "e.g. 500 MB or 4 GB",
-        Key::UploadsViaConfig => "Saved in preferences",
+        Key::UploadsViaConfig => "Saved in settings",
         Key::UploadsViaDefault => "Default",
         Key::UploadsDefault => "Default: {n} per file, {total} in total.",
         Key::UploadsApplyTooltip => {
@@ -2300,6 +2341,21 @@ fn en(key: Key) -> &'static str {
         Key::UploadsErrorNumber => "Type a size, e.g. 500 MB or 4 GB.",
         Key::UploadsErrorRange => "Type a size between {n} and {max}.",
         Key::UploadsErrorBelowFile => "The total cannot be below the per-file limit.",
+        Key::SettingsNavWindow => "Window",
+        Key::SettingsNavSessions => "Sessions",
+        Key::SettingsNavData => "Data and files",
+        Key::SettingsNavAbout => "About Nautaz",
+        Key::SettingsSearch => "Search",
+        Key::SettingsSearchLabel => "Search settings",
+        Key::SettingsNoResults => "No results",
+        Key::SettingsFoldersHeading => "Folders",
+        Key::SettingsThemeHint => "“System” follows the desktop theme.",
+        Key::SettingsLanguageHint => "Language of the Nautaz controls. Pages do not change.",
+        Key::SettingsDistributionHint => "How the spaces share the overview.",
+        Key::SettingsSidebarHint => "Ctrl+B collapses or expands it at any time.",
+        Key::SettingsCookieHint => {
+            "Browser and profile the session is imported from when you connect."
+        }
     }
 }
 

@@ -686,6 +686,8 @@ impl Viewer {
             reply(id, Err(CommandError::invalid_argument(message.to_owned())))
         };
         if let Some(default) = params.get("default") {
+            // The settings modal shows this choice in «Sesiones».
+            self.view.prefs_section = crate::settings_nav::Section::Sessions;
             let from = if default.as_str() == Some("auto") {
                 None
             } else {

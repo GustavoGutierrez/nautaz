@@ -50,6 +50,7 @@ mod prefs_ui;
 pub mod session_model;
 mod session_ui;
 pub mod settings;
+pub mod settings_nav;
 mod shell;
 pub mod textures;
 pub mod upload_limits_model;
@@ -247,6 +248,15 @@ struct Presentation {
     prefs_keyboard: bool,
     /// Spec 014: a control of the panel has the keyboard focus (reported to `ui.view`).
     prefs_focus_in_panel: bool,
+    /// Settings modal: selected section (memory only), search text, whether the search
+    /// field had the focus last frame, and pending focus moves (first control of the
+    /// section after a keyboard open, the selected nav item, the About item).
+    prefs_section: settings_nav::Section,
+    prefs_search: String,
+    prefs_search_focused: bool,
+    prefs_focus_first: bool,
+    prefs_focus_nav: bool,
+    prefs_focus_about: bool,
     /// Spec 015: last failed Canopy menu action (shown in that space's menu).
     canopy_error: Option<canopy_ui::CanopyError>,
     /// Spec 015: the About modal is open, its rect last frame and whether it opened by
@@ -449,11 +459,16 @@ impl Viewer {
     /// touches a browser. Not part of the protocol.
     ///
     /// Spec 015 adds `"about":{"open":bool,"keyboard":bool}` (opens the About modal as the
-    /// preferences footer button does; `keyboard` = focus on its close button) and
+    /// settings navigation item does; `keyboard` = focus on its close button) and
     /// `"menu":{"space":"ID","open":bool}` (opens/closes that panel's "…" menu with its
     /// Canopy section, as a click on "…"). The report adds `about` (`open`, `rect`),
     /// `menu` (`space`, `rect` of the open menu or `null`) and `canopy` (active layers
     /// per drawn panel). Toggling a layer is `ui.canopy` (same function as the menu).
+    ///
+    /// Settings modal: `"prefs":{"open":bool,"keyboard":bool,"key":"Escape",
+    /// "clickAt":[x,y],"section":"appearance|window|sessions|recordings|data|shortcuts",
+    /// "search":"text"}`; the report's `prefs` has `open`, `rect` (the modal),
+    /// `focusInPanel`, `section`, `search` and `sections` (visible navigation ids).
     fn ui_view_command(
         &mut self,
         line: &[u8],
@@ -507,7 +522,21 @@ impl Viewer {
         }
         if let Some(prefs) = params.get("prefs") {
             if let Some(name) = prefs.get("key").and_then(|k| k.as_str()) {
-                let Some(key) = egui::Key::from_name(name) else {
+                // Optional modifiers: `Shift+Tab`, `Ctrl+Plus`.
+                let mut modifiers = egui::Modifiers::NONE;
+                let mut rest = name;
+                while let Some((modifier, tail)) =
+                    rest.split_once('+').filter(|(_, t)| !t.is_empty())
+                {
+                    match modifier {
+                        "Ctrl" => modifiers |= egui::Modifiers::COMMAND,
+                        "Shift" => modifiers |= egui::Modifiers::SHIFT,
+                        "Alt" => modifiers |= egui::Modifiers::ALT,
+                        _ => break,
+                    }
+                    rest = tail;
+                }
+                let Some(key) = egui::Key::from_name(rest) else {
                     return Some(respond(id, start, Err(format!("invalid key {name:?}"))));
                 };
                 for pressed in [true, false] {
@@ -516,7 +545,7 @@ impl Viewer {
                         physical_key: None,
                         pressed,
                         repeat: false,
-                        modifiers: egui::Modifiers::NONE,
+                        modifiers,
                     });
                 }
             }
@@ -537,6 +566,35 @@ impl Viewer {
             }
             if prefs.get("keyboard").and_then(|v| v.as_bool()) == Some(true) {
                 self.view.prefs_keyboard = true;
+            }
+            if let Some(section) = prefs.get("section") {
+                match section.as_str().and_then(settings_nav::Section::parse) {
+                    Some(section) => self.view.prefs_section = section,
+                    None => {
+                        return Some(respond(
+                            id,
+                            start,
+                            Err::<serde_json::Value, String>(format!(
+                                "prefs.section must be one of {:?}",
+                                settings_nav::Section::ALL.map(|s| s.id())
+                            )),
+                        ));
+                    }
+                }
+            }
+            if let Some(search) = prefs.get("search") {
+                match search.as_str() {
+                    Some(text) => self.view.prefs_search = text.to_owned(),
+                    None => {
+                        return Some(respond(
+                            id,
+                            start,
+                            Err::<serde_json::Value, String>(
+                                "prefs.search must be a string".into(),
+                            ),
+                        ));
+                    }
+                }
             }
         }
         if let Some(open) = params.get("prefs").and_then(|p| p.get("open")) {
@@ -647,7 +705,14 @@ impl Viewer {
                     }).and_then(|routes| network_ui::badge(locale, &routes));
                     (space.clone(), badge.map_or(serde_json::Value::Null, |b| serde_json::json!({"label": b.label, "tooltip": b.tooltip, "icon": network_ui::BADGE_ICON})))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
-                "prefs": {"open": self.view.prefs_open, "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect), "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel},
+                "prefs": {
+                    "open": self.view.prefs_open,
+                    "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect),
+                    "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel,
+                    "section": settings_nav::reselect(self.view.prefs_section, &settings_nav::visible(locale, &self.view.prefs_search)).unwrap_or(self.view.prefs_section).id(),
+                    "search": self.view.prefs_search,
+                    "sections": settings_nav::visible(locale, &self.view.prefs_search).iter().map(|s| s.id()).collect::<Vec<_>>(),
+                },
                 "inspector": {
                     "open": v.open,
                     "collapsed": v.collapsed,
@@ -1016,16 +1081,9 @@ impl eframe::App for Viewer {
             }
             self.view.last_maximized = maximized.clone();
         }
-        // Spec 014: Esc closes the preferences panel first (focus back to the gear).
-        // Spec 015: while the About modal is open, Esc belongs to it (it closes the modal).
-        let modal = self.view.about_open;
-        if self.view.prefs_open
-            && !modal
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            self.view.prefs_open = false;
-            self.view.prefs_focus_gear = true;
-        }
+        // Spec 015: while a modal (Settings or About) is open, Esc and the shortcuts
+        // belong to it (the settings modal handles its own Esc, focus back to the gear).
+        let modal = self.view.about_open || self.view.prefs_open;
         // Esc restores the grid. The window never forwards keyboard input to pages, so
         // the key cannot reach a page; it is ignored while an egui text field has focus.
         if maximized.is_some()
@@ -1194,6 +1252,7 @@ impl eframe::App for Viewer {
                 self.pending_layout = Some(layout_ui::layout_command("restore", None));
             }
         }
+        self.settings_modal(ctx, locale);
         self.about_modal(ctx, locale);
         self.run_pending_layout();
         self.run_pending_canopy(locale);

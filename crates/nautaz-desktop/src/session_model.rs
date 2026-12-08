@@ -1169,7 +1169,7 @@ mod tests {
         assert_eq!(via_text(Locale::En, SourceVia::Env), "NAUTAZ_COOKIE_SOURCE");
         assert_eq!(
             via_text(Locale::Es, SourceVia::Config),
-            "guardado en Preferencias"
+            "guardado en Ajustes"
         );
     }
 }
