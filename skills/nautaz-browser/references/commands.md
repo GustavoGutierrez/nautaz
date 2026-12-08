@@ -1548,6 +1548,50 @@ double-click, strip, Esc) or from an agent; `source` says which.
 - `status.layout` (per space, with `maximized`) and `capabilities.layout` report the same state.
   With F38 evidence active, the commands are logged on the maximized space.
 
+## Review groups (spec 043-A)
+
+### `group` (no space; `navigate` respects each member's lease) — responsive review
+
+A group is 2–4 spaces opened at once with different viewports (mobile, tablet, desktop) so one
+page can be reviewed side by side. The first member is the leader. Scroll and URL sync are
+off by default and opt-in. CLI and socket only: **no MCP tool yet**
+(`capabilities.group.mcp:false`).
+
+| `action` | Params | Result |
+| --- | --- | --- |
+| `create` | `presets` (2–4: `"mobile"`, `"tablet"`, `"desktop"` or `{width,height,dpr,touch}`, no duplicates), `url?`, `name?`, `scroll?`, `navigation?` | `{group:{id, name, leader, generation, members:[{space, preset, leader}], sync, stats}, navigation?}` |
+| `list` | none | `{groups:[…], presets:[…]}` |
+| `status` | `group` | `{group, members:[{space, url, title, phase, viewport, dpr, touch, leaseOwner}]}` |
+| `update` | `group`, `leader?`, `name?` | `{group}` |
+| `sync` | `group`, `scroll?`, `navigation?` | `{group}`; `sync.mode` `independent`/`mixed`/`synced` |
+| `navigate` | `group`, `url` (http/https), `leases?` (`{space: token}`) | `{members:[{space, ok, error?}], succeeded, failed}` |
+| `dissolve` | `group`, `close?` (false) | the spaces stay unless `close:true` |
+| `presets` | none | `{presets:[{id, preset, saved, default}]}` |
+| `setPreset` | `id`, `preset:{width,height,dpr,touch}` | saved for the user in `<config>/viewports.json` (0600) |
+| `resetPresets` | `ids?` (all) | back to the defaults (mobile 390×844 DPR 3 touch, tablet 820×1180 DPR 2 touch, desktop 1440×900 DPR 1) |
+
+```json
+{"method":"group","params":{"action":"create","presets":["mobile","tablet","desktop"],"url":"https://example.com/"}}
+{"method":"group","params":{"action":"sync","group":"g1","scroll":true,"navigation":true}}
+{"method":"group","params":{"action":"navigate","group":"g1","url":"https://example.com/precios","leases":{"SP2":"TOKEN"}}}
+{"method":"group","params":{"action":"status","group":"g1"}}
+{"method":"group","params":{"action":"dissolve","group":"g1","close":true}}
+```
+
+- Capacity is checked before anything is created: over the 8-space limit, `SPACE_LIMIT` with
+  `needed`, `free`, `fits` and `closeToFit`, and no space is opened. A failure halfway closes
+  what was created (`details.groupRolledBack`).
+- Scroll sync follows the member that scrolled (the leader when several did): the element with
+  a unique `id` nearest the top of the viewport and its offset, else the scroll fraction. Top
+  document only. A member leased by someone else is skipped (`skippedLeased`), never moved; `group.stats.scroll` counts it (`skippedLeased`, `echoesSuppressed`, …).
+- URL sync repeats a member's http(s) navigation in the others (activity source `group`); a
+  `navigate` on a synced member returns `result.group.members`. Echoes are discarded by
+  generation, so nothing bounces.
+- Closing the leader promotes the next member; with fewer than 2 members left the group
+  dissolves. `status` of a member space carries `group:{id, leader}`.
+- The desktop window has the same through «Grupo responsive», the group bar and Settings
+  «Viewports»; both edit the same saved presets.
+
 ## Canopy design tools
 
 ### `canopy` (reads: no lease; overlay changes: lease)
