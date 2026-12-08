@@ -126,14 +126,17 @@ client sends no handshake: every request carries its version and capabilities in
   daemon is called): `-32602` in 2025-11-25; in 2026-07-28 an `isError:true` result with code
   `INVALID_ARGUMENT`, so the model can fix the call.
 - Annotations (hints, not authorization): `observe` `readOnlyHint:true`, local; `act` and `run`
-  write, destructive, not idempotent, open world (they can submit forms); `workspace` (closes
-  spaces) and `inspect` (`console clear`, `evidence`) write and are destructive, local.
+  write, destructive, open world (they can submit forms); `workspace` (closes spaces, dissolves
+  groups) writes, is destructive and open world (`group create` with a `url` loads pages);
+  `inspect` (`console clear`, `evidence`) writes and is destructive, local. `idempotentHint` is
+  left at its default (`false`) for every tool that writes. The same annotations in both eras.
 - Sequential: one call at a time, client timeout 20 s per call, no streaming. It cannot read
   `notifications/cancelled` while a call is running; cancel with `nautaz cli cancel '{"space":"SP"}'` from another
   process. Unix-first.
-- The catalog (`tools/list`) is ~12.6 KB of JSON (~3k tokens; 21.7 KB before spec 021), much
-  smaller than loading every reference here. Plan steps list their field names only: they
-  take the fields of the `act`/`observe` action of the same name.
+- The catalog (`tools/list`) is 14 472 B of JSON (~3.6k tokens; 21.7 KB before spec 021, cap
+  14 750 B), much smaller than loading every reference here. Plan steps list their field names
+  only: they take the fields of the `act`/`observe` action of the same name. The `canopy`,
+  `cookies` and `group` objects list only the actions that tool may send.
 
 ### Compact results
 
@@ -166,8 +169,10 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 
 | `action` | Arguments | Daemon command |
 | --- | --- | --- |
-| `create` | `viewport?` | `space.create` |
+| `create` | `viewport?`, `profile?` (a QA profile name, `[a-z0-9][a-z0-9_-]{0,39}`) | `space.create` (spec 042-B: with `profile` the space opens on that QA profile, with the sign-in the user made in the window; `PROFILE_BUSY` while another space has it open; closing the space saves it) |
 | `list` | — | `space.list` |
+| `profiles` | — | `profiles` `action:"list"` (spec 042-B: `{profiles:[{name, createdAt, lastUsedAt, busy, space?}], max}`). Creating and deleting QA profiles is the user's (CLI or window; delete needs `confirm`) and not in MCP |
+| `group` | `group` (object: `action` `create`/`list`/`status`/`dissolve`/`presets` + its parameters as in `commands.md` § group) | `group` (spec 043-A: `create` opens 2–4 spaces with viewport presets and an optional `url`; `dissolve` `close:true` closes the members, a member leased by someone else stays open). `navigate`/`sync`/`update` go through `act`; `setPreset`/`resetPresets` (the user's saved presets) are not in MCP |
 | `close` | `space`, `lease?` | `space.close` |
 | `status` | `space`, `detail?` | `status` |
 | `maximize` | `space`, `fitViewport?`, `lease?` | `layout` (`action:"maximize"`) |
@@ -221,6 +226,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `consent` | `consent` (object: `action:"reject"` + one target `selector`/`text`/`ref`) — **reject only** (spec 032). `accept` (or `acceptMarketing`) is refused with `CONSENT_REJECT_ONLY` (`-32602` in 2025-11-25): accepting cookies is the user's decision, with the CLI `consent` command | `consent` |
 | `storage` | `storage` (object: `action` `set` + `items`, `remove` + `keys`, or `clear`; `origin?`, `area?`) — `list`/`get`/`indexedDb` go to `inspect` | `storage` |
 | `evaluate` | `evaluate` (object: `expression` or `function` + `arg`, `frame?`, `world?`, `timeoutMs?`, `maxResultBytes?`). Announced always; answers `EVALUATE_DISABLED` unless the user started Nautaz with `--allow-evaluate`, and `POLICY_DENY` unless the user allowed the space. `world:"main"` (spec 033) also needs the user's `--allow-evaluate-main-world` and `policy evaluate:"main"`. Never ask to enable it | `evaluate` |
+| `group` | `group` (object: `action` `navigate` (`group`, `url`, `leases?` = `{space: token}` per member), `sync` (`scroll?`, `navigation?`) or `update` (`leader?`, `name?`)); no `space`/`lease` at the top level | `group` (spec 043-A: `navigate` returns each member's result; a member leased by someone else fails with `LEASE_*` unless its token is in `leases`) |
 | `state` | `state` (object: `action` `save`/`load`, **`name`** (a file name in the user's state folder, see `inspect artifacts`), `domains` \| `allDomains`, `allowSensitive?`, `overwrite?`, `encrypt?`) — spec 033. `path` is refused (`-32602`): absolute paths, `..`, sub-folders and symlinks are for the user's CLI. `load` only into a fresh space. Values never returned. `keyStatus`/`keyDelete` (the user's state key, spec 039) are refused | `state` |
 
 The parameters of `emulation`, `policy`, `route`, `storage`, `evaluate`, `state`, `record`, `har` and `trace` travel in one
@@ -242,7 +248,7 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 
 | `action` | Arguments | Daemon command |
 | --- | --- | --- |
-| `capabilities`, `profile` | — | `capabilities` |
+| `capabilities` | — | `capabilities` (`profile` is an old alias, not in the schema) |
 | `status`, `navigation` | `space`, `detail` | `status` |
 | `resources` | `space`, `since`, `limit`, `type`, `status`, `urlContains` | `resources` with `summaryOnly:true` forced (no records, no `cursor`) |
 | `console` | `space`, `since`, `limit`, `level`, `clear` | `console` |
@@ -250,6 +256,7 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `metrics` | `space`, `scope` (default `all`), `since`, `limit` | `metrics` |
 | `memory` | `space?` | `memory` (app total + per-space process RAM) |
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
+| `connections` | — | `connections` `action:"list"` (spec 042-B: the daemon's clients with `client`, `via`, `state`, counters; this session is the row whose `client` is your host's name). List only |
 | `evidence` | `space`, `evidenceAction` (sent as `action`: `start`/`stop`/`status`/`export`/`exportPreview`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease`, `report` (object, spec 044-A: `format`, `profile`, `locale`, `exclude`, `sections`, `expect`, `maxHtmlBytes`, `brand` — over MCP `brand` is only a saved brand id; an inline brand object is refused with `-32602`) | `evidence` |
 | `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `style`, `align` (also with `assert`), `compare`, `ruler list`, `draw list`) | `canopy` (no lease) |
 | `cookies` | `space?`, `cookies` (object: cookies `action` + parameters) — only reads (`sources`, `default`, `list`) | `cookies` (no lease) |
@@ -271,9 +278,12 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 in `run` plans, `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
 cannot open evaluate for itself), `act` (F54 composite), `consent accept` (accepting cookies and
 marketing is the user's decision; `reject` is available), `crux` (needs a key from the environment
-and external network), `connections` and `profiles` (spec 042-B; also no `profile` in `workspace create`: the catalog is at
-its size budget, pending), `cancel` (the MCP server is sequential and does not read stdin during a
-call, so a cancel tool could never run in time), `shutdown`, and resource record listings. Use
+and external network), `connections` `pause`/`resume`/`revoke` (spec 042-B: an agent must never
+disable another agent, or lift a pause the user set on itself; only the list is exposed),
+`profiles` `create`/`delete` (the user signs in and owns the QA profiles; delete needs their
+confirmation), `group` `setPreset`/`resetPresets` (the user's saved viewport presets), `cancel`
+(the MCP server is sequential and does not read stdin during a call, so a cancel tool could
+never run in time), `shutdown`, and resource record listings. Use
 `nautaz cli` (or the socket) for those; they work on the same spaces because both talk to the
 same daemon.
 
@@ -318,6 +328,13 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"consent","space":"SP","lease":"LEASE","consent":{"action":"reject","selector":"#reject-all"}}}}
 {"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","lease":"LEASE","steps":[{"op":"route","action":"add","rule":{"url":"*/api/cart","fulfill":{"status":500,"body":"{}"}}},{"op":"emulation","network":"slow3g"},{"op":"navigate","url":"http://127.0.0.1:8765/cart"}]}}}
 {"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"release","space":"SP","lease":"LEASE"}}}
+{"jsonrpc":"2.0","id":54,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"profiles"}}}
+{"jsonrpc":"2.0","id":55,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"create","profile":"qa-shop"}}}
+{"jsonrpc":"2.0","id":56,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"connections"}}}
+{"jsonrpc":"2.0","id":57,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"group","group":{"action":"create","presets":["mobile","tablet","desktop"],"url":"http://127.0.0.1:8765/search"}}}}
+{"jsonrpc":"2.0","id":58,"method":"tools/call","params":{"name":"act","arguments":{"action":"group","group":{"action":"sync","group":"g1","scroll":true}}}}
+{"jsonrpc":"2.0","id":59,"method":"tools/call","params":{"name":"act","arguments":{"action":"group","group":{"action":"navigate","group":"g1","url":"http://127.0.0.1:8765/cart","leases":{"SP2":"LEASE"}}}}}
+{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"group","group":{"action":"dissolve","group":"g1","close":true}}}}
 {"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"geolocation":{"latitude":35.6762,"longitude":139.6503},"permissions":{"geolocation":"grant"},"timezone":"Asia/Tokyo","acceptLanguage":"ja-JP"}}}}
 {"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"act","arguments":{"action":"emulation","space":"SP","emulation":{"network":"slow3g","cpuThrottling":4}}}}
 {"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"har","space":"SP","har":{"urlContains":"/api/"}}}}

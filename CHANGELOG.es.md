@@ -82,8 +82,9 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   crea nada; los leases se respetan por miembro y los resultados son por miembro. En la
   ventana: «Grupo responsive» abre los tres en un clic, los miembros van juntos en el mosaico
   con una etiqueta y la marca del conductor, una barra activa scroll, URL y el modo
-  independiente/sincronizado, y Ajustes tiene la sección «Viewports». Solo CLI y socket (aún
-  sin MCP).
+  independiente/sincronizado, y Ajustes tiene la sección «Viewports». Por MCP: `workspace`
+  `group` (crear, listar, estado, disolver, preajustes) y `act` `group` (navegar con un lease
+  por miembro, sincronizar, actualizar); los preajustes guardados siguen siendo del usuario.
 - Supervisión (spec 042, corte B): `nautaz mcp`, `nautaz cli` y `nautaz gherkin` marcan cada
   petición con su cliente (el nombre `clientInfo` del host MCP, una sesión por proceso de
   `nautaz mcp`; la CLI puede nombrarse con `NAUTAZ_CLIENT_NAME`). Las entradas de `activity`
@@ -93,7 +94,8 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   `connections` lista los clientes y pausa (`CONNECTION_PAUSED`, sin aplicar nada; las
   lecturas siguen), reanuda o revoca (`CONNECTION_REVOKED` hasta que se reconecte) uno, también
   desde la nueva sección «Agentes» de Ajustes. El nombre lo declara el cliente y se puede
-  falsear: no da permisos; los leases siguen siendo la única autoridad. Aún no está en MCP.
+  falsear: no da permisos; los leases siguen siendo la única autoridad. Por MCP,
+  `inspect connections` solo lista: un agente nunca pausa ni revoca a otro.
 - Perfiles de QA con nombre (spec 042, corte B): `profiles` crea, lista y borra (con `confirm`)
   perfiles con sus propias cookies y almacenamiento que sobreviven a los reinicios, y
   `space.create {profile}` abre un espacio sobre uno. Se inicia sesión una vez desde la ventana
@@ -101,10 +103,19 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   hacer clic y escribir en la página), se cierra el espacio y la sesión queda guardada. Un
   perfil se abre en un solo espacio a la vez, también entre procesos de Nautaz
   (`PROFILE_BUSY`); los espacios sin perfil nunca ven sus datos. Las cookies de sesión se
-  conservan 30 días tras cerrar el espacio. Aún no está en MCP.
+  conservan 30 días tras cerrar el espacio. Por MCP, `workspace profiles` los lista y
+  `workspace create {profile}` abre un espacio sobre uno; crearlos y borrarlos sigue siendo
+  del usuario.
 
 ### Cambiado
 
+- Catálogo de herramientas MCP compactado de 14 739 a 13 750 bytes antes de añadir los grupos
+  de revisión, los perfiles de QA y las conexiones (ahora 14 472 bytes, mismo tope de 14 750):
+  descripciones más ajustadas, la lista de acciones de Canopy repartida entre `inspect`
+  (lecturas) y `act` (cambios de la superposición) y sin las anotaciones con su valor por
+  defecto. `workspace` se marca como de mundo abierto (`group create` carga páginas). Mismas
+  herramientas y argumentos; el alias antiguo `inspect` `profile` sigue funcionando, pero ya no
+  aparece en la lista.
 - Preferencias pasa a ser el modal **Ajustes**: navegación con buscador a la izquierda, con
   secciones agrupadas (Apariencia, Ventana, Viewports, Sesiones, Grabaciones y capturas, Datos y archivos,
   Atajos de teclado, Acerca de Nautaz), y los ajustes a la derecha. Esc o un clic fuera lo

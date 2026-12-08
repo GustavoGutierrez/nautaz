@@ -143,8 +143,9 @@ busy; in `--service` stdin mode it is best-effort.
   Session cookies (no expiry) are kept as cookies that expire 30 days after the space closes
   (Chromium would drop them at the next opening). A space without `profile` stays ephemeral and never sees a profile's data. Popup child spaces run
   without the profile. Never delete a profile on your own (`PROFILE_CONFIRM_REQUIRED`).
-- Not over MCP yet: use `nautaz cli connections '{}'` / `nautaz cli profiles '{}'` (MCP
-  `workspace create` has no `profile`).
+- MCP (least privilege): `inspect` `connections` lists, `workspace` `profiles` lists and
+  `workspace create {profile}` opens one. Pausing, resuming or revoking a connection and
+  creating or deleting a profile stay with the user (CLI, socket, window).
 
 ## Navigation
 
@@ -1603,8 +1604,10 @@ double-click, strip, Esc) or from an agent; `source` says which.
 
 A group is 2–4 spaces opened at once with different viewports (mobile, tablet, desktop) so one
 page can be reviewed side by side. The first member is the leader. Scroll and URL sync are
-off by default and opt-in. CLI and socket only: **no MCP tool yet**
-(`capabilities.group.mcp:false`).
+off by default and opt-in. MCP: `workspace` `action:"group"` (`create`, `list`, `status`,
+`dissolve`, `presets`) and `act` `action:"group"` (`navigate`, `sync`, `update`), parameters in a
+`group` object (`capabilities.group.mcp`); `setPreset`/`resetPresets` are the user's (CLI,
+socket, window).
 
 | `action` | Params | Result |
 | --- | --- | --- |

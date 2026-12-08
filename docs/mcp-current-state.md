@@ -35,11 +35,11 @@ vive en [`specs/done/021-mcp-2026.md`](../specs/done/021-mcp-2026.md) y la refer
 
 | Herramienta | Acciones → comando del daemon | Efectos laterales | Resultado | Estado implícito |
 | --- | --- | --- | --- | --- |
-| `workspace` | `create`→`space.create`, `list`→`space.list`, `close`→`space.close`, `status`→`status`, `maximize`/`restore`/`layout`→`layout` | crea y destruye espacios (máx. 8); `close` pierde la página y sus buffers; `maximize` con `fitViewport` cambia el viewport (lease) | objeto; `list` es un array | ninguno: `space` explícito |
+| `workspace` | `create`→`space.create` (con `profile` desde la 042-B), `list`→`space.list`, `close`→`space.close`, `status`→`status`, `claim`/`release`→`space.claim`/`space.release` (032), `maximize`/`restore`/`layout`→`layout`, `profiles`→`profiles list` (042-B), `group`→`group` `create`/`list`/`status`/`dissolve`/`presets` (043-A) | crea y destruye espacios (máx. 8); `close` pierde la página y sus buffers; `maximize` con `fitViewport` cambia el viewport (lease); `group create` con `url` carga páginas (mundo abierto) | objeto; `list` es un array | ninguno: `space` explícito |
 | `observe` | `snapshot`, `wait`, `status`, `screenshot`, `text`, `html`, `meta`, `pdf` | ninguno sobre la página salvo `pdf` (dispara `beforeprint`/`afterprint`, lease); `screenshot` y `pdf` escriben un archivo en la carpeta de artefactos | objeto; `screenshot`/`pdf` devuelven la **ruta** del archivo, nunca base64 | refs con `revision` opcional (spec 007) |
 | `act` | 22 acciones: entrada (`click`…`scrollBy`, `touch`), navegación, `dialog`, `upload`, `canopy` (cambios), `cookies` (`import`/`clear`/`setDefault`) | cambia la página y puede cambiar estado remoto (enviar formularios, compras); importa o borra cookies; lease si está reclamado | objeto con `target`, foco, `accepted`… | `space`, `lease`, `ref` |
 | `run` | `plan` (1–64 pasos, `deadlineMs`, `stopOnError`, variables) | los de cada paso; sin rollback | objeto con resultado por paso, `completed`, `variables` | `space`, `lease` |
-| `inspect` | `capabilities`, `status`/`navigation`, `resources` (solo resumen), `console`, `assets`, `frames`, `metrics`, `memory`, `activity`, `evidence`, `canopy` (lecturas), `cookies` (lecturas), `artifacts` | `console` con `clear:true` vacía el buffer; `evidence` `start`/`stop`/`export` cambia el estado de la línea de tiempo y escribe archivos | objeto | `space` |
+| `inspect` | `capabilities`, `status`/`navigation`, `resources` (solo resumen), `console`, `assets`, `frames`, `metrics`, `memory`, `activity`, `connections` (solo `list`, 042-B), `evidence`, `canopy` (lecturas), `cookies` (lecturas), `artifacts` | `console` con `clear:true` vacía el buffer; `evidence` `start`/`stop`/`export` cambia el estado de la línea de tiempo y escribe archivos | objeto | `space` |
 
 Errores de dominio frecuentes (del daemon, con `isError:true`): `STALE_REFERENCE`,
 `TARGET_OBSCURED`, `OUT_OF_VIEWPORT`, `NO_TARGET`, `LEASE_*`, `WAIT_TIMEOUT`, `CANCELLED`,
@@ -83,3 +83,44 @@ página fija de 60 filas con formulario y párrafo largo, viewport 1280×800, me
   coste está en tokens, no en el canal.
 - `tools/list`: ~21,7 KB → ~12,6 KB; a ~4 caracteres por token, de ~5 400 a ~3 200 tokens por
   sesión (estimación, no tokenizador real).
+
+## Catálogo tras las specs 042-B y 043-A (2026-12-08)
+
+Bytes de cada herramienta en `tools/list` (JSON compacto, 2025-11-25; prueba
+`s021_r11_tools_list_fits_the_size_budget` y un `initialize`/`tools/list` real por
+`nautaz mcp`). El tope sigue en 14 750 B.
+
+| Herramienta | Antes | Compactado | Con 042-B/043-A |
+| --- | --- | --- | --- |
+| `workspace` | 1 145 | 1 043 | 1 476 |
+| `observe` | 4 558 | 4 320 | 4 320 |
+| `act` | 4 109 | 3 758 | 3 996 |
+| `run` | 2 279 | 2 233 | 2 233 |
+| `inspect` | 2 632 | 2 380 | 2 431 |
+| **`tools/list`** | **14 739** | **13 750** | **14 472** |
+
+Línea JSON-RPC completa: 14 771 → 14 502 B (2025-11-25) y 15 091 → 14 822 B (2026-07-28, con
+`outputSchema`).
+
+- **Compactación (989 B, sin perder información de llamada):** descripciones más cortas (la
+  lista de acciones ya está en cada `enum`, así que la prosa solo dice lo que el esquema no
+  dice: efectos, seguridad, dónde van los parámetros); la lista de acciones de Canopy se
+  reparte entre `inspect` (15 que pueden leer) y `act` (14 que pueden cambiar la
+  superposición) en vez de repetir las 23 en ambas, lo que además hace que el esquema rechace
+  antes una acción en la herramienta equivocada; `idempotentHint:false` y
+  `additionalProperties:true` se omiten porque son los valores por defecto; el alias antiguo
+  `inspect` `profile` (= `capabilities`) sale del `enum` (se sigue aceptando) para no
+  confundirlo con los perfiles de QA. Los pasos de `run` siguen listando sus campos
+  (`additionalProperties:false`), como decidió la spec 021.
+- **Superficie nueva, mínimo privilegio:** `workspace create {profile}` (patrón del nombre en el
+  esquema) y `workspace profiles` (solo lista); `workspace group` (`create`, `list`, `status`,
+  `dissolve`, `presets`) y `act group` (`navigate` con `leases` por miembro, `sync`, `update`);
+  `inspect connections` (solo lista). Las listas de acciones de grupo por herramienta están en
+  `nautaz-protocol` (`GROUP_MCP_WORKSPACE`/`GROUP_MCP_ACT`) y salen en `capabilities.group.mcp`.
+- **Fuera de MCP a propósito:** `connections` `pause`/`resume`/`revoke` (un agente nunca
+  desactiva a otro agente ni levanta una pausa que el usuario le puso), `profiles`
+  `create`/`delete` (el usuario inicia sesión y es dueño de los perfiles; borrar pide su
+  confirmación) y `group` `setPreset`/`resetPresets` (los preajustes guardados son ajustes del
+  usuario). Siguen en la CLI, el socket y la ventana.
+- **Anotaciones:** `workspace` pasa a `openWorldHint:true` (`group create` con `url` carga
+  páginas); el resto no cambia. Iguales en las dos eras.

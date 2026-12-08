@@ -76,7 +76,9 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   member and results are per member. In the window: «Responsive group» opens the three
   presets in one click, the members sit together in the mosaic with a badge and a leader
   marker, a bar toggles scroll, URL and independent/synced mode, and Settings has a new
-  «Viewports» section. CLI and socket only (no MCP yet).
+  «Viewports» section. Over MCP: `workspace` `group` (create, list, status, dissolve,
+  presets) and `act` `group` (navigate with one lease per member, sync, update); the saved
+  presets stay with the user.
 - Supervision (spec 042, slice B): `nautaz mcp`, `nautaz cli` and `nautaz gherkin` tag each
   request with their client (the MCP host's `clientInfo` name, one session per `nautaz mcp`
   process; the CLI can name itself with `NAUTAZ_CLIENT_NAME`). `activity` entries say who
@@ -86,17 +88,25 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   pauses (`CONNECTION_PAUSED`, nothing applied; reads still work), resumes or revokes
   (`CONNECTION_REVOKED` until it reconnects) one, also from the new Settings section
   «Agents». The name is self-reported and spoofable: it grants nothing, leases stay the only
-  authority. Not in MCP yet.
+  authority. Over MCP, `inspect connections` only lists: an agent never pauses or revokes
+  another agent.
 - Named QA profiles (spec 042, slice B): `profiles` creates, lists and deletes (with
   `confirm`) profiles with their own cookies and storage that survive restarts, and
   `space.create {profile}` opens a space on one. Sign in once from the window (Settings «QA
   profiles» → Open space, then «Manual control» in the space menu to click and type in the
   page), close the space and the session is saved. One profile is open in one space at a time,
   also across Nautaz processes (`PROFILE_BUSY`); spaces without a profile never see its data.
-  Session cookies are kept for 30 days after the space closes. Not in MCP yet.
+  Session cookies are kept for 30 days after the space closes. Over MCP, `workspace profiles`
+  lists them and `workspace create {profile}` opens a space on one; creating and deleting
+  stay with the user.
 
 ### Changed
 
+- MCP tool catalog compacted from 14 739 to 13 750 bytes before adding the review groups, QA
+  profiles and connections (14 472 bytes now, same 14 750 cap): tighter descriptions, the
+  Canopy action list split between `inspect` (reads) and `act` (overlay changes), and default
+  hints left out. `workspace` is marked open world (`group create` loads pages). Same tools,
+  same arguments; the old `inspect` `profile` alias still works but is no longer listed.
 - Preferences is now the **Settings** modal: a searchable navigation on the left with grouped
   sections (Appearance, Window, Viewports, Sessions, Recordings and screenshots, Data and files, Keyboard
   shortcuts, About Nautaz) and the settings on the right. Esc or a click outside closes it.

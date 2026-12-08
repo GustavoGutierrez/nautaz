@@ -1,6 +1,6 @@
 # 043 — QA responsive, Canopy y accesibilidad por viewport
 
-> **Estado:** in-progress — 2026-12-08 — 043-B núcleo (auditoría y comparación) en ejecución; 043-A R01–R02 (grupos, preajustes, scroll y URL sincronizados, UI de escritorio) implementado sin MCP
+> **Estado:** in-progress — 2026-12-08 — 043-B núcleo (auditoría y comparación) en ejecución; 043-A R01–R02 (grupos, preajustes, scroll y URL sincronizados, UI de escritorio y MCP) implementado
 
 ## Objetivo y alcance
 
@@ -39,7 +39,8 @@ Incluye comparación local de Chromium, escritorio y headless, accesibilidad aut
 - **Leases:** un miembro con lease de otro no se mueve por el scroll (`skippedLeased`); `group navigate` acepta un token por miembro (`leases`) y devuelve el resultado de cada uno (`succeeded`/`failed`).
 - **URL (opt-in):** una navegación http(s) de un miembro se repite en los demás (fuente `group` en la actividad), con 5 s de silencio por miembro tras la navegación inducida (se libera si falla); los miembros que ya están en esa URL no se tocan.
 - **Ventana:** «Grupo responsive» crea los tres preajustes en un clic (deshabilitado con el motivo si no caben); los miembros van juntos en el mosaico en orden de miembro (con grupos, «Automática» usa el mosaico; «Mixta» sigue disponible) con etiqueta y marca de conductor (relleno + texto, no solo color); barra del grupo con scroll, URL (icono enlazado/desenlazado + texto), modo Independiente/Sincronizado y «Desagrupar»; sección «Viewports» de Ajustes. Todas las acciones son `group` con `source:"ui"`.
-- **Pendiente de 043-A:** herramienta MCP (otra rama ajusta el catálogo bajo un presupuesto de bytes; aquí no se añade nada), contenedores con scroll propio e iframes en la sincronización, y la vista previa visual del preajuste en Ajustes.
+- **MCP (2026-12-08, mínimo privilegio):** sin herramienta nueva. `workspace` `action:"group"` con `create`/`list`/`status`/`dissolve`/`presets` y `act` `action:"group"` con `navigate`/`sync`/`update`, los parámetros del daemon en un objeto `group`; las listas viven en `nautaz-protocol` (`GROUP_MCP_WORKSPACE`, `GROUP_MCP_ACT`) y salen en `capabilities.group.mcp`. Sin `space` ni `lease` arriba: `navigate` lleva `leases` por miembro y `dissolve close:true` no cierra un miembro con lease ajeno. `setPreset`/`resetPresets` no se exponen (los preajustes guardados son del usuario). `workspace` pasa a `openWorldHint:true` porque `group create` con `url` carga páginas.
+- **Pendiente de 043-A:** contenedores con scroll propio e iframes en la sincronización, y la vista previa visual del preajuste en Ajustes.
 
 ## Evidencia de 043-A
 
@@ -47,6 +48,7 @@ Incluye comparación local de Chromium, escritorio y headless, accesibilidad aut
 - `examples/e2e_s3_groups043.py` 39/0 headless con CEF real: capacidades, preajustes por defecto, viewport/DPR/touch que ve la página, preajuste guardado que sobrevive al reinicio, `SPACE_LIMIT` sin crear nada, leases por miembro, scroll por ancla (misma sección y desplazamiento) y por fracción, sin rebote, entrada local que no se propaga, URL sincronizada, conductor al cerrar y disolución.
 - `examples/e2e_s3_groups_ui.py` 17/0 en `DISPLAY=:1` (binario `desktop,recording`): botón de un clic, mosaico agrupado, barra, sección «Viewports», sin cupo y «Desagrupar». Capturas revisadas en tema claro ES y oscuro EN (mosaico, modo sincronizado y Ajustes).
 - Regresiones: `e2e_s3_layout.py` 34/34, `e2e_s3_design_qa.py` 57/0, `e2e_s3_snapshot_ax.py` 119/0/0, `e2e_s2.py --headless` 171/171.
+- MCP (2026-12-08): TDD `s043a_group_lifecycle_in_workspace_and_changes_in_act` (mapeo, acción en la herramienta equivocada, preajustes, URL `file:`, `lease`/`space` arriba rechazados) y `spec043_group_capability_lists_the_contract`. `e2e_s2_mcp.py --headless` 95/95: crear con dos preajustes y `url` (ambos cargan), `status` con 390 y 1440, `list`/`presets`, `navigate` con un miembro reclamado por otro (1 bien, 1 `LEASE_*`) y con su token en `leases` (2 bien), `sync` y `update`, `-32602` para herramienta equivocada/`setPreset`/`resetPresets`/`file:`, `dissolve close:true`. `e2e_s3_groups043.py` 39/0.
 
 ## Diseño de 043-B (decisiones)
 
