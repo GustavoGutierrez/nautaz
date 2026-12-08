@@ -3,9 +3,13 @@
 # leave JUnit, CTRF, JSON and the HTML evidence reports in an output folder, also when it fails.
 #
 #   examples/ci/run-qa.sh SUITE [--expect-exit N]
+#   examples/ci/run-qa.sh --project FILE [--expect-exit N]
 #
 # SUITE is a feature file name in examples/ci/features without ".feature" (smoke,
-# known-failure). Environment:
+# known-failure, flaky). Spec 044-C: --project runs a versioned nautaz.project/v1 profile
+# (examples/ci/nautaz.project.json: suites x viewports, concurrency, retries, evidence policy);
+# its run folder QA_OUT/<project>/<runId>/ holds summary.json, ctrf-report.json, the suite
+# report.html and one folder per cell. Environment:
 #   NAUTAZ_BIN      nautaz binary (default: nautaz in PATH)
 #   STAGING_URL     site under test; empty = start the local fixture app (examples/ci/app.py)
 #   READY_PATH      path polled until it answers 2xx (default /healthz); READY_TIMEOUT seconds (60)
@@ -19,13 +23,23 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-suite="${1:?usage: run-qa.sh SUITE [--expect-exit N]}"
-expect_exit=""
-if [[ "${2:-}" == "--expect-exit" ]]; then
-  expect_exit="${3:?--expect-exit needs a code}"
+project=""
+if [[ "${1:-}" == "--project" ]]; then
+  project="${2:?--project needs a profile}"
+  [[ -f "$project" ]] || { echo "no project profile $project" >&2; exit 2; }
+  project="$(cd "$(dirname "$project")" && pwd)/$(basename "$project")"
+  shift 2
+  suite="project"
+else
+  suite="${1:?usage: run-qa.sh SUITE|--project FILE [--expect-exit N]}"
+  shift
+  feature="$here/features/$suite.feature"
+  [[ -f "$feature" ]] || { echo "no feature $feature" >&2; exit 2; }
 fi
-feature="$here/features/$suite.feature"
-[[ -f "$feature" ]] || { echo "no feature $feature" >&2; exit 2; }
+expect_exit=""
+if [[ "${1:-}" == "--expect-exit" ]]; then
+  expect_exit="${2:?--expect-exit needs a code}"
+fi
 
 nautaz="${NAUTAZ_BIN:-nautaz}"
 out="$(mkdir -p "${QA_OUT:-qa-out/$suite}" && cd "${QA_OUT:-qa-out/$suite}" && pwd)"
@@ -83,6 +97,14 @@ pids+=($!)
   exit 3
 }
 
+if [[ -n "$project" ]]; then
+  # The profile validates before the browser is touched (exit 2 when invalid).
+  "$nautaz" gherkin --project "$project" \
+    --socket "$socket" \
+    --base-url "$base" \
+    --artifacts-dir "$out" | tee "$out/summary.txt"
+  code=${PIPESTATUS[0]}
+else
 "$nautaz" gherkin "$feature" \
   --socket "$socket" \
   --base-url "$base" \
@@ -92,6 +114,7 @@ pids+=($!)
   --ctrf "$out/ctrf-report.json" \
   --json-report "$out/results.json" | tee "$out/summary.txt"
 code=${PIPESTATUS[0]}
+fi
 echo "nautaz gherkin exited $code"
 
 if [[ -n "$expect_exit" ]]; then

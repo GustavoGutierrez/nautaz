@@ -104,6 +104,8 @@ pub struct Attempt {
     pub failure: Failure,
     pub message: String,
     pub duration_ms: u64,
+    /// Spec 044-C: the failed attempt's evidence (`--evidence`), kept next to the pass.
+    pub evidence: Option<Value>,
 }
 
 /// The failed step's or the scenario's error, with its class.
@@ -288,9 +290,15 @@ pub fn ctrf_run_report(report: &RunReport, start_ms: u64, stop_ms: u64) -> Value
             if !scenario.attempts.is_empty() {
                 extra.insert(
                     "nautaz.attempts".into(),
-                    json!(scenario.attempts.iter().map(|a| json!({
-                        "failure": a.failure.as_str(), "message": a.message, "durationMs": a.duration_ms,
-                    })).collect::<Vec<_>>()),
+                    json!(scenario.attempts.iter().map(|a| {
+                        let mut attempt = json!({
+                            "failure": a.failure.as_str(), "message": a.message, "durationMs": a.duration_ms,
+                        });
+                        if let Some(evidence) = &a.evidence {
+                            attempt["evidence"] = evidence.clone();
+                        }
+                        attempt
+                    }).collect::<Vec<_>>()),
                 );
             }
             if let Some(evidence) = &scenario.evidence {
@@ -429,6 +437,7 @@ mod tests {
             failure: Failure::Assertion,
             message: "m".into(),
             duration_ms: 1,
+            evidence: None,
         }];
         assert_eq!(scenario_status(&flaky), "flaky");
         assert_eq!(exit_code(&report(vec![flaky])), 0);
@@ -468,11 +477,13 @@ mod tests {
                 failure: Failure::Timeout,
                 message: "first".into(),
                 duration_ms: 1,
+                evidence: None,
             },
             Attempt {
                 failure: Failure::Assertion,
                 message: "second".into(),
                 duration_ms: 1,
+                evidence: None,
             },
         ];
         let out = junit_outcome(&rerun);
@@ -488,6 +499,7 @@ mod tests {
             failure: Failure::Assertion,
             message: "once".into(),
             duration_ms: 1,
+            evidence: None,
         }];
         let out = junit_outcome(&flaky);
         assert_eq!(
@@ -505,6 +517,7 @@ mod tests {
             failure: Failure::Timeout,
             message: "slow".into(),
             duration_ms: 3,
+            evidence: None,
         }];
         flaky.evidence =
             Some(json!({"report": "/e/s/report.html", "timeline": "/e/s/timeline.json"}));

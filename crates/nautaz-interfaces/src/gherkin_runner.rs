@@ -588,9 +588,16 @@ pub fn json_report(feature: &str, path: &str, scenarios: &[ScenarioResult]) -> V
                 entry["flaky"] = json!(true);
             }
             if !scenario.attempts.is_empty() {
-                entry["attempts"] = json!(scenario.attempts.iter().map(|a| json!({
-                    "failure": a.failure.as_str(), "error": a.message, "durationMs": a.duration_ms,
-                })).collect::<Vec<_>>());
+                entry["attempts"] = json!(scenario.attempts.iter().map(|a| {
+                    let mut attempt = json!({
+                        "failure": a.failure.as_str(), "error": a.message, "durationMs": a.duration_ms,
+                    });
+                    // Spec 044-C: the failed attempt's own evidence report.
+                    if let Some(evidence) = &a.evidence {
+                        attempt["evidence"] = evidence.clone();
+                    }
+                    attempt
+                }).collect::<Vec<_>>());
             }
             if let Some(reason) = &scenario.not_run {
                 entry["notRun"] = json!(reason);
@@ -860,6 +867,8 @@ struct Runner {
     current_space: std::sync::Arc<Mutex<Option<String>>>,
     /// Spec 044-B: `--evidence` with the report locale.
     evidence: Option<Option<String>>,
+    /// Spec 044-C: the project cell's viewport, over the feature's own size.
+    viewport: Option<(u32, u32)>,
 }
 
 impl Runner {
@@ -988,13 +997,17 @@ impl Runner {
                 space: Some(space), ..
             }) => space.clone(),
             Some(group) => {
-                let viewport = scenario_viewport(&prepared);
+                let viewport = self
+                    .viewport
+                    .unwrap_or_else(|| scenario_viewport(&prepared));
                 let space = self.create_space(viewport.0, viewport.1)?;
                 group.space = Some(space.clone());
                 space
             }
             None => {
-                let viewport = scenario_viewport(&prepared);
+                let viewport = self
+                    .viewport
+                    .unwrap_or_else(|| scenario_viewport(&prepared));
                 self.create_space(viewport.0, viewport.1)?
             }
         };
@@ -1767,6 +1780,19 @@ pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
     execute_run(options).map(|execution| execution.report)
 }
 
+/// Spec 044-C: a feature run for a project cell, with its start and stop (unix ms).
+pub(crate) fn execute_feature(
+    options: &GherkinOptions,
+) -> Result<(RunReport, u64, u64), CommandError> {
+    execute_run(options).map(|execution| {
+        (
+            execution.report,
+            unix_ms(execution.started),
+            unix_ms(execution.finished),
+        )
+    })
+}
+
 fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
     let registry = registry_for(options.steps.as_deref())?;
     let loaded = load(options)?;
@@ -1780,6 +1806,7 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
         step_timeout_ms: options.step_timeout_ms,
         current_space: std::sync::Arc::new(Mutex::new(None)),
         evidence: options.evidence.then(|| options.report_locale.clone()),
+        viewport: options.viewport,
     };
     let watcher = CancelWatcher::start(&runner);
     let started_at = std::time::SystemTime::now();
@@ -1824,6 +1851,7 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
                         failure,
                         message,
                         duration_ms: result.duration_ms,
+                        evidence: result.evidence.take(),
                     });
                 }
                 _ => {
@@ -2022,6 +2050,10 @@ pub fn run(options: &GherkinOptions) -> i32 {
                 2
             }
         },
+        // Spec 044-C: `--project FILE` runs the profile's matrix.
+        GherkinMode::Run | GherkinMode::DryRun if options.project.is_some() => {
+            crate::gherkin_project::run(options)
+        }
         GherkinMode::DryRun => match dry_run(options) {
             Ok((value, ok)) => {
                 print_json(&value);
@@ -2620,6 +2652,9 @@ Feature: Messages <demo>
             retries: 0,
             evidence: false,
             report_locale: None,
+            project: None,
+            viewport: None,
+            artifacts_dir: None,
         };
         let (value, ok) = dry_run(&options).unwrap();
         std::fs::remove_file(&path).ok();
@@ -2650,6 +2685,7 @@ Feature: Messages <demo>
             step_timeout_ms: STEP_TIMEOUT_MS,
             current_space: Default::default(),
             evidence: None,
+            viewport: None,
         };
         let scenarios = expand_feature(&parse_feature_text(S025_FEATURE).unwrap()).unwrap();
         let result = runner.run_scenario(&scenarios[1], None).unwrap();
@@ -2807,6 +2843,7 @@ Feature: Messages <demo>
             step_timeout_ms: STEP_TIMEOUT_MS,
             current_space: Default::default(),
             evidence: None,
+            viewport: None,
         };
         let text = "Feature: F\n  @shared-space\n  Rule: R\n    Background:\n      Given I clik \"x\"\n\n    Scenario: A\n      Then I see \"a\"\n\n    Scenario: B\n      Then I see \"b\"\n";
         let scenarios = select_scenarios(

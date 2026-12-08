@@ -12,6 +12,8 @@ script (`/asset/slow.js?ms=N`, 300 ms in `base`, 900 ms in `change`), an image f
 origin without `Timing-Allow-Origin` (`http://localhost:<port>/pixel.png`, so the browser hides
 its network phases: the expected partial case), a «Break» button that logs a JS error and
 fetches a missing API (404), and in `change` a banner inserted late that shifts the layout.
+`/flaky` says «Ready to ship» only from the second visit of each viewport width (the page
+asks `/flaky/hit?w=<innerWidth>`): with `retries` it passes on the second attempt (flaky).
 
 Usage: python3 examples/ci/app.py [--port 8765] [--ready-delay 1]
 """
@@ -78,6 +80,17 @@ PIXEL = bytes.fromhex(
     "0000000d4944415478da63f8cfc0f01f0005000201a5d1e7cd0000000049454e44ae426082")
 
 
+FLAKY = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Release</title>
+<h1>Release</h1><p id="status">Checking</p>
+<script>
+fetch('/flaky/hit?w=' + window.innerWidth).then(r => r.text()).then(t => {
+  document.getElementById('status').textContent = t;
+});
+</script></html>"""
+
+FLAKY_SEEN = set()
+
+
 def query_ms(raw_path, default):
     """`ms=N` of a query string (bounded to 5 s)."""
     query = raw_path.split("?", 1)[1] if "?" in raw_path else ""
@@ -116,6 +129,13 @@ def main():
                 self.send(200, "window.slowLoaded = true;", "application/javascript")
             elif path == "/pixel.png":
                 self.send(200, PIXEL, "image/png")
+            elif path == "/flaky":
+                self.send(200, FLAKY, "text/html; charset=utf-8")
+            elif path == "/flaky/hit":
+                key = self.path.split("?", 1)[1] if "?" in self.path else ""
+                ready = key in FLAKY_SEEN
+                FLAKY_SEEN.add(key)
+                self.send(200, "Ready to ship" if ready else "Not yet", "text/plain; charset=utf-8")
             else:
                 self.send(404, "not found", "text/plain")
 

@@ -17,7 +17,7 @@ pub enum Invocation {
     Serve(ServeOptions),
     Cli(CliOptions),
     Mcp(McpOptions),
-    Gherkin(GherkinOptions),
+    Gherkin(Box<GherkinOptions>),
     /// F47: `artifacts usage|prune` (offline, opt-in retention).
     Artifacts(crate::artifacts::ArtifactsOptions),
     /// Spec 042: `connect list|<client>` (guided MCP setup).
@@ -172,6 +172,12 @@ pub struct GherkinOptions {
     pub evidence: bool,
     /// Spec 044-B: `--report-locale en|es` of those reports.
     pub report_locale: Option<String>,
+    /// Spec 044-C: `--project FILE`, a `nautaz.project/v1` profile (no feature file).
+    pub project: Option<PathBuf>,
+    /// Spec 044-C: viewport of a project cell (over the feature's own size).
+    pub viewport: Option<(u32, u32)>,
+    /// Spec 044-C: `--artifacts-dir DIR`, over the profile's `artifactsDir` (a CI's output).
+    pub artifacts_dir: Option<PathBuf>,
 }
 
 fn parse_retries(raw: &str) -> Result<u32, CommandError> {
@@ -358,7 +364,7 @@ pub fn parse_invocation(
             }))
         }
         Some("gherkin") if args.get(1).map(String::as_str) == Some("promote") => {
-            Ok(Invocation::Gherkin(GherkinOptions {
+            Ok(Invocation::Gherkin(Box::new(GherkinOptions {
                 mode: GherkinMode::Promote(Box::new(parse_promote(&args[2..])?)),
                 socket: PathBuf::new(),
                 feature: PathBuf::new(),
@@ -376,7 +382,10 @@ pub fn parse_invocation(
                 retries: 0,
                 evidence: false,
                 report_locale: None,
-            }))
+                project: None,
+                viewport: None,
+                artifacts_dir: None,
+            })))
         }
         Some("gherkin") if args.get(1).map(String::as_str) == Some("suggest") => {
             let mut steps = None;
@@ -403,7 +412,7 @@ pub fn parse_invocation(
                 [text] => text.clone(),
                 _ => return Err(invalid("gherkin suggest takes exactly one step text")),
             };
-            Ok(Invocation::Gherkin(GherkinOptions {
+            Ok(Invocation::Gherkin(Box::new(GherkinOptions {
                 mode: GherkinMode::Suggest(text),
                 socket: PathBuf::new(),
                 feature: PathBuf::new(),
@@ -421,7 +430,10 @@ pub fn parse_invocation(
                 retries: 0,
                 evidence: false,
                 report_locale: None,
-            }))
+                project: None,
+                viewport: None,
+                artifacts_dir: None,
+            })))
         }
         Some("gherkin") => {
             let mut mode = GherkinMode::Run;
@@ -441,6 +453,8 @@ pub fn parse_invocation(
             let mut retries = 0;
             let mut evidence = false;
             let mut report_locale = None;
+            let mut project = None;
+            let mut artifacts_dir = None;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
@@ -514,6 +528,16 @@ pub fn parse_invocation(
                     index += 1;
                     continue;
                 }
+                if arg == "--artifacts-dir" {
+                    artifacts_dir = Some(PathBuf::from(take_value("--artifacts-dir")?));
+                    index += 2;
+                    continue;
+                }
+                if arg == "--project" {
+                    project = Some(PathBuf::from(take_value("--project")?));
+                    index += 2;
+                    continue;
+                }
                 if arg == "--report-locale" {
                     report_locale = Some(parse_report_locale(&take_value("--report-locale")?)?);
                     index += 2;
@@ -560,6 +584,10 @@ pub fn parse_invocation(
                     ctrf_report = Some(PathBuf::from(value));
                 } else if let Some(value) = arg.strip_prefix("--retries=") {
                     retries = parse_retries(value)?;
+                } else if let Some(value) = arg.strip_prefix("--artifacts-dir=") {
+                    artifacts_dir = Some(PathBuf::from(value));
+                } else if let Some(value) = arg.strip_prefix("--project=") {
+                    project = Some(PathBuf::from(value));
                 } else if let Some(value) = arg.strip_prefix("--report-locale=") {
                     report_locale = Some(parse_report_locale(value)?);
                 } else if let Some(value) = arg.strip_prefix("--step-timeout=") {
@@ -588,6 +616,29 @@ pub fn parse_invocation(
             if report_locale.is_some() && !evidence {
                 return Err(invalid("--report-locale needs --evidence"));
             }
+            if artifacts_dir.is_some() && project.is_none() {
+                return Err(invalid("--artifacts-dir needs --project"));
+            }
+            if project.is_some() {
+                // The profile carries the run's settings: only the socket, secrets, extra
+                // tags and a base URL override (a CI's staging URL) come from the flags.
+                if mode == GherkinMode::ListSteps
+                    || feature.is_some()
+                    || messages.is_some()
+                    || json_report.is_some()
+                    || junit_report.is_some()
+                    || ctrf_report.is_some()
+                    || retries > 0
+                    || evidence
+                    || report_locale.is_some()
+                    || steps.is_some()
+                {
+                    return Err(invalid(
+                        "--project takes no feature file and no --list-steps/--messages/--json-report/--junit/--ctrf/--retries/--evidence/--report-locale/--steps: set them in the profile",
+                    ));
+                }
+                feature = Some(PathBuf::new());
+            }
             if mode == GherkinMode::ListSteps {
                 if feature.is_some() {
                     return Err(invalid("--list-steps takes no feature file"));
@@ -603,7 +654,7 @@ pub fn parse_invocation(
             } else {
                 socket.unwrap_or_default()
             };
-            Ok(Invocation::Gherkin(GherkinOptions {
+            Ok(Invocation::Gherkin(Box::new(GherkinOptions {
                 mode,
                 messages,
                 socket,
@@ -621,7 +672,10 @@ pub fn parse_invocation(
                 retries,
                 evidence,
                 report_locale,
-            }))
+                project,
+                viewport: None,
+                artifacts_dir,
+            })))
         }
         Some("artifacts") => crate::artifacts::parse(&args[1..]).map(Invocation::Artifacts),
         Some("connect") => {
@@ -1197,6 +1251,55 @@ mod tests {
                 "--messages=/tmp/m.ndjson",
             ],
             &["gherkin", "--list-steps", "--junit", "r.xml"],
+        ] {
+            assert_eq!(mode(bad).unwrap_err().code, "INVALID_ARGUMENT", "{bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn e044c_cli_gherkin_project_takes_no_feature_and_no_run_settings() {
+        let mode = |list: &[&str]| match parse_invocation(&args(list), None, None) {
+            Ok(Invocation::Gherkin(options)) => Ok(options),
+            Ok(other) => panic!("unexpected invocation: {other:?}"),
+            Err(error) => Err(error),
+        };
+        let run = mode(&[
+            "gherkin",
+            "--project",
+            "qa/nautaz.project.json",
+            "--socket",
+            "/tmp/s.sock",
+            "--base-url",
+            "http://staging",
+            "--secret",
+            "PASSWORD=x",
+            "--tags",
+            "@smoke",
+        ])
+        .unwrap();
+        assert_eq!(run.project, Some(PathBuf::from("qa/nautaz.project.json")));
+        assert_eq!(run.feature, PathBuf::new());
+        assert_eq!(run.base_url.as_deref(), Some("http://staging"));
+        let out = mode(&[
+            "gherkin",
+            "--project",
+            "p.json",
+            "--artifacts-dir",
+            "/tmp/qa",
+        ])
+        .unwrap();
+        assert_eq!(out.artifacts_dir, Some(PathBuf::from("/tmp/qa")));
+        assert!(mode(&["gherkin", "f.feature", "--artifacts-dir", "/tmp/qa"]).is_err());
+        let dry = mode(&["gherkin", "--project=p.json", "--dry-run"]).unwrap();
+        assert_eq!(dry.mode, GherkinMode::DryRun);
+        for bad in [
+            &["gherkin", "--project", "p.json", "f.feature"][..],
+            &["gherkin", "--project", "p.json", "--retries", "1"],
+            &["gherkin", "--project", "p.json", "--evidence"],
+            &["gherkin", "--project", "p.json", "--junit", "r.xml"],
+            &["gherkin", "--project", "p.json", "--steps", "s.json"],
+            &["gherkin", "--project", "p.json", "--list-steps"],
         ] {
             assert_eq!(mode(bad).unwrap_err().code, "INVALID_ARGUMENT", "{bad:?}");
         }

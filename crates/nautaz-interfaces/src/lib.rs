@@ -14,6 +14,8 @@ pub mod gherkin;
 #[cfg(feature = "gherkin")]
 pub mod gherkin_ci;
 #[cfg(feature = "gherkin")]
+pub mod gherkin_project;
+#[cfg(feature = "gherkin")]
 pub mod gherkin_promote;
 #[cfg(feature = "gherkin")]
 pub mod gherkin_runner;
