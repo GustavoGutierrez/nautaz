@@ -2463,6 +2463,7 @@ mod tests {
         // Actions that only read never appear in act, and pure overlay changes never in inspect.
         for read in [
             "status", "color", "font", "cssGrid", "viewport", "page", "style", "align", "compare",
+            "cascade",
         ] {
             assert!(!CANOPY_CHANGES.contains(&read), "{read}");
         }
@@ -3326,6 +3327,8 @@ mod tests {
         // `clear`, audit checks and `canopy style` `expect`; observe audit `assert:true`)
         // add 245, and `commands.md#` instead of `commands.md § ` frees 12: 14 705 bytes,
         // under the same cap.
+        // Spec 049 (canopy `diagnose`/`spacing`/`cascade`/`annotate`/`reference` in the two
+        // canopy action enums) adds 98: 14 803 bytes, so the cap rises to 14 850.
         for tool in tool_definitions().as_array().unwrap() {
             println!(
                 "{} {}",
@@ -3334,7 +3337,7 @@ mod tests {
             );
         }
         println!("tools/list {legacy}");
-        assert!(legacy <= 14_750, "tools/list is {legacy} bytes");
+        assert!(legacy <= 14_850, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
