@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "nautaz"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "nautaz-cef",
  "nautaz-desktop",
@@ -2263,7 +2263,9 @@ dependencies = [
  "nautaz-protocol",
  "nautaz-runtime",
  "regex",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "url",
 ]
 

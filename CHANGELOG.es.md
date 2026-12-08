@@ -11,8 +11,36 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
+Conexión guiada de agentes desde la línea de órdenes (spec 042, corte A) y una ventana de
+Ajustes nueva.
+
+### Añadido
+
+- `nautaz connect` configura un cliente MCP para que lance `nautaz mcp`: `list`, vista previa
+  (plan y huella, sin escribir nada), `--apply [--expect HUELLA]`, `--revert`, `--manual` y
+  `--json`. Clientes: Claude Code (`.mcp.json` del proyecto, o alcance de usuario con `claude
+  mcp add-json`), Codex (alcance de usuario con `codex mcp add`), Cursor (`~/.cursor/mcp.json`
+  o el `.cursor/mcp.json` del proyecto) y una opción genérica manual. Solo se toca la entrada
+  `nautaz`: el resto del archivo queda byte a byte, una segunda aplicación da `unchanged`, una
+  entrada que no escribió Nautaz es un `CONFLICT` y no se toca, se rechazan el JSON inválido y
+  un archivo cambiado desde la vista previa, y `--revert` solo quita la entrada que escribió
+  Nautaz. Las escrituras son atómicas. Comprobado con Claude Code 2.1.339 y Codex 0.174.0.
+- `nautaz doctor [--json]` comprueba el ejecutable, el endpoint (ventana o `serve`), la
+  negociación MCP y, en un espacio temporal aislado, una fixture local con un marcador (el
+  espacio se cierra siempre). Por cliente informa `configured`, `serverVerified` y
+  `agentConnected`; lo último exige una llamada real del host. Cada etapa fallida dice qué
+  hacer.
+- `nautaz mcp` registra el `clientInfo` del host (solo nombre y versión) para que `doctor`
+  sepa que el agente se conectó de verdad.
+
 ### Cambiado
 
+- Preferencias pasa a ser el modal **Ajustes**: navegación con buscador a la izquierda, con
+  secciones agrupadas (Apariencia, Ventana, Sesiones, Grabaciones y capturas, Datos y archivos,
+  Atajos de teclado, Acerca de Nautaz), y los ajustes a la derecha. Esc o un clic fuera lo
+  cierra.
 - Skill `nautaz-browser` (avisos W007, W011 y W013 de la revisión de seguridad): los ejemplos ya
   no llevan contraseñas ni PIN literales; una regla dice que el agente nunca escribe credenciales
   en una llamada y que prefiere la sesión del usuario o los secretos de Gherkin que define el

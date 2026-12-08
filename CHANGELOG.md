@@ -11,8 +11,33 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
+Guided agent connection from the command line (spec 042, slice A) and a new Settings window.
+
+### Added
+
+- `nautaz connect` configures an MCP client to launch `nautaz mcp`: `list`, preview (plan and
+  fingerprint, writes nothing), `--apply [--expect FINGERPRINT]`, `--revert`, `--manual` and
+  `--json`. Clients: Claude Code (project `.mcp.json`, or user scope through `claude mcp
+  add-json`), Codex (user scope through `codex mcp add`), Cursor (`~/.cursor/mcp.json` or the
+  project's `.cursor/mcp.json`) and a generic manual option. Only the `nautaz` entry is
+  touched: the rest of the file stays byte for byte, a second apply is `unchanged`, an entry
+  Nautaz did not write is a `CONFLICT` left untouched, invalid JSON and a file changed since
+  the preview are refused, and `--revert` removes only the entry Nautaz wrote. Writes are
+  atomic. Checked with Claude Code 2.1.339 and Codex 0.174.0.
+- `nautaz doctor [--json]` checks the executable, the endpoint (window or `serve`), the MCP
+  handshake and, in an isolated temporary space, a local fixture with a marker (the space is
+  always closed). Per client it reports `configured`, `serverVerified` and `agentConnected`;
+  the last one needs a real call from the host. Each failed stage says what to do.
+- `nautaz mcp` records the host's `clientInfo` (name and version only) so `doctor` can tell
+  that the agent really connected.
+
 ### Changed
 
+- Preferences is now the **Settings** modal: a searchable navigation on the left with grouped
+  sections (Appearance, Window, Sessions, Recordings and screenshots, Data and files, Keyboard
+  shortcuts, About Nautaz) and the settings on the right. Esc or a click outside closes it.
 - Skill `nautaz-browser` (security review findings W007, W011, W013): the examples no longer
   carry literal passwords or PINs; a hard rule says agents never write credentials into a tool
   call themselves and prefer the user's session or Gherkin secrets set by the user; the
