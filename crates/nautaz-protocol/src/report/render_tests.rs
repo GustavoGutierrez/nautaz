@@ -226,6 +226,7 @@ fn e01_hidden_charts_and_empty_sections_render_no_empty_charts() {
     selected["findings"] = json!([]);
     selected["steps"] = json!([]);
     selected["network"]["available"] = json!(false);
+    selected["diagnostics"]["available"] = json!(false);
     selected["summary"]["outcome"] = json!({});
     let html = render_report_html(&ReportRender {
         report: &selected,
@@ -238,4 +239,73 @@ fn e01_hidden_charts_and_empty_sections_render_no_empty_charts() {
     assert!(!html.contains("<svg"));
     assert!(!html.contains("id=\"charts\""));
     assert!(html.contains(ReportLocale::Es.text(ReportKey::NoFindings)));
+}
+
+#[test]
+fn e06_diagnostics_render_waterfall_correlation_lab_and_partial_comparison() {
+    let (mut selected, manifest, brand) = prepared(ReportLocale::En);
+    let base = json!({"runId": "base-run", "conditions": selected["conditions"].clone(),
+                      "lab": {"metrics": [{"name": "lcp", "median": 900.0, "samples": 3, "available": true}]}});
+    let change = json!({"runId": "this-run", "conditions": selected["conditions"].clone(),
+                        "lab": {"metrics": [{"name": "lcp", "median": 1500.0, "samples": 3, "available": true}]}});
+    selected["diagnostics"]["comparison"] = compare_runs(&base, &change);
+    let html = render_report_html(&ReportRender {
+        report: &selected,
+        manifest: &manifest,
+        brand: &brand,
+        locale: ReportLocale::En,
+        assets: ReportAssets::Relative,
+    })
+    .unwrap();
+    assert!(html.contains("id=\"diagnostics\""));
+    assert!(html.contains("class=\"waterfall\""));
+    assert!(html.contains("href=\"#diagnostics\""));
+    // The 404 links to the step that was running (navigate, #1).
+    assert!(html.contains("id=\"wf-2\""));
+    assert!(html.contains("<a href=\"#step-1\">#1</a>"));
+    // The console error links back to its step (#4 upload, the last command before it).
+    assert!(html.contains("<a href=\"#step-4\">#4</a>"));
+    // Lab: no metrics call → not measured, said in words.
+    assert!(html.contains(ReportLocale::En.text(ReportKey::ReasonNotMeasured)));
+    // Comparison: LCP compared with its difference, INP partial with the reason.
+    assert!(html.contains("+600 ms (+66.7 %)"));
+    assert!(html.contains("partial · no data in either run"));
+    assert!(html.contains("id=\"f-text\""));
+}
+
+#[test]
+fn e06_suite_scenarios_show_cells_retries_and_only_relative_report_links() {
+    let mut inputs = inputs();
+    inputs.gherkin = Some(json!({"runs": [{
+        "feature": "Shop smoke", "cell": "smoke-mobile",
+        "scenarios": [{
+            "name": "Sign in", "status": "passed", "durationMs": 1200, "flaky": true,
+            "evidence": {"report": "smoke-mobile/evidence/01-sign-in/report.html"},
+            "attempts": [{"failure": "assertion", "error": "expected Welcome", "durationMs": 900,
+                          "evidence": {"report": "/abs/elsewhere/report.html"}}],
+            "steps": []
+        }]
+    }]}));
+    let mut report = build_report(&inputs);
+    assert_eq!(report["summary"]["flaky"], 1);
+    assert_eq!(report["summary"]["retries"], 1);
+    assert_eq!(report["scenarios"][0]["attempts"], 2);
+    apply_report_profile(&mut report, ReportProfile::Share);
+    let options = parse_report_export_options("export", &ReportExportRequest::default()).unwrap();
+    let (selected, items) = select_report(&report, &options).unwrap();
+    let brand = ResolvedBrand::nautaz(crate::brand_fixture(), None);
+    let manifest = report_manifest(&selected, &items, &options, ReportLocale::Es, &brand);
+    let html = render_report_html(&ReportRender {
+        report: &selected,
+        manifest: &manifest,
+        brand: &brand,
+        locale: ReportLocale::Es,
+        assets: ReportAssets::Relative,
+    })
+    .unwrap();
+    assert!(html.contains("smoke-mobile"));
+    assert!(html.contains("<a href=\"smoke-mobile/evidence/01-sign-in/report.html\">Abrir</a>"));
+    assert!(html.contains("Intento 1 · assertion · expected Welcome"));
+    assert!(!html.contains("href=\"/abs"));
+    assert!(html.contains("intermitente"));
 }

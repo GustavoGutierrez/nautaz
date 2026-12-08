@@ -84,6 +84,10 @@ pub fn ctrf_report(
             "rawStatus": raw,
             "flaky": test["flaky"] == true,
         });
+        // Spec 044-C: a retried scenario keeps how many attempts failed before.
+        if let Some(retries) = test["retries"].as_u64().filter(|r| *r > 0) {
+            entry["retries"] = json!(retries);
+        }
         if let Some(browser) = &browser {
             entry["browser"] = json!(browser);
         }
@@ -151,18 +155,15 @@ pub fn ctrf_report(
                 }
             }
             "scenario" => {
-                if let Some(s) = selected["scenarios"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|s| {
-                        format!(
-                            "{}: {}",
-                            s["feature"].as_str().unwrap_or(""),
-                            s["name"].as_str().unwrap_or("")
-                        ) == test["name"].as_str().unwrap_or("")
-                    })
-                {
+                let index = test["id"]
+                    .as_str()
+                    .and_then(|id| id.strip_prefix("scenario-"))
+                    .and_then(|n| n.parse::<usize>().ok());
+                if let Some(s) = index.and_then(|i| selected["scenarios"].get(i)) {
+                    // Spec 044-C: the failed attempts of a retried scenario.
+                    if s["retries"].as_array().is_some_and(|r| !r.is_empty()) {
+                        extra.insert("nautaz.attempts".into(), s["retries"].clone());
+                    }
                     entry["tags"] = s["tags"].clone();
                     entry["steps"] = json!(s["steps"]
                         .as_array()

@@ -60,8 +60,9 @@ pub struct ReportExportOptions {
 }
 
 /// Sections the export can hide. The summary and the coverage notes always stay.
-pub const REPORT_HIDEABLE_SECTIONS: [&str; 10] = [
+pub const REPORT_HIDEABLE_SECTIONS: [&str; 11] = [
     "conditions",
+    "diagnostics",
     "charts",
     "steps",
     "replay",
@@ -480,6 +481,18 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
             }
         }
     }
+    // Spec 044-C (E06): waterfall, step correlation and lab series.
+    let diagnostics = build_diagnostics(timeline, inputs.network.as_ref());
+    for row in console.iter_mut() {
+        if let Some(link) = diagnostics["console"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["seq"] == row["seq"])
+        {
+            row["stepSeq"] = link["stepSeq"].clone();
+        }
+    }
     findings.sort_by(|a, b| {
         let key = |f: &Value| {
             let status = match f["status"].as_str() {
@@ -534,44 +547,13 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
             0,
         ),
     };
-    // Gherkin scenarios, when the runner's JSON report is part of the inputs.
-    let mut scenarios = Vec::new();
-    let feature = inputs
+    // Gherkin scenarios, when the runner's JSON report (one feature, or a suite of them:
+    // `{"runs": [...]}`) is part of the inputs. Spec 044-C: retries keep every failed attempt.
+    let scenarios = inputs
         .gherkin
         .as_ref()
-        .and_then(|g| g["feature"].as_str())
-        .unwrap_or("");
-    for scenario in inputs
-        .gherkin
-        .as_ref()
-        .and_then(|g| g["scenarios"].as_array())
-        .into_iter()
-        .flatten()
-    {
-        let steps: Vec<Value> = scenario["steps"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|step| {
-                json!({
-                    "keyword": step["keyword"], "text": step["text"],
-                    "status": scenario_status(step["status"].as_str().unwrap_or("")),
-                    "code": step.get("code").cloned().unwrap_or(Value::Null),
-                })
-            })
-            .collect();
-        scenarios.push(json!({
-            "feature": feature,
-            "name": scenario["name"],
-            "status": scenario_status(scenario["status"].as_str().unwrap_or("")),
-            "durationMs": scenario["durationMs"].as_u64().unwrap_or(0),
-            "tags": scenario["tags"].clone(),
-            "error": scenario.get("error").cloned().unwrap_or(Value::Null),
-            "attempts": 1,
-            "flaky": false,
-            "steps": steps,
-        }));
-    }
+        .map(gherkin_scenarios)
+        .unwrap_or_default();
     // Tests: the units CTRF and the outcome chart count.
     let mut tests = Vec::new();
     let failed_commands = steps
@@ -615,15 +597,20 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
             "flaky": false,
         }));
     }
-    for scenario in &scenarios {
+    for (index, scenario) in scenarios.iter().enumerate() {
+        let cell = scenario["cell"]
+            .as_str()
+            .map(|c| format!("[{c}] "))
+            .unwrap_or_default();
         tests.push(json!({
-            "id": format!("scenario-{}", scenario["name"].as_str().unwrap_or("")),
+            "id": format!("scenario-{index:04}"),
             "kind": "scenario",
-            "name": format!("{feature}: {}", scenario["name"].as_str().unwrap_or("")),
+            "name": format!("{cell}{}: {}", scenario["feature"].as_str().unwrap_or(""), scenario["name"].as_str().unwrap_or("")),
             "status": scenario["status"],
             "durationMs": scenario["durationMs"],
             "seq": Value::Null,
-            "flaky": false,
+            "flaky": scenario["flaky"],
+            "retries": scenario["retries"].as_array().map_or(0, Vec::len),
         }));
     }
     let mut outcome = serde_json::Map::new();
@@ -703,8 +690,8 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
             "failedRequests": failed_total,
             "attachments": attachments.iter().filter(|a| !a.missing).count(),
             "outcome": outcome,
-            "retries": 0,
-            "flaky": 0,
+            "retries": scenarios.iter().map(|s| s["retries"].as_array().map_or(0, Vec::len)).sum::<usize>(),
+            "flaky": scenarios.iter().filter(|s| s["flaky"] == true).count(),
         },
         "tests": tests,
         "steps": steps,
@@ -714,12 +701,69 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
         "events": events,
         "network": network,
         "scenarios": scenarios,
+        "diagnostics": diagnostics,
         "attachments": attachments,
         // Spec 044-B (E03): the session promoted to a case (up to its first failure); the
         // renderer writes it as Gherkin in the report's language. Never run by the report.
         "case": promote_case(timeline, &PromoteOptions::default()).unwrap_or(Value::Null),
         "coverage": {"notes": notes, "truncated": timeline["truncated"] == true, "counts": counts},
     })
+}
+
+/// Scenarios of the runner's JSON report: one feature (`{feature, scenarios}`) or a suite
+/// (`{runs: [{feature, cell?, scenarios}]}`). Spec 044-C: `retries` lists the failed
+/// attempts before the final one (with their evidence report), `flaky` a later pass.
+fn gherkin_scenarios(gherkin: &Value) -> Vec<Value> {
+    let runs: Vec<&Value> = match gherkin["runs"].as_array() {
+        Some(runs) => runs.iter().collect(),
+        None => vec![gherkin],
+    };
+    let mut out = Vec::new();
+    for run in runs {
+        let feature = run["feature"].as_str().unwrap_or("");
+        for scenario in run["scenarios"].as_array().into_iter().flatten() {
+            let steps: Vec<Value> = scenario["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|step| {
+                    json!({
+                        "keyword": step["keyword"], "text": step["text"],
+                        "status": scenario_status(step["status"].as_str().unwrap_or("")),
+                        "code": step.get("code").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            let retries: Vec<Value> = scenario["attempts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, a)| {
+                    json!({
+                        "attempt": i + 1, "failure": a["failure"], "error": a["error"],
+                        "durationMs": a["durationMs"], "report": a["evidence"]["report"],
+                    })
+                })
+                .collect();
+            out.push(json!({
+                "feature": feature,
+                "cell": run.get("cell").cloned().unwrap_or(Value::Null),
+                "name": scenario["name"],
+                "status": scenario_status(scenario["status"].as_str().unwrap_or("")),
+                "failure": scenario.get("failure").cloned().unwrap_or(Value::Null),
+                "durationMs": scenario["durationMs"].as_u64().unwrap_or(0),
+                "tags": scenario["tags"].clone(),
+                "error": scenario.get("error").cloned().unwrap_or(Value::Null),
+                "attempts": retries.len() + 1,
+                "retries": retries,
+                "flaky": scenario["flaky"] == true,
+                "report": scenario["evidence"]["report"],
+                "steps": steps,
+            }));
+        }
+    }
+    out
 }
 
 /// One 043 audit finding shaped like an axe-core result (plus our status/fingerprint).
@@ -941,10 +985,17 @@ pub fn select_report(
     }
     for section in &options.hidden {
         match section.as_str() {
-            "network" => selected["network"]["failed"] = json!([]),
+            "network" => {
+                selected["network"]["failed"] = json!([]);
+                // Spec 044-C: the waterfall lists the same URLs.
+                if selected["diagnostics"].is_object() {
+                    selected["diagnostics"]["waterfall"]["requests"] = json!([]);
+                }
+            }
             "conditions" => selected["conditions"] = json!({}),
             "charts" | "frames" | "replay" => {}
             "case" => selected["case"] = Value::Null,
+            "diagnostics" => selected["diagnostics"] = Value::Null,
             other => selected[other] = json!([]),
         }
     }

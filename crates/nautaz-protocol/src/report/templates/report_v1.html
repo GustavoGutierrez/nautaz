@@ -59,6 +59,7 @@
   <label>{{t_filter_space}}<select id="f-space"><option value="">{{t_filter_all}}</option>{{space_options}}</select></label>
   <label>{{t_filter_severity}}<select id="f-severity"><option value="">{{t_filter_all}}</option>{{severity_options}}</select></label>
   <label>{{t_filter_type}}<select id="f-type"><option value="">{{t_filter_all}}</option>{{type_options}}</select></label>
+  <label>{{t_filter_text}}<input type="search" id="f-text" autocomplete="off" spellcheck="false"></label>
   <span class="count">{{t_showing}}: <span id="f-count">{{row_count}}</span></span>
   <button type="button" id="nav-prev">{{t_prev_step}}</button>
   <button type="button" id="nav-next">{{t_next_step}}</button>
@@ -74,6 +75,7 @@
 {{case_section}}
 {{console_section}}
 {{network_section}}
+{{diagnostics_section}}
 {{frames_section}}
 
 <!-- ===== Coverage and limits (always present) ===== -->

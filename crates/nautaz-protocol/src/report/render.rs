@@ -706,6 +706,7 @@ impl Page<'_> {
         if scenarios.is_empty() {
             return Ok(SafeHtml::default());
         }
+        let has_cells = scenarios.iter().any(|s| s["cell"].is_string());
         let mut rows = SafeHtml::default();
         for (i, s) in scenarios.iter().enumerate() {
             let status = s["status"].as_str().unwrap_or("");
@@ -722,8 +723,27 @@ impl Page<'_> {
                     )
                 })
                 .collect();
-            let cells = SafeHtml::join([
-                td("", SafeHtml::text(s["name"].as_str().unwrap_or("")))?,
+            let mut name = SafeHtml::text(s["name"].as_str().unwrap_or(""));
+            if let Some(feature) = s["feature"].as_str().filter(|f| !f.is_empty()) {
+                name.push(&SafeHtml::trusted("<div class=\"sub\">"));
+                name.push(&SafeHtml::text(feature));
+                name.push(&SafeHtml::trusted("</div>"));
+            }
+            // Spec 044-C: the earlier attempts of a retried scenario stay visible.
+            name.push(&self.scenario_extra(s)?);
+            let report = match s["report"].as_str() {
+                Some(path) => self.report_link(path)?,
+                None => SafeHtml::default(),
+            };
+            let mut cells = vec![];
+            if has_cells {
+                cells.push(td(
+                    "mono",
+                    SafeHtml::text(s["cell"].as_str().unwrap_or("")),
+                )?);
+            }
+            cells.extend([
+                td("", name)?,
                 td("", badge(self.l, status)?)?,
                 td(
                     "num",
@@ -731,7 +751,9 @@ impl Page<'_> {
                 )?,
                 td("num", SafeHtml::text(&s["attempts"].to_string()))?,
                 td("mono detail", SafeHtml::text(&steps.join("\n")))?,
+                td("", report)?,
             ]);
+            let cells = SafeHtml::join(cells);
             let space = self.r.report["spaces"][0].as_str().unwrap_or("");
             rows.push(&self.row(
                 &format!("scenario-{i}"),
@@ -742,16 +764,19 @@ impl Page<'_> {
                 cells,
             )?);
         }
-        let body = table(
-            &[
-                (self.t(ReportKey::ColScenario), ""),
-                (self.t(ReportKey::ColStatus), ""),
-                (self.t(ReportKey::ColDuration), "num"),
-                (self.t(ReportKey::ColAttempts), "num"),
-                (self.t(ReportKey::StepsTitle), ""),
-            ],
-            rows,
-        )?;
+        let mut heads = vec![];
+        if has_cells {
+            heads.push((self.t(ReportKey::ColCell), ""));
+        }
+        heads.extend([
+            (self.t(ReportKey::ColScenario), ""),
+            (self.t(ReportKey::ColStatus), ""),
+            (self.t(ReportKey::ColDuration), "num"),
+            (self.t(ReportKey::ColAttempts), "num"),
+            (self.t(ReportKey::StepsTitle), ""),
+            (self.t(ReportKey::ColReport), ""),
+        ]);
+        let body = table(&heads, rows)?;
         section("scenarios", self.t(ReportKey::ScenariosTitle), body)
     }
 
@@ -935,6 +960,7 @@ impl Page<'_> {
                 td("", SafeHtml::text(c["level"].as_str().unwrap_or("")))?,
                 td("mono detail", SafeHtml::text(&json_text(&c["message"])))?,
                 td("mono detail", SafeHtml::text(&source))?,
+                td("", self.console_step(c)?)?,
             ]);
             rows.push(&self.row(
                 &format!("console-{seq}"),
@@ -952,6 +978,7 @@ impl Page<'_> {
                 (self.t(ReportKey::ColLevel), ""),
                 (self.t(ReportKey::ColMessage), ""),
                 (self.t(ReportKey::ColSource), ""),
+                (self.t(ReportKey::ColStep), ""),
             ],
             rows,
         )?;
@@ -1746,6 +1773,11 @@ pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> 
     } else {
         p.case()?
     };
+    let diagnostics = if hidden("diagnostics") {
+        SafeHtml::default()
+    } else {
+        p.diagnostics()?
+    };
     let scenarios = p.scenarios()?;
     let frames = p.frames()?;
     let mut toc = SafeHtml::default();
@@ -1773,6 +1805,11 @@ pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> 
         ("case", ReportKey::CaseTitle, !case.is_empty()),
         ("console", ReportKey::ConsoleTitle, !console.is_empty()),
         ("network", ReportKey::NetworkTitle, !network.is_empty()),
+        (
+            "diagnostics",
+            ReportKey::DiagnosticsTitle,
+            !diagnostics.is_empty(),
+        ),
         ("frames", ReportKey::FramesTitle, !frames.is_empty()),
         ("coverage", ReportKey::CoverageTitle, true),
     ] {
@@ -1790,6 +1827,9 @@ pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> 
         .sum::<usize>()
         + report["assertions"].as_array().map_or(0, Vec::len)
         + report["network"]["failed"].as_array().map_or(0, Vec::len)
+        + report["diagnostics"]["waterfall"]["requests"]
+            .as_array()
+            .map_or(0, Vec::len)
         + report["scenarios"].as_array().map_or(0, Vec::len);
     let palette_dark = match &brand.dark {
         Some(dark) => format!(
@@ -1867,6 +1907,7 @@ pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> 
             ("case_section", html(case)),
             ("console_section", html(console)),
             ("network_section", html(network)),
+            ("diagnostics_section", html(diagnostics)),
             ("frames_section", html(frames)),
             ("coverage_notes", html(coverage_notes)),
             ("selection_notes", html(selection_notes)),
@@ -1919,6 +1960,9 @@ fn replay_event(data: &Value) -> String {
         words.join(" · ")
     }
 }
+
+#[path = "render_diag.rs"]
+mod render_diag;
 
 #[cfg(test)]
 #[path = "render_tests.rs"]

@@ -41,7 +41,7 @@ pub fn ctrf_status(status: &str) -> &'static str {
     }
 }
 
-/// SARIF `level` (documented mapping; the SARIF export is planned, not implemented).
+/// SARIF `level` of a failed result (spec 044-C `report.sarif`; other kinds use `none`).
 pub fn sarif_level(severity: &str) -> &'static str {
     match severity {
         "critical" | "serious" => "error",

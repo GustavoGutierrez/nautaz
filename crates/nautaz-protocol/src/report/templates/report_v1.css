@@ -115,3 +115,22 @@ pre.code{margin:8px 0 0;padding:12px 16px;background:var(--surface-muted);border
 @media (max-width:760px){.replay{grid-template-columns:1fr}.rp-stage{position:static}}
 @media print{.rp-controls,.rp-scrub,.rp-status{display:none}.rp-events{max-height:none}}
 #case h3{margin:24px 0 0}
+/* Spec 044-C: diagnostics (network waterfall, correlation, lab metrics, comparison) */
+.filters input[type=search]{font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:32px;padding:4px 8px;min-width:180px}
+figure.chart.wide{margin:16px 0 12px}
+.wf-scroll{overflow-x:auto}.wf-scroll svg.waterfall{min-width:720px}
+svg .grid{stroke:var(--border);stroke-width:1}
+svg .m-ph-connection{fill:color-mix(in srgb,var(--series) 40%,var(--surface))}
+svg .m-ph-waiting{fill:color-mix(in srgb,var(--series) 70%,var(--surface))}
+svg .m-ph-download{fill:var(--series)}
+svg [class^=m-ph-]{stroke:var(--surface);stroke-width:1}
+svg .wf-track{fill:var(--text-muted)}
+svg .wf-open{fill:none;stroke:var(--text-muted);stroke-width:1.5;stroke-dasharray:4 3}
+.sw.m-series{background:var(--series)}
+.sw.m-ph-connection{background:color-mix(in srgb,var(--series) 40%,var(--surface))}
+.sw.m-ph-waiting{background:color-mix(in srgb,var(--series) 70%,var(--surface))}
+.sw.m-ph-download{background:var(--series)}
+.sw.m-open{border:1.5px dashed var(--text-muted)}
+#diagnostics h3{margin:24px 0 8px}
+tr.partial td{color:var(--text-muted)}
+p.retry{margin:4px 0 0;font-size:12px;line-height:18px}

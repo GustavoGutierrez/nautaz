@@ -6,7 +6,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; font-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;sha256-nwf2d5X4ljkh5NyvWqfAp521K5czZg6CPUt8C9rS2NA=&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; font-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;sha256-gOeuT2mvSWncQhN9GYf+Q5lfhq17uaxQspLZqkSsqls=&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">
 <meta name="referrer" content="no-referrer">
 <meta name="generator" content="Nautaz Browser 0.7.0">
 <title>QA evidence report · 11111111-2222-3333-4444-555555555555</title>
@@ -129,6 +129,25 @@ pre.code{margin:8px 0 0;padding:12px 16px;background:var(--surface-muted);border
 @media (max-width:760px){.replay{grid-template-columns:1fr}.rp-stage{position:static}}
 @media print{.rp-controls,.rp-scrub,.rp-status{display:none}.rp-events{max-height:none}}
 #case h3{margin:24px 0 0}
+/* Spec 044-C: diagnostics (network waterfall, correlation, lab metrics, comparison) */
+.filters input[type=search]{font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:32px;padding:4px 8px;min-width:180px}
+figure.chart.wide{margin:16px 0 12px}
+.wf-scroll{overflow-x:auto}.wf-scroll svg.waterfall{min-width:720px}
+svg .grid{stroke:var(--border);stroke-width:1}
+svg .m-ph-connection{fill:color-mix(in srgb,var(--series) 40%,var(--surface))}
+svg .m-ph-waiting{fill:color-mix(in srgb,var(--series) 70%,var(--surface))}
+svg .m-ph-download{fill:var(--series)}
+svg [class^=m-ph-]{stroke:var(--surface);stroke-width:1}
+svg .wf-track{fill:var(--text-muted)}
+svg .wf-open{fill:none;stroke:var(--text-muted);stroke-width:1.5;stroke-dasharray:4 3}
+.sw.m-series{background:var(--series)}
+.sw.m-ph-connection{background:color-mix(in srgb,var(--series) 40%,var(--surface))}
+.sw.m-ph-waiting{background:color-mix(in srgb,var(--series) 70%,var(--surface))}
+.sw.m-ph-download{background:var(--series)}
+.sw.m-open{border:1.5px dashed var(--text-muted)}
+#diagnostics h3{margin:24px 0 8px}
+tr.partial td{color:var(--text-muted)}
+p.retry{margin:4px 0 0;font-size:12px;line-height:18px}
 
 :root{ --primary:#236F7A;--on-primary:#F6F8F7;--accent:#D6AE60;--text:#172A30;--text-muted:#49636C;--background:#F6F8F7;--surface:#FFFFFF;--surface-muted:#E7EEF0;--border:#CBD7DB;--danger:#B23C35;--warning:#855A16;--info:#285F99;--series:#103E48;--pass:#236F7A; }
 @media (prefers-color-scheme: dark){:root{--primary:#236F7A;--on-primary:#F6F8F7;--accent:#D6AE60;--text:#172A30;--text-muted:#49636C;--background:#F6F8F7;--surface:#FFFFFF;--surface-muted:#E7EEF0;--border:#CBD7DB;--danger:#B23C35;--warning:#855A16;--info:#285F99;--series:#103E48;--pass:#236F7A;}.brand .sym-light{display:none}.brand .sym-dark{display:inline}}</style>
@@ -163,7 +182,7 @@ pre.code{margin:8px 0 0;padding:12px 16px;background:var(--surface-muted);border
 <p class="notice" role="note">Redaction applied: 4 values. This report only shows recorded evidence. Opening it never re-executes anything or contacts the tested site.</p>
 
 
-<nav class="toc" aria-label="Contents"><ol><li><a href="#summary">Summary</a></li><li><a href="#charts">Charts</a></li><li><a href="#conditions">Conditions</a></li><li><a href="#steps">Steps</a></li><li><a href="#replay">Replay</a></li><li><a href="#assertions">Assertions and visual diffs</a></li><li><a href="#findings">Findings</a></li><li><a href="#case">Repeatable case</a></li><li><a href="#console">Console errors</a></li><li><a href="#network">Network</a></li><li><a href="#frames">Frames</a></li><li><a href="#coverage">Coverage and limits</a></li></ol></nav>
+<nav class="toc" aria-label="Contents"><ol><li><a href="#summary">Summary</a></li><li><a href="#charts">Charts</a></li><li><a href="#conditions">Conditions</a></li><li><a href="#steps">Steps</a></li><li><a href="#replay">Replay</a></li><li><a href="#assertions">Assertions and visual diffs</a></li><li><a href="#findings">Findings</a></li><li><a href="#case">Repeatable case</a></li><li><a href="#console">Console errors</a></li><li><a href="#network">Network</a></li><li><a href="#diagnostics">Diagnostics</a></li><li><a href="#frames">Frames</a></li><li><a href="#coverage">Coverage and limits</a></li></ol></nav>
 
 <!-- ===== Summary ===== -->
 <section id="summary" aria-labelledby="h-summary">
@@ -177,7 +196,8 @@ pre.code{margin:8px 0 0;padding:12px 16px;background:var(--surface-muted);border
   <label>Space<select id="f-space"><option value="">All</option><option value="s1">s1</option></select></label>
   <label>Severity<select id="f-severity"><option value="">All</option><option value="serious">serious</option><option value="info">info</option></select></label>
   <label>Type<select id="f-type"><option value="">All</option><option value="step">step</option><option value="assertion">assertion</option><option value="finding">finding</option><option value="console">console</option><option value="network">network</option><option value="event">event</option></select></label>
-  <span class="count">Rows shown: <span id="f-count">14</span></span>
+  <label>Search<input type="search" id="f-text" autocomplete="off" spellcheck="false"></label>
+  <span class="count">Rows shown: <span id="f-count">17</span></span>
   <button type="button" id="nav-prev">Previous step</button>
   <button type="button" id="nav-next">Next step</button>
 </div>
@@ -266,11 +286,15 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
 </section>
 <section id="console" aria-labelledby="h-console">
   <h2 id="h-console">Console errors</h2>
-  <div class="table-wrap"><table><thead><tr><th scope="col" class="num">#</th><th scope="col" class="num">Time</th><th scope="col" class="">Level</th><th scope="col" class="">Message</th><th scope="col" class="">Source</th></tr></thead><tbody><tr id="console-5" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="console"><td class="num">5</td><td class="num">700 ms</td><td class="">error</td><td class="mono detail">Uncaught &lt;b&gt;TypeError&lt;/b&gt;: x is undefined</td><td class="mono detail">http://127.0.0.1:8080/app.js?key=%5Bredacted%5D:12</td></tr></tbody></table></div>
+  <div class="table-wrap"><table><thead><tr><th scope="col" class="num">#</th><th scope="col" class="num">Time</th><th scope="col" class="">Level</th><th scope="col" class="">Message</th><th scope="col" class="">Source</th><th scope="col" class="">Step</th></tr></thead><tbody><tr id="console-5" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="console"><td class="num">5</td><td class="num">700 ms</td><td class="">error</td><td class="mono detail">Uncaught &lt;b&gt;TypeError&lt;/b&gt;: x is undefined</td><td class="mono detail">http://127.0.0.1:8080/app.js?key=%5Bredacted%5D:12</td><td class=""><a href="#step-4">#4</a></td></tr></tbody></table></div>
 </section>
 <section id="network" aria-labelledby="h-network">
   <h2 id="h-network">Network</h2>
   <div class="tiles"><div class="tile"><div class="label">Requests</div><div class="value">4</div><div class="delta"></div></div><div class="tile"><div class="label">Failed requests</div><div class="value">2</div><div class="delta"></div></div><div class="tile"><div class="label">Received</div><div class="value">2.0 KiB</div><div class="delta"></div></div></div><div class="table-wrap"><table><thead><tr><th scope="col" class="">Method</th><th scope="col" class="">URL</th><th scope="col" class="">Error</th><th scope="col" class="">Type</th><th scope="col" class="num">Duration</th></tr></thead><tbody><tr id="request-2" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="network"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:8080/missing.js</td><td class="mono">404</td><td class="">script</td><td class="num">5 ms</td></tr><tr id="request-3" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="network"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:9/down.png</td><td class="mono">ERR_CONNECTION_REFUSED</td><td class="">image</td><td class="num">1 ms</td></tr></tbody></table></div>
+</section>
+<section id="diagnostics" aria-labelledby="h-diagnostics">
+  <h2 id="h-diagnostics">Diagnostics</h2>
+  <p class="notice info" role="note">Lab data of this run, correlated by time: each request and console error is linked to the step that was running (or the last one before it). Network phases come from Resource Timing when a metrics call recorded it; otherwise a bar runs from start to end and the table says why.</p><figure class="chart wide" aria-labelledby="cap-chart-waterfall"><figcaption id="cap-chart-waterfall">Network waterfall</figcaption><div class="wf-scroll"><svg class="waterfall" viewBox="0 0 900 94" role="img" aria-hidden="true" focusable="false"><line class="grid" x1="230" y1="20" x2="230" y2="92"/><text class="muted" x="230" y="14" text-anchor="start">0 ms</text><line class="grid" x1="428.7" y1="20" x2="428.7" y2="92"/><text class="muted" x="428.7" y="14" text-anchor="middle">20 ms</text><line class="grid" x1="627.3" y1="20" x2="627.3" y2="92"/><text class="muted" x="627.3" y="14" text-anchor="middle">40 ms</text><line class="grid" x1="826" y1="20" x2="826" y2="92"/><text class="muted" x="826" y="14" text-anchor="middle">60 ms</text><text x="222" y="39" text-anchor="end">/login</text><rect class="m-series" x="428.7" y="29" width="298" height="12" rx="3"><title>/login: 20 ms + 30 ms</title></rect><text x="732.7" y="39">30 ms</text><text x="222" y="61" text-anchor="end">✗ /missing.js</text><rect class="m-fail" x="627.3" y="51" width="49.7" height="12" rx="3"><title>✗ /missing.js: 40 ms + 5 ms</title></rect><text x="683" y="61">5 ms</text><text x="222" y="83" text-anchor="end">✗ /down.png</text><rect class="m-fail" x="637.3" y="73" width="9.9" height="12" rx="3"><title>✗ /down.png: 41 ms + 1 ms</title></rect><text x="653.2" y="83">1 ms</text></svg></div><ul class="legend"><li><span class="sw m-ph-connection" aria-hidden="true"></span>Connection (DNS, TCP, TLS)</li><li><span class="sw m-ph-waiting" aria-hidden="true"></span>Waiting (time to first byte)</li><li><span class="sw m-ph-download" aria-hidden="true"></span>Download</li><li><span class="sw m-series" aria-hidden="true"></span>Start to end (no phases)</li><li><span class="sw m-open" aria-hidden="true"></span>Not finished</li><li><span class="sw m-fail" aria-hidden="true"></span>✗ fail</li></ul></figure><div class="table-wrap"><table><thead><tr><th scope="col" class="">Method</th><th scope="col" class="">URL</th><th scope="col" class="">Error</th><th scope="col" class="">Type</th><th scope="col" class="">Step</th><th scope="col" class="num">Start</th><th scope="col" class="num">Duration</th><th scope="col" class="">Phases</th></tr></thead><tbody><tr id="wf-1" class="" tabindex="-1" data-filterable data-space="s1" data-severity="info" data-type="network"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:8080/login</td><td class="mono">200</td><td class="">document</td><td class=""><a href="#step-1">#1</a></td><td class="num">20 ms</td><td class="num">30 ms</td><td class="detail">not measured: no metrics call in this run</td></tr><tr id="wf-2" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="network"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:8080/missing.js</td><td class="mono">404</td><td class="">script</td><td class=""><a href="#step-1">#1</a></td><td class="num">40 ms</td><td class="num">5 ms</td><td class="detail">not measured: no metrics call in this run</td></tr><tr id="wf-3" class="fail" tabindex="-1" data-filterable data-space="s1" data-severity="serious" data-type="network"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:9/down.png</td><td class="mono">ERR_CONNECTION_REFUSED</td><td class="">image</td><td class=""><a href="#step-1">#1</a></td><td class="num">41 ms</td><td class="num">1 ms</td><td class="detail">not measured: no metrics call in this run</td></tr></tbody></table></div><h3>Steps, requests and console errors</h3><div class="table-wrap"><table><thead><tr><th scope="col" class="">Step</th><th scope="col" class="">Action</th><th scope="col" class="">Result</th><th scope="col" class="num">Requests</th><th scope="col" class="">Console errors</th></tr></thead><tbody><tr><td class=""><a href="#step-1">#1</a></td><td class="mono">navigate</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>pass</span></td><td class="num">3 (Failed requests: 2)</td><td class=""></td></tr><tr><td class=""><a href="#step-4">#4</a></td><td class="mono">upload</td><td class=""><span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>pass</span></td><td class="num">0</td><td class=""><a href="#console-5">#5</a></td></tr><tr><td class=""><a href="#step-6">#6</a></td><td class="mono">expect</td><td class=""><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>fail</span></td><td class="num">0</td><td class=""></td></tr><tr><td class=""><a href="#step-8">#8</a></td><td class="mono">click</td><td class=""><span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>fail</span></td><td class="num">0</td><td class=""></td></tr></tbody></table></div><h3>Lab metrics of this run</h3><p class="empty">Lab data, not field data: each metrics or trace call is one sample. Run three or more under the same conditions before comparing medians.</p><div class="table-wrap"><table><thead><tr><th scope="col" class="">Metric</th><th scope="col" class="num">Samples</th><th scope="col" class="num">Median</th><th scope="col" class="num">Min – max</th><th scope="col" class="">Note</th></tr></thead><tbody><tr><td class="">TTFB</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no metrics call in this run</td></tr><tr><td class="">FCP</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no metrics call in this run</td></tr><tr><td class="">LCP</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no metrics call in this run</td></tr><tr><td class="">CLS</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no metrics call in this run</td></tr><tr><td class="">DOMContentLoaded</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no metrics call in this run</td></tr><tr><td class="">Load event</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no metrics call in this run</td></tr><tr><td class="">INP</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no metrics call in this run</td></tr><tr><td class="">Total blocking time</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no trace in this run</td></tr><tr><td class="">Long tasks</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no trace in this run</td></tr><tr><td class="">Layout shifts</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="">not measured: no trace in this run</td></tr></tbody></table></div>
 </section>
 <section id="frames" aria-labelledby="h-frames">
   <h2 id="h-frames">Frames</h2>
@@ -288,7 +312,7 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
 <footer class="report-footer">
   
   <p>Attachments hash: <span class="mono">d094f98edde47f77c2b71dcd6cbbd0dec09f49a6fd433893ef6c31570aa90831</span></p>
-  <p>Manifest hash: <span class="mono">f77358a347cdda55c8342ead8ee2720ae753748319069fa908717812d54bc9a1</span></p>
+  <p>Manifest hash: <span class="mono">c4fe8c4947781ba4f5d8b3fae5163a752c35022842b22e8a38ef623f2b9acf2e</span></p>
   <p>Generated with Nautaz Browser 0.7.0 · Manrope typeface, SIL Open Font License 1.1.</p>
 </footer>
 </div>
@@ -296,15 +320,19 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
   "use strict";
   var byId = function (id) { return document.getElementById(id); };
   var filters = { space: byId("f-space"), severity: byId("f-severity"), type: byId("f-type") };
+  var search = byId("f-text");
   var rows = document.querySelectorAll("[data-filterable]");
   function apply() {
     var shown = 0;
+    var needle = search ? search.value.trim().toLowerCase() : "";
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i], visible = true;
       for (var key in filters) {
         var value = filters[key] ? filters[key].value : "";
         if (value && row.getAttribute("data-" + key) !== value) { visible = false; }
       }
+      // Spec 044-C: free-text search over the row (URL, message, step…).
+      if (visible && needle && row.textContent.toLowerCase().indexOf(needle) < 0) { visible = false; }
       row.hidden = !visible;
       if (visible) { shown++; }
     }
@@ -314,6 +342,7 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
   for (var key in filters) {
     if (filters[key]) { filters[key].addEventListener("change", apply); }
   }
+  if (search) { search.addEventListener("input", apply); }
   var current = -1;
   function go(delta) {
     var steps = document.querySelectorAll("tr.step");

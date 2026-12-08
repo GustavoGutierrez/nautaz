@@ -301,6 +301,61 @@ report_keys!(
     TimelineCapped,
     Locator,
     Missing,
+    DiagnosticsTitle,
+    DiagnosticsIntro,
+    WaterfallTitle,
+    WaterfallCapped,
+    PhaseConnection,
+    PhaseWaiting,
+    PhaseDownload,
+    PhaseTotal,
+    PhaseOpen,
+    ColStep,
+    ColStart,
+    ColPhases,
+    CorrelationTitle,
+    ColRequests,
+    ColConsoleErrors,
+    NoCorrelation,
+    LabTitle,
+    LabNote,
+    ColMetric,
+    ColSamples,
+    ColMedian,
+    ColRange,
+    ColNote,
+    CompareTitle,
+    CompareIntro,
+    ColBase,
+    ColThisRun,
+    ColDifference,
+    ConditionsDiffer,
+    ConditionsUnknown,
+    Partial,
+    Compared,
+    NoRequests,
+    LinkAfter,
+    ReasonNotMeasured,
+    ReasonNoTrace,
+    ReasonNotReported,
+    ReasonNoInteraction,
+    ReasonCrossOrigin,
+    ReasonNoResourceTiming,
+    ReasonNavigation,
+    ReasonMissingBoth,
+    ReasonMissingBase,
+    ReasonMissingChange,
+    MetricTbt,
+    MetricLongTasks,
+    MetricLayoutShifts,
+    MetricLoad,
+    ColCell,
+    ColReport,
+    OpenReport,
+    AttemptN,
+    Flaky,
+    RetriesTitle,
+    FilterText,
 );
 
 fn en(key: ReportKey) -> &'static str {
@@ -494,6 +549,77 @@ fn en(key: ReportKey) -> &'static str {
         TimelineCapped => "The timeline shows the first {n} steps; the table lists all of them.",
         Locator => "Element",
         Missing => "missing",
+        DiagnosticsTitle => "Diagnostics",
+        DiagnosticsIntro => {
+            "Lab data of this run, correlated by time: each request and console error is linked to the step that was running (or the last one before it). Network phases come from Resource Timing when a metrics call recorded it; otherwise a bar runs from start to end and the table says why."
+        }
+        WaterfallTitle => "Network waterfall",
+        WaterfallCapped => {
+            "The waterfall draws the first {n} requests; the table lists all of them."
+        }
+        PhaseConnection => "Connection (DNS, TCP, TLS)",
+        PhaseWaiting => "Waiting (time to first byte)",
+        PhaseDownload => "Download",
+        PhaseTotal => "Start to end (no phases)",
+        PhaseOpen => "Not finished",
+        ColStep => "Step",
+        ColStart => "Start",
+        ColPhases => "Phases",
+        CorrelationTitle => "Steps, requests and console errors",
+        ColRequests => "Requests",
+        ColConsoleErrors => "Console errors",
+        NoCorrelation => "No step started requests or produced console errors.",
+        LabTitle => "Lab metrics of this run",
+        LabNote => {
+            "Lab data, not field data: each metrics or trace call is one sample. Run three or more under the same conditions before comparing medians."
+        }
+        ColMetric => "Metric",
+        ColSamples => "Samples",
+        ColMedian => "Median",
+        ColRange => "Min – max",
+        ColNote => "Note",
+        CompareTitle => "Comparison with another run",
+        CompareIntro => {
+            "Base run {base} against this run {change}: the median of each run's samples and the difference. A metric without data on either side is marked partial, with the reason."
+        }
+        ColBase => "Base",
+        ColThisRun => "This run",
+        ColDifference => "Difference",
+        ConditionsDiffer => {
+            "The two runs were not under the same conditions ({list}): read the differences with care."
+        }
+        ConditionsUnknown => {
+            "The base run does not record its conditions (an older export): it may not be comparable."
+        }
+        Partial => "partial",
+        Compared => "compared",
+        NoRequests => "No requests were recorded in this run.",
+        LinkAfter => "after",
+        ReasonNotMeasured => "not measured: no metrics call in this run",
+        ReasonNoTrace => "not measured: no trace in this run",
+        ReasonNotReported => "the browser did not report it",
+        ReasonNoInteraction => "no interaction to measure",
+        ReasonCrossOrigin => {
+            "cross-origin response without Timing-Allow-Origin: the browser hides its phases"
+        }
+        ReasonNoResourceTiming => {
+            "no Resource Timing entry for this request (made after the metrics call, or not exposed)"
+        }
+        ReasonNavigation => "navigation request: its time to first byte is the TTFB lab metric",
+        ReasonMissingBoth => "no data in either run",
+        ReasonMissingBase => "no data in the base run",
+        ReasonMissingChange => "no data in this run",
+        MetricTbt => "Total blocking time",
+        MetricLongTasks => "Long tasks",
+        MetricLayoutShifts => "Layout shifts",
+        MetricLoad => "Load event",
+        ColCell => "Matrix cell",
+        ColReport => "Evidence report",
+        OpenReport => "Open",
+        AttemptN => "Attempt {n}",
+        Flaky => "flaky (passed on a retry)",
+        RetriesTitle => "Earlier attempts",
+        FilterText => "Search",
     }
 }
 
@@ -700,6 +826,79 @@ fn es(key: ReportKey) -> &'static str {
         }
         Locator => "Elemento",
         Missing => "falta",
+        DiagnosticsTitle => "Diagnóstico",
+        DiagnosticsIntro => {
+            "Datos de laboratorio de esta ejecución, correlacionados por tiempo: cada petición y cada error de consola se liga al paso que estaba en curso (o al último anterior). Las fases de red vienen de Resource Timing cuando una llamada a metrics lo registró; si no, la barra va del inicio al fin y la tabla dice por qué."
+        }
+        WaterfallTitle => "Cascada de red",
+        WaterfallCapped => {
+            "La cascada dibuja las primeras {n} peticiones; la tabla las lista todas."
+        }
+        PhaseConnection => "Conexión (DNS, TCP, TLS)",
+        PhaseWaiting => "Espera (hasta el primer byte)",
+        PhaseDownload => "Descarga",
+        PhaseTotal => "Inicio a fin (sin fases)",
+        PhaseOpen => "Sin terminar",
+        ColStep => "Paso",
+        ColStart => "Inicio",
+        ColPhases => "Fases",
+        CorrelationTitle => "Pasos, peticiones y errores de consola",
+        ColRequests => "Peticiones",
+        ColConsoleErrors => "Errores de consola",
+        NoCorrelation => "Ningún paso inició peticiones ni produjo errores de consola.",
+        LabTitle => "Métricas de laboratorio de esta ejecución",
+        LabNote => {
+            "Datos de laboratorio, no de campo: cada llamada a metrics o trace es una muestra. Ejecuta tres o más en las mismas condiciones antes de comparar medianas."
+        }
+        ColMetric => "Métrica",
+        ColSamples => "Muestras",
+        ColMedian => "Mediana",
+        ColRange => "Mín. – máx.",
+        ColNote => "Nota",
+        CompareTitle => "Comparación con otra ejecución",
+        CompareIntro => {
+            "Ejecución base {base} frente a esta {change}: la mediana de las muestras de cada una y la diferencia. Una métrica sin datos en alguno de los lados queda como parcial, con el motivo."
+        }
+        ColBase => "Base",
+        ColThisRun => "Esta ejecución",
+        ColDifference => "Diferencia",
+        ConditionsDiffer => {
+            "Las dos ejecuciones no tuvieron las mismas condiciones ({list}): lee las diferencias con cuidado."
+        }
+        ConditionsUnknown => {
+            "La ejecución base no guarda sus condiciones (una exportación anterior): puede no ser comparable."
+        }
+        Partial => "parcial",
+        Compared => "comparada",
+        NoRequests => "No se registraron peticiones en esta ejecución.",
+        LinkAfter => "después de",
+        ReasonNotMeasured => "sin medir: ninguna llamada a metrics en esta ejecución",
+        ReasonNoTrace => "sin medir: ningún trace en esta ejecución",
+        ReasonNotReported => "el navegador no lo informó",
+        ReasonNoInteraction => "no hubo interacción que medir",
+        ReasonCrossOrigin => {
+            "respuesta de otro origen sin Timing-Allow-Origin: el navegador oculta sus fases"
+        }
+        ReasonNoResourceTiming => {
+            "sin entrada de Resource Timing para esta petición (posterior a la llamada a metrics o no expuesta)"
+        }
+        ReasonNavigation => {
+            "petición de navegación: su tiempo hasta el primer byte es la métrica TTFB"
+        }
+        ReasonMissingBoth => "sin datos en ninguna de las dos",
+        ReasonMissingBase => "sin datos en la ejecución base",
+        ReasonMissingChange => "sin datos en esta ejecución",
+        MetricTbt => "Tiempo total de bloqueo",
+        MetricLongTasks => "Tareas largas",
+        MetricLayoutShifts => "Desplazamientos de diseño",
+        MetricLoad => "Evento load",
+        ColCell => "Celda de la matriz",
+        ColReport => "Informe de evidencia",
+        OpenReport => "Abrir",
+        AttemptN => "Intento {n}",
+        Flaky => "intermitente (pasó al reintentar)",
+        RetriesTitle => "Intentos anteriores",
+        FilterText => "Buscar",
     }
 }
 

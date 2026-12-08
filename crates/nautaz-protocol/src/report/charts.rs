@@ -232,6 +232,143 @@ pub fn timeline_chart(spans: &[ChartSpan], locale: ReportLocale) -> SafeHtml {
     SafeHtml::trusted(svg)
 }
 
+/// Spec 044-C: one request of the network waterfall.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterfallRow {
+    pub label: String,
+    pub start_ms: f64,
+    /// `None`: not finished when exported (drawn to the end, outlined).
+    pub duration_ms: Option<f64>,
+    /// `(phase, start relative to the request, duration)`; empty = start→end only.
+    pub phases: Vec<(&'static str, f64, f64)>,
+    pub failed: bool,
+}
+
+const WF_WIDTH: f64 = 900.0;
+const WF_LABEL_W: f64 = 230.0;
+const WF_VALUE_W: f64 = 74.0;
+const WF_ROW_H: f64 = 22.0;
+const WF_BAR_H: f64 = 12.0;
+const WF_AXIS_H: f64 = 24.0;
+
+/// A round tick step (1, 2 or 5 × 10ⁿ ms) giving about four intervals.
+fn tick_step(end: f64) -> f64 {
+    let raw = (end / 4.0).max(1.0);
+    let magnitude = 10f64.powf(raw.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .iter()
+        .map(|m| m * magnitude)
+        .find(|step| *step >= raw)
+        .unwrap_or(10.0 * magnitude)
+}
+
+/// Horizontal waterfall on one time axis from the start of the run (DevTools/HAR viewer
+/// style): one row per request, a bar from its start to its end, split into connection,
+/// waiting and download when Resource Timing has them. Failed requests carry ✗.
+pub fn waterfall_chart(rows: &[WaterfallRow], locale: ReportLocale) -> SafeHtml {
+    let end = rows
+        .iter()
+        .map(|r| r.start_ms + r.duration_ms.unwrap_or(0.0))
+        .fold(1.0_f64, f64::max);
+    let step = tick_step(end);
+    let ticks = (end / step).ceil().max(1.0);
+    let axis_end = ticks * step;
+    let plot = WF_WIDTH - WF_LABEL_W - WF_VALUE_W;
+    let x_of = |ms: f64| WF_LABEL_W + ms / axis_end * plot;
+    let height = WF_AXIS_H + rows.len() as f64 * WF_ROW_H + 4.0;
+    let mut svg = format!(
+        "<svg class=\"waterfall\" viewBox=\"0 0 {w} {h}\" role=\"img\" aria-hidden=\"true\" focusable=\"false\">",
+        w = n(WF_WIDTH),
+        h = n(height)
+    );
+    // Recessive grid: one line per tick, labelled on top.
+    for i in 0..=(ticks as u64) {
+        let ms = i as f64 * step;
+        let x = x_of(ms);
+        svg.push_str(&format!(
+            "<line class=\"grid\" x1=\"{x}\" y1=\"{y1}\" x2=\"{x}\" y2=\"{y2}\"/>",
+            x = n(x),
+            y1 = n(WF_AXIS_H - 4.0),
+            y2 = n(height - 2.0),
+        ));
+        let anchor = if i == 0 { "start" } else { "middle" };
+        svg.push_str(&format!(
+            "<text class=\"muted\" x=\"{x}\" y=\"14\" text-anchor=\"{anchor}\">{v}</text>",
+            x = n(x),
+            v = locale.ms(ms.round() as u64),
+        ));
+    }
+    for (i, row) in rows.iter().enumerate() {
+        let y = WF_AXIS_H + i as f64 * WF_ROW_H;
+        let bar_y = y + (WF_ROW_H - WF_BAR_H) / 2.0;
+        let label = if row.failed {
+            format!("✗ {}", row.label)
+        } else {
+            row.label.clone()
+        };
+        svg.push_str(&format!(
+            "<text x=\"{tx}\" y=\"{ty}\" text-anchor=\"end\">{label}</text>",
+            tx = n(WF_LABEL_W - 8.0),
+            ty = n(y + 15.0),
+            label = esc(&cut(&label, WF_LABEL_W - 12.0)),
+        ));
+        let x = x_of(row.start_ms);
+        let (duration, value) = match row.duration_ms {
+            Some(d) => (d, locale.ms(d.round() as u64)),
+            None => (axis_end - row.start_ms, "…".to_string()),
+        };
+        let w = (duration / axis_end * plot).max(2.0);
+        let title = format!(
+            "{}: {} + {}",
+            esc(&label),
+            locale.ms(row.start_ms.round() as u64),
+            esc(&value)
+        );
+        if row.phases.is_empty() || row.duration_ms.is_none() {
+            let class = match (row.duration_ms, row.failed) {
+                (None, _) => "wf-open",
+                (_, true) => "m-fail",
+                _ => "m-series",
+            };
+            svg.push_str(&format!(
+                "<rect class=\"{class}\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"3\"><title>{title}</title></rect>",
+                x = n(x),
+                y = n(bar_y),
+                w = n(w),
+                h = n(WF_BAR_H),
+            ));
+        } else {
+            // Track for the whole request, phases on top with a 2 px surface gap.
+            svg.push_str(&format!(
+                "<rect class=\"wf-track\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"2\"><title>{title}</title></rect>",
+                x = n(x),
+                y = n(bar_y + WF_BAR_H / 2.0 - 1.0),
+                w = n(w),
+            ));
+            for (phase, start, length) in &row.phases {
+                let px = x + start / axis_end * plot;
+                let pw = (length / axis_end * plot).max(2.0);
+                svg.push_str(&format!(
+                    "<rect class=\"m-ph-{phase}\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"2\"><title>{title} · {phase}: {d}</title></rect>",
+                    x = n(px),
+                    y = n(bar_y),
+                    w = n(pw),
+                    h = n(WF_BAR_H),
+                    d = locale.ms(length.round() as u64),
+                ));
+            }
+        }
+        svg.push_str(&format!(
+            "<text x=\"{vx}\" y=\"{ty}\">{value}</text>",
+            vx = n((x + w + 6.0).min(WF_WIDTH - WF_VALUE_W + 6.0)),
+            ty = n(y + 15.0),
+            value = esc(&value),
+        ));
+    }
+    svg.push_str("</svg>");
+    SafeHtml::trusted(svg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +451,55 @@ mod tests {
         assert!(svg.as_str().contains("✗ #8 click"));
         assert!(svg.as_str().contains("class=\"m-fail\""));
         assert!(svg.as_str().contains(">2,030 ms</text>"));
+    }
+
+    #[test]
+    fn e06_waterfall_draws_phases_failures_and_open_requests_on_one_axis() {
+        let rows = vec![
+            WaterfallRow {
+                label: "/slow.js".into(),
+                start_ms: 30.0,
+                duration_ms: Some(810.0),
+                phases: vec![
+                    ("connection", 1.0, 4.0),
+                    ("waiting", 6.0, 800.0),
+                    ("download", 806.0, 4.0),
+                ],
+                failed: false,
+            },
+            WaterfallRow {
+                label: "/api/<missing>".into(),
+                start_ms: 1010.0,
+                duration_ms: Some(3.0),
+                phases: vec![],
+                failed: true,
+            },
+            WaterfallRow {
+                label: "/late.png".into(),
+                start_ms: 1500.0,
+                duration_ms: None,
+                phases: vec![],
+                failed: false,
+            },
+        ];
+        let a = waterfall_chart(&rows, ReportLocale::En);
+        assert_eq!(a, waterfall_chart(&rows, ReportLocale::En));
+        let svg = a.as_str();
+        for class in [
+            "m-ph-connection",
+            "m-ph-waiting",
+            "m-ph-download",
+            "wf-track",
+            "m-fail",
+            "wf-open",
+        ] {
+            assert!(svg.contains(&format!("class=\"{class}\"")), "{class}");
+        }
+        assert!(svg.contains("✗ /api/&lt;missing&gt;"));
+        // Round ticks: 0, 500, 1,000, 1,500 ms.
+        assert!(svg.contains(">500 ms</text>"));
+        assert!(svg.contains(">1,500 ms</text>"));
+        assert_eq!(tick_step(1_513.0), 500.0);
+        assert_eq!(tick_step(30.0), 10.0);
     }
 }

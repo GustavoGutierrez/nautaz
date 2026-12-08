@@ -15,18 +15,22 @@
 //! - `vocab`: the one status/severity contract and its mappings (CTRF, SARIF, Allure).
 //! - `ctrf`: CTRF 0.3.0 JSON from the same report view.
 //! - `charts`: deterministic inline SVG charts.
+//! - `diagnostics`: spec 044-C waterfall, step correlation, lab series and run comparison.
+//! - `sarif`: spec 044-C SARIF 2.1.0 log of the findings.
 //! - `zip`: minimal stored ZIP writer with verified flat/relative entry names.
 
 mod brand;
 mod brand_store;
 mod charts;
 mod ctrf;
+mod diagnostics;
 #[cfg(test)]
 mod fixture;
 mod i18n;
 mod model;
 mod promote;
 mod render;
+mod sarif;
 mod template;
 mod vocab;
 mod zip;
@@ -35,10 +39,12 @@ pub use brand::*;
 pub use brand_store::*;
 pub use charts::*;
 pub use ctrf::*;
+pub use diagnostics::*;
 pub use i18n::*;
 pub use model::*;
 pub use promote::*;
 pub use render::*;
+pub use sarif::*;
 pub use template::*;
 pub use vocab::*;
 pub use zip::*;

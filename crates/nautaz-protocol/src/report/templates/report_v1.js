@@ -2,15 +2,19 @@
   "use strict";
   var byId = function (id) { return document.getElementById(id); };
   var filters = { space: byId("f-space"), severity: byId("f-severity"), type: byId("f-type") };
+  var search = byId("f-text");
   var rows = document.querySelectorAll("[data-filterable]");
   function apply() {
     var shown = 0;
+    var needle = search ? search.value.trim().toLowerCase() : "";
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i], visible = true;
       for (var key in filters) {
         var value = filters[key] ? filters[key].value : "";
         if (value && row.getAttribute("data-" + key) !== value) { visible = false; }
       }
+      // Spec 044-C: free-text search over the row (URL, message, step…).
+      if (visible && needle && row.textContent.toLowerCase().indexOf(needle) < 0) { visible = false; }
       row.hidden = !visible;
       if (visible) { shown++; }
     }
@@ -20,6 +24,7 @@
   for (var key in filters) {
     if (filters[key]) { filters[key].addEventListener("change", apply); }
   }
+  if (search) { search.addEventListener("input", apply); }
   var current = -1;
   function go(delta) {
     var steps = document.querySelectorAll("tr.step");
