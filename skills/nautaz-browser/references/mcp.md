@@ -31,6 +31,14 @@ user`), `codex` (user scope only, through `codex mcp add|get|remove`; project sc
 entry edited by hand (`REVERT_CONFLICT`). Add `--json` for one JSON object. Exit 0 ok, 1 failed,
 2 usage.
 
+Without a terminal, the desktop window has the same flow as an assistant: «Connect my agent»
+(«Conectar mi agente») in the empty workspace or Settings › Agents. Choose the client, pick the
+scope (and the project folder), review the diff of the `nautaz` entry (other servers are only
+counted), Apply/Copy/Revert, then Verify runs the `doctor` stages against the window's socket
+and shows configured / server checked / agent connected. It calls the same code as the CLI, so
+the results, fingerprints and the entries it writes are identical. Point a person there when
+they ask how to hook their agent up to the window.
+
 `nautaz doctor [--json] [--socket PATH] [--client NAME] [--no-isolated]` checks, in order:
 `executable`, `endpoint` (a running window or `serve` on the socket), `mcp` (starts `nautaz mcp`,
 handshake, five tools) and `isolated` (opens a temporary space, loads a local fixture, reads a
