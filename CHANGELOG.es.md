@@ -14,7 +14,8 @@ los cambios visibles suben el número del medio y las correcciones el último
 ## [0.7.0] - 2026-12-08
 
 Conexión guiada de agentes desde la línea de órdenes (spec 042, corte A), auditorías de
-accesibilidad y maquetación por viewport (spec 043, corte B) y una ventana de Ajustes nueva.
+accesibilidad y maquetación por viewport (spec 043, corte B), un informe de QA portátil para
+compartir (spec 044, corte A) y una ventana de Ajustes nueva.
 
 ### Añadido
 
@@ -42,6 +43,23 @@ accesibilidad y maquetación por viewport (spec 043, corte B) y una ventana de A
   tolerancia convierte un desalineado en un hallazgo y una comprobación `assert` repetible.
   También por MCP (`observe audit`, `canopy compare`). Comprobaciones automáticas parciales, no
   conformidad WCAG.
+- Informe de QA portátil (spec 044, corte A): `evidence export` también escribe `report.html`,
+  una página autocontenida que se abre sin conexión (resumen, condiciones, pasos, aserciones
+  con sus diferencias visuales, hallazgos, consola, red, capturas, gráficos con vista de tabla
+  y filtros por espacio, gravedad y tipo), más `ctrf-report.json` (CTRF 0.3.0). Por encima de
+  `maxHtmlBytes` (20 MiB por defecto) pasa a `report.zip`. `exportPreview` enumera lo que se
+  exportará sin escribir nada, y `export` con `expect` se niega con `EXPORT_CHANGED` si el
+  resultado no coincide con la vista previa. El perfil `share` (por defecto) redacta los
+  secretos conocidos (valores escritos, variables de plan sensibles, tokens de URL, cabeceras
+  de `route`, en crudo, URL-encoded y base64), los nombres de archivo y las rutas locales; las
+  capturas se pueden retirar con `exclude`, porque los píxeles nunca se redactan. En inglés o
+  español (`locale`), marca Nautaz en claro y oscuro, CSP estricta y sin red.
+- Marcas del informe: marcas guardadas con nombre, logos de emisor y destinatario, colores, pie
+  e idioma (`artifacts` `reportBrands`, `setReportBrand`, `setDefaultReportBrand`,
+  `deleteReportBrand`, `resetReportBrand`, `previewReportBrand`). Se exporta con `brand` (un id
+  o una marca en línea), si no con la marca por defecto guardada y si no con la integrada de
+  Nautaz. Los colores sin contraste suficiente se ajustan y se avisa. Por MCP se leen las
+  marcas y se exporta por id.
 
 ### Cambiado
 

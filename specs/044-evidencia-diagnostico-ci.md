@@ -1,6 +1,6 @@
 # 044 — Evidencia portátil, diagnóstico y ejecución en CI
 
-> **Estado:** backlog — 2026-12-07 — P0 para exportación, reproducción y un flujo CI. Las ampliaciones de diagnóstico entran por cortes.
+> **Estado:** in-progress — 2026-12-08 — 044-A (informe portátil, exportación para compartir y marcas guardadas) implementado y verificado en Linux headless; falta abrir el HTML desde un artefacto de CI (se hará con 044-B). 044-B y 044-C pendientes.
 
 ## Objetivo y alcance
 
@@ -30,6 +30,63 @@ Convertir el registro actual de Nautaz en la entrega de QA que pueda revisar otr
 - **044-A · P0.** E01–E02 con registro actual. TDD de escape, contenido sensible, orden de eventos, rutas, límites, compatibilidad y archivos ausentes. Revisar el HTML offline desde escritorio y desde el artefacto de CI.
 - **044-B · P0.** E03 y mínimo de E05. Gherkin de ejemplo con caso correcto, caso defectuoso y URL de staging configurable. En CI adjuntar evidencia siempre que se haya generado y clasificar cancelaciones, timeout y fallo de aserción por separado.
 - **044-C · P1.** E04, E06 y reintentos con historial. TDD para colisiones y cancelación. Demostración con un cambio de layout y otro de rendimiento, registrando al menos un caso esperado de información parcial.
+
+## Diseño de 044-A (decisiones)
+
+**Contrato del protocolo.** `evidence` gana `exportPreview` (sin lease, no escribe nada) y opciones de exportación válidas solo con `export`/`exportPreview`: `format` `html|zip|auto` (por defecto `auto`), `profile` `share|full` (por defecto `share`), `locale` `en|es`, `exclude` (ids del manifiesto, p. ej. `frame-000003`, ≤ 1000), `sections` (`{nombre: false}` para ocultar `conditions`, `charts`, `steps`, `assertions`, `findings`, `console`, `network`, `frames`; resumen y cobertura siempre quedan), `maxHtmlBytes` (64 KiB–1 GiB, por defecto 20 MiB), `expect` (el `manifestHash` de la vista previa; distinto → `EXPORT_CHANGED` con `expected`/`actual`) y `brand` (id guardado u objeto en línea). Las opciones forman parte del hash: la vista previa debe pedirse con las mismas opciones que la exportación que aprueba. `export` sin opciones sigue escribiendo `timeline.json`, `index.html` y `frames/` de la 038 y, además, el informe; si el informe falla, la exportación sigue bien y devuelve `reportError`.
+
+**Modelo `nautaz.report/v1` y manifiesto `nautaz.report-export/v1`.** Lógica pura en `nautaz-protocol/src/report/` (`model`, `render`, `ctrf`, `vocab`, `charts`, `brand`, `brand_store`, `i18n`, `template`, `zip`). El motor (`nautaz-cef/src/engine/report.rs`) solo lee archivos: fotogramas, imágenes de `expect` (referencia, captura y diferencia; solo bajo las carpetas de evidencia, capturas o referencias, rutas canónicas sin enlaces, ≤ 64 MiB), entorno (versión, CEF/Chromium, SO) y recursos desde el inicio de la sesión. El manifiesto enumera cada adjunto con `id`, `kind`, `bytes`, `sha256`, `included` y la nota `visualContentNotRedacted`; también lleva el resumen, la redacción (`count`), la marca (`id`, `source`) y `manifestHash`. Resultados de `audit` acotados en la línea de tiempo (≤ 50 hallazgos, `findingsOmitted`).
+
+**Redacción.** Los valores conocidos (campos sensibles, variables de plan sensibles, `${secret_…}`) se borran en crudo, URL-encoded, JSON y base64 de todo el texto. Las URL pasan por la redacción de `resources` (query `token`, etc.) y las cabeceras de `route` se guardan como `[redacted]`. El perfil `share` además borra nombres de archivo y rutas locales; `full` los conserva. Banner «Redaction applied: N values» / «Redacción aplicada: N valores». Los píxeles no se redactan: el usuario retira capturas con `exclude` tras revisarlas en la vista previa.
+
+**Render.** Plantillas versionadas (`report/templates/report_v1.{html,css,js}` y `report_v1_parts.html`) con un renderer de marcadores `{{nombre}}` que escapa por defecto; faltas, sobrantes o duplicados son error. Salida determinista (goldens `report_en.html`/`report_es.html`). CSP `default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'sha256-…'; base-uri 'none'; form-action 'none'` (en ZIP, `img-src` admite además `'self'` y `file:` para `data/`). Un único script propio (filtros por espacio/severidad/tipo, contador de filas, paso anterior/siguiente). Manrope Regular y Bold incrustadas con su aviso OFL. Formato `auto`: HTML si cabe en `maxHtmlBytes`, si no ZIP con `index.html`, `data/<id>.png` y `ctrf-report.json` (nombres planos verificados). Archivos 0600 en `<evidence>/<sesión>/`.
+
+**Idioma.** `locale` `en|es` con precedencia parámetro > marca > `en`; `<html lang>`, fechas y números por idioma; textos con `match` exhaustivo por idioma. Las cifras van como «Etiqueta: N» para no depender del plural.
+
+**Un solo contrato de estado y severidad** (`vocab.rs`): `pass`, `fail`, `review` (lo decide una persona, WCAG-EM), `unsupported`, `skipped`; severidades de axe-core (`critical`, `serious`, `moderate`, `minor`) más `info`. CTRF: `pass→passed`, `fail→failed`, `review→other`, `unsupported|skipped→skipped`, con `rawStatus` y extras `nautaz.*`. SARIF y Allure solo quedan documentados (`sarif_level`, `allure_severity`); JUnit y SARIF son exportadores previstos para 044-B/C. Los hallazgos de accesibilidad siguen la forma de axe-core (`id`, `impact`, `tags`, `helpUrl`, nodos) con el aviso de WCAG-EM: un resultado limpio no es una declaración de conformidad.
+
+**Gráficos** (skill dataviz; SVG en línea, cada uno con «Ver como tabla», nunca vacíos: sin datos no se dibujan):
+
+| Gráfico | Forma | Color |
+|---|---|---|
+| Resultado de las comprobaciones | barra segmentada pass/fail/review/unsupported/skipped | estado, con icono y etiqueta en la leyenda |
+| Hallazgos abiertos por gravedad | barras horizontales, 5 gravedades | tinta neutra (`series`) |
+| Hallazgos por regla | barras horizontales, 8 primeras + «Otras» | tinta neutra |
+| Hallazgos por viewport | múltiplos pequeños | tinta neutra |
+| Línea de tiempo de pasos | barras desde el inicio (≤ 40 pasos) | neutra; fallos en `danger` con ✗ |
+| Red por estado y por tipo | barras horizontales | neutra |
+
+Validación de la paleta con `validate_palette.js`: estados en claro `#855A16`, `#236F7A`, `#B23C35`, `#285F99` y en oscuro `#D6AE60`, `#91CFD7`, `#FFAAA2`, `#A8C8F0` pasan CVD, visión normal y contraste; fallan el mínimo de croma (y en oscuro la banda de luminosidad) porque son los tokens de estado de la marca. Se acepta como excepción documentada: el estado nunca va solo por color (icono ✓/✗/!/–, etiqueta y tabla). `pass` es un token reservado (`--pass`) que una marca de empresa no repinta (solo lo reajusta a 3:1 sobre su superficie).
+
+**Marca.** Por defecto Nautaz (claro y oscuro con `prefers-color-scheme`, símbolo Paso positivo/negativo). Marca de empresa (`nautaz.report-brand/v1`): emisor y destinatario con nombre, URL y logo (PNG/JPEG/WebP/SVG ≤ 512 KiB, detectado por bytes mágicos, SVG solo como `<img>`), colores, pie y `locale`. Colores con contraste insuficiente se ajustan al tono más cercano que cumple y el informe muestra `brandingWarning`; una paleta propia es solo clara. «Generated with Nautaz Browser» se mantiene siempre. Ejemplo en `skills/nautaz-browser/assets/report-brand.example.json`.
+
+**Marcas guardadas (API para la sección de Preferencias).** `<config>/report-brands.json` (`nautaz.report-brands/v1`: `{default, brands: {<id>: {name, issuer, recipient?, colors, footer?, locale?}}}`, escritura atómica 0600) y logos por contenido en `<config>/report-brand/<sha256>.<ext>`, compartidos entre marcas y borrados cuando ninguna los usa. Id `[a-z0-9-]{1,40}`; `nautaz` es la marca integrada, de solo lectura y siempre listada primero; como máximo 32 marcas. Acciones de `artifacts`:
+
+| Acción | Parámetros | Resultado |
+|---|---|---|
+| `reportBrands` | — | `default`, `brands[]` (vista de cada una) |
+| `reportBrand` | `id` | vista: `id`, `name`, `readOnly`, `default`, `saved`, `fields` (origen `saved`/`default`, colores pedidos/usados), contraste, avisos |
+| `previewReportBrand` | `brand` (+ `id` opcional) | la vista resultante, sin escribir nada |
+| `setReportBrand` | `id`, `brand` parcial, `logoRoot:"uploads"` opcional | `created`, `brand`, `brands`, `removedLogos` |
+| `deleteReportBrand` | `id` | `deleted`, `defaultCleared`, `removedLogos` |
+| `setDefaultReportBrand` | `id` (`null` o `"nautaz"` = integrada) | `default`, `brands` |
+| `resetReportBrand` | `id`, `fields` opcional (`issuer`, `recipient`, `colors`, `footer`, `locale`) | `brand`, `removedLogos` |
+
+Errores: `BRAND_NOT_FOUND`, `BRAND_READ_ONLY`, `BRAND_LIMIT`, `BRAND_STORE_INVALID`, `BRAND_LOGO_NOT_FOUND`, `BRAND_LOGO_INVALID`, `PATH_NOT_ALLOWED`, `INVALID_ARGUMENT`. En una actualización parcial, `null` quita un campo. Con `logoRoot:"uploads"` las rutas de logo son relativas a la carpeta de subidas (resolutor de F35); sin él, rutas absolutas. Precedencia al exportar: `brand` del parámetro (id u objeto) > marca por defecto guardada > integrada; un id desconocido es `BRAND_NOT_FOUND`, nunca un respaldo silencioso. El resultado lleva `brand.id` y `brand.source` (`param`, `saved`, `builtin`). La interfaz de Preferencias (lista con añadir/duplicar/borrar/por defecto y después el editor) usa exactamente estas acciones.
+
+**MCP.** Por presupuesto del catálogo (14 739 de 14 750 bytes) solo entra lectura y exportación por id: `inspect` `evidence` con `evidenceAction:"exportPreview"|"export"` y `report:{…}` (en MCP `report.brand` solo admite un id; un objeto se rechaza porque leería logos de rutas arbitrarias) e `inspect` `artifacts` con `brand:"*"` (lista) o `brand:"<id>"` (una). Crear, cambiar, borrar o elegir la marca por defecto queda en la CLI, el socket y la futura interfaz.
+
+**Fuentes.** [CTRF v0.3.0](https://ctrf.io/docs/specification/overview) · [Maven Surefire, reejecución de pruebas inestables](https://maven.apache.org/surefire/maven-surefire-plugin/examples/rerun-failing-tests.html) · [Playwright reporters](https://playwright.dev/docs/test-reporters) · [Allure 3, configuración](https://allurereport.org/docs/v3/configure/) · [axe-core API](https://github.com/dequelabs/axe-core/blob/develop/doc/API.md) · [WCAG-EM](https://www.w3.org/TR/WCAG-EM/).
+
+## Evidencia de 044-A
+
+Linux, 2026-12-08, binario `cargo build --locked --features desktop,recording` (debug), headless.
+
+- **TDD:** `cargo test --locked` 887 pruebas (106 raíz, 2 arquitectura, 3 contrato, 38 import, 144 interfaces, 423 protocolo, 124 runtime, 12 theme, 35 update) más 157 de `nautaz-desktop`. Cubren el escape, la redacción en crudo/URL-encoded/JSON/base64, el orden de eventos, las rutas y nombres del ZIP, límites, compatibilidad del `export` sin opciones, archivos ausentes, goldens en/es, CSP con el hash del script, gráficos sin datos, CTRF, ids/creación/cambio/borrado/defecto/limpieza de logos/precedencia/id desconocido de las marcas, `pass` reservado y el ejemplo `assets/report-brand.example.json`. `cargo fmt --check`, los dos `cargo clippy -D warnings` de CI y `scripts/audit.sh` limpios.
+- **E2E** `examples/e2e_s3_report044.py`: 44/0. Sesión con secretos en un campo de contraseña, una variable de plan, la query de la URL, una cabecera de `route`, la consola (la contraseña escrita en `console.error`) y el nombre de un archivo subido. Ninguno aparece en `report.html`, `ctrf-report.json` ni el ZIP, ni en crudo, ni URL-encoded, ni en base64; con `full` solo vuelve el nombre del archivo. Vista previa sin escrituras; `EXPORT_CHANGED` con otra selección; exportación con el hash; archivos 0600; CSP; sin red; filtros que funcionan bajo la CSP; CTRF 0.3.0; ZIP por encima de `maxHtmlBytes` con hashes iguales al manifiesto; `export` sin opciones compatible; `es`. Marcas `acme` (logos de emisor y destinatario) y `globex` (logo de la carpeta de subidas, primario pálido ajustado con `brandingWarning`, `locale` `es`), exportación por id, cambio de la marca por defecto, borrar la marca por defecto → Nautaz, id desconocido → `BRAND_NOT_FOUND`, `nautaz` de solo lectura, logos compartidos y limpiados, `reset`. MCP: listar, leer, `exportPreview` y `export` por id, y rechazo de una marca en línea.
+- **Capturas revisadas** (Nautaz `screenshot fullPage`, claro/oscuro × en/es, las tres marcas y 420 px). Corregido tras verlas: el símbolo negativo no aparecía en oscuro (orden de las hojas de estilo), el segmento «pass» tomaba el primario de la marca y los plurales («1 colores», «1 fallidas»). La barra de filtros pegajosa sale repetida en las capturas de página completa (límite conocido de `fullPage` con elementos `sticky`), no en el navegador.
+- **Regresiones:** `e2e_s2_evidence.py` 21/21, `e2e_s3_expect.py` 117/0/0, `e2e_s2_mcp.py --headless` 73/73 (catálogo 14 747 B con el marco del E2E). Skill: `check_examples.py` 507 ejemplos sin fallos (binario sin CEF en `target/nocef`, borrado después) y `package-skill.sh`.
+- **Límites conocidos:** los píxeles no se redactan (un texto escrito en un campo no sensible se ve en los fotogramas; se retiran con `exclude`); una aserción visual que pasa adjunta su referencia a tamaño completo; JUnit y SARIF siguen pendientes (044-B/C).
 
 **Dependencias y evidencia.** Puede comenzar con `e2e_s2_evidence.py`, `e2e_s3_expect.py`, `e2e_s3_gherkin031.py`, `e2e_s3_network.py` y una prueba focalizada del export. La 043 enriquece hallazgos y viewports. La evidencia de cierre incluye un informe portátil validado, un JUnit fallido y otro exitoso, más la salida de CI en ambos casos.
 

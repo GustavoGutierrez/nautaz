@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line (spec 042, slice A), accessibility and layout audits per viewport (spec 043, slice B) and a new Settings window.
+Guided agent connection from the command line (spec 042, slice A), accessibility and layout audits per viewport (spec 043, slice B), a portable QA report to share (spec 044, slice A) and a new Settings window.
 
 ### Added
 
@@ -39,6 +39,22 @@ Guided agent connection from the command line (spec 042, slice A), accessibility
   in two to four spaces side by side, and `canopy align` with a tolerance turns a misalignment
   into a finding and a repeatable `assert` check. Also in MCP (`observe audit`, `canopy
   compare`). Partial automated checks, not WCAG conformance.
+- Portable QA report (spec 044, slice A): `evidence export` also writes `report.html`, one
+  self-contained page that opens offline (summary, conditions, steps, assertions with their
+  visual diffs, findings, console, network, frames, charts with a table view, filters by space,
+  severity and type), plus `ctrf-report.json` (CTRF 0.3.0). Above `maxHtmlBytes` (20 MiB by
+  default) it becomes `report.zip`. `exportPreview` lists what will be exported without writing
+  anything, and `export` with `expect` refuses with `EXPORT_CHANGED` when the result would
+  differ from the preview. The `share` profile (default) redacts known secrets (typed values,
+  sensitive plan variables, URL tokens, route headers, raw, URL-encoded and base64), file
+  names and local paths; frames can be left out with `exclude`, because pixels are never
+  redacted. English or Spanish (`locale`), Nautaz brand in light and dark, strict CSP, no
+  network.
+- Report brands: saved named brands with issuer and recipient logos, colors, footer and
+  language (`artifacts` `reportBrands`, `setReportBrand`, `setDefaultReportBrand`,
+  `deleteReportBrand`, `resetReportBrand`, `previewReportBrand`). Export with `brand` (an id or
+  an inline brand), else the saved default, else the built-in Nautaz brand. Colors without
+  enough contrast are adjusted and reported. MCP reads brands and exports by brand id.
 
 ### Changed
 
