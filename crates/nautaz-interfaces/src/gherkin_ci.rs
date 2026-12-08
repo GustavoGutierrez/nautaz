@@ -112,7 +112,16 @@ pub fn scenario_failure(scenario: &ScenarioResult) -> Option<(Failure, String)> 
         return None;
     }
     if let Some(step) = scenario.steps.iter().find(|step| step.error.is_some()) {
-        let failure = classify_code(step.code.as_deref().unwrap_or(""));
+        // A plan that did not complete carries the code of the step that stopped it.
+        let inner = step
+            .details
+            .as_ref()
+            .and_then(|details| details["planError"]["code"].as_str());
+        let code = match (step.code.as_deref(), inner) {
+            (Some("PLAN_FAILED"), Some(inner)) => inner,
+            (code, _) => code.unwrap_or(""),
+        };
+        let failure = classify_code(code);
         return Some((failure, step.error.clone().unwrap_or_default()));
     }
     scenario.error.as_ref().map(|error| {
@@ -400,6 +409,12 @@ mod tests {
         assert_eq!(exit_code(&report(vec![a.clone(), t.clone()])), 4);
         assert_eq!(exit_code(&report(vec![t.clone(), i.clone(), a.clone()])), 3);
         assert_eq!(exit_code(&report(vec![i, c, t, a])), 5);
+        // A plan stopped by its deadline is a timeout, by an expect an assertion.
+        let mut plan = scenario("p", Some("PLAN_FAILED"));
+        plan.steps[1].details = Some(json!({"planError": {"code": "PLAN_TIMEOUT"}}));
+        assert_eq!(exit_code(&report(vec![plan.clone()])), 4);
+        plan.steps[1].details = Some(json!({"planError": {"code": "EXPECT_FAILED"}}));
+        assert_eq!(exit_code(&report(vec![plan])), 1);
         // A scenario that never ran carries the reason of the stop.
         let mut skipped = scenario("s", None);
         skipped.not_run = Some("CANCELLED".into());
