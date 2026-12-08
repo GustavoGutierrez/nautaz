@@ -190,6 +190,9 @@ pub enum PlanStep {
     Canopy(Box<CanopyQuery>),
     /// Spec 023: one read-only assertion; texts, names, selectors and refs accept `${name}`.
     Expect(Box<ExpectQuery>),
+    /// Spec 043 R06 (043-C): read-only `audit`; with `assert:true` a failing rule fails the
+    /// step (`EXPECT_FAILED`). The scope's role/name/text/selector accept `${name}`.
+    Audit(Box<AuditQuery>),
     /// Spec 027: restricted `evaluate` with the plan's space and lease. Only with the plan's
     /// `allowEvaluate:true`; the code is never interpolated (`${}` is JavaScript syntax).
     Evaluate(Box<EvaluateQuery>),
@@ -252,6 +255,7 @@ impl PlanStep {
             Self::Pdf(_) => "pdf",
             Self::Canopy(_) => "canopy",
             Self::Expect(_) => "expect",
+            Self::Audit(_) => "audit",
             Self::Evaluate(_) => "evaluate",
             Self::Route(_) => "route",
             Self::Emulation(_) => "emulation",
@@ -284,6 +288,7 @@ impl PlanStep {
             Self::Pdf(query) => query.as_var.as_deref(),
             Self::Canopy(query) => query.as_var.as_deref(),
             Self::Expect(query) => query.as_var.as_deref(),
+            Self::Audit(query) => query.as_var.as_deref(),
             Self::Evaluate(query) => query.as_var.as_deref(),
             Self::Route(_) => None,
             Self::Emulation(step) => step.as_var.as_deref(),
@@ -301,6 +306,7 @@ impl PlanStep {
             Self::Pdf(query) => Some(&query.space),
             Self::Canopy(query) => Some(&query.space),
             Self::Expect(query) => Some(&query.space),
+            Self::Audit(query) => Some(&query.space),
             Self::Evaluate(query) => Some(&query.space),
             Self::Route(query) => Some(&query.space),
             _ => None,
@@ -368,6 +374,21 @@ impl PlanStep {
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Expect(query) => Self::Expect(Box::new(neutralize_expect(query))),
+            Self::Audit(query) => {
+                let mut query = query.clone();
+                if let Some(scope) = query.scope.as_mut() {
+                    for (value, neutral) in [
+                        (&mut scope.role, "button"),
+                        (&mut scope.name, "x"),
+                        (&mut scope.text, "x"),
+                        (&mut scope.selector, "body"),
+                    ] {
+                        *value = placeholder(value, neutral);
+                    }
+                    scope.reference = reference(&scope.reference);
+                }
+                Self::Audit(query)
+            }
             Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Route(query) => Self::Route(Box::new(
                 map_route_strings(
@@ -598,6 +619,11 @@ impl PlanStep {
                 as_var: None,
                 ..query.clone()
             }),
+            Self::Audit(query) => Command::Audit(Box::new(AuditQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..(**query).clone()
+            })),
             Self::Html(query) => Command::Html(HtmlQuery {
                 space: space.to_string(),
                 as_var: None,
@@ -642,6 +668,11 @@ impl PlanStep {
                     color_scheme: step.color_scheme,
                     reduced_motion: step.reduced_motion,
                     touch: step.touch,
+                    forced_colors: step.forced_colors,
+                    contrast: step.contrast,
+                    reduced_transparency: step.reduced_transparency,
+                    vision_deficiency: step.vision_deficiency,
+                    clear: step.clear,
                     network: step.network,
                     cpu_throttling: step.cpu_throttling,
                     geolocation: step.geolocation,
@@ -918,6 +949,21 @@ impl PlanStep {
             Self::Pdf(query) => Self::Pdf(query.clone()),
             Self::Canopy(query) => Self::Canopy(query.clone()),
             Self::Expect(query) => Self::Expect(Box::new(interpolate_expect(query, variables)?)),
+            Self::Audit(query) => {
+                let mut query = query.clone();
+                if let Some(scope) = query.scope.as_mut() {
+                    for value in [
+                        &mut scope.reference,
+                        &mut scope.role,
+                        &mut scope.name,
+                        &mut scope.text,
+                        &mut scope.selector,
+                    ] {
+                        *value = optional(value)?;
+                    }
+                }
+                Self::Audit(query)
+            }
             Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Route(query) => Self::Route(Box::new(map_route_strings(
                 query,
@@ -1281,6 +1327,17 @@ pub struct EmulationStep {
     pub reduced_motion: Option<String>,
     #[serde(default)]
     pub touch: Option<bool>,
+    /// Spec 043 R05: review simulations.
+    #[serde(default)]
+    pub forced_colors: Option<String>,
+    #[serde(default)]
+    pub contrast: Option<String>,
+    #[serde(default)]
+    pub reduced_transparency: Option<String>,
+    #[serde(default)]
+    pub vision_deficiency: Option<String>,
+    #[serde(default)]
+    pub clear: Vec<String>,
     #[serde(default)]
     pub network: Option<NetworkSpec>,
     #[serde(default)]
@@ -1347,6 +1404,7 @@ pub fn plan_step_has_effects(step: &PlanStep) -> bool {
             | PlanStep::Pdf(_)
             | PlanStep::Screenshot { .. }
             | PlanStep::Expect(_)
+            | PlanStep::Audit(_)
     ) && !matches!(step, PlanStep::Canopy(query) if !query.requires_lease())
 }
 

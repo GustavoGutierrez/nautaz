@@ -238,6 +238,10 @@ pub struct CanopyQuery {
     /// Spec 043 R06 (`align`): fail with `EXPECT_FAILED` when a pair is out of tolerance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub assert: bool,
+    /// Spec 043 R06 (043-C, `style`): expected computed values; every match must have
+    /// them, else `EXPECT_FAILED` (`reason:"styleMismatch"`); no match is `NO_MATCH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<std::collections::BTreeMap<String, String>>,
     /// Spec 043 R03 (`compare`): the other spaces (1–3) the read runs in, after `space`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spaces: Option<Vec<String>>,
@@ -954,6 +958,7 @@ impl CanopyQuery {
                 "pseudo",
                 "state",
                 "limit",
+                "expect",
             ],
             "align" => &["from", "to", "axis", "mode", "tolerance", "limit", "assert"],
             "compare" => &[
@@ -1215,9 +1220,30 @@ impl CanopyQuery {
                 )));
             }
         };
+        // Spec 043 R06: the expected values name the properties to read when `properties`
+        // is absent; with `properties`, every expected name must be one of them.
+        let expected: Option<Vec<String>> = self
+            .expect
+            .as_ref()
+            .map(|expect| expect.keys().cloned().collect());
+        if let Some(names) = &expected {
+            if names.is_empty() {
+                return Err(CommandError::invalid_argument(
+                    "style expect must name at least one property",
+                ));
+            }
+            if let Some(properties) = &self.properties
+                && let Some(missing) = names.iter().find(|name| !properties.contains(name))
+            {
+                return Err(CommandError::invalid_argument(format!(
+                    "style expect names {missing:?}, which is not in properties"
+                )));
+            }
+        }
+        let properties = self.properties.as_deref().or(expected.as_deref());
         Ok(CanopyRequest::Style {
             elements,
-            properties: style_properties(self.properties.as_deref())?,
+            properties: style_properties(properties)?,
             pseudo,
             state,
             limit: bounded_u32(

@@ -4610,20 +4610,24 @@ fn media_features(state: &EmulationState) -> Result<ListValue, CommandError> {
             "CEF could not create media features",
         )
     })?;
-    let mut index = 0;
-    for (name, value) in [
-        ("prefers-color-scheme", state.color_scheme.as_deref()),
-        ("prefers-reduced-motion", state.reduced_motion.as_deref()),
-    ] {
-        if let Some(value) = value {
-            let mut feature = devtools_dict()?;
-            set_string(&feature, "name", name);
-            set_string(&feature, "value", value);
-            features.set_dictionary(index, Some(&mut feature));
-            index += 1;
-        }
+    // Spec 043 R05: always the complete list (DevTools replaces it on every call).
+    for (index, (name, value)) in nautaz_protocol::emulated_media_features(state)
+        .into_iter()
+        .enumerate()
+    {
+        let mut feature = devtools_dict()?;
+        set_string(&feature, "name", name);
+        set_string(&feature, "value", &value);
+        features.set_dictionary(index, Some(&mut feature));
     }
     Ok(features)
+}
+
+/// Spec 043 R05: the vision-deficiency paint filter (`none` removes it).
+fn set_vision_deficiency(host: &BrowserHost, value: Option<&str>) -> Result<(), CommandError> {
+    let params = devtools_dict()?;
+    set_string(&params, "type", value.unwrap_or("none"));
+    devtools_execute(host, "Emulation.setEmulatedVisionDeficiency", Some(params))
 }
 
 /// Spec 008: list `pdf` in `capabilities.commands` and describe it in `capabilities.pdf`.
@@ -4642,6 +4646,18 @@ fn with_pdf_capabilities(mut capabilities: Value) -> Value {
     if let Some(commands) = capabilities["commands"].as_array_mut() {
         commands.push(json!("pdf"));
     }
+    // Spec 043 R05: review simulations (media features and the vision filter).
+    if let Some(supported) = capabilities["emulation"]["supported"].as_array_mut() {
+        for field in [
+            "forcedColors",
+            "contrast",
+            "reducedTransparency",
+            "visionDeficiency",
+        ] {
+            supported.push(json!(field));
+        }
+    }
+    capabilities["emulation"]["simulations"] = nautaz_protocol::simulations_capability();
     capabilities["pdf"] = pdf_capability();
     capabilities
 }
@@ -4699,27 +4715,9 @@ fn set_locale(host: &BrowserHost, locale: &str) -> Result<(), CommandError> {
     devtools_execute(host, "Emulation.setLocaleOverride", Some(params))
 }
 
+/// Media features of the whole (merged) space state: a later patch keeps earlier ones.
 fn set_media(host: &BrowserHost, state: &EmulationState) -> Result<(), CommandError> {
-    let mut features = list_value_create().ok_or_else(|| {
-        CommandError::new(
-            "UNSUPPORTED_EMULATION",
-            "CEF could not create media features",
-        )
-    })?;
-    let mut index = 0;
-    if let Some(scheme) = state.color_scheme.as_deref() {
-        let mut feature = devtools_dict()?;
-        set_string(&feature, "name", "prefers-color-scheme");
-        set_string(&feature, "value", scheme);
-        features.set_dictionary(index, Some(&mut feature));
-        index += 1;
-    }
-    if let Some(motion) = state.reduced_motion.as_deref() {
-        let mut feature = devtools_dict()?;
-        set_string(&feature, "name", "prefers-reduced-motion");
-        set_string(&feature, "value", motion);
-        features.set_dictionary(index, Some(&mut feature));
-    }
+    let mut features = media_features(state)?;
     let params = devtools_dict()?;
     params.set_list(Some(&CefString::from("features")), Some(&mut features));
     devtools_execute(host, "Emulation.setEmulatedMedia", Some(params))
@@ -4787,9 +4785,6 @@ fn apply_emulation(
         set_string(&params, "timezoneId", timezone);
         devtools_execute(host, "Emulation.setTimezoneOverride", Some(params))?;
     }
-    if state.color_scheme.is_some() || state.reduced_motion.is_some() {
-        set_media(host, state)?;
-    }
     if let Some(touch) = state.touch {
         set_touch(host, touch)?;
     }
@@ -4819,6 +4814,7 @@ fn reset_emulation(host: &BrowserHost) -> Result<(), CommandError> {
     })?;
     media.set_list(Some(&CefString::from("features")), Some(&mut features));
     devtools_execute(host, "Emulation.setEmulatedMedia", Some(media))?;
+    set_vision_deficiency(host, None)?;
     let touch = devtools_dict()?;
     touch.set_bool(Some(&CefString::from("enabled")), 0);
     devtools_execute(host, "Emulation.setTouchEmulationEnabled", Some(touch))?;
@@ -7702,6 +7698,11 @@ impl Engine {
                         color_scheme,
                         reduced_motion,
                         touch,
+                        forced_colors,
+                        contrast,
+                        reduced_transparency,
+                        vision_deficiency,
+                        clear,
                         network,
                         cpu_throttling,
                         geolocation,
@@ -7723,11 +7724,45 @@ impl Engine {
                                 color_scheme,
                                 reduced_motion,
                                 touch,
+                                forced_colors,
+                                contrast,
+                                reduced_transparency,
+                                vision_deficiency,
                                 ..Default::default()
                             };
                             let viewport = p.shared.lock().unwrap().state.viewport.clone();
                             apply_emulation(&host, &patch, viewport)?;
-                            merge_emulation(&mut p.shared.lock().unwrap().state.emulation, &patch);
+                            // Spec 043 R05: simulations are applied from the merged state
+                            // (media features as one complete list) and removable one by
+                            // one with `clear`; nothing is written to the profile.
+                            let merged = {
+                                let mut shared = p.shared.lock().unwrap();
+                                let previous_vision =
+                                    shared.state.emulation.vision_deficiency.clone();
+                                merge_emulation(&mut shared.state.emulation, &patch);
+                                nautaz_protocol::clear_simulations(
+                                    &mut shared.state.emulation,
+                                    &clear,
+                                );
+                                (shared.state.emulation.clone(), previous_vision)
+                            };
+                            let media_touched = clear.iter().any(|field| {
+                                nautaz_protocol::simulation(field)
+                                    .is_some_and(|s| s.media_feature.is_some())
+                            }) || patch.color_scheme.is_some()
+                                || patch.reduced_motion.is_some()
+                                || patch.forced_colors.is_some()
+                                || patch.contrast.is_some()
+                                || patch.reduced_transparency.is_some();
+                            if media_touched {
+                                set_media(&host, &merged.0)?;
+                            }
+                            if merged.0.vision_deficiency != merged.1 {
+                                set_vision_deficiency(
+                                    &host,
+                                    merged.0.vision_deficiency.as_deref(),
+                                )?;
+                            }
                             let own_agent = p
                                 .shared
                                 .lock()

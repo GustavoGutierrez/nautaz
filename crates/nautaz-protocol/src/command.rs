@@ -451,6 +451,18 @@ pub enum Command {
         reduced_motion: Option<String>,
         #[serde(default)]
         touch: Option<bool>,
+        /// Spec 043 R05: review simulations (see `SIMULATIONS`).
+        #[serde(rename = "forcedColors", default)]
+        forced_colors: Option<String>,
+        #[serde(default)]
+        contrast: Option<String>,
+        #[serde(rename = "reducedTransparency", default)]
+        reduced_transparency: Option<String>,
+        #[serde(rename = "visionDeficiency", default)]
+        vision_deficiency: Option<String>,
+        /// Spec 043 R05: simulation fields to remove (the rest of the emulation stays).
+        #[serde(default)]
+        clear: Vec<String>,
         /// Spec 026: `"offline"|"slow3g"|"fast3g"|"none"` or explicit conditions.
         #[serde(default)]
         network: Option<NetworkSpec>,
@@ -1129,6 +1141,11 @@ impl Command {
                 color_scheme,
                 reduced_motion,
                 touch,
+                forced_colors,
+                contrast,
+                reduced_transparency,
+                vision_deficiency,
+                clear,
                 network,
                 cpu_throttling,
                 geolocation,
@@ -1136,25 +1153,31 @@ impl Command {
                 reset,
                 ..
             } => {
-                validate_emulation_request(
-                    &EmulationState {
-                        dpr: *dpr,
-                        user_agent: user_agent.clone(),
-                        accept_language: accept_language.clone(),
-                        timezone: timezone.clone(),
-                        color_scheme: color_scheme.clone(),
-                        reduced_motion: reduced_motion.clone(),
-                        touch: *touch,
-                        ..Default::default()
-                    },
-                    &EnvironmentPatch {
-                        network: network.clone(),
-                        cpu_throttling: *cpu_throttling,
-                        geolocation: *geolocation,
-                        permissions: permissions.clone(),
-                    },
-                    *reset,
-                )?;
+                let patch = EmulationState {
+                    dpr: *dpr,
+                    user_agent: user_agent.clone(),
+                    accept_language: accept_language.clone(),
+                    timezone: timezone.clone(),
+                    color_scheme: color_scheme.clone(),
+                    reduced_motion: reduced_motion.clone(),
+                    touch: *touch,
+                    forced_colors: forced_colors.clone(),
+                    contrast: contrast.clone(),
+                    reduced_transparency: reduced_transparency.clone(),
+                    vision_deficiency: vision_deficiency.clone(),
+                    ..Default::default()
+                };
+                let environment = EnvironmentPatch {
+                    network: network.clone(),
+                    cpu_throttling: *cpu_throttling,
+                    geolocation: *geolocation,
+                    permissions: permissions.clone(),
+                };
+                validate_emulation_clear(&patch, clear, *reset)?;
+                // A clear-only request needs no other field.
+                if clear.is_empty() || !patch.is_empty() || !environment.is_empty() {
+                    validate_emulation_request(&patch, &environment, *reset)?;
+                }
             }
             Self::Resources {
                 limit,

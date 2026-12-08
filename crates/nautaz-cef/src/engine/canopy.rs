@@ -580,6 +580,18 @@ impl Engine {
                 })?;
             }
         }
+        // Spec 043 R06 (043-C): a style read with `expect` is an assertion; one without
+        // proposes the check that freezes the values it read.
+        if let CanopyRequest::Style { .. } = &request {
+            match &query.expect {
+                Some(expected) => nautaz_protocol::style_assertion(expected, &result)?,
+                None => {
+                    if let Some(check) = nautaz_protocol::style_check(&query, &result) {
+                        result["proposedCheck"] = check;
+                    }
+                }
+            }
+        }
         if let Some(object) = result.as_object_mut() {
             object.insert("action".into(), json!(query.action));
             object.insert(

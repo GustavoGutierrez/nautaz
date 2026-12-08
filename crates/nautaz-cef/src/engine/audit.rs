@@ -502,6 +502,10 @@ impl Engine {
         let surface = page.shared.lock().unwrap();
         report["navigationId"] = json!(surface.state.navigation_id);
         report["url"] = json!(nautaz_protocol::redact_display_url(&surface.state.url));
+        // Spec 043 R06 (043-C): `assert:true` turns a failing rule into `EXPECT_FAILED`.
+        if query.assert {
+            nautaz_protocol::audit_assertion(&report)?;
+        }
         Ok(report)
     }
 }

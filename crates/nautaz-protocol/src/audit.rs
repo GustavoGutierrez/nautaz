@@ -129,6 +129,12 @@ pub struct AuditQuery {
     /// Run the probe inside cross-origin iframes too (otherwise they are uncovered).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cross_origin_frames: bool,
+    /// Spec 043 R06 (043-C): fail with `EXPECT_FAILED` when a selected rule fails.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assert: bool,
+    /// Plan steps only: store the result under this variable.
+    #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
+    pub as_var: Option<String>,
 }
 
 impl AuditQuery {
@@ -1022,13 +1028,26 @@ pub fn build_audit_report(
         .map(|(k, v)| ((*k).to_string(), json!(v)))
         .collect();
     summary_value.insert("total".into(), json!(total));
+    // Spec 043 R06 (043-C): every non-pass finding carries its re-runnable check.
+    let listed_values: Vec<Value> = listed
+        .iter()
+        .map(|finding| {
+            let mut value = json!(finding);
+            if finding.status != "pass"
+                && let Some(check) = finding_check(finding)
+            {
+                value["check"] = check;
+            }
+            value
+        })
+        .collect();
     json!({
         "space": context.space,
         "viewport": context.viewport,
         "rules": context.rules,
         "summary": summary_value,
         "byRule": by_rule,
-        "findings": listed,
+        "findings": listed_values,
         "listed": listed.len(),
         "eligible": eligible.len(),
         "truncated": eligible.len() > listed.len(),
@@ -1194,6 +1213,201 @@ pub fn align_assertion(align: &Value) -> Result<(), CommandError> {
         "outOfTolerance": off,
         "units": "px",
     })))
+}
+
+// ---------------------------------------------------------------------------------------
+// R06 (043-C): audit findings as typed, re-runnable checks
+// ---------------------------------------------------------------------------------------
+
+/// Rules measured on the whole document: their check takes no `scope`.
+const DOCUMENT_RULES: [&str; 1] = ["overflow.document"];
+
+/// The `scope` locator that finds a finding's element again: role+name when unique, else
+/// the verified selector. `None` inside an iframe or a shadow root (a scope resolves in
+/// the top document only) or with an ephemeral ref.
+pub fn finding_scope(locator: &FindingLocator) -> Option<Locator> {
+    if locator.frame.is_some() || locator.shadow_host.is_some() || !locator.persistent() {
+        return None;
+    }
+    if let Some(role) = &locator.role {
+        return Some(Locator {
+            role: Some(role.clone()),
+            name: locator.name.clone(),
+            ..Default::default()
+        });
+    }
+    locator.selector.as_ref().map(|selector| Locator {
+        selector: Some(selector.clone()),
+        ..Default::default()
+    })
+}
+
+/// R06: the typed check that reproduces an audit finding: an `audit` plan step (also a
+/// valid `audit` command with the space added) limited to its rule and element, with
+/// `assert:true`. It fails while the defect is there and passes once it is fixed; a
+/// vanished element is `ELEMENT_NOT_FOUND`, not a pass. `None` for alignment findings
+/// (they carry their own `canopy align` check) and for elements no scope can name.
+pub fn finding_check(finding: &AuditFinding) -> Option<Value> {
+    audit_rule(&finding.rule_id)?;
+    if DOCUMENT_RULES.contains(&finding.rule_id.as_str()) {
+        return Some(json!({"op": "audit", "rules": [finding.rule_id], "assert": true}));
+    }
+    let scope = finding_scope(&finding.locator)?;
+    Some(json!({"op": "audit", "rules": [finding.rule_id], "scope": scope, "assert": true}))
+}
+
+/// `audit` with `assert:true`: any `fail` result is `EXPECT_FAILED` (`reason:"auditFailed"`)
+/// with the counts and the first failing findings; `review`/`unsupported` never fail it.
+pub fn audit_assertion(report: &Value) -> Result<(), CommandError> {
+    let failed = report["summary"]["fail"].as_u64().unwrap_or(0);
+    if failed == 0 {
+        return Ok(());
+    }
+    let failing: Vec<Value> = report["findings"]
+        .as_array()
+        .map(|findings| {
+            findings
+                .iter()
+                .filter(|finding| finding["status"] == "fail")
+                .take(EXPECT_MAX_CANDIDATES)
+                .map(|finding| {
+                    json!({
+                        "findingId": finding["findingId"], "ruleId": finding["ruleId"],
+                        "locator": finding["locator"], "summary": finding["summary"],
+                        "observed": finding["observed"], "expected": finding["expected"],
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Err(CommandError::new(
+        "EXPECT_FAILED",
+        format!(
+            "audit found {failed} failing result(s) for {}",
+            report["rules"]
+                .as_array()
+                .map(|rules| rules
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "))
+                .unwrap_or_default()
+        ),
+    )
+    .with_details(json!({
+        "reason": "auditFailed",
+        "expected": {"fail": 0},
+        "actual": report["summary"],
+        "failing": failing,
+    })))
+}
+
+/// Computed values compare after trimming and collapsing whitespace.
+fn style_value_matches(actual: &Value, expected: &str) -> bool {
+    let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    actual
+        .as_str()
+        .is_some_and(|actual| normalize(actual) == normalize(expected))
+}
+
+/// R06 (043-C): `canopy style` with `expect`: every match must have every expected value.
+/// No match is `NO_MATCH` (a missing element is not a style defect); a different value is
+/// `EXPECT_FAILED` with `reason:"styleMismatch"` and the values each match has.
+pub fn style_assertion(
+    expected: &std::collections::BTreeMap<String, String>,
+    result: &Value,
+) -> Result<(), CommandError> {
+    let matches = result["matches"].as_array().cloned().unwrap_or_default();
+    if matches.is_empty() {
+        return Err(CommandError::new(
+            "NO_MATCH",
+            "style expect: no element matched the locator",
+        ));
+    }
+    let mut off = Vec::new();
+    for item in &matches {
+        let values = &item["values"];
+        let differing: Map<String, Value> = expected
+            .iter()
+            .filter(|(name, value)| !style_value_matches(&values[name.as_str()], value))
+            .map(|(name, _)| {
+                let actual = values.get(name.as_str()).cloned().unwrap_or(Value::Null);
+                (name.clone(), actual)
+            })
+            .collect();
+        if !differing.is_empty() {
+            off.push(json!({
+                "ref": item["ref"], "selector": item["selector"], "actual": differing,
+                "values": values,
+            }));
+        }
+    }
+    if off.is_empty() {
+        return Ok(());
+    }
+    let fields: Vec<String> = off[0]["actual"]
+        .as_object()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    Err(CommandError::new(
+        "EXPECT_FAILED",
+        format!(
+            "{} of {} match(es) differ in {}",
+            off.len(),
+            matches.len(),
+            fields.join(", ")
+        ),
+    )
+    .with_details(json!({
+        "reason": "styleMismatch",
+        "expected": expected,
+        "actual": off.first().map(|entry| entry["actual"].clone()),
+        "mismatches": off.into_iter().take(EXPECT_MAX_CANDIDATES).collect::<Vec<_>>(),
+    })))
+}
+
+/// R06 (043-C): the re-runnable check of a `canopy style` read: the same read with the
+/// values it found as `expect`. Only for one match, explicit `properties` and a persistent
+/// locator (never a ref); values a shorthand could not fold are left out.
+pub fn style_check(query: &CanopyQuery, result: &Value) -> Option<Value> {
+    if query.reference.is_some() || query.properties.is_none() {
+        return None;
+    }
+    let matches = result["matches"].as_array()?;
+    if matches.len() != 1 || result["total"].as_u64() != Some(1) {
+        return None;
+    }
+    let values = matches[0]["values"].as_object()?;
+    let expect: Map<String, Value> = query
+        .properties
+        .as_ref()?
+        .iter()
+        .filter_map(|name| {
+            values
+                .get(name)
+                .and_then(Value::as_str)
+                .map(|value| (name.clone(), json!(value)))
+        })
+        .collect();
+    if expect.is_empty() {
+        return None;
+    }
+    let mut check = json!({"op": "canopy", "action": "style"});
+    for (key, value) in [
+        ("selector", query.selector.clone()),
+        ("text", query.text.clone()),
+        ("role", query.role.clone()),
+        ("name", query.name.clone()),
+        ("pseudo", query.pseudo.clone()),
+        ("state", query.state.clone()),
+    ] {
+        if let Some(value) = value {
+            check[key] = json!(value);
+        }
+    }
+    check["properties"] = json!(expect.keys().collect::<Vec<_>>());
+    check["expect"] = Value::Object(expect);
+    Some(check)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1382,6 +1596,197 @@ mod tests {
 
     fn all_rules() -> Vec<&'static str> {
         AUDIT_RULES.iter().map(|rule| rule.id).collect()
+    }
+
+    fn finding_with(rule: &str, status: &str, locator: FindingLocator) -> AuditFinding {
+        new_finding(
+            rule,
+            "s1",
+            profile(),
+            status,
+            locator,
+            None,
+            "summary".into(),
+            "reason".into(),
+            json!({}),
+            json!({}),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn spec043_r06_finding_check_scopes_the_rule_to_the_element() {
+        let by_role = FindingLocator {
+            role: Some("button".into()),
+            name: Some("Buy".into()),
+            ..Default::default()
+        };
+        let check = finding_check(&finding_with("contrast.text", "fail", by_role)).unwrap();
+        assert_eq!(
+            check,
+            json!({"op":"audit","rules":["contrast.text"],
+                   "scope":{"role":"button","name":"Buy"},"assert":true})
+        );
+        let by_selector = FindingLocator {
+            selector: Some("main > img:nth-of-type(2)".into()),
+            verified: true,
+            reference: Some("r9".into()),
+            ..Default::default()
+        };
+        let check = finding_check(&finding_with("img.alt", "fail", by_selector)).unwrap();
+        assert_eq!(
+            check["scope"],
+            json!({"selector":"main > img:nth-of-type(2)"})
+        );
+        // The check is a valid plan step and command (no ref, ever).
+        let query: AuditQuery = serde_json::from_value(json!({
+            "space":"s1","rules":check["rules"],"scope":check["scope"],"assert":true
+        }))
+        .unwrap();
+        query.validate().unwrap();
+        // Document rules take no scope.
+        let document = finding_check(&finding_with(
+            "overflow.document",
+            "fail",
+            FindingLocator::default(),
+        ))
+        .unwrap();
+        assert!(document.get("scope").is_none());
+    }
+
+    #[test]
+    fn spec043_r06_no_check_without_a_reachable_persistent_locator() {
+        let ephemeral = FindingLocator {
+            reference: Some("r3".into()),
+            ..Default::default()
+        };
+        assert!(finding_check(&finding_with("img.alt", "fail", ephemeral)).is_none());
+        let in_frame = FindingLocator {
+            selector: Some("img".into()),
+            verified: true,
+            frame: Some("iframe#ad".into()),
+            ..Default::default()
+        };
+        assert!(finding_check(&finding_with("img.alt", "fail", in_frame)).is_none());
+        let in_shadow = FindingLocator {
+            role: Some("button".into()),
+            name: Some("Go".into()),
+            shadow_host: Some("x-card".into()),
+            ..Default::default()
+        };
+        assert!(finding_check(&finding_with("name.interactive", "fail", in_shadow)).is_none());
+        let align = FindingLocator {
+            selector: Some(".a".into()),
+            verified: true,
+            ..Default::default()
+        };
+        assert!(finding_check(&finding_with("align.x.center", "fail", align)).is_none());
+    }
+
+    fn style_query(value: Value) -> CanopyQuery {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn spec043_r06_style_check_freezes_the_values_it_read() {
+        let query = style_query(json!({"space":"s1","action":"style","selector":".cta",
+            "properties":["color","border-radius","margin"]}));
+        let result = json!({"total":1,"matches":[{"ref":"r4","selector":".cta","values":{
+            "color":"rgb(255, 0, 0)","border-radius":"4px",
+            "margin-top":"0px","margin-right":"8px"}}]});
+        let check = style_check(&query, &result).unwrap();
+        // The non-uniform shorthand (margin) is left out; the check is a valid plan step.
+        assert_eq!(
+            check,
+            json!({"op":"canopy","action":"style","selector":".cta",
+                   "properties":["border-radius","color"],
+                   "expect":{"border-radius":"4px","color":"rgb(255, 0, 0)"}})
+        );
+        let step: PlanStep = serde_json::from_value(check.clone()).unwrap();
+        step.validate().unwrap();
+        // No check for a ref, several matches, or the default property list.
+        let by_ref =
+            style_query(json!({"space":"s1","action":"style","ref":"r4","properties":["color"]}));
+        assert!(style_check(&by_ref, &result).is_none());
+        let several = json!({"total":2,"matches":[result["matches"][0].clone(), result["matches"][0].clone()]});
+        assert!(style_check(&query, &several).is_none());
+        let defaults = style_query(json!({"space":"s1","action":"style","selector":".cta"}));
+        assert!(style_check(&defaults, &result).is_none());
+    }
+
+    #[test]
+    fn spec043_r06_style_assertion_fails_on_a_different_value_and_no_match() {
+        let expected: std::collections::BTreeMap<String, String> =
+            [("color".to_string(), "rgb(0, 0, 0)".to_string())].into();
+        let ok = json!({"total":1,"matches":[{"ref":"r1","values":{"color":"rgb(0,  0, 0) "}}]});
+        style_assertion(&expected, &ok).unwrap(); // whitespace is normalized
+        let ok = json!({"total":1,"matches":[{"ref":"r1","values":{"color":" rgb(0, 0, 0)"}}]});
+        style_assertion(&expected, &ok).unwrap();
+        let bad = json!({"total":2,"matches":[
+            {"ref":"r1","values":{"color":"rgb(0, 0, 0)"}},
+            {"ref":"r2","selector":".b","values":{"color":"rgb(119, 119, 119)"}}]});
+        let error = style_assertion(&expected, &bad).unwrap_err();
+        assert_eq!(error.code, "EXPECT_FAILED");
+        let details = error.details.unwrap();
+        assert_eq!(details["reason"], "styleMismatch");
+        assert_eq!(details["actual"], json!({"color":"rgb(119, 119, 119)"}));
+        assert_eq!(details["mismatches"][0]["ref"], "r2");
+        let none = json!({"total":0,"matches":[]});
+        assert_eq!(
+            style_assertion(&expected, &none).unwrap_err().code,
+            "NO_MATCH"
+        );
+    }
+
+    #[test]
+    fn spec043_r06_style_expect_names_the_properties_it_reads() {
+        let CanopyRequest::Style { properties, .. } = style_query(
+            json!({"space":"s1","action":"style","selector":"a","expect":{"color":"red"}}),
+        )
+        .parse()
+        .unwrap() else {
+            panic!("style")
+        };
+        assert_eq!(properties.requested, vec!["color"]);
+        let outside = style_query(json!({"space":"s1","action":"style","selector":"a",
+            "properties":["margin"],"expect":{"color":"red"}}));
+        assert!(outside.parse().is_err());
+        let empty = style_query(json!({"space":"s1","action":"style","selector":"a","expect":{}}));
+        assert!(empty.parse().is_err());
+        let unknown = style_query(
+            json!({"space":"s1","action":"style","selector":"a","expect":{"behavior":"x"}}),
+        );
+        assert!(unknown.parse().is_err());
+        let on_align = style_query(
+            json!({"space":"s1","action":"find","selector":"a","expect":{"color":"red"}}),
+        );
+        assert!(on_align.parse().is_err());
+    }
+
+    #[test]
+    fn spec043_r06_audit_assertion_fails_only_on_fail_results() {
+        let passing = json!({"rules":["img.alt"],"summary":{"pass":3,"fail":0,"review":2,"unsupported":1},"findings":[]});
+        audit_assertion(&passing).unwrap();
+        let failing = json!({
+            "rules":["img.alt","form.label"],
+            "summary":{"pass":1,"fail":2,"review":0,"unsupported":0},
+            "findings":[
+                {"findingId":"img.alt:aaa","ruleId":"img.alt","status":"fail","locator":{"selector":"img"},"summary":"s","observed":{},"expected":{}},
+                {"findingId":"form.label:bbb","ruleId":"form.label","status":"review","locator":{},"summary":"s"},
+            ]
+        });
+        let error = audit_assertion(&failing).unwrap_err();
+        assert_eq!(error.code, "EXPECT_FAILED");
+        let details = error.details.unwrap();
+        assert_eq!(details["reason"], "auditFailed");
+        assert_eq!(details["expected"], json!({"fail":0}));
+        assert_eq!(details["failing"].as_array().unwrap().len(), 1);
+        assert!(
+            error.message.contains("img.alt, form.label"),
+            "{}",
+            error.message
+        );
     }
 
     fn solid(rgb: [f64; 3]) -> BackgroundObservation {
