@@ -36,9 +36,8 @@ pub const LABEL_LOCAL: &str = "local";
 /// Spec 043-A: what a review group's own synchronization did (no client asked for it).
 pub const LABEL_GROUP: &str = "group";
 /// Client names that map to [`LABEL_LOCAL`] (never impersonate the window or the host).
-pub const RESERVED_CLIENT_NAMES: [&str; 7] = [
-    "user", "local", "ui", "stdin", "window", "nautaz", "group",
-];
+pub const RESERVED_CLIENT_NAMES: [&str; 7] =
+    ["user", "local", "ui", "stdin", "window", "nautaz", "group"];
 pub const CONNECTION_ACTIONS: [&str; 4] = ["list", "pause", "resume", "revoke"];
 
 /// The `client` member of a request envelope, as sent.

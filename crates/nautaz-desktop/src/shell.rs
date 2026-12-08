@@ -44,6 +44,10 @@ pub(crate) struct SpaceView {
     pub cookie_sessions: Vec<nautaz_protocol::CookieSession>,
     /// Spec 026: `status.routes` (badge «Red simulada» while rules are active).
     pub routes: nautaz_protocol::RouteStatus,
+    /// Spec 042-B: QA profile the space runs on, who changed it last, manual control on.
+    pub profile: Option<String>,
+    pub actor: Option<crate::supervision_model::ActorChip>,
+    pub manual: bool,
 }
 
 /// Control channel the window really has (spec §6.1 "estado de conexión").
@@ -86,6 +90,8 @@ pub(crate) struct ShellActions {
     pub canopy: Option<(String, crate::canopy_ui::CanopyAction)>,
     /// Spec 018: a "Sesión" section action (a `cookies` command).
     pub session: Option<crate::session_ui::SessionAction>,
+    /// Spec 042-B: manual control on/off or close, from the space menu.
+    pub supervision: Option<(String, crate::supervision_ui::MenuAction)>,
 }
 
 // ---------------------------------------------------------------------------------------

@@ -620,6 +620,15 @@ impl Viewer {
                             tr(locale, Key::AgentCursor),
                         );
                     }
+                    // Spec 042-B: the person's input while the manual control is on.
+                    self.manual_control_surface(
+                        ui,
+                        image.intersect(surface),
+                        &space.id,
+                        viewport,
+                        locale,
+                        palette,
+                    );
                 }
                 Some(scale)
             }
@@ -790,7 +799,10 @@ impl Viewer {
             });
         if let Some(shown) = shown {
             self.view.menu_open = Some((space.id.clone(), shown.response.rect));
-            let (canopy, session) = shown.inner;
+            let (canopy, session, supervision) = shown.inner;
+            if let Some(menu) = supervision {
+                actions.supervision = Some((space.id.clone(), menu));
+            }
             if let Some(action) = canopy {
                 actions.canopy = Some((space.id.clone(), action));
             }
@@ -877,6 +889,45 @@ impl Viewer {
                 palette,
             );
             right_limit = chip.left() - 8.0;
+        }
+        // Spec 042-B: who changed the space last (self-reported name, no authority) and
+        // the QA profile it runs on.
+        for (index, (label, tooltip, glyph, stopped)) in [
+            space.actor.as_ref().map(|a| {
+                (
+                    a.label.clone(),
+                    a.tooltip.clone(),
+                    crate::supervision_ui::ChipGlyph::Person,
+                    a.stopped,
+                )
+            }),
+            space.profile.as_ref().map(|p| {
+                (
+                    p.clone(),
+                    tr_n(locale, Key::ProfileChip, p),
+                    crate::supervision_ui::ChipGlyph::Profile,
+                    false,
+                )
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .enumerate()
+        {
+            let full = crate::supervision_ui::chip_width(ui, &label);
+            let compact = right_limit - (row.left() + 34.0) - full < 120.0;
+            let response = crate::supervision_ui::paint_chip(
+                ui,
+                base.with(("supervision-chip", index)),
+                right_limit,
+                mid,
+                if compact { "" } else { &label },
+                &tooltip,
+                glyph,
+                stopped,
+                palette,
+            );
+            right_limit = response.rect.left() - 8.0;
         }
         // Spec 018: session chip (connected imports); click opens the "…" menu.
         if let Some(chip) =
@@ -1157,8 +1208,10 @@ fn space_menu(
 ) -> (
     Option<crate::canopy_ui::CanopyAction>,
     Option<crate::session_ui::SessionAction>,
+    Option<crate::supervision_ui::MenuAction>,
 ) {
     let muted = fill(palette.text_muted);
+    let mut supervision = None;
     ui.label(RichText::new(&space.title).family(family(FAMILY_SEMIBOLD)));
     ui.label(
         RichText::new(tr_n(locale, Key::SpaceIdLabel, &space.id))
@@ -1180,6 +1233,32 @@ fn space_menu(
     }
     if !space.url.is_empty() && ui.button(tr(locale, Key::CopyUrl)).clicked() {
         ui.ctx().copy_text(space.url.clone());
+        ui.close();
+    }
+    // Spec 042-B: the person's own input (to sign in on a QA profile) and closing.
+    ui.separator();
+    if let Some(profile) = &space.profile {
+        ui.label(
+            RichText::new(tr_n(locale, Key::ProfileChip, profile))
+                .size(12.0)
+                .color(muted),
+        );
+    }
+    let control = if space.manual {
+        Key::MenuManualControlOff
+    } else {
+        Key::MenuManualControl
+    };
+    if ui
+        .button(tr(locale, control))
+        .on_hover_text(tr(locale, Key::MenuManualControlHint))
+        .clicked()
+    {
+        supervision = Some(crate::supervision_ui::MenuAction::ToggleControl);
+        ui.close();
+    }
+    if ui.button(tr(locale, Key::MenuCloseSpace)).clicked() {
+        supervision = Some(crate::supervision_ui::MenuAction::Close);
         ui.close();
     }
     // Spec 018: imported browser sessions of this space (through the engine, `source:"ui"`).
@@ -1221,7 +1300,7 @@ fn space_menu(
     // Spec 015: Canopy layers of this space (through the engine, `source:"ui"`).
     ui.separator();
     let canopy = crate::canopy_ui::menu_section(ui, &space.canopy, canopy_error, locale, palette);
-    (canopy, session)
+    (canopy, session, supervision)
 }
 
 /// Security icons of the URL row, 12 × 12, stroked in the given brand role.

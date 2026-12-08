@@ -47,6 +47,8 @@ fn section_icon(section: Section) -> Icon {
         Section::Appearance => Icon::Palette,
         Section::Window => Icon::Window,
         Section::Viewports => Icon::Devices,
+        Section::Agents => Icon::Pointer,
+        Section::Profiles => Icon::Globe,
         Section::Sessions => Icon::Key,
         Section::Recordings => Icon::Camera,
         Section::Data => Icon::Folder,
@@ -930,6 +932,8 @@ impl Viewer {
             Section::Appearance => self.appearance_section(ctx, ui, locale, palette),
             Section::Window => self.window_section(ctx, ui, locale, palette),
             Section::Viewports => self.viewports_section(ui, locale, palette),
+            Section::Agents => self.agents_section(ui, locale, palette),
+            Section::Profiles => self.profiles_section(ui, locale, palette),
             Section::Sessions => self.sessions_section(ui, locale, palette),
             Section::Recordings => self.recording_rows(ui, locale, palette),
             Section::Data => {

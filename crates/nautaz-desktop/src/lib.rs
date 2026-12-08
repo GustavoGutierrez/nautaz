@@ -54,6 +54,8 @@ mod session_ui;
 pub mod settings;
 pub mod settings_nav;
 mod shell;
+pub mod supervision_model;
+mod supervision_ui;
 pub mod textures;
 pub mod upload_limits_model;
 pub mod workspace;
@@ -206,6 +208,8 @@ struct Viewer {
     artifacts: artifacts_ui::ArtifactsUi,
     /// Spec 043-A: review groups (bar, panel badges) and the «Viewports» section.
     groups: group_ui::GroupUi,
+    /// Spec 042-B: «Agentes», «Perfiles de QA» and the manual control.
+    supervision: supervision_ui::SupervisionUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -701,6 +705,18 @@ impl Viewer {
                 "menu": self.view.menu_open.as_ref().map(|(space, r)| serde_json::json!({"space": space, "rect": rect(*r)})),
                 "canopy": canopy,
                 "sessions": sessions,
+                // Spec 042-B: actor chip, QA profile and manual control per drawn panel.
+                "actors": self.view.placed.iter().map(|(space, _)| {
+                    (space.clone(), self.actor_chip(space, locale).map_or(serde_json::Value::Null, |c| serde_json::json!({"label": c.label, "tooltip": c.tooltip, "stopped": c.stopped})))
+                }).collect::<serde_json::Map<String, serde_json::Value>>(),
+                "profiles": self.view.placed.iter().map(|(space, _)| {
+                    let profile = self.engine_view.surfaces.iter().find_map(|shared| {
+                        let surface = shared.lock().unwrap();
+                        (surface.state.id == *space).then(|| surface.state.profile.clone())
+                    }).flatten();
+                    (space.clone(), serde_json::json!(profile))
+                }).collect::<serde_json::Map<String, serde_json::Value>>(),
+                "supervision": self.supervision_report(),
                 "network": self.view.placed.iter().map(|(space, _)| {
                     let badge = self.engine_view.surfaces.iter().find_map(|shared| {
                         let surface = shared.lock().unwrap();
@@ -728,6 +744,8 @@ impl Viewer {
                     "failedOnly": v.failed_only,
                     "networkText": v.network_text,
                     "activityText": v.activity_text,
+                    "activityFrom": v.activity_from,
+                    "activitySources": inspector_model::activity_sources(&data.activity),
                     "shownRows": v.shown_rows,
                     "cleared": cleared,
                     "console": {"all": counts.all, "errors": counts.errors, "warnings": counts.warnings, "dropped": data.console_dropped},
@@ -877,6 +895,15 @@ impl Viewer {
                 inspector_model::LevelFilter::parse(&l).ok_or(format!("invalid level {l:?}"))?,
             ),
         };
+        // Spec 042-B: provenance filter of Actividad (`null` = all).
+        match params.get("activityFrom") {
+            None => {}
+            Some(serde_json::Value::Null) => self.view.inspector.activity_from = None,
+            Some(v) => {
+                let label = v.as_str().ok_or("activityFrom must be a string or null")?;
+                self.view.inspector.activity_from = Some(label.to_owned());
+            }
+        }
         let open = get_bool("open")?;
         if open.is_some() || tab.is_some() {
             self.set_inspector(open.unwrap_or(true), tab);
@@ -1047,6 +1074,9 @@ impl eframe::App for Viewer {
                 view.favicon = self.sync_favicon(ctx, &surface);
                 // Spec 015: host state only (no probe), read on frames drawn anyway.
                 view.canopy = self.engine_view.canopy_active(&view.id);
+                // Spec 042-B: who changed the space last, and the manual control.
+                view.actor = self.actor_chip(&view.id, locale);
+                view.manual = self.supervision.control.as_deref() == Some(view.id.as_str());
                 view
             })
             .collect();
@@ -1100,6 +1130,17 @@ impl eframe::App for Viewer {
         // Spec 015: while a modal (Settings or About) is open, Esc and the shortcuts
         // belong to it (the settings modal handles its own Esc, focus back to the gear).
         let modal = self.view.about_open || self.view.prefs_open;
+        // Spec 042-B: the manual control loses its space when it closes; its keys go first
+        // (Esc leaves the mode before it restores the grid).
+        if self
+            .supervision
+            .control
+            .as_ref()
+            .is_some_and(|id| !ids.contains(id))
+        {
+            self.supervision.control = None;
+        }
+        self.manual_control_keys(ctx, modal);
         // Esc restores the grid. The window never forwards keyboard input to pages, so
         // the key cannot reach a page; it is ignored while an egui text field has focus.
         if maximized.is_some()
@@ -1263,6 +1304,9 @@ impl eframe::App for Viewer {
             if let Some(session_ui::SessionAction::Run(query)) = action.session {
                 self.submit_session(query, None);
             }
+            if let Some((space, menu)) = action.supervision {
+                self.space_menu_action(space, menu);
+            }
             if let Some(id) = action.focus {
                 self.view.selected = Some(id.clone());
                 self.pending_layout = Some(layout_ui::layout_command("maximize", Some(id)));
@@ -1332,6 +1376,9 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
         canopy: Vec::new(),
         cookie_sessions: state.cookie_sessions.sessions().to_vec(),
         routes: state.routes.status(state.policies.routes),
+        profile: state.profile.clone(),
+        actor: None,
+        manual: false,
     }
 }
 
@@ -1866,6 +1913,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 sessions: session_ui::SessionUi::default(),
                 artifacts: artifacts_ui::ArtifactsUi::default(),
                 groups: group_ui::GroupUi::default(),
+                supervision: supervision_ui::SupervisionUi::default(),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,

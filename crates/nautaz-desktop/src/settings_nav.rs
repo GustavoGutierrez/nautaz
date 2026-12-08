@@ -3,7 +3,7 @@
 //! insensitive), which section stays selected while filtering, the modal size and when
 //! the navigation column becomes icon-only. The window only lays it out (`prefs_ui.rs`).
 //!
-//! Adding a section (for example «Agentes» of spec 042 as the first item of group 2) is
+//! Adding a section (as «Agentes» and «Perfiles de QA» of spec 042-B, first in group 2) is
 //! one variant here (in `ALL`, `id`, `group`, `title_key`, `keywords`) plus one draw
 //! function in `prefs_ui.rs`.
 
@@ -27,6 +27,10 @@ pub enum Section {
     Window,
     /// Spec 043-A: the viewport presets of «Grupo responsive».
     Viewports,
+    /// Spec 042-B: connected clients (pause, resume, revoke).
+    Agents,
+    /// Spec 042-B: named persistent QA profiles.
+    Profiles,
     Sessions,
     Recordings,
     Data,
@@ -35,10 +39,12 @@ pub enum Section {
 
 impl Section {
     /// Navigation order (groups are contiguous).
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 9] = [
         Section::Appearance,
         Section::Window,
         Section::Viewports,
+        Section::Agents,
+        Section::Profiles,
         Section::Sessions,
         Section::Recordings,
         Section::Data,
@@ -51,6 +57,8 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Window => "window",
             Section::Viewports => "viewports",
+            Section::Agents => "agents",
+            Section::Profiles => "profiles",
             Section::Sessions => "sessions",
             Section::Recordings => "recordings",
             Section::Data => "data",
@@ -66,7 +74,11 @@ impl Section {
     pub fn group(self) -> u8 {
         match self {
             Section::Appearance | Section::Window | Section::Viewports => 0,
-            Section::Sessions | Section::Recordings | Section::Data => 1,
+            Section::Agents
+            | Section::Profiles
+            | Section::Sessions
+            | Section::Recordings
+            | Section::Data => 1,
             Section::Shortcuts => 2,
         }
     }
@@ -76,6 +88,8 @@ impl Section {
             Section::Appearance => Key::PrefsAppearance,
             Section::Window => Key::SettingsNavWindow,
             Section::Viewports => Key::SettingsNavViewports,
+            Section::Agents => Key::SettingsNavAgents,
+            Section::Profiles => Key::SettingsNavProfiles,
             Section::Sessions => Key::SettingsNavSessions,
             Section::Recordings => Key::ArtifactsSection,
             Section::Data => Key::SettingsNavData,
@@ -112,6 +126,14 @@ impl Section {
                 Key::ViewportsHeight,
                 Key::ViewportsTouch,
             ],
+            Section::Agents => &[
+                Key::AgentsPause,
+                Key::AgentsResume,
+                Key::AgentsRevoke,
+                Key::ViaMcp,
+                Key::ViaCli,
+            ],
+            Section::Profiles => &[Key::ProfilesCreate, Key::ProfilesOpen, Key::ProfilesDelete],
             Section::Sessions => &[
                 Key::PrefsCookieDefault,
                 Key::PrefsCookieAuto,
@@ -237,6 +259,8 @@ mod tests {
                 "appearance",
                 "window",
                 "viewports",
+                "agents",
+                "profiles",
                 "sessions",
                 "recordings",
                 "data",
@@ -246,9 +270,10 @@ mod tests {
         for section in Section::ALL {
             assert_eq!(Section::parse(section.id()), Some(section));
         }
-        assert_eq!(Section::parse("agents"), None);
+        assert_eq!(Section::parse("agents"), Some(Section::Agents));
+        assert_eq!(Section::parse("connections"), None);
         let groups: Vec<u8> = Section::ALL.iter().map(|s| s.group()).collect();
-        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 2]);
+        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 1, 1, 2]);
         // Groups are contiguous (one divider between consecutive groups).
         assert!(groups.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(Section::default(), Section::Appearance);
@@ -282,7 +307,9 @@ mod tests {
         assert_eq!(visible(Locale::Es, "monitor"), [Window]);
         assert_eq!(visible(Locale::Es, "APARIENCIA"), [Appearance]);
         assert_eq!(visible(Locale::Es, "grabacion"), [Recordings]);
-        assert_eq!(visible(Locale::Es, "perfil"), [Sessions]);
+        assert_eq!(visible(Locale::Es, "perfil"), [Profiles, Sessions]);
+        assert_eq!(visible(Locale::Es, "revocar"), [Agents]);
+        assert_eq!(visible(Locale::En, "agents"), [Agents]);
         assert_eq!(visible(Locale::Es, "har"), [Data]);
         assert_eq!(visible(Locale::Es, "inspector"), [Shortcuts]);
         // Every word must match (in any label of the section).
