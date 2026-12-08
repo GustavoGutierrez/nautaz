@@ -307,6 +307,27 @@ pub fn compare_images_with(
     VisualCompare::Compared(diff)
 }
 
+/// Spec 049: which pixels differ (row-major, `true` = different; antialiased and masked
+/// pixels are not). Both images must have the same size.
+pub fn diff_mask_with(
+    actual: &CaptureImage,
+    baseline: &CaptureImage,
+    options: &DiffOptions,
+    masks: &[PixelRect],
+) -> Result<Vec<bool>, CommandError> {
+    if (actual.width, actual.height) != (baseline.width, baseline.height) {
+        return Err(CommandError::invalid_capture_image(format!(
+            "diff needs equal sizes: {}x{} vs {}x{}",
+            actual.width, actual.height, baseline.width, baseline.height
+        )));
+    }
+    let mut mask = vec![false; (actual.width as usize) * (actual.height as usize)];
+    classify(actual, baseline, options, masks, |index, state| {
+        mask[index] = state == PixelState::Different;
+    });
+    Ok(mask)
+}
+
 /// `maxDiffPixels` (default 0) or `maxDiffRatio` decides.
 pub fn diff_passes(
     diff: &VisualDiff,
