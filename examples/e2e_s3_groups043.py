@@ -166,9 +166,11 @@ def close_all(app):
 def run(app, base, r, work):
     caps = app.call("capabilities")
     cap = caps.get("group", {})
-    r.check("G1 capabilities: group command, 2-4 members, MCP not yet",
+    r.check("G1 capabilities: group command, 2-4 members, MCP split workspace/act without preset edits",
             "group" in caps.get("commands", []) and cap.get("minMembers") == 2
-            and cap.get("maxMembers") == 4 and cap.get("mcp") is False, json.dumps(cap)[:400])
+            and cap.get("maxMembers") == 4
+            and cap.get("mcp") == {"workspace": ["create", "list", "status", "dissolve", "presets"],
+                                   "act": ["navigate", "sync", "update"]}, json.dumps(cap)[:400])
     presets = result(group(app, action="presets")).get("presets", [])
     by_id = {p["id"]: p["preset"] for p in presets}
     r.check("G1 default presets mobile 390x844 dpr3 touch, tablet 820x1180 dpr2 touch, desktop 1440x900 dpr1",

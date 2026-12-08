@@ -304,6 +304,25 @@ def main():
         )
         list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
         check("021/026/027/032/041/043 tools/list under 14 750 bytes", list_bytes <= 14750, list_bytes)
+        by_tool = {tool["name"]: tool for tool in listed["result"]["tools"]}
+        def enum_of(name, *path):
+            node = by_tool[name]["inputSchema"]["properties"]
+            for key in path:
+                node = node[key]
+            return node.get("enum", [])
+        check(
+            "042-B/043-A catalog: workspace profiles/group, act group, inspect connections; no pause/revoke/delete/setPreset",
+            {"profiles", "group"} <= set(enum_of("workspace", "action"))
+            and "group" in enum_of("act", "action")
+            and "connections" in enum_of("inspect", "action")
+            and enum_of("workspace", "group", "properties", "action") == ["create", "list", "status", "dissolve", "presets"]
+            and enum_of("act", "group", "properties", "action") == ["navigate", "sync", "update"]
+            and not any(word in json.dumps(listed["result"]) for word in ('"pause"', '"revoke"', '"resume"', '"setPreset"', '"resetPresets"', '"delete"')),
+            {name: enum_of(name, "action") for name in by_tool if name != "run"},
+        )
+        check("043-A workspace annotations: open world (group create loads pages)",
+              legacy_hints["workspace"].get("openWorldHint") is True
+              and legacy_hints["inspect"].get("openWorldHint") is False, legacy_hints)
 
         _, created = tool("workspace", {"action": "create", "viewport": {"width": 800, "height": 600}})
         space = created["space"]
@@ -491,6 +510,102 @@ def main():
         tool("act", {"action": "navigate", "space": space, "url": base + "/submitted"})
         wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "Submitted", 10)
 
+
+        # Specs 042-B and 043-A over MCP, least privilege: QA profiles (list, open), the
+        # daemon's connections (list), review groups (lifecycle in workspace, changes in act).
+        def cli(method, params):
+            return subprocess.run([str(binary), "cli", method, json.dumps(params), "--socket", str(socket)],
+                                  capture_output=True, text=True, env=env_for(None))
+
+        made = cli("profiles", {"action": "create", "name": "qa-e2e"})
+        check("042-B the CLI creates a QA profile", made.returncode == 0, made.stdout + made.stderr)
+        _, profiles = tool("workspace", {"action": "profiles"})
+        check("042-B workspace profiles lists the QA profiles",
+              "qa-e2e" in [row.get("name") for row in profiles.get("profiles", [])], profiles)
+        _, on_profile = tool("workspace", {"action": "create", "profile": "qa-e2e"})
+        profile_space = on_profile.get("space")
+        check("042-B workspace create {profile} opens a space on it", bool(profile_space), on_profile)
+        _, profiles = tool("workspace", {"action": "profiles"})
+        row = next((r for r in profiles.get("profiles", []) if r.get("name") == "qa-e2e"), {})
+        check("042-B the profile is busy with that space", row.get("busy") is True and row.get("space") == profile_space, row)
+        busy, busy_body = tool("workspace", {"action": "create", "profile": "qa-e2e"})
+        check("042-B a second space on the same profile -> PROFILE_BUSY",
+              busy.get("isError") is True and busy_body.get("error", {}).get("code") == "PROFILE_BUSY", busy_body)
+        bad_name = rpc("tools/call", {"name": "workspace", "arguments": {"action": "create", "profile": "Bad Name"}})
+        check("042-B an invalid profile name -> -32602 before the daemon",
+              bad_name.get("error", {}).get("code") == -32602, bad_name)
+        _, closed_profile = tool("workspace", {"action": "close", "space": profile_space})
+        check("042-B closing the space frees the profile", closed_profile.get("closing") is True
+              and wait_until(lambda: next((r for r in tool("workspace", {"action": "profiles"})[1].get("profiles", [])
+                                           if r.get("name") == "qa-e2e"), {}).get("busy") is False, 10), closed_profile)
+        refused = [rpc("tools/call", {"name": name, "arguments": arguments}) for name, arguments in [
+            ("workspace", {"action": "profiles", "name": "qa-e2e", "confirm": True}),
+            ("workspace", {"action": "profiles", "profiles": {"action": "delete", "name": "qa-e2e", "confirm": True}}),
+            ("inspect", {"action": "profiles"}),
+            ("inspect", {"action": "connections", "connection": "mcp-x"}),
+            ("inspect", {"action": "connections", "connections": {"action": "pause", "connection": "mcp-x"}}),
+            ("act", {"action": "connections", "space": space}),
+            ("workspace", {"action": "connections"}),
+        ]]
+        check("042-B profile delete and connection pause/resume/revoke are not reachable over MCP",
+              all(r.get("error", {}).get("code") == -32602 for r in refused), refused)
+        still = cli("profiles", {})
+        check("042-B the profile is still there", made.returncode == 0 and '"qa-e2e"' in still.stdout, still.stdout)
+        _, conns = tool("inspect", {"action": "connections"})
+        mine = [c for c in conns.get("connections", []) if c.get("client") == "nautaz-e2e"]
+        check("042-B inspect connections lists this MCP session, read only",
+              len(mine) == 1 and mine[0].get("via") == "mcp" and mine[0].get("state") == "active"
+              and str(mine[0].get("id", "")).startswith("mcp-"), conns)
+
+        _, made_group = tool("workspace", {"action": "group", "group": {
+            "action": "create", "presets": ["mobile", "desktop"], "url": base + "/form-nav"}})
+        group = made_group.get("group", {})
+        gid = group.get("id")
+        members = [m.get("space") for m in group.get("members", [])]
+        check("043-A workspace group create opens two members and loads the url in both",
+              bool(gid) and len(members) == 2 and group.get("leader") == members[0]
+              and all(m.get("ok") for m in made_group.get("navigation", [])) and len(made_group.get("navigation", [])) == 2,
+              made_group)
+        _, gstatus = tool("workspace", {"action": "group", "group": {"action": "status", "group": gid}})
+        widths = [(m.get("viewport") or {}).get("width") for m in gstatus.get("members", [])]
+        check("043-A workspace group status: member viewports (mobile 390, desktop 1440)", widths == [390, 1440], gstatus)
+        _, glist = tool("workspace", {"action": "group", "group": {"action": "list"}})
+        _, gpresets = tool("workspace", {"action": "group", "group": {"action": "presets"}})
+        check("043-A workspace group list and presets (read)",
+              any(g.get("id") == gid for g in glist.get("groups", [])) and len(gpresets.get("presets", [])) == 3,
+              (glist, gpresets))
+        _, member_claim = tool("workspace", {"action": "claim", "space": members[1], "owner": "other-agent"})
+        member_lease = member_claim.get("lease")
+        _, nav_blocked = tool("act", {"action": "group", "group": {"action": "navigate", "group": gid, "url": base + "/submitted"}})
+        outcome = {m.get("space"): m for m in nav_blocked.get("members", [])}
+        check("043-A act group navigate respects member leases (leased member refused, the other moves)",
+              nav_blocked.get("succeeded") == 1 and nav_blocked.get("failed") == 1
+              and outcome.get(members[1], {}).get("error", {}).get("code") in ("LEASE_REQUIRED", "LEASE_MISMATCH"),
+              nav_blocked)
+        _, nav_leased = tool("act", {"action": "group", "group": {"action": "navigate", "group": gid,
+                                                                 "url": base + "/submitted", "leases": {members[1]: member_lease}}})
+        check("043-A act group navigate with the member's lease moves both", nav_leased.get("succeeded") == 2, nav_leased)
+        tool("workspace", {"action": "release", "space": members[1], "lease": member_lease})
+        _, synced = tool("act", {"action": "group", "group": {"action": "sync", "group": gid, "scroll": True, "navigation": True}})
+        _, updated = tool("act", {"action": "group", "group": {"action": "update", "group": gid, "leader": members[1]}})
+        check("043-A act group sync and update",
+              synced.get("group", {}).get("sync", {}).get("scroll") is True
+              and updated.get("group", {}).get("leader") == members[1], (synced, updated))
+        wrong_tool = [rpc("tools/call", {"name": name, "arguments": {"action": "group", "group": g}}) for name, g in [
+            ("workspace", {"action": "navigate", "group": gid, "url": base + "/form-nav"}),
+            ("act", {"action": "dissolve", "group": gid}),
+            ("act", {"action": "setPreset", "id": "mobile", "preset": {"width": 400, "height": 800, "dpr": 2, "touch": True}}),
+            ("workspace", {"action": "resetPresets"}),
+            ("act", {"action": "navigate", "group": gid, "url": "file:///etc/passwd"}),
+        ]]
+        check("043-A group: wrong tool, saved presets and non-web URLs -> -32602",
+              all(r.get("error", {}).get("code") == -32602 for r in wrong_tool), wrong_tool)
+        _, dissolved = tool("workspace", {"action": "group", "group": {"action": "dissolve", "group": gid, "close": True}})
+        _, after_spaces = tool("workspace", {"action": "list"})
+        open_ids = {item.get("id") for item in after_spaces}
+        check("043-A workspace group dissolve close:true closes the members",
+              dissolved.get("dissolved") == gid and not (set(members) & open_ids) and space in open_ids, (dissolved, open_ids))
+
         error, error_body = tool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(
             "daemon error becomes isError",
@@ -657,6 +772,17 @@ def main():
             {"op": "expect", "assert": {"kind": "title", "title": "Submitted"}}]})
         check("029 modern run with an expect step",
               mplan.get("isError") is False and mplan.get("structuredContent", {}).get("completed") is True, mplan)
+        mworkspace = next((t for t in mtools if t["name"] == "workspace"), {})
+        mprofiles = mtool("workspace", {"action": "profiles"})
+        check("042-B/043-A modern era: same new actions, profiles list in structuredContent",
+              {"profiles", "group"} <= set(mworkspace.get("inputSchema", {}).get("properties", {}).get("action", {}).get("enum", []))
+              and mworkspace.get("annotations", {}).get("openWorldHint") is True
+              and mprofiles.get("isError") is False
+              and "qa-e2e" in [r.get("name") for r in mprofiles.get("structuredContent", {}).get("profiles", [])],
+              mprofiles)
+        mpause = mtool("inspect", {"action": "connections", "connections": {"action": "pause", "connection": "mcp-x"}})
+        check("042-B modern era: a pause attempt is an INVALID_ARGUMENT tool error",
+              mpause.get("isError") is True and "INVALID_ARGUMENT" in mpause["content"][0]["text"], mpause)
         legacy_init = mrpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "x", "version": "1"}})
         check(
             "021 initialize still answers the legacy revision in the same process",
