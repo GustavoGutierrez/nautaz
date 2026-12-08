@@ -326,6 +326,7 @@ fn view_json(view: &View) -> Value {
         "current": view.current.entry,
         "entry": view.desired,
         "fingerprint": view.current.fingerprint,
+        "otherServers": view.current.others,
         "manual": adapters::manual(target.client, target.scope, target.location.as_deref(), &view.desired),
     })
 }
@@ -361,14 +362,26 @@ fn success(mut body: Value) -> Outcome {
 }
 
 pub fn run(options: &ConnectOptions) -> i32 {
-    let ctx = match Context::new(&options.socket, options.project.as_deref()) {
+    let outcome = outcome(
+        &options.socket,
+        options.project.as_deref(),
+        &options.command,
+    );
+    print(options.json, &outcome)
+}
+
+/// The body `nautaz connect … --json` prints (`ok`, and `error` on failure), without
+/// printing. The window's «Conectar mi agente» assistant runs exactly this (spec 042-A).
+pub fn execute(socket: &Path, project: Option<&Path>, command: &ConnectCommand) -> Value {
+    outcome(socket, project, command).body
+}
+
+fn outcome(socket: &Path, project: Option<&Path>, command: &ConnectCommand) -> Outcome {
+    let ctx = match Context::new(socket, project) {
         Ok(ctx) => ctx,
-        Err(error) => {
-            let outcome = failure(&error, json!({}));
-            return print(options.json, &outcome);
-        }
+        Err(error) => return failure(&error, json!({})),
     };
-    let outcome = match &options.command {
+    match command {
         ConnectCommand::List => list(&ctx),
         ConnectCommand::Client {
             client,
@@ -378,8 +391,7 @@ pub fn run(options: &ConnectOptions) -> i32 {
             let scope = scope.unwrap_or_else(|| client.default_scope(ctx.project_given));
             client_command(&ctx, *client, scope, mode)
         }
-    };
-    print(options.json, &outcome)
+    }
 }
 
 fn executable_json(exe: &ResolvedExe) -> Value {

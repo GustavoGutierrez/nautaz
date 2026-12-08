@@ -445,6 +445,9 @@ pub struct Current {
     pub fingerprint: String,
     /// File text (file targets only), for the splice.
     pub text: Option<String>,
+    /// Other servers in the same `mcpServers` (count only, never their contents); `None`
+    /// when Nautaz cannot read them (Codex, generic).
+    pub others: Option<usize>,
 }
 
 fn config_invalid(path: &Path, why: impl std::fmt::Display) -> ConnectError {
@@ -465,6 +468,7 @@ pub fn read_current(target: &Target, cli: Option<&Path>) -> Result<Current, Conn
             entry: None,
             fingerprint: files::ABSENT.into(),
             text: None,
+            others: None,
         }),
         (_, Method::File) => {
             let path = target
@@ -484,6 +488,7 @@ pub fn read_current(target: &Target, cli: Option<&Path>) -> Result<Current, Conn
                 json_edit::EditError::Mismatch => config_invalid(path, "unexpected structure"),
             })?;
             Ok(Current {
+                others: json_edit::count_others(&text, ENTRY_NAME),
                 entry,
                 fingerprint,
                 text: Some(text),
@@ -492,21 +497,29 @@ pub fn read_current(target: &Target, cli: Option<&Path>) -> Result<Current, Conn
         (Client::ClaudeCode, Method::Cli) => {
             // Read-only: only `mcpServers.nautaz` is taken out of `~/.claude.json`.
             let path = target.location.as_deref().expect("claude user has a path");
-            let entry = match files::read_optional(path)? {
-                None => None,
+            let (entry, others) = match files::read_optional(path)? {
+                None => (None, Some(0)),
                 Some(bytes) => {
                     let value: Value = serde_json::from_slice(&bytes)
                         .map_err(|error| config_invalid(path, error))?;
-                    value
-                        .get(json_edit::SERVERS_KEY)
-                        .and_then(|servers| servers.get(ENTRY_NAME))
-                        .cloned()
+                    let servers = value.get(json_edit::SERVERS_KEY);
+                    let others = match servers {
+                        None => Some(0),
+                        Some(servers) => servers
+                            .as_object()
+                            .map(|servers| servers.keys().filter(|k| *k != ENTRY_NAME).count()),
+                    };
+                    (
+                        servers.and_then(|servers| servers.get(ENTRY_NAME)).cloned(),
+                        others,
+                    )
                 }
             };
             Ok(Current {
                 fingerprint: entry_fingerprint(entry.as_ref()),
                 entry,
                 text: None,
+                others,
             })
         }
         (Client::Codex, Method::Cli) => {
@@ -517,6 +530,7 @@ pub fn read_current(target: &Target, cli: Option<&Path>) -> Result<Current, Conn
                 fingerprint: entry_fingerprint(entry.as_ref()),
                 entry,
                 text: None,
+                others: None,
             })
         }
         (client, Method::Cli) => Err(scope_unsupported(client, target.scope)),

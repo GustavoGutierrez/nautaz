@@ -144,19 +144,39 @@ pub fn run(options: &DoctorOptions) -> i32 {
 }
 
 fn diagnose(options: &DoctorOptions) -> Value {
+    diagnose_with(options, None, &mut |_, _| {})
+}
+
+/// The stages in report order (the window shows them as a checklist).
+pub const STAGES: [&str; 4] = ["executable", "endpoint", "mcp", "isolated"];
+
+/// The report `nautaz doctor --json` prints, without printing. `progress(stage, result)`
+/// runs as each stage finishes (the window's assistant shows them one by one); `project`
+/// is the folder whose project-scope files the `clients` part reads.
+pub fn diagnose_with(
+    options: &DoctorOptions,
+    project: Option<&Path>,
+    progress: &mut dyn FnMut(&str, &Value),
+) -> Value {
     let mut stages = serde_json::Map::new();
-    let ctx = match Context::new(&options.socket, None) {
+    let ctx = match Context::new(&options.socket, project) {
         Ok(ctx) => ctx,
         Err(error) => {
-            stages.insert("executable".into(), fail(&error, json!({})));
+            let failed = fail(&error, json!({}));
+            progress("executable", &failed);
+            stages.insert("executable".into(), failed);
             for name in ["endpoint", "mcp", "isolated"] {
-                stages.insert(name.into(), skip("the executable could not be resolved"));
+                let skipped = skip("the executable could not be resolved");
+                progress(name, &skipped);
+                stages.insert(name.into(), skipped);
             }
             return json!({"ok": false, "stages": stages, "clients": []});
         }
     };
     let executable = executable_stage(&ctx);
+    progress("executable", &executable);
     let endpoint = endpoint_stage(options);
+    progress("endpoint", &endpoint);
     let browser = endpoint["browserAvailable"] == json!(true);
     let mut child = None;
     let mcp = if passed(&executable) {
@@ -171,6 +191,7 @@ fn diagnose(options: &DoctorOptions) -> Value {
     } else {
         skip("the executable stage failed")
     };
+    progress("mcp", &mcp);
     let isolated = if !options.isolated {
         skip("--no-isolated")
     } else if !passed(&endpoint) {
@@ -185,6 +206,7 @@ fn diagnose(options: &DoctorOptions) -> Value {
             None => skip("the mcp stage failed"),
         }
     };
+    progress("isolated", &isolated);
     if let Some(child) = child {
         child.stop();
     }
@@ -635,12 +657,46 @@ fn clients_report(ctx: &Context, only: Option<Client>, mcp_passed: bool) -> Vec<
             let targets: Vec<&str> = configured_targets.iter().map(String::as_str).collect();
             let since = ledger.last_write(client.as_str(), &targets).unwrap_or(0);
             report["configured"] = json!(configured);
+            report["configuredAt"] = json!(since);
             report["serverVerified"] = json!(configured && mcp_passed);
             report["agentConnected"] =
                 json!(configured && observation.is_some_and(|o| o.last_seen_at > since));
             report
         })
         .collect()
+}
+
+/// Hosts observed calling `nautaz mcp`, per adapter, and when Nautaz last wrote each
+/// adapter's entry. Files only (no client CLI, no MCP child): the window polls it while it
+/// waits for «agente conectado». Never arguments, results or other servers' entries.
+pub fn observed_status() -> Value {
+    let Some(dir) = command::config_dir() else {
+        return json!({"clients": []});
+    };
+    let observations = observed::load_all(&dir);
+    let ledger = std::fs::read_to_string(dir.join(crate::connect::ledger::LEDGER_FILE))
+        .map(|text| crate::connect::ledger::Ledger::parse(&text))
+        .unwrap_or_default();
+    let clients: Vec<Value> = Client::ALL
+        .into_iter()
+        .map(|client| {
+            let observation = observed::latest_for_adapter(&observations, client.as_str());
+            let written = ledger
+                .records
+                .iter()
+                .filter(|record| record.client == client.as_str())
+                .map(|record| record.written_at)
+                .max();
+            json!({
+                "client": client.as_str(),
+                "host": observation.map(|o| o.name.clone()),
+                "version": observation.and_then(|o| o.version.clone()),
+                "lastSeenAt": observation.map(|o| o.last_seen_at),
+                "writtenAt": written,
+            })
+        })
+        .collect();
+    json!({"clients": clients})
 }
 
 fn human(report: &Value) -> String {

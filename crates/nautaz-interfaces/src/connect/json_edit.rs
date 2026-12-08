@@ -35,6 +35,21 @@ pub fn read_member(text: &str, name: &str) -> Result<Option<Value>, EditError> {
     Ok(servers.get(name).cloned())
 }
 
+/// How many members of `mcpServers` other than `name` the document has (`0` for an empty
+/// file or no `mcpServers`). Only the count: the window never shows their contents
+/// (other servers' entries often carry tokens). `None` when the text is not valid JSON.
+pub fn count_others(text: &str, name: &str) -> Option<usize> {
+    let document = parse_document(text).ok()?;
+    let Some(document) = document else {
+        return Some(0);
+    };
+    let servers = match document.get(SERVERS_KEY) {
+        None => return Some(0),
+        Some(servers) => servers.as_object()?,
+    };
+    Some(servers.keys().filter(|key| *key != name).count())
+}
+
 /// Text with `mcpServers.<name>` set to `entry` (created, replaced or inserted).
 pub fn set_member(text: &str, name: &str, entry: &Value) -> Result<String, EditError> {
     let Some(document) = parse_document(text)? else {
@@ -457,6 +472,25 @@ mod tests {
 
     fn parsed(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn s042_c01_other_servers_are_only_counted() {
+        assert_eq!(count_others("", "nautaz"), Some(0));
+        assert_eq!(count_others("{}", "nautaz"), Some(0));
+        assert_eq!(
+            count_others(
+                r#"{"mcpServers": {"nautaz": {}, "github": {"env": {"T": "secret"}}, "fs": {}}}"#,
+                "nautaz"
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            count_others(r#"{"mcpServers": {"github": {}}}"#, "nautaz"),
+            Some(1)
+        );
+        assert_eq!(count_others("{not json", "nautaz"), None);
+        assert_eq!(count_others(r#"{"mcpServers": []}"#, "nautaz"), None);
     }
 
     #[test]
