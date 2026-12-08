@@ -124,6 +124,96 @@ fn e01_page_escapes_run_data() {
 }
 
 #[test]
+fn e03_replay_lists_every_event_in_order_with_the_last_frame_and_never_fetches() {
+    let images = images();
+    let html = render(ReportLocale::En, ReportAssets::Inline(&images));
+    let start = html.find("id=\"rp\"").expect("replay stage");
+    let replay = &html[start..html[start..].find("</section>").unwrap() + start];
+    // Steps 1,3,4,6,7,8, the navigation (2), the console error (5) and the file chooser (9).
+    let order: Vec<usize> = (1..=9)
+        .map(|seq| replay.find(&format!("id=\"rp-{seq}\"")).expect("item"))
+        .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "items in seq order");
+    // Frame 000001 (after step 1) is the frame of every later item; none before it.
+    assert!(
+        replay.contains("id=\"rp-1\" class=\"rp-step\" data-t=\"10\" data-frame=\"frame-000001\"")
+    );
+    assert!(
+        replay
+            .contains("id=\"rp-9\" class=\"rp-event\" data-t=\"2100\" data-frame=\"frame-000001\"")
+    );
+    // The end of the scrubber covers the last step's duration.
+    assert!(replay.contains("data-end=\"2100\""), "{replay}");
+    // Controls, localized; the script only reads the page (no fetch, no navigation).
+    assert!(replay.contains(">Play</button>") && replay.contains("data-pause=\"Pause\""));
+    for forbidden in [
+        "fetch(",
+        "XMLHttpRequest",
+        "location",
+        "window.open",
+        "eval(",
+    ] {
+        assert!(!REPORT_SCRIPT.contains(forbidden), "{forbidden}");
+    }
+    let es = render(ReportLocale::Es, ReportAssets::Inline(&images));
+    assert!(es.contains(">Reproducir</button>") && es.contains("Evento siguiente"));
+    // Hidden frames: the replay keeps the events but no frame.
+    let (mut selected, manifest, brand) = prepared(ReportLocale::En);
+    selected["hiddenSections"] = json!(["frames"]);
+    let html = render_report_html(&ReportRender {
+        report: &selected,
+        manifest: &manifest,
+        brand: &brand,
+        locale: ReportLocale::En,
+        assets: ReportAssets::Inline(&images),
+    })
+    .unwrap();
+    assert!(html.contains("id=\"rp-9\" class=\"rp-event\" data-t=\"2100\" data-frame=\"\""));
+}
+
+#[test]
+fn e03_case_section_shows_localized_gherkin_plan_and_review_list() {
+    let images = images();
+    let en = render(ReportLocale::En, ReportAssets::Inline(&images));
+    assert!(en.contains("id=\"case\""));
+    assert!(
+        en.contains("Feature: Evidence 11111111 #1–#6"),
+        "case up to the failed expect"
+    );
+    assert!(en.contains("# UNSUPPORTED #1 navigate: the URL was redacted"));
+    assert!(
+        en.contains("&quot;${secret_URL_1}&quot;"),
+        "plan keeps the URL as a secret"
+    );
+    assert!(en.contains("nautaz gherkin promote timeline.json --until 6 --locale en"));
+    let es = render(ReportLocale::Es, ReportAssets::Inline(&images));
+    assert!(es.contains("# language: es"));
+    assert!(es.contains("Caso repetible"));
+    // The share profile keeps the uploaded file name out of the case.
+    assert!(!en.contains("contrato-secreto"));
+    // Hidden case section: no case anywhere.
+    let request: ReportExportRequest =
+        serde_json::from_value(json!({"sections": {"case": false, "replay": false}})).unwrap();
+    let options = parse_report_export_options("export", &request).unwrap();
+    let mut report = build_report(&inputs());
+    apply_report_profile(&mut report, ReportProfile::Share);
+    let (selected, items) = select_report(&report, &options).unwrap();
+    let brand = ResolvedBrand::nautaz(crate::brand_fixture(), None);
+    let manifest = report_manifest(&selected, &items, &options, ReportLocale::En, &brand);
+    assert_eq!(manifest["sections"]["case"], false);
+    let html = render_report_html(&ReportRender {
+        report: &selected,
+        manifest: &manifest,
+        brand: &brand,
+        locale: ReportLocale::En,
+        assets: ReportAssets::Inline(&images),
+    })
+    .unwrap();
+    assert!(!html.contains("id=\"case\"") && !html.contains("id=\"rp\""));
+    assert!(selected["case"].is_null());
+}
+
+#[test]
 fn e01_relative_assets_point_into_data_and_allow_self() {
     let html = render(ReportLocale::En, ReportAssets::Relative);
     assert!(html.contains("src=\"data/frame-000001.png\""));

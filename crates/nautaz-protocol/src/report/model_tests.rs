@@ -331,3 +331,40 @@ fn e01_audit_results_are_kept_bounded_in_the_timeline() {
     assert_eq!(data["viewport"]["width"], 390);
     assert!(data.get("rules").is_none());
 }
+
+#[test]
+fn e03_share_profile_keeps_upload_file_names_out_of_the_case() {
+    let mut inputs = inputs();
+    inputs.timeline["entries"][3]["data"] =
+        json!({"target": {"role": "button", "name": "Contract", "tag": "input"}});
+    // Nothing fails: the case runs to the last command.
+    inputs.timeline["entries"][5]["ok"] = json!(true);
+    inputs.timeline["entries"][5]["data"]["assertion"]["passed"] = json!(true);
+    inputs.timeline["entries"][7]["ok"] = json!(true);
+    let mut full = build_report(&inputs);
+    apply_report_profile(&mut full, ReportProfile::Full);
+    let upload = |report: &Value| {
+        report["case"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["op"] == "upload")
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(upload(&full)["gherkin"]["id"], "upload");
+    assert!(full["case"].to_string().contains("contrato-secreto.pdf"));
+    let mut shared = build_report(&inputs);
+    share(&mut shared);
+    let step = upload(&shared);
+    assert!(step["gherkin"].is_null());
+    assert_eq!(step["reason"], "valueRedacted");
+    assert!(!shared["case"].to_string().contains("contrato-secreto"));
+    assert!(
+        shared["case"]["unsupported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["op"] == "upload")
+    );
+}

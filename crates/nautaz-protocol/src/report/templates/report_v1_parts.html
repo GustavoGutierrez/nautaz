@@ -30,3 +30,27 @@
 <!--part:card--><article class="card" data-filterable data-space="{{space}}" data-severity="{{severity}}" data-type="assertion"><h3>{{title}}</h3>{{badge}} <span class="sub">#{{seq}} · {{reason}}</span><div class="table-wrap"><table><tbody>{{rows}}</tbody></table></div><div class="images">{{images}}</div></article><!--/part-->
 <!--part:image--><figure id="att-{{id}}"><img class="shot" src="{{src}}" alt="{{caption}}" loading="lazy"><figcaption>{{caption}}</figcaption></figure><!--/part-->
 <!--part:missing_image--><figure id="att-{{id}}"><figcaption>{{caption}} · {{missing}}</figcaption></figure><!--/part-->
+<!--part:replay--><p class="notice info" role="note">{{intro}}</p>
+<div class="replay" id="rp" data-end="{{end}}">
+  <figure class="rp-stage"><img id="rp-img" class="shot" alt="" hidden><figcaption id="rp-caption" data-none="{{no_frame}}">{{no_frame}}</figcaption></figure>
+  <div class="rp-side">
+    <div class="rp-controls" role="group" aria-label="{{controls}}">
+      <button type="button" id="rp-prev">{{prev}}</button>
+      <button type="button" id="rp-play" aria-pressed="false" data-play="{{play}}" data-pause="{{pause}}">{{play}}</button>
+      <button type="button" id="rp-next">{{next}}</button>
+      <label>{{speed}} <select id="rp-speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>
+    </div>
+    <label class="rp-scrub">{{time}} <input type="range" id="rp-scrub" min="0" max="{{end}}" step="1" value="0"></label>
+    <p class="rp-status" aria-live="polite"><output id="rp-time">0</output> · <span id="rp-pos">1 / {{count}}</span></p>
+    <ol class="rp-events" id="rp-events">{{items}}</ol>
+  </div>
+</div><!--/part-->
+<!--part:replay_item--><li id="rp-{{seq}}" class="{{class}}" data-t="{{t}}" data-frame="{{frame}}" data-caption="{{caption}}"><span class="rp-t mono">{{time}}</span> <span class="mono rp-op">{{op}}</span> {{badge}}<code class="rp-detail">{{detail}}</code></li><!--/part-->
+<!--part:case--><p class="notice info" role="note">{{intro}}</p>
+<p class="sub">{{source_label}}: #{{from}}–#{{until}}</p>
+{{notes}}
+<h3>{{feature_label}}</h3>
+<pre class="code" tabindex="0"><code>{{feature}}</code></pre>
+<details class="tv"><summary>{{plan_label}}</summary><pre class="code" tabindex="0"><code>{{plan}}</code></pre></details>
+<h3>{{run_label}}</h3>
+<pre class="code" tabindex="0"><code>{{run}}</code></pre><!--/part-->

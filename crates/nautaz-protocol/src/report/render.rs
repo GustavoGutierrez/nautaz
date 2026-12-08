@@ -1052,6 +1052,220 @@ impl Page<'_> {
         section("network", self.t(ReportKey::NetworkTitle), body)
     }
 
+    /// Spec 044-B (E03): replay of the recorded session. Every step, page event and console
+    /// error in order, each with the last frame recorded up to it; the script moves through
+    /// them by time (play/pause, previous/next, scrubber). Images are the frame gallery's own.
+    fn replay(&self) -> Result<SafeHtml, CommandError> {
+        let report = self.r.report;
+        let mut rows: Vec<(&Value, &str)> = Vec::new();
+        for (section, kind) in [
+            ("steps", "step"),
+            ("events", "event"),
+            ("console", "console"),
+        ] {
+            for value in report[section].as_array().into_iter().flatten() {
+                rows.push((value, kind));
+            }
+        }
+        if rows.is_empty() {
+            return section(
+                "replay",
+                self.t(ReportKey::ReplayTitle),
+                empty(self.t(ReportKey::ReplayEmpty))?,
+            );
+        }
+        rows.sort_by_key(|(v, _)| v["seq"].as_u64().unwrap_or(0));
+        let frames_shown = !report["hiddenSections"]
+            .as_array()
+            .is_some_and(|h| h.iter().any(|s| s == "frames"));
+        let mut items = SafeHtml::default();
+        let mut frame = String::new();
+        let mut frame_caption = String::new();
+        let mut end = 0u64;
+        let mut last_t = 0u64;
+        for (value, kind) in &rows {
+            let seq = value["seq"].as_u64().unwrap_or(0);
+            // Times never go backwards on the scrubber, even if a clock did.
+            let t = value["tMs"].as_u64().unwrap_or(0).max(last_t);
+            last_t = t;
+            end = end.max(t + value["durationMs"].as_u64().unwrap_or(0));
+            if let Some(id) = value["frame"].as_str()
+                && frames_shown
+                && self.image_src(id).is_some()
+            {
+                frame = id.to_string();
+                frame_caption = format!(
+                    "{} #{} · {}",
+                    self.t(ReportKey::FrameCaption),
+                    seq,
+                    value["op"].as_str().unwrap_or("")
+                );
+            }
+            let (op, detail, badge_html, class) = match *kind {
+                "step" => {
+                    let status = value["status"].as_str().unwrap_or("");
+                    let mut result = badge(self.l, status)?;
+                    if status != "pass" {
+                        result.push(&SafeHtml::text(&format!(
+                            " {}",
+                            value["code"].as_str().unwrap_or("")
+                        )));
+                    }
+                    (
+                        value["op"].as_str().unwrap_or("").to_string(),
+                        json_text(&value["args"]),
+                        result,
+                        if status == "fail" {
+                            "rp-fail"
+                        } else {
+                            "rp-step"
+                        },
+                    )
+                }
+                "console" => (
+                    format!("console.{}", value["level"].as_str().unwrap_or("error")),
+                    json_text(&value["message"]),
+                    SafeHtml::default(),
+                    "rp-fail",
+                ),
+                _ => (
+                    value["kind"].as_str().unwrap_or("").to_string(),
+                    json_text(&value["data"]),
+                    SafeHtml::default(),
+                    "rp-event",
+                ),
+            };
+            items.push(&fill(
+                "replay_item",
+                &[
+                    ("seq", text(seq.to_string())),
+                    ("class", text(class)),
+                    ("t", text(t.to_string())),
+                    ("frame", text(frame.clone())),
+                    ("caption", text(frame_caption.clone())),
+                    (
+                        "time",
+                        text(format!("{} s", self.l.decimal(t as f64 / 1000.0))),
+                    ),
+                    ("op", text(op)),
+                    ("badge", html(badge_html)),
+                    ("detail", text(detail)),
+                ],
+            )?);
+        }
+        let body = fill(
+            "replay",
+            &[
+                ("intro", text(self.t(ReportKey::ReplayIntro))),
+                ("end", text(end.max(last_t).to_string())),
+                ("no_frame", text(self.t(ReportKey::ReplayNoFrame))),
+                ("controls", text(self.t(ReportKey::ReplayControls))),
+                ("prev", text(self.t(ReportKey::ReplayPrev))),
+                ("play", text(self.t(ReportKey::ReplayPlay))),
+                ("pause", text(self.t(ReportKey::ReplayPause))),
+                ("next", text(self.t(ReportKey::ReplayNext))),
+                ("speed", text(self.t(ReportKey::ReplaySpeed))),
+                ("time", text(self.t(ReportKey::ReplayTime))),
+                ("count", text(rows.len().to_string())),
+                ("items", html(items)),
+            ],
+        )?;
+        section("replay", self.t(ReportKey::ReplayTitle), body)
+    }
+
+    /// Spec 044-B (E03): the session promoted to a repeatable case, as Gherkin in the
+    /// report's language and as a typed plan, with what needs review. Text only.
+    fn case(&self) -> Result<SafeHtml, CommandError> {
+        let report = self.r.report;
+        let case = &report["case"];
+        if !case.is_object() {
+            return if report["steps"].as_array().is_none_or(Vec::is_empty) {
+                Ok(SafeHtml::default())
+            } else {
+                section(
+                    "case",
+                    self.t(ReportKey::CaseTitle),
+                    empty(self.t(ReportKey::CaseNone))?,
+                )
+            };
+        }
+        let mut rows = SafeHtml::default();
+        for step in case["steps"].as_array().into_iter().flatten() {
+            let status = step["status"].as_str().unwrap_or("");
+            if status == "ok" {
+                continue;
+            }
+            let shown = if status == "unsupported" && step["gherkin"].is_null() {
+                "unsupported"
+            } else {
+                status
+            };
+            let cells = SafeHtml::join([
+                td("num", SafeHtml::text(&step["seq"].to_string()))?,
+                td("mono", SafeHtml::text(step["op"].as_str().unwrap_or("")))?,
+                td("", badge(self.l, shown)?)?,
+                td(
+                    "",
+                    SafeHtml::text(&case_reason_text(
+                        self.l,
+                        step["reason"].as_str().unwrap_or(""),
+                    )),
+                )?,
+            ]);
+            rows.push(&fill("plain_row", &[("cells", html(cells))])?);
+        }
+        let notes = if rows.is_empty() {
+            SafeHtml::default()
+        } else {
+            SafeHtml::join([
+                SafeHtml::trusted("<h3>"),
+                SafeHtml::text(self.t(ReportKey::CaseNotes)),
+                SafeHtml::trusted("</h3>"),
+                table(
+                    &[
+                        (self.t(ReportKey::ColSeq), "num"),
+                        (self.t(ReportKey::ColAction), ""),
+                        (self.t(ReportKey::ColStatus), ""),
+                        (self.t(ReportKey::ColReason), ""),
+                    ],
+                    rows,
+                )?,
+            ])
+        };
+        let until = case["source"]["untilSeq"].as_u64().unwrap_or(0);
+        let secrets: String = case["secrets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["name"].as_str())
+            .map(|n| format!(" --secret {n}=…"))
+            .collect();
+        let run = format!(
+            "nautaz gherkin promote timeline.json --until {until} --locale {} --out-dir case\nnautaz gherkin case/case.feature{secrets}",
+            self.l.code()
+        );
+        let body = fill(
+            "case",
+            &[
+                ("intro", text(self.t(ReportKey::CaseIntro))),
+                ("source_label", text(self.t(ReportKey::CaseSource))),
+                ("from", text(case["source"]["fromSeq"].to_string())),
+                ("until", text(until.to_string())),
+                ("notes", html(notes)),
+                ("feature_label", text(self.t(ReportKey::CaseFeature))),
+                ("feature", text(case_feature(case, self.l))),
+                ("plan_label", text(self.t(ReportKey::CasePlan))),
+                (
+                    "plan",
+                    text(serde_json::to_string_pretty(&case["plan"]).unwrap_or_default()),
+                ),
+                ("run_label", text(self.t(ReportKey::CaseRun))),
+                ("run", text(run)),
+            ],
+        )?;
+        section("case", self.t(ReportKey::CaseTitle), body)
+    }
+
     fn frames(&self) -> Result<SafeHtml, CommandError> {
         if self.r.report["hiddenSections"]
             .as_array()
@@ -1522,6 +1736,16 @@ pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> 
     } else {
         p.network()?
     };
+    let replay = if hidden("replay") {
+        SafeHtml::default()
+    } else {
+        p.replay()?
+    };
+    let case = if hidden("case") {
+        SafeHtml::default()
+    } else {
+        p.case()?
+    };
     let scenarios = p.scenarios()?;
     let frames = p.frames()?;
     let mut toc = SafeHtml::default();
@@ -1539,12 +1763,14 @@ pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> 
             !scenarios.is_empty(),
         ),
         ("steps", ReportKey::StepsTitle, !steps.is_empty()),
+        ("replay", ReportKey::ReplayTitle, !replay.is_empty()),
         (
             "assertions",
             ReportKey::AssertionsTitle,
             !assertions.is_empty(),
         ),
         ("findings", ReportKey::FindingsTitle, !findings.is_empty()),
+        ("case", ReportKey::CaseTitle, !case.is_empty()),
         ("console", ReportKey::ConsoleTitle, !console.is_empty()),
         ("network", ReportKey::NetworkTitle, !network.is_empty()),
         ("frames", ReportKey::FramesTitle, !frames.is_empty()),
@@ -1635,8 +1861,10 @@ pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> 
             ("conditions_section", html(conditions)),
             ("scenarios_section", html(scenarios)),
             ("steps_section", html(steps)),
+            ("replay_section", html(replay)),
             ("assertions_section", html(assertions)),
             ("findings_section", html(findings)),
+            ("case_section", html(case)),
             ("console_section", html(console)),
             ("network_section", html(network)),
             ("frames_section", html(frames)),

@@ -91,3 +91,26 @@ footer.report-footer p{margin:4px 0}
 [hidden]{display:none!important}
 @media print{.filters,nav.toc{display:none}section{break-inside:avoid-page}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+.s-omitted .ico{background:var(--info)}
+/* Spec 044-B: replay of the recorded session (frames + events) and the promoted case */
+.replay{display:grid;grid-template-columns:minmax(0,3fr) minmax(280px,2fr);gap:16px;margin:16px 0 0;align-items:start}
+.rp-stage{margin:0;position:sticky;top:72px}
+.rp-stage figcaption{font-size:12px;line-height:18px;color:var(--text-muted);margin:4px 0 0}
+.rp-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.rp-controls button,.rp-controls select{font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:32px;padding:4px 10px;cursor:pointer}
+.rp-controls #rp-play{background:var(--primary);color:var(--on-primary);border-color:var(--primary);min-width:104px}
+.rp-controls label{display:flex;flex-direction:column;font-size:12px;line-height:18px;color:var(--text-muted)}
+.rp-scrub{display:flex;flex-direction:column;font-size:12px;line-height:18px;color:var(--text-muted);margin:12px 0 0}
+.rp-scrub input{width:100%;accent-color:var(--primary)}
+.rp-status{margin:4px 0 8px;font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+.rp-events{list-style:none;margin:0;padding:0;max-height:420px;overflow-y:auto;border:1px solid var(--border);border-radius:6px}
+.rp-events li{padding:6px 8px;border-bottom:1px solid var(--border);display:grid;grid-template-columns:auto auto 1fr;gap:2px 8px;align-items:baseline}
+.rp-events li:last-child{border-bottom:0}
+.rp-events li .rp-detail{grid-column:1/-1;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text-muted)}
+.rp-events li.rp-fail{box-shadow:inset 4px 0 var(--danger)}
+.rp-events li.rp-current{background:var(--surface-muted);outline:2px solid var(--primary);outline-offset:-2px}
+.rp-events li.rp-future{opacity:.6}
+.rp-op{font-weight:700}
+pre.code{margin:8px 0 0;padding:12px 16px;background:var(--surface-muted);border:1px solid var(--border);border-radius:6px;overflow-x:auto;white-space:pre}
+@media (max-width:760px){.replay{grid-template-columns:1fr}.rp-stage{position:static}}
+@media print{.rp-controls,.rp-scrub,.rp-status{display:none}.rp-events{max-height:none}}

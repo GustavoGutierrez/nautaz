@@ -60,10 +60,12 @@ pub struct ReportExportOptions {
 }
 
 /// Sections the export can hide. The summary and the coverage notes always stay.
-pub const REPORT_HIDEABLE_SECTIONS: [&str; 8] = [
+pub const REPORT_HIDEABLE_SECTIONS: [&str; 10] = [
     "conditions",
     "charts",
     "steps",
+    "replay",
+    "case",
     "assertions",
     "findings",
     "console",
@@ -713,6 +715,9 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
         "network": network,
         "scenarios": scenarios,
         "attachments": attachments,
+        // Spec 044-B (E03): the session promoted to a case (up to its first failure); the
+        // renderer writes it as Gherkin in the report's language. Never run by the report.
+        "case": promote_case(timeline, &PromoteOptions::default()).unwrap_or(Value::Null),
         "coverage": {"notes": notes, "truncated": timeline["truncated"] == true, "counts": counts},
     })
 }
@@ -798,6 +803,34 @@ fn redact_path_keys(value: &mut Value) {
     }
 }
 
+/// Share profile: `upload` steps of the case lose their Gherkin form (the file name is a
+/// local name); the plan step keeps `files` redacted by [`redact_path_keys`].
+fn redact_case_uploads(case: &mut Value) {
+    let mut moved = Vec::new();
+    for step in case["steps"].as_array_mut().into_iter().flatten() {
+        if step["op"] == "upload" && !step["gherkin"].is_null() {
+            step["gherkin"] = Value::Null;
+            step["status"] = json!("unsupported");
+            step["reason"] = json!("valueRedacted");
+            moved.push(json!({"seq": step["seq"], "op": "upload", "reason": "valueRedacted"}));
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    if let Some(review) = case["review"].as_array_mut() {
+        review.retain(|r| {
+            !moved
+                .iter()
+                .any(|m| m["seq"] == r["seq"] && r["op"] == "upload")
+        });
+    }
+    if let Some(list) = case["unsupported"].as_array_mut() {
+        list.extend(moved);
+        list.sort_by_key(|u| u["seq"].as_u64().unwrap_or(0));
+    }
+}
+
 /// Apply an export profile. `share` (default) also redacts file names and local paths and
 /// strips sensitive URL parts from console sources; `full` keeps them. Both keep what the
 /// evidence already redacted (typed text, known secrets, sensitive URL parameters, header
@@ -806,9 +839,11 @@ pub fn apply_report_profile(report: &mut Value, profile: ReportProfile) {
     report["profile"] = json!(profile.code());
     let mut notes = vec![note("secretsRedacted", 0)];
     if profile == ReportProfile::Share {
-        for section in ["steps", "events", "assertions", "scenarios"] {
+        for section in ["steps", "events", "assertions", "scenarios", "case"] {
             redact_path_keys(&mut report[section]);
         }
+        // Spec 044-B: a file name in an `upload` step is a local name too.
+        redact_case_uploads(&mut report["case"]);
         for row in report["console"].as_array_mut().into_iter().flatten() {
             if let Some(source) = row["source"].as_str() {
                 row["source"] = json!(redact_display_url(source));
@@ -908,7 +943,8 @@ pub fn select_report(
         match section.as_str() {
             "network" => selected["network"]["failed"] = json!([]),
             "conditions" => selected["conditions"] = json!({}),
-            "charts" | "frames" => {}
+            "charts" | "frames" | "replay" => {}
+            "case" => selected["case"] = Value::Null,
             other => selected[other] = json!([]),
         }
     }

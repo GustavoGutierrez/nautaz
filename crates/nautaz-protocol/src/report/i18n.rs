@@ -277,6 +277,27 @@ report_keys!(
     NoFailedRequests,
     NoFrames,
     NoSteps,
+    ReplayTitle,
+    ReplayIntro,
+    ReplayControls,
+    ReplayPlay,
+    ReplayPause,
+    ReplayPrev,
+    ReplayNext,
+    ReplaySpeed,
+    ReplayTime,
+    ReplayNoFrame,
+    ReplayEmpty,
+    CaseTitle,
+    CaseIntro,
+    CaseSource,
+    CaseNotes,
+    CaseFeature,
+    CasePlan,
+    CaseRun,
+    CaseNone,
+    ColReason,
+    StatusOmitted,
     TimelineCapped,
     Locator,
     Missing,
@@ -445,6 +466,31 @@ fn en(key: ReportKey) -> &'static str {
         NoFailedRequests => "No failed requests.",
         NoFrames => "No frames were captured or all were excluded.",
         NoSteps => "No steps were recorded.",
+        ReplayTitle => "Replay",
+        ReplayIntro => {
+            "Steps through the recorded events and frames at their recorded times. It only shows the evidence: it never touches the tested site or runs anything."
+        }
+        ReplayControls => "Replay controls",
+        ReplayPlay => "Play",
+        ReplayPause => "Pause",
+        ReplayPrev => "Previous event",
+        ReplayNext => "Next event",
+        ReplaySpeed => "Speed",
+        ReplayTime => "Time",
+        ReplayNoFrame => "No frame recorded up to this event.",
+        ReplayEmpty => "Nothing was recorded to replay.",
+        CaseTitle => "Repeatable case",
+        CaseIntro => {
+            "This session promoted to a test, up to its first failure. Review the locators and expectations, supply the secrets and run it yourself: replaying this report and executing the case are distinct actions, and opening the report never runs it."
+        }
+        CaseSource => "Source commands",
+        CaseNotes => "Steps to review",
+        CaseFeature => "Gherkin scenario (.feature)",
+        CasePlan => "Typed plan (JSON)",
+        CaseRun => "Write the files and run the case",
+        CaseNone => "No command of this session can be promoted to a case.",
+        ColReason => "Reason",
+        StatusOmitted => "omitted",
         TimelineCapped => "The timeline shows the first {n} steps; the table lists all of them.",
         Locator => "Element",
         Missing => "missing",
@@ -624,6 +670,31 @@ fn es(key: ReportKey) -> &'static str {
         NoFailedRequests => "No hay peticiones fallidas.",
         NoFrames => "No se tomaron capturas o se excluyeron todas.",
         NoSteps => "No se registraron pasos.",
+        ReplayTitle => "Reproducción",
+        ReplayIntro => {
+            "Recorre los eventos y capturas grabados en sus tiempos. Solo muestra la evidencia: nunca toca el sitio probado ni ejecuta nada."
+        }
+        ReplayControls => "Controles de la reproducción",
+        ReplayPlay => "Reproducir",
+        ReplayPause => "Pausa",
+        ReplayPrev => "Evento anterior",
+        ReplayNext => "Evento siguiente",
+        ReplaySpeed => "Velocidad",
+        ReplayTime => "Tiempo",
+        ReplayNoFrame => "No hay captura grabada hasta este evento.",
+        ReplayEmpty => "No se grabó nada que reproducir.",
+        CaseTitle => "Caso repetible",
+        CaseIntro => {
+            "Esta sesión convertida en prueba, hasta su primer fallo. Revisa los localizadores y las expectativas, da los secretos y ejecútala tú: reproducir este informe y ejecutar el caso son acciones distintas, y abrir el informe nunca lo ejecuta."
+        }
+        CaseSource => "Comandos de origen",
+        CaseNotes => "Pasos para revisar",
+        CaseFeature => "Escenario Gherkin (.feature)",
+        CasePlan => "Plan tipado (JSON)",
+        CaseRun => "Escribir los archivos y ejecutar el caso",
+        CaseNone => "Ningún comando de esta sesión se puede convertir en caso.",
+        ColReason => "Motivo",
+        StatusOmitted => "omitido",
         TimelineCapped => {
             "La línea de tiempo muestra los primeros {n} pasos; la tabla los lista todos."
         }
@@ -639,6 +710,7 @@ pub fn report_status_label(locale: ReportLocale, status: &str) -> &'static str {
         "fail" => ReportKey::StatusFail,
         "review" => ReportKey::StatusReview,
         "skipped" => ReportKey::StatusSkipped,
+        "omitted" => ReportKey::StatusOmitted,
         _ => ReportKey::StatusUnsupported,
     })
 }
