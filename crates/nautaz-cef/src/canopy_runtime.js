@@ -22,7 +22,8 @@
     host: null, root: null, base: null, doc: null, view: null,
     docSvg: null, viewSvg: null, groups: {}, grid: null, rulersCanvas: null, xrayCanvas: null,
     bpLayer: null, scene: null, palette: null, items: [], marks: [], xray: null,
-    listening: false, raf: 0, hidden: false, fontTarget: null, laser: [], styleTargets: []
+    listening: false, raf: 0, hidden: false, fontTarget: null, laser: [], styleTargets: [],
+    cascadeTarget: null, placed: {}, soft: {}, layer: 'docMarks', refCanvas: null, refImage: null
   };
   const api = { v: VERSION, h: null };
 
@@ -76,6 +77,9 @@
       st.xrayCanvas = document.createElement('canvas');
       css(st.xrayCanvas, { position: 'absolute', left: '0', top: '0', display: 'none', 'pointer-events': 'none' });
       st.view.appendChild(st.xrayCanvas);
+      st.refCanvas = document.createElement('canvas');
+      css(st.refCanvas, { position: 'absolute', left: '0', top: '0', display: 'none', 'pointer-events': 'none' });
+      st.doc.appendChild(st.refCanvas);
       st.docSvg = svg('svg', { width: '1', height: '1', overflow: 'visible' }, st.doc);
       css(st.docSvg, { position: 'absolute', left: '0', top: '0', overflow: 'visible', 'pointer-events': 'none' });
       st.viewSvg = svg('svg', { width: '100%', height: '100%' }, st.view);
@@ -281,26 +285,92 @@
   };
 
   // ---------- drawing primitives ----------
+  // Spec 049 R07: lines land on the pixel grid (a 1 px stroke on .5, wider ones on the
+  // integer), every stroke and chip carries a light halo so it reads on any page, and
+  // labels are placed where they neither leave the page nor cover each other.
+  const snap = (v, width) => (Math.round(width || 1) % 2 === 1 ? Math.floor(v) + 0.5 : Math.round(v));
+  const haloInk = () => rgba(st.palette.labelText, 0.9);
+  const stroke = (group, tag, attrs, color, width, extra) => {
+    const base = Object.assign({ fill: 'none' }, attrs);
+    svg(tag, Object.assign({}, base, { stroke: haloInk(), 'stroke-width': width + 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }), group);
+    return svg(tag, Object.assign({}, base, { stroke: color, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, extra || {}), group);
+  };
+  const line = (group, x1, y1, x2, y2, color, width, extra) => {
+    const w = width || 1.5;
+    const horizontal = Math.abs(y2 - y1) < 0.01, vertical = Math.abs(x2 - x1) < 0.01;
+    const sx = (v) => (vertical ? snap(v, w) : Math.round(v)), sy = (v) => (horizontal ? snap(v, w) : Math.round(v));
+    return stroke(group, 'line', { x1: sx(x1), y1: sy(y1), x2: sx(x2), y2: sy(y2) }, color, w, extra);
+  };
+  const outline = (group, r, color, width, extra) => {
+    const w = width || 1.5;
+    const x = snap(r.x, w), y = snap(r.y, w);
+    return stroke(group, 'rect', { x, y, width: Math.max(0, snap(r.x + r.width, w) - x), height: Math.max(0, snap(r.y + r.height, w) - y), rx: (extra && extra.rx) || 0 }, color, w, extra);
+  };
+  const LABEL_H = 18;
   const label = (group, x, y, text, opts) => {
     const o = opts || {};
     const g = svg('g', {}, group);
     const t = svg('text', { x: x + 6, y: y + 13, fill: o.ink || st.palette.labelText, 'font-family': o.mono ? MONO : FONT, 'font-size': o.size || 11, 'font-weight': 600 }, g);
     t.textContent = text;
-    const width = Math.max(18, (t.getComputedTextLength ? t.getComputedTextLength() : text.length * 6.5) + 12);
-    const bg = svg('rect', { x, y, width, height: 18, rx: 4, fill: o.bg || st.palette.labelBackground }, null);
+    const width = Math.ceil(Math.max(18, (t.getComputedTextLength ? t.getComputedTextLength() : text.length * 6.5) + 12));
+    const bg = svg('rect', { x, y, width, height: LABEL_H, rx: 4, fill: o.bg || st.palette.labelBackground, stroke: haloInk(), 'stroke-width': 1 }, null);
     g.insertBefore(bg, t);
     return { g, width };
   };
+  const isViewLayer = () => st.layer.indexOf('view') === 0;
+  const bounds = () => {
+    if (isViewLayer()) return { x0: 0, y0: 0, x1: window.innerWidth, y1: window.innerHeight };
+    const root = document.documentElement;
+    return { x0: 0, y0: 0, x1: Math.max(root.scrollWidth, window.innerWidth), y1: Math.max(root.scrollHeight, window.innerHeight) };
+  };
+  const reserve = (x, y, w, h) => { (st.placed[st.layer] = st.placed[st.layer] || []).push({ x, y, w, h }); };
+  const taken = (x, y, w, h) => {
+    const view = isViewLayer();
+    for (const key in st.placed) {
+      if ((key.indexOf('view') === 0) !== view) continue;
+      for (const b of st.placed[key]) if (x < b.x + b.w + 2 && x + w + 2 > b.x && y < b.y + b.h + 2 && y + h + 2 > b.y) return true;
+    }
+    return false;
+  };
+  // Put a chip (`l` from `label`) near (x, y): inside the page (or the viewport for
+  // viewport-anchored layers) and clear of the chips already placed.
+  // Boxes of annotated elements: a chip avoids them when it can (never its `own`).
+  const covers = (x, y, w, h, own) => {
+    for (const b of st.soft[st.layer] || []) if (b.id !== own && x < b.x + b.w && x + w > b.x && y < b.y + b.h && y + h > b.y) return true;
+    return false;
+  };
+  const place = (l, x, y, height, own, alternatives) => {
+    const h = height || LABEL_H, w = l.width, b = bounds();
+    const fit = (px, py) => [Math.min(Math.max(px, b.x0 + 2), Math.max(b.x0 + 2, b.x1 - w - 2)), Math.min(Math.max(py, b.y0 + 2), Math.max(b.y0 + 2, b.y1 - h - 2))];
+    const spots = [[x, y]].concat(alternatives || []);
+    for (let step = 1; step <= 8; step++) spots.push([x, y + step * (h + 3)], [x, y - step * (h + 3)], [x + step * (w + 4), y], [x - step * (w + 4), y]);
+    let [px, py] = fit(x, y), settled = false;
+    // First a spot clear of every chip and every annotated box, then clear of chips only.
+    for (const strict of [true, false]) {
+      if (settled) break;
+      for (const [sx, sy] of spots) {
+        const [cx, cy] = fit(sx, sy);
+        if (!taken(cx, cy, w, h) && !(strict && covers(cx, cy, w, h, own))) { px = cx; py = cy; settled = true; break; }
+      }
+    }
+    px = Math.round(px); py = Math.round(py);
+    reserve(px, py, w, h);
+    l.g.setAttribute('transform', 'translate(' + px + ',' + py + ')');
+    return { x: px, y: py };
+  };
+  const clearLayer = (name) => { clear(st.groups[name]); st.placed[name] = []; st.soft[name] = []; };
   const measureLabel = (group, x1, y1, x2, y2, text, color) => {
-    svg('line', { x1, y1, x2, y2, stroke: color, 'stroke-width': 1.5 }, group);
-    const capped = (x, y, horizontal) => horizontal
-      ? svg('line', { x1: x, y1: y - 5, x2: x, y2: y + 5, stroke: color, 'stroke-width': 1.5 }, group)
-      : svg('line', { x1: x - 5, y1: y, x2: x + 5, y2: y, stroke: color, 'stroke-width': 1.5 }, group);
     const horizontal = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
-    capped(x1, y1, horizontal); capped(x2, y2, horizontal);
+    line(group, x1, y1, x2, y2, color, 1.5);
+    if (horizontal) { line(group, x1, y1 - 5, x1, y1 + 5, color, 1.5); line(group, x2, y2 - 5, x2, y2 + 5, color, 1.5); }
+    else { line(group, x1 - 5, y1, x1 + 5, y1, color, 1.5); line(group, x2 - 5, y2, x2 + 5, y2, color, 1.5); }
     const l = label(group, 0, 0, text, { bg: color, ink: st.palette.labelText, mono: true });
-    const mx = (x1 + x2) / 2 - l.width / 2, my = (y1 + y2) / 2 - 9;
-    l.g.setAttribute('transform', 'translate(' + round(mx) + ',' + round(my) + ')');
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    // A chip wider than its segment would hide it: put it beside the segment instead.
+    const beside = (horizontal ? l.width : LABEL_H) + 8 > length;
+    const mx = (x1 + x2) / 2 - l.width / 2 + (beside && !horizontal ? l.width / 2 + 8 : 0);
+    const my = (y1 + y2) / 2 - LABEL_H / 2 + (beside && horizontal ? LABEL_H / 2 + 8 : 0);
+    place(l, mx, my);
   };
   const boxModel = (group, el, color) => {
     const style = H().styleOf(el);
@@ -309,16 +379,17 @@
     svg('rect', { x: r.x - m.left, y: r.y - m.top, width: Math.max(0, r.width + m.left + m.right), height: Math.max(0, r.height + m.top + m.bottom), fill: rgba(st.palette.margin, 0.35) }, group);
     svg('rect', { x: r.x + b.left, y: r.y + b.top, width: Math.max(0, r.width - b.left - b.right), height: Math.max(0, r.height - b.top - b.bottom), fill: rgba(st.palette.padding, 0.35) }, group);
     svg('rect', { x: r.x + b.left + p.left, y: r.y + b.top + p.top, width: Math.max(0, r.width - b.left - b.right - p.left - p.right), height: Math.max(0, r.height - b.top - b.bottom - p.top - p.bottom), fill: rgba(st.palette.content, 0.35) }, group);
-    svg('rect', { x: r.x, y: r.y, width: r.width, height: r.height, fill: 'none', stroke: color || st.palette.guide, 'stroke-width': 1.5 }, group);
+    outline(group, r, color || st.palette.guide, 1.5);
     const text = el.localName + (el.id ? '#' + el.id : '') + '  ' + round(r.width) + ' × ' + round(r.height);
     const l = label(group, 0, 0, text, { mono: true });
-    l.g.setAttribute('transform', 'translate(' + round(r.x) + ',' + round(Math.max(window.scrollY, r.y - 22)) + ')');
+    place(l, r.x, r.y - 22 < 2 ? r.y + r.height + 4 : r.y - 22);
   };
 
   // ---------- scene (host state) ----------
   const groupFor = (anchor, kind) => st.groups[(anchor === 'viewport' ? 'view' : 'doc') + kind];
   const drawRuler = (ruler) => {
     const group = groupFor(ruler.anchor, 'Rulers');
+    st.layer = (ruler.anchor === 'viewport' ? 'view' : 'doc') + 'Rulers';
     const [x1, y1] = ruler.from, [x2, y2] = ruler.to;
     const text = (ruler.label ? ruler.label + ' · ' : '') + px(ruler.length);
     measureLabel(group, x1, y1, x2, y2, text, ruler.color);
@@ -336,8 +407,63 @@
     if (!el) return null;
     return toDoc(viewRect(el));
   };
+  const short = (text, max) => { const t = String(text); return t.length > max ? t.slice(0, max - 1) + '…' : t; };
+  // Spec 049 R04: a numbered annotation — outline, badge on the corner and a short chip.
+  const calloutBox = (shape) => {
+    const box = shapeBox(shape);
+    return box ? { x: box.x - 3, y: box.y - 3, width: box.width + 6, height: box.height + 6 } : null;
+  };
+  // Every callout box goes first: no box is drawn over the badge or the chip of another,
+  // and the chips know which boxes to stay off.
+  const drawCalloutBoxes = (shapes) => {
+    for (const shape of shapes) {
+      if (shape.kind !== 'callout') continue;
+      const r = calloutBox(shape);
+      if (!r) continue;
+      st.layer = (shape.anchor === 'viewport' ? 'view' : 'doc') + 'Drawings';
+      const g = svg('g', { opacity: shape.opacity }, groupFor(shape.anchor, 'Drawings'));
+      svg('rect', { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height), rx: 5, fill: rgba(shape.color, 0.08) }, g);
+      outline(g, r, shape.color, 2, { rx: 5 });
+      (st.soft[st.layer] = st.soft[st.layer] || []).push({ id: shape.id, x: r.x, y: r.y, w: r.width, h: r.height });
+    }
+  };
+  const drawCallout = (g, shape) => {
+    const r = calloutBox(shape);
+    if (!r) return false;
+    const color = shape.color;
+    const b = bounds(), R = 11;
+    // Above the box (touching its corner) when there is room, so the note never covers
+    // what it points at; otherwise inside the corner.
+    const fitX = (v) => Math.min(Math.max(Math.round(v), b.x0 + R + 2), b.x1 - R - 2);
+    const fitY = (v) => Math.min(Math.max(Math.round(v), b.y0 + R + 2), b.y1 - R - 2);
+    const x0 = r.x + R - 4, up = r.y - R + 2, down = r.y + R + 3;
+    // Badges of neighbouring elements must not stack: the other side of the top edge, then
+    // along it, never further than the box itself.
+    const spots = r.y - R * 2 >= b.y0 + 2 ? [[x0, up], [x0, down]] : [[x0, down]];
+    for (let dx = R * 2 + 3; x0 + dx <= r.x + r.width - R; dx += R * 2 + 3) spots.push([x0 + dx, spots[0][1]], [x0 + dx, down]);
+    let cx = fitX(spots[0][0]), cy = fitY(spots[0][1]);
+    for (const [sx, sy] of spots) {
+      if (!taken(fitX(sx) - R, fitY(sy) - R, R * 2, R * 2)) { cx = fitX(sx); cy = fitY(sy); break; }
+    }
+    reserve(cx - R, cy - R, R * 2, R * 2);
+    svg('circle', { cx, cy, r: R + 1.5, fill: haloInk() }, g);
+    svg('circle', { cx, cy, r: R, fill: color }, g);
+    const n = svg('text', { x: cx, y: cy + 4, fill: st.palette.labelText, 'font-family': FONT, 'font-size': 12, 'font-weight': 700, 'text-anchor': 'middle' }, g);
+    n.textContent = String(shape.step || '');
+    if (shape.label) {
+      const l = label(g, 0, 0, short(shape.label, 48), {});
+      const y = cy - LABEL_H / 2, right = cx + R + 4, left = cx - R - 4 - l.width;
+      // Beside the badge: to its right, or to its left when the page ends there; then under the box.
+      const spots = right + l.width + 2 <= b.x1 ? [[right, y], [left, y]] : [[left, y], [right, y]];
+      spots.push([r.x, r.y + r.height + 3]);
+      place(l, spots[0][0], spots[0][1], 0, shape.id, spots.slice(1));
+    }
+    return true;
+  };
   const drawShape = (shape, into) => {
     const group = into || groupFor(shape.anchor, 'Drawings');
+    st.layer = (shape.anchor === 'viewport' ? 'view' : 'doc') + 'Drawings';
+    if (shape.kind === 'callout') return drawCallout(svg('g', { opacity: shape.opacity }, group), shape);
     const g = svg('g', { opacity: shape.opacity }, group);
     const color = shape.color, width = shape.strokeWidth;
     const fill = shape.fill && shape.fill !== 'none' ? shape.fill : 'none';
@@ -359,14 +485,14 @@
       }
       if (shape.label) {
         const l = label(g, 0, 0, shape.label, { bg: color });
-        l.g.setAttribute('transform', 'translate(' + round(cursor) + ',' + round(y - 22) + ')');
+        place(l, cursor, y - 22 < 2 ? y + h + 4 : y - 22);
       }
     } else if (shape.kind === 'line' || shape.kind === 'arrow') {
       svg('line', { x1: geo.x1, y1: geo.y1, x2: geo.x2, y2: geo.y2, stroke: color, 'stroke-width': width, 'stroke-linecap': 'round' }, g);
       if (shape.kind === 'arrow') arrowHead(g, geo.x1, geo.y1, geo.x2, geo.y2, color, width);
       if (shape.label) {
         const l = label(g, 0, 0, shape.label, { bg: color });
-        l.g.setAttribute('transform', 'translate(' + round((geo.x1 + geo.x2) / 2 - l.width / 2) + ',' + round((geo.y1 + geo.y2) / 2 - 24) + ')');
+        place(l, (geo.x1 + geo.x2) / 2 - l.width / 2, (geo.y1 + geo.y2) / 2 - 24);
       }
     } else if (shape.kind === 'marker') {
       svg('polyline', { points: geo.points.map((p) => p.map(round).join(',')).join(' '), fill: 'none', stroke: color, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: 0.85 }, g);
@@ -526,8 +652,9 @@
   const render = (scene) => {
     ensureHost();
     st.scene = scene; st.palette = scene.palette;
-    for (const name of ['docRulers', 'docDrawings', 'viewRulers', 'viewDrawings']) clear(st.groups[name]);
+    for (const name of ['docRulers', 'docDrawings', 'viewRulers', 'viewDrawings']) clearLayer(name);
     st.items = [];
+    referenceRender(scene.reference);
     const vis = scene.visible || {};
     const show = (names, on) => names.forEach((n) => css(st.groups[n], { display: on ? 'inline' : 'none' }));
     show(['docRulers', 'viewRulers'], vis.rulers !== false);
@@ -544,6 +671,7 @@
     breakpointsRender(scene.breakpoints);
     for (const ruler of scene.rulers || []) drawRuler(ruler);
     const missing = [];
+    drawCalloutBoxes(scene.shapes || []);
     for (const shape of scene.shapes || []) {
       if (shape.geometry.type === 'element') st.items.push(shape);
       if (!drawShape(shape)) missing.push(shape.id);
@@ -553,12 +681,14 @@
   };
   const redrawElementShapes = () => {
     if (!st.items.length) return;
-    clear(st.groups.docDrawings);
+    clearLayer('docDrawings');
+    drawCalloutBoxes((st.scene.shapes || []).filter((shape) => shape.anchor !== 'viewport'));
     for (const shape of st.scene.shapes || []) if (shape.anchor !== 'viewport') drawShape(shape);
   };
   const redrawMarks = () => {
     if (!st.marks.length) return;
-    clear(st.groups.docMarks);
+    clearLayer('docMarks');
+    st.layer = 'docMarks';
     for (const mark of st.marks) mark.draw(st.groups.docMarks);
   };
 
@@ -601,10 +731,11 @@
     ensureHost();
     const mark = { draw };
     st.marks.push(mark);
+    st.layer = 'docMarks';
     draw(st.groups.docMarks);
     listen();
   };
-  const clearMarks = () => { st.marks = []; if (st.groups.docMarks) clear(st.groups.docMarks); listen(); };
+  const clearMarks = () => { st.marks = []; if (st.groups.docMarks) clearLayer('docMarks'); listen(); };
 
   // ---------- tools ----------
   const findAll = (opts) => {
@@ -669,9 +800,10 @@
         const el = item.ref.deref();
         if (!el || !el.isConnected) continue;
         const r = toDoc(viewRect(el));
-        svg('rect', { x: r.x, y: r.y, width: r.width, height: r.height, fill: rgba(st.palette.annotation, 0.12), stroke: st.palette.annotation, 'stroke-width': 2 }, group);
+        svg('rect', { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height), fill: rgba(st.palette.annotation, 0.12) }, group);
+        outline(group, r, st.palette.annotation, 2);
         const l = label(group, 0, 0, String(item.index), { bg: st.palette.annotation });
-        l.g.setAttribute('transform', 'translate(' + round(r.x) + ',' + round(Math.max(0, r.y - 20)) + ')');
+        place(l, r.x, r.y - 20 < 2 ? r.y + 2 : r.y - 20);
       }
     });
   };
@@ -985,6 +1117,295 @@
     setTimeout(() => { if (g.parentNode) g.parentNode.removeChild(g); }, ms);
   };
 
+  // ---------- spec 049: facts for diagnose / spacing / cascade / reference ----------
+  const parentOf = (node) => node.parentElement || (node.getRootNode && node.getRootNode().host) || null;
+  const stackReason = (el, style, parentStyle) => {
+    if (el === document.documentElement) return 'root';
+    const pos = style.position, z = style.zIndex;
+    if (pos === 'fixed' || pos === 'sticky') return 'position:' + pos;
+    if (z !== 'auto' && (pos !== 'static' || (parentStyle && /flex|grid/.test(parentStyle.display)))) return 'z-index';
+    if (parseFloat(style.opacity) < 1) return 'opacity';
+    if (style.transform && style.transform !== 'none') return 'transform';
+    if (style.filter && style.filter !== 'none') return 'filter';
+    if (style.backdropFilter && style.backdropFilter !== 'none') return 'backdrop-filter';
+    if (style.perspective && style.perspective !== 'none') return 'perspective';
+    if (style.clipPath && style.clipPath !== 'none') return 'clip-path';
+    if (style.maskImage && style.maskImage !== 'none') return 'mask';
+    if (style.mixBlendMode && style.mixBlendMode !== 'normal') return 'mix-blend-mode';
+    if (style.isolation === 'isolate') return 'isolation';
+    if (/layout|paint|strict|content/.test(style.contain || '')) return 'contain';
+    if (style.containerType && style.containerType !== 'normal') return 'container-type';
+    if (/transform|opacity|filter|perspective/.test(style.willChange || '')) return 'will-change';
+    return '';
+  };
+  // Stacking contexts from the root down to `el`; the last entry is `el` itself.
+  const stackChain = (el, keys) => {
+    const path = [];
+    for (let node = el; node && node.nodeType === 1; node = parentOf(node)) path.unshift(node);
+    const chain = [];
+    let positioned = false;
+    path.forEach((node, i) => {
+      const style = H().styleOf(node);
+      const reason = stackReason(node, style, i > 0 ? H().styleOf(path[i - 1]) : null);
+      const self = i === path.length - 1;
+      if (style.position !== 'static') positioned = true;
+      if (!reason && !self) return;
+      if (!keys.has(node)) keys.set(node, keys.size + 1);
+      const z = parseInt(style.zIndex, 10);
+      const takesZ = style.position !== 'static' || (i > 0 && /flex|grid/.test(H().styleOf(path[i - 1]).display));
+      chain.push({ key: keys.get(node), selector: selectorFor(node), zIndex: Number.isFinite(z) && takesZ ? z : null, reason, positioned });
+      // Below a stacking context the "positioned" layer starts over.
+      if (reason) positioned = false;
+    });
+    return chain;
+  };
+  const INTERACTIVE = 'a[href],button,input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[onclick]';
+  const quad = (o) => [o.top, o.right, o.bottom, o.left].map(round);
+  const hiddenFact = (el) => {
+    for (let node = el; node && node.nodeType === 1; node = parentOf(node)) {
+      const s = H().styleOf(node);
+      const by = node === el ? undefined : selectorFor(node);
+      if (s.display === 'none') return { reason: 'display:none', by };
+      if (parseFloat(s.opacity) === 0) return { reason: 'opacity:0', by };
+      if (node !== el && s.contentVisibility === 'hidden') return { reason: 'content-visibility:hidden', by };
+    }
+    const own = H().styleOf(el).visibility;
+    if (own === 'hidden' || own === 'collapse') return { reason: 'visibility:' + own };
+    return null;
+  };
+  const diagnoseFacts = (el, keys) => {
+    const style = H().styleOf(el);
+    const vr = viewRect(el);
+    const parent = el.parentElement && el.parentElement !== document.documentElement ? el.parentElement : null;
+    const parentStyle = parent ? H().styleOf(parent) : null;
+    const m = sides(style, 'margin', ''), p = sides(style, 'padding', ''), b = sides(style, 'border', 'Width');
+    const ownText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.data.trim());
+    const inlineKids = el.children.length > 0 && Array.from(el.children).every((c) => /^inline/.test(H().styleOf(c).display));
+    const field = (el.localName === 'input' || el.localName === 'textarea') && !!el.value;
+    const hasText = ownText || field || (inlineKids && !!(el.textContent || '').trim());
+    const name = H().nameOf(el);
+    const facts = Object.assign(describe(el), {
+      role: H().roleOf(el, el.localName) || '', name: H().isSensitiveField(el) ? '' : name.slice(0, 80),
+      interactive: !!(el.matches && el.matches(INTERACTIVE)),
+      inline: style.display === 'inline' && !!parent && Array.from(parent.childNodes).some((n) => n.nodeType === 3 && n.data.trim()),
+      hasText, rect: rectJson(toDoc(vr)), margin: quad(m), border: quad(b), padding: quad(p),
+      content: [round(Math.max(0, (el.clientWidth || vr.width) - p.left - p.right)), round(Math.max(0, (el.clientHeight || vr.height) - p.top - p.bottom))],
+      display: style.display, position: style.position, overflowX: style.overflowX, overflowY: style.overflowY,
+      client: [el.clientWidth, el.clientHeight], scroll: [el.scrollWidth, el.scrollHeight],
+      hidden: hiddenFact(el), clips: [], sampled: 0, covers: [], chain: stackChain(el, keys),
+      docWidth: document.documentElement.clientWidth
+    });
+    if (hasText) facts.text = { ellipsis: /ellipsis/.test(style.textOverflow || ''), lineClamp: !!style.webkitLineClamp && style.webkitLineClamp !== 'none' };
+    if (parent) {
+      const display = parentStyle.display;
+      const flex = /flex/.test(display), grid = /grid/.test(display);
+      const pr = toDoc(viewRect(parent));
+      facts.parent = {
+        selector: selectorFor(parent), display,
+        direction: flex ? parentStyle.flexDirection : '', wrap: flex && parentStyle.flexWrap !== 'nowrap' ? parentStyle.flexWrap : '',
+        gap: flex || grid ? [num(parentStyle.rowGap), num(parentStyle.columnGap)] : [0, 0],
+        alignItems: flex || grid ? parentStyle.alignItems : '', justifyContent: flex || grid ? parentStyle.justifyContent : '',
+        columns: grid ? String(parentStyle.gridTemplateColumns).slice(0, 120) : '',
+        overflow: parentStyle.overflowX === parentStyle.overflowY ? parentStyle.overflowX : parentStyle.overflowX + ' ' + parentStyle.overflowY,
+        rect: rectJson(pr)
+      };
+      if (flex) facts.flex = style.flexGrow + ' ' + style.flexShrink + ' ' + style.flexBasis;
+      if ((flex || grid) && style.alignSelf !== 'auto' && style.alignSelf !== 'normal') facts.alignSelf = style.alignSelf;
+      if (flex || grid) facts.minWidth = style.minWidth;
+    }
+    if (facts.hidden || vr.width <= 0 || vr.height <= 0) return facts;
+    // Ancestors whose overflow cuts the box. An absolutely positioned box is only cut by
+    // its containing block chain; a fixed one by none.
+    let pos = style.position, scroller = false;
+    for (let a = parentOf(el); a && a.nodeType === 1 && a !== document.body && a !== document.documentElement; a = parentOf(a)) {
+      if (pos === 'fixed') break;
+      const s = H().styleOf(a);
+      if (pos === 'absolute' && s.position === 'static') continue;
+      pos = s.position;
+      const ox = s.overflowX !== 'visible', oy = s.overflowY !== 'visible';
+      if (!ox && !oy) continue;
+      if (ox) scroller = true;
+      const ar = viewRect(a), ab = sides(s, 'border', 'Width');
+      const box = { l: ar.x + ab.left, t: ar.y + ab.top, r: ar.x + ar.width - ab.right, b: ar.y + ar.height - ab.bottom };
+      const cut = {
+        top: oy ? Math.min(vr.height, Math.max(0, box.t - vr.y)) : 0, bottom: oy ? Math.min(vr.height, Math.max(0, vr.y + vr.height - box.b)) : 0,
+        left: ox ? Math.min(vr.width, Math.max(0, box.l - vr.x)) : 0, right: ox ? Math.min(vr.width, Math.max(0, vr.x + vr.width - box.r)) : 0
+      };
+      if (cut.top >= 0.5 || cut.bottom >= 0.5 || cut.left >= 0.5 || cut.right >= 0.5) {
+        facts.clips.push({ by: selectorFor(a), overflow: s.overflowX === s.overflowY ? s.overflowX : (ox ? s.overflowX : s.overflowY), top: round(cut.top), right: round(cut.right), bottom: round(cut.bottom), left: round(cut.left) });
+      }
+    }
+    // Inside a horizontal scroller, being wider than the page is the design.
+    if (scroller) facts.docWidth = 0;
+    // Hit test: the center and four inset corners, where they are in the viewport.
+    const inset = Math.min(4, vr.width / 4, vr.height / 4);
+    const points = [[vr.x + vr.width / 2, vr.y + vr.height / 2], [vr.x + inset, vr.y + inset], [vr.x + vr.width - inset, vr.y + inset],
+      [vr.x + inset, vr.y + vr.height - inset], [vr.x + vr.width - inset, vr.y + vr.height - inset]];
+    const within = (a, d) => { for (let n = d; n; n = parentOf(n)) if (n === a) return true; return false; };
+    const covers = new Map();
+    if (style.pointerEvents === 'none') facts.hitTest = 'skipped: pointer-events:none';
+    else points.forEach(([x, y], i) => {
+      if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return;
+      facts.sampled += 1;
+      const hit = hitAt(x, y);
+      if (!hit || isHost(hit) || within(el, hit) || within(hit, el)) return;
+      // The element to blame: the outermost positioned box / stacking context of the hit
+      // that does not contain the target.
+      let cover = hit;
+      for (let n = hit; n && n.nodeType === 1 && !within(n, el); n = parentOf(n)) {
+        const s = H().styleOf(n);
+        if (s.position !== 'static' || stackReason(n, s, null)) cover = n;
+      }
+      const entry = covers.get(cover) || { points: 0, center: false };
+      entry.points += 1;
+      if (i === 0) entry.center = true;
+      covers.set(cover, entry);
+    });
+    if (!facts.sampled && !facts.hitTest) facts.hitTest = 'skipped: outside the viewport (scrollTo it to test overlap)';
+    for (const [cover, entry] of covers) {
+      facts.covers.push(Object.assign({ ref: H().refFor(cover), selector: selectorFor(cover), laterInDom: !!(el.compareDocumentPosition(cover) & 4), chain: stackChain(cover, keys) }, entry));
+    }
+    return facts;
+  };
+  const refTargets = (targets, limit, strict) => {
+    const els = [];
+    for (const t of targets) {
+      if (els.length >= limit) break;
+      let el = null;
+      try { el = H().resolveRef(t.ref, t.revision === undefined ? null : t.revision); } catch (e) { if (strict) throw e; }
+      if (el && !isHost(el)) els.push(el);
+    }
+    return els;
+  };
+  const contentBox = (el) => {
+    const s = H().styleOf(el), r = toDoc(viewRect(el));
+    const p = sides(s, 'padding', ''), b = sides(s, 'border', 'Width');
+    return { x: r.x + b.left + p.left, y: r.y + b.top + p.top, width: Math.max(0, r.width - b.left - b.right - p.left - p.right), height: Math.max(0, r.height - b.top - b.bottom - p.top - p.bottom) };
+  };
+  const spacingFacts = (o) => {
+    const els = refTargets(o.targets, 200, o.strict);
+    let items = els, container = null, mode = 'matches';
+    if (els.length === 1) {
+      container = els[0]; mode = 'children';
+      items = Array.from(container.children).filter((c) => {
+        if (isHost(c)) return false;
+        const s = H().styleOf(c);
+        if (s.display === 'none' || s.position === 'absolute' || s.position === 'fixed') return false;
+        const r = c.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+    } else if (els.length > 1 && els.every((e) => e.parentElement === els[0].parentElement)) container = els[0].parentElement;
+    const total = items.length;
+    const out = items.slice(0, o.limit).map((el) => Object.assign(describe(el), { rect: rectJson(toDoc(viewRect(el))) }));
+    let box = null;
+    if (container) {
+      const s = H().styleOf(container);
+      box = { selector: selectorFor(container), ref: H().refFor(container), display: s.display, rect: rectJson(contentBox(container)) };
+      if (/flex|grid/.test(s.display)) { box.gap = [num(s.rowGap), num(s.columnGap)]; if (/flex/.test(s.display)) box.direction = s.flexDirection; }
+    }
+    return { items: out, total, truncated: total > out.length, container: box, mode };
+  };
+  const drawSpacing = (o) => {
+    const refs = o.refs.map((ref) => { try { return new WeakRef(H().resolveRef(ref, null)); } catch (_) { return null; } });
+    const segments = o.segments, flags = o.flags || [];
+    addMark((g) => {
+      refs.forEach((ref, i) => {
+        const el = ref && ref.deref();
+        if (!el || !el.isConnected) return;
+        const flagged = flags.find((f) => f.index === i + 1);
+        outline(g, toDoc(viewRect(el)), flagged ? st.palette.measure : st.palette.guide, 1, flagged ? { 'stroke-dasharray': '4 3' } : { opacity: 0.7 });
+      });
+      for (const sgm of segments) {
+        if (Math.hypot(sgm.x2 - sgm.x1, sgm.y2 - sgm.y1) < 0.5) continue;
+        measureLabel(g, sgm.x1, sgm.y1, sgm.x2, sgm.y2, sgm.label, sgm.outlier ? st.palette.measure : st.palette.guide);
+      }
+      refs.forEach((ref, i) => {
+        const flagged = flags.find((f) => f.index === i + 1);
+        const el = ref && ref.deref();
+        if (!flagged || !el || !el.isConnected) return;
+        const r = toDoc(viewRect(el));
+        const l = label(g, 0, 0, flagged.text, { bg: st.palette.measure, mono: true });
+        const e = flagged.edge, d = flagged.delta || 0;
+        // The line the other items share, across the whole set, and the chip on the edge that is off it.
+        const all = refs.map((x) => x && x.deref()).filter((x) => x && x.isConnected).map((x) => toDoc(viewRect(x)));
+        const x0 = Math.min.apply(null, all.map((a) => a.x)), x1 = Math.max.apply(null, all.map((a) => a.x + a.width));
+        const y0 = Math.min.apply(null, all.map((a) => a.y)), y1 = Math.max.apply(null, all.map((a) => a.y + a.height));
+        if (e === 'left' || e === 'right' || (e === 'center' && o.axis === 'y')) {
+          const edgeX = e === 'left' ? r.x : e === 'right' ? r.x + r.width : r.x + r.width / 2;
+          line(g, edgeX - d, y0 - 6, edgeX - d, y1 + 6, st.palette.measure, 1, { 'stroke-dasharray': '3 3' });
+          place(l, e === 'right' ? edgeX - l.width + 4 : edgeX - 4, r.y - 9);
+        } else {
+          const edgeY = e === 'top' ? r.y : e === 'bottom' ? r.y + r.height : r.y + r.height / 2;
+          line(g, x0 - 6, edgeY - d, x1 + 6, edgeY - d, st.palette.measure, 1, { 'stroke-dasharray': '3 3' });
+          place(l, r.x + r.width - 4, edgeY - 9);
+        }
+      });
+    });
+    return { drawn: segments.length };
+  };
+  const drawDiagnose = (o) => {
+    const items = o.items.map((item) => {
+      let el = null;
+      try { el = H().resolveRef(item.ref, null); } catch (_) { el = null; }
+      const related = (item.related || []).map((r) => { let e = null; try { e = r.ref ? H().resolveRef(r.ref, null) : deepFind(r.selector); } catch (_) { e = null; } return e ? { ref: new WeakRef(e), text: r.text } : null; }).filter(Boolean);
+      return el ? { ref: new WeakRef(el), text: item.text, error: item.error, related } : null;
+    }).filter(Boolean);
+    addMark((g) => {
+      // Every outline first and every chip on top: a later box never hides an earlier chip.
+      const boxes = svg('g', {}, g), chips = svg('g', {}, g);
+      const seen = new Set();
+      for (const item of items) {
+        const el = item.ref.deref();
+        if (!el || !el.isConnected) continue;
+        const r = toDoc(viewRect(el));
+        const ink = item.error ? st.palette.measure : st.palette.annotation;
+        svg('rect', { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height), fill: rgba(ink, 0.1) }, boxes);
+        outline(boxes, r, ink, 2);
+        place(label(chips, 0, 0, short(item.text, 56), { bg: ink }), r.x, r.y - 22 < 2 ? r.y + r.height + 4 : r.y - 22);
+      }
+      for (const item of items) {
+        if (!item.ref.deref()) continue;
+        for (const rel of item.related) {
+          const other = rel.ref.deref();
+          if (!other || !other.isConnected || seen.has(other)) continue;
+          seen.add(other);
+          const rr = toDoc(viewRect(other));
+          outline(boxes, rr, st.palette.guide, 1.5, { 'stroke-dasharray': '5 4' });
+          place(label(chips, 0, 0, short(rel.text, 40), { bg: st.palette.guide }), rr.x + rr.width - 8, rr.y + rr.height + 4);
+        }
+      }
+    });
+    return { drawn: items.length };
+  };
+  // Spec 049 R08: the reference image (or its differences) over the page. The PNG comes
+  // as bytes and is decoded with createImageBitmap: no URL is fetched, so `img-src` of the
+  // page's CSP does not apply.
+  const referenceRender = (layer) => {
+    if (!st.refCanvas) return;
+    const image = st.refImage;
+    if (!layer || !image || image.key !== layer.key || !image.bitmap) { css(st.refCanvas, { display: 'none' }); return; }
+    if (st.refCanvas.width !== image.bitmap.width || st.refCanvas.height !== image.bitmap.height) { st.refCanvas.width = image.bitmap.width; st.refCanvas.height = image.bitmap.height; }
+    const ctx = st.refCanvas.getContext('2d');
+    ctx.clearRect(0, 0, st.refCanvas.width, st.refCanvas.height);
+    ctx.drawImage(image.bitmap, 0, 0);
+    css(st.refCanvas, { display: 'block', left: image.x + 'px', top: image.y + 'px', width: image.width + 'px', height: image.height + 'px', opacity: layer.opacity });
+  };
+  const referenceSet = (o) => {
+    ensureHost();
+    const entry = { key: o.key, x: window.scrollX, y: window.scrollY, width: o.width, height: o.height, bitmap: null, error: null };
+    st.refImage = entry;
+    try {
+      const raw = atob(o.png);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      createImageBitmap(new Blob([bytes], { type: 'image/png' })).then((bitmap) => {
+        entry.bitmap = bitmap;
+        if (st.scene) referenceRender(st.scene.reference);
+      }, (error) => { entry.error = String(error && error.message || error); });
+    } catch (error) { entry.error = String(error && error.message || error); }
+    return { key: o.key };
+  };
+
   // ---------- entry point ----------
   const strip = (list) => list.map((m) => { const c = Object.assign({}, m); delete c.el; return c; });
   api.run = (o) => {
@@ -1000,15 +1421,28 @@
         return { element: data };
       }
       case 'rects': {
-        const a = resolve(o.from), b = resolve(o.to);
+        const a = resolve(o.from);
         const rectOf = (r) => r.point ? { x: r.point.x + window.scrollX, y: r.point.y + window.scrollY, width: 0, height: 0 } : toDoc(viewRect(r.el));
+        // Spec 049 R06: `to:{box}` — the padding box of the parent, or the viewport.
+        if (o.to.box === 'viewport') {
+          const root = document.documentElement;
+          return { from: rectOf(a), to: { x: window.scrollX, y: window.scrollY, width: root.clientWidth, height: root.clientHeight }, fromElement: a.point ? null : describe(a.el), toElement: null, toBox: 'viewport' };
+        }
+        if (o.to.box === 'parent') {
+          const parent = a.el && !a.point ? a.el.parentElement : null;
+          if (!parent) throw new Error('NO_TARGET:box parent needs an element with a parent in `from`');
+          const s = H().styleOf(parent), pr = toDoc(viewRect(parent)), pb = sides(s, 'border', 'Width');
+          const inner = { x: pr.x + pb.left, y: pr.y + pb.top, width: Math.max(0, pr.width - pb.left - pb.right), height: Math.max(0, pr.height - pb.top - pb.bottom) };
+          return { from: rectOf(a), to: inner, fromElement: describe(a.el), toElement: describe(parent), toBox: 'parent' };
+        }
+        const b = resolve(o.to);
         return { from: rectOf(a), to: rectOf(b), fromElement: a.point ? null : describe(a.el), toElement: b.point ? null : describe(b.el) };
       }
       case 'drawMeasure': {
         st.palette = o.palette;
         const segments = o.segments, from = o.from, to = o.to;
         addMark((g) => {
-          for (const r of [from, to]) if (r.width > 0 && r.height > 0) svg('rect', { x: r.x, y: r.y, width: r.width, height: r.height, fill: 'none', stroke: st.palette.guide, 'stroke-width': 1, 'stroke-dasharray': '4 3' }, g);
+          for (const r of [from, to]) if (r.width > 0 && r.height > 0) outline(g, r, st.palette.guide, 1, { 'stroke-dasharray': '4 3' });
           for (const s of segments) measureLabel(g, s.x1, s.y1, s.x2, s.y2, s.label, st.palette.measure);
         });
         return { drawn: segments.length };
@@ -1068,6 +1502,48 @@
         return { rects: out };
       }
       case 'cssGrid': return { cssGrid: cssGrid(resolve(o.target).el) };
+      case 'diagnoseFacts': {
+        const keys = new Map();
+        return { facts: refTargets(o.targets, o.limit, o.strict).map((el) => diagnoseFacts(el, keys)) };
+      }
+      case 'drawDiagnose': st.palette = o.palette; return drawDiagnose(o);
+      case 'spacingFacts': return spacingFacts(o);
+      case 'drawSpacing': st.palette = o.palette; return drawSpacing(o);
+      case 'cascadeTarget': {
+        const { el } = resolve(o.target);
+        st.cascadeTarget = el;
+        const cs = el.ownerDocument.defaultView.getComputedStyle(el);
+        const computed = {};
+        for (const name of o.properties) computed[name] = cs.getPropertyValue(name).trim();
+        const ancestors = [];
+        for (let node = parentOf(el); node && node.nodeType === 1 && ancestors.length < 64; node = parentOf(node)) ancestors.push(selectorFor(node));
+        return { element: describe(el), computed, ancestors };
+      }
+      case 'cascadeClear': st.cascadeTarget = null; return { cleared: true };
+      case 'regionElements': {
+        // Regions come in frame (device) pixels of the viewport capture.
+        const k = o.frameWidth && window.innerWidth ? o.frameWidth / window.innerWidth : 1;
+        return { scale: round(k), regions: o.regions.map((d) => {
+          const r = { x: d.x / k, y: d.y / k, width: d.width / k, height: d.height / k };
+          const out = { rect: rectJson(toDoc(r)) };
+          const el = hitAt(Math.min(window.innerWidth - 1, Math.max(0, r.x + r.width / 2)), Math.min(window.innerHeight - 1, Math.max(0, r.y + r.height / 2)));
+          if (el && !isHost(el)) out.element = Object.assign(describe(el), { name: H().isSensitiveField(el) ? '' : H().nameOf(el).slice(0, 80), rect: rectJson(toDoc(viewRect(el))) });
+          return out;
+        }) };
+      }
+      case 'drawRegions': {
+        st.palette = o.palette;
+        const regions = o.regions;
+        addMark((g) => {
+          regions.forEach((r, i) => {
+            outline(g, r, st.palette.measure, 1.5, { 'stroke-dasharray': '5 4' });
+            place(label(g, 0, 0, String(i + 1), { bg: st.palette.measure, mono: true }), r.x, r.y - 20 < 2 ? r.y + 2 : r.y - 20);
+          });
+        });
+        return { drawn: regions.length };
+      }
+      case 'referenceSet': st.palette = o.palette; return referenceSet(o);
+      case 'referenceState': return { key: st.refImage ? st.refImage.key : null, ready: !!(st.refImage && st.refImage.bitmap), failure: st.refImage ? st.refImage.error : null };
       case 'find': {
         const { out, total } = findAll(o);
         if (o.highlight && out.length) { ensureHost(); st.palette = o.palette; highlightMatches(out); }
@@ -1093,6 +1569,7 @@
   };
   Object.defineProperty(api, 'fontTarget', { get: () => st.fontTarget });
   Object.defineProperty(api, 'styleTargets', { get: () => st.styleTargets });
+  Object.defineProperty(api, 'cascadeTarget', { get: () => st.cascadeTarget });
   Object.defineProperty(api, 'host', { get: () => st.host });
   try {
     Object.defineProperty(window, '__nautazCanopy', { value: api, configurable: true, enumerable: false, writable: false });

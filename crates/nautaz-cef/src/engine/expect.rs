@@ -471,7 +471,7 @@ fn baselines_dir() -> PathBuf {
 }
 
 /// Failed comparisons; pruned by F47 retention (spec 029 R6), unlike the baselines.
-fn diffs_dir() -> PathBuf {
+pub(super) fn diffs_dir() -> PathBuf {
     nautaz_runtime::artifact_dirs::dir(nautaz_protocol::ArtifactKind::Screenshots)
         .join(nautaz_runtime::retention::DIFFS_SUBDIR)
 }
@@ -486,7 +486,7 @@ fn private_file(path: &Path) {
     let _ = path;
 }
 
-fn read_png(path: &Path) -> Result<CaptureImage, CommandError> {
+pub(super) fn read_png(path: &Path) -> Result<CaptureImage, CommandError> {
     nautaz_runtime::cooperative::offload(|| {
         let failed = |error: &dyn std::fmt::Display| {
             CommandError::new(
@@ -529,7 +529,7 @@ fn read_png(path: &Path) -> Result<CaptureImage, CommandError> {
     })
 }
 
-fn write_private_png(image: &CaptureImage, path: &Path) -> Result<(), CommandError> {
+pub(super) fn write_private_png(image: &CaptureImage, path: &Path) -> Result<(), CommandError> {
     write_png(image, path)?;
     private_file(path);
     Ok(())
