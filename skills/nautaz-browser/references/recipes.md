@@ -680,3 +680,61 @@ nautaz gherkin --project qa/nautaz.project.json --socket "$SOCK" \
 - Exit code: the worst cell (cancelled 5 > usage 2 > infrastructure 3 > timeout 4 >
   assertion 1 > 0). A signal stops the cells not yet started.
 - `examples/ci/nautaz.project.json` and `run-qa.sh --project FILE` are a working example.
+
+## 32. Fix a UI bug with Canopy (diagnose → cascade → fix → verify)
+
+Something looks cut, covered, misaligned or unevenly spaced. Do not loop on screenshots: ask
+for the cause, then for the rule, change the code, and let the same read confirm it.
+
+```json
+{"method":"canopy","params":{"space":"SP","action":"diagnose","selector":".card .title","save":"title"}}
+{"method":"canopy","params":{"space":"SP","action":"cascade","selector":"#card","properties":["overflow","width","height"]}}
+{"method":"canopy","params":{"space":"SP","action":"spacing","selector":"ul.menu","save":"menu"}}
+{"method":"reload","params":{"space":"SP"}}
+{"method":"canopy","params":{"space":"SP","action":"diagnose","selector":".card .title","against":"title"}}
+{"method":"canopy","params":{"space":"SP","action":"spacing","selector":"ul.menu","against":"menu"}}
+{"method":"canopy","params":{"space":"SP","action":"annotate","items":[{"selector":".card .title","label":"Was clipped by #card"}],"screenshot":true}}
+```
+
+1. `diagnose` the element that looks wrong (by `selector`, `role`+`name` or `text`). Read
+   `issues`: `clipped` names the ancestor (`by`) and the px cut per side; `overlapped` names
+   who paints on top and `why` (a higher z-index, DOM order, or "cannot escape the stacking
+   context of X": raising the z-index will not help, move the element or change X);
+   `overflowsParent` on a flex item usually wants `min-width:0`; `truncated` says how much text
+   is hidden. `layout.parent` tells you whether you are in a flex or grid container.
+2. `cascade` on the element the issue points at (often the ancestor in `by`), with the two or
+   three properties involved. `selector` + `source.url`/`line` is the rule to edit; `overridden`
+   shows why your earlier edit did nothing (a stronger rule, `!important`, the `style`
+   attribute); `variables` shows where a token is defined.
+3. For gaps and alignment of siblings use `spacing` on the container: the odd gap and the
+   misaligned item come back as `issues` with the px.
+4. Change the code, `reload` (or wait for hot reload), and repeat the same reads with `against`.
+   `changes.verdict:"fixed"` and an empty `remaining` is the proof; `regressed` lists what your
+   change broke in `new`.
+5. To show the result, `annotate` with `screenshot:true` (needs the lease if one is held), then
+   `annotate` `verb:"clear"`.
+
+All reads, no lease, no `evaluate`. Numbers are CSS px; rects are document coordinates.
+
+## 33. Compare with a mockup
+
+```json
+{"method":"space.create","params":{"viewport":{"width":1440,"height":900}}}
+{"method":"navigate","params":{"space":"SP","url":"http://127.0.0.1:8080/pricing","lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"reference","file":"mock/pricing.png","limit":8}}
+{"method":"canopy","params":{"space":"SP","action":"reference","file":"mock/pricing.png","overlay":"difference","draw":true,"screenshot":true,"lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"reference","verb":"clear","lease":"TOKEN"}}
+```
+
+- The mockup is a PNG the user put in the uploads folder (`capabilities` → uploads dir, or
+  `--uploads-dir`). Nautaz does not read Figma: export the frame as PNG at 1×, 2× or 3×.
+- Create the space with the mockup's CSS size (a 2880×1800 export at 2× is a 1440×900 viewport);
+  otherwise only the common top-left area is compared and `sizeMismatch` says so.
+- `regions` come largest first with the `element` under each: go there with `diagnose`,
+  `spacing`, `canopy style` or `cascade` to find what differs (a size, a gap, a color), fix it
+  and compare again. `match:true` means no pixel over the `threshold`.
+- Text never matches pixel for pixel between a design tool and a browser: judge by the regions
+  over layout and color, not by `ratio` alone. `overlay:"onion"` + `screenshot` gives the user a
+  picture of both at once.
+- The viewport is compared, not the full page: scroll (`scrollTo`) and compare section by
+  section with one mockup crop per section.

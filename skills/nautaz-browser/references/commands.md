@@ -1720,12 +1720,14 @@ with `pointer-events:none`.
   viewport CSS px. Every result carries `action` and `active` (layers drawing now).
 - Errors: `INVALID_ARGUMENT` (unknown field or out-of-range value), `INVALID_SELECTOR`,
   `NO_MATCH`, `NO_TARGET`, `STALE_REFERENCE`, `OUT_OF_VIEWPORT` (`color` of an element outside the
-  viewport), `CANOPY_NOT_FOUND` (unknown ruler/shape id, nothing to undo), `CANOPY_LIMIT`.
+  viewport), `CANOPY_NOT_FOUND` (unknown ruler/shape id or saved check, nothing to undo),
+  `CANOPY_LIMIT`, `ELEMENT_NOT_FOUND`/`AMBIGUOUS_ELEMENT` (a `role`/`text` locator),
+  `REFERENCE_INVALID`/`REFERENCE_OVERLAY_FAILED` (`reference`).
 
 | `action` | Params | Result |
 | --- | --- | --- |
-| `status` | | `{active, layers:{grid,pageRulers,xray,breakpoints,rulers,drawings,marks}, persisted}` |
-| `enable` / `disable` | `tools` (`grid`,`pageRulers`,`xray`,`breakpoints`,`rulers`,`drawings`,`marks`) | status |
+| `status` | | `{active, layers:{grid,pageRulers,xray,breakpoints,rulers,drawings,marks,reference}, persisted}` |
+| `enable` / `disable` | `tools` (`grid`,`pageRulers`,`xray`,`breakpoints`,`rulers`,`drawings`,`marks`,`reference`) | status |
 | `reset` | `tools?` (all when omitted) | status; deletes the content of those layers |
 | `inspect` | target, `highlight?` | `{element:{tag,selector,ref,id,classes,name,rect:{viewport,document},box:{margin,padding,border,content},styles,css,colors:{text,background,effectiveBackground,border},contrast:{ratio,large,aa,aaa},parent,children}}` |
 | `measure` | `from`, `to` (targets), `draw?` | `{measure:{from,to,relation,gap:{horizontal,vertical},edges,centers:{dx,dy,distance},overlap,insets?,segments}}` |
@@ -1746,6 +1748,11 @@ with `pointer-events:none`.
 | `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100); `expect?` (spec 043: `{property: value}`, see below) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via,transitions,transitionsFinished,transitionsFinishedAfter,runningAnimations},proposedCheck?}` |
 | `align` | `from`, `to` (each one of `ref`/`selector`/`text`/`role`+`name?`), `axis` (`x`\|`y`, required), `mode?` (`center` default, `start`, `end`), `tolerance?` (px, 0–1000), `limit?` (50, ≤200 pairs), `assert?` (needs `tolerance`) | `{align:{axis,mode,pairing,pairs:[{from:{ref,coordinate},to:{ref,coordinate},delta}],total,truncated,summary:{pairs,maxAbsDelta,minDelta,maxDelta,meanDelta,tolerance?,withinTolerance?,allWithinTolerance?}},finding?,proposedCheck?}` |
 | `compare` | `spaces` (1–3 other spaces), `read` (`style`\|`align`) + that read's fields (no `ref`) | `{read,base,spaces:[{space,status,viewport,…}],comparable,differences:[{field,values:{space:value}}],same}` |
+| `diagnose` | one of `ref`/`selector`/`text`/`role` (+`name`); `limit?` (5, ≤20); `highlight?`; `save?`/`against?` (a name); `screenshot?` | `{diagnose:{elements:[{ref,tag,selector,role?,name?,rect,box:{margin,border,padding,content},layout:{display,position,parent:{selector,display,overflow?,gap?}},stacking:{context,zIndex},issues:[{code,severity,hint,…}]}],total,truncated,summary:{elements,withIssues,issues:{code:n}},saved?,changes?,highlighted?}}` |
+| `spacing` | one of `ref`/`selector`/`text`/`role` (+`name`): one match = its children, several = the matches; `axis?` (`x`\|`y`, auto), `tolerance?` (0.5 px, ≤64), `limit?` (24, ≤60), `draw?`, `save?`/`against?`, `screenshot?` | `{spacing:{axis,count,lines,set,items:[{index,ref,selector,rect}],gaps:[{between:[i,j],px,outlier?,delta?}],gap:{mode,min,max,consistent},alignment:{edge,consistent,outliers:[{index,delta}]},insets?,container?,issues:[{code:"gap"\|"misaligned",…,hint}],lineGaps?,saved?,changes?,drawn?}}` |
+| `cascade` | one element (`ref`/`selector`/`text`/`role`+`name`), `properties` (1–12: the `style` allowlist, `--custom` properties, `background-image`/`mask-image`/`list-style-image`/`border-image-source`) | `{cascade:{element,ref,properties:[{property,computed,value?,via?,important?,selector?,origin,from?,source?:{url\|sheet,line},media?,layer?,overridden?:[{value,selector,source,via?,important?}],variables?:[{name,value,selector,from?,source}]}],note?}}` |
+| `annotate` | `verb` `add` (default): one element + `label?` (≤120), `note?` (≤300), `color?`, or `items` (1–20 of `{ref\|selector\|text\|role+name, label?, note?, color?}`); `replace?`, `persist?` (selectors only), `screenshot?`; `list`; `remove` `id`; `clear` | `{annotations:[{n,id,label?,note?,selector?\|ref?}],count,added?,screenshot?}` |
+| `reference` | `verb` `compare` (default): `file` (PNG inside the uploads folder), `threshold?` (0.1), `limit?` (8, ≤24 regions), `overlay?` (`off`\|`onion`\|`difference`), `opacity?` (0.5), `draw?`, `screenshot?`; `clear` | `{reference:{file,match,differentPixels,ratio,compared:{width,height,referenceScale,devicePixelRatio},regions:[{n,rect,pixels,element?:{ref,selector,tag,name,rect}}],regionsTotal,truncated,diffPath?,sizeMismatch?,overlay?,drawn?}}` |
 
 Shapes for `draw add`: `rect`/`ellipse`/`highlight` take `x,y,width,height` or `ref`/`selector`;
 `line`/`arrow` take `from`/`to` points; `text` takes `x,y,text` (≤500 chars, `\n` for lines);
@@ -1776,6 +1783,93 @@ lines/markers), `opacity` (0.05–1), `label`, `step`; `anchor` `document` (foll
 {"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":"h2.title"},"to":{"selector":"#city"},"axis":"x","mode":"start","tolerance":0.5,"assert":true}}
 {"method":"canopy","params":{"space":"MOBILE","action":"compare","spaces":["DESKTOP"],"read":"style","selector":".cta","properties":["font-size","padding-top"]}}
 {"method":"canopy","params":{"space":"MOBILE","action":"compare","spaces":["TABLET","DESKTOP"],"read":"align","from":{"selector":"h2.title"},"to":{"selector":"#city"},"axis":"x","mode":"start","tolerance":0.5}}
+{"method":"canopy","params":{"space":"SP","action":"diagnose","role":"button","name":"Buy now"}}
+{"method":"canopy","params":{"space":"SP","action":"diagnose","selector":".card .title","save":"title"}}
+{"method":"canopy","params":{"space":"SP","action":"diagnose","selector":".card .title","against":"title"}}
+{"method":"canopy","params":{"space":"SP","action":"spacing","selector":"ul.menu","draw":true,"screenshot":true,"lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"spacing","selector":".tabs a","axis":"x","tolerance":1}}
+{"method":"canopy","params":{"space":"SP","action":"cascade","selector":"#buy","properties":["color","padding","--brand"]}}
+{"method":"canopy","params":{"space":"SP","action":"annotate","items":[{"selector":".card .title","label":"Clipped by #card","note":"overflow:hidden on #card"},{"role":"button","name":"Buy now","label":"Covered by the toast"}],"screenshot":true,"lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"annotate","verb":"list"}}
+{"method":"canopy","params":{"space":"SP","action":"annotate","verb":"clear","lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"reference","file":"mock/home.png"}}
+{"method":"canopy","params":{"space":"SP","action":"reference","file":"mock/home@2x.png","overlay":"difference","draw":true,"screenshot":true,"lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"reference","verb":"clear","lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"measure","from":{"role":"button","name":"Buy now"},"to":{"box":"parent"},"draw":true,"screenshot":true,"lease":"TOKEN"}}
+{"method":"canopy","params":{"space":"SP","action":"inspect","text":"Order summary"}}
+```
+
+**Canopy for agents (spec 049).** Five reads built for implementing UI and fixing UI bugs:
+they return causes and numbers (CSS px as numbers, document coordinates) instead of a picture.
+
+- **Locators everywhere.** `inspect`, `color`, `font`, `cssGrid`, `highlight`, `draw` (`role`),
+  `measure` `from`/`to`, `diagnose`, `spacing`, `cascade` and `annotate` take `ref`, `selector`,
+  `role` (+`name`) or `text`. `role`/`text` must resolve to one visible element:
+  `ELEMENT_NOT_FOUND`, or `AMBIGUOUS_ELEMENT` with `candidates` (use one of their refs).
+  `NO_MATCH`, `ELEMENT_NOT_FOUND`, `AMBIGUOUS_ELEMENT`, `STALE_REFERENCE`, `INVALID_SELECTOR` and
+  `OUT_OF_VIEWPORT` carry a `hint` with the next step.
+- **`screenshot` in the same call.** `inspect`, `measure`, `find`, `highlight`, `draw`,
+  `diagnose`, `spacing`, `annotate` and `reference` take `screenshot` (`true`/`"viewport"` or
+  `"fullPage"`): the capture is taken after the overlay is painted and comes back as
+  `screenshot:{path,width,height,…}`. One call instead of draw → wait → `screenshot`.
+- **`measure` to a box.** `to:{"box":"parent"}` (the padding box of the element's parent) or
+  `{"box":"viewport"}`: `insets` are the four distances to that box.
+- **`diagnose`**: why an element looks wrong. `issues[].code`: `clipped` (`by` the ancestor that
+  cuts it, its `overflow`, `cut` px per side), `overlapped` (`by`/`byRef` the element painted on
+  top, `coverage` 0–1, `why`: z-index, DOM order, or a z-index that cannot escape its stacking
+  context), `truncated` (`how`: `ellipsis`/`clip`/`lineClamp`, `hiddenPx`), `clipsContent`,
+  `spills` (content outside its own box), `overflowsParent` (`by`, `beyond` px; a flex item gets
+  the `min-width:0` hint), `outsideDocument`, `smallTarget` (interactive target under 24×24 CSS
+  px, WCAG 2.2 SC 2.5.8), `hidden` (`reason`), `zeroSize`. Each issue has a `hint`. A healthy
+  element has `issues: []`. `highlight:true` (lease) outlines the elements with issues and what
+  causes them.
+- **`spacing`**: the gaps of a list, a toolbar, a form. Pass the container (its children are
+  measured) or a selector matching the siblings. `gap.mode` is the usual gap; `issues` lists the
+  `gap` that differs (`between`, `px`, `expected`, `delta`) and the `misaligned` item (`index`,
+  `edge`, `delta`). `insets` are the distances from the set to its container (compare with its
+  padding), `container.gap` the CSS `gap`. `draw:true` (lease) draws one labelled ruler per gap,
+  the odd ones in red, and the line the items share.
+- **`cascade`**: which declaration set a value, so you edit the right rule. Per property: the
+  winning `value` as written (`var(--brand)`, not the computed color), its `selector`, `origin`
+  (`author`, `inline`, `attribute`, `user-agent`, `inherited` + `from`, `default`), `source`
+  (`url` redacted like `resources` + `line`, or `sheet:"<style>"` with the line in the HTML),
+  `important`, `media`, `via` (the shorthand that set a longhand), `overridden` (the author
+  declarations it beat, strongest first) and `variables` (each `var()` resolved to where the
+  token is defined, chained). A shorthand set by one declaration comes back once. Read-only
+  (DevTools `CSS.getMatchedStylesForNode`). `@layer` rules add a `note`: the order is Blink's.
+- **`annotate`**: numbered callouts for the user. Each item is anchored to its element (follows
+  scroll and resize), gets `n` and an optional short `label` drawn beside the badge; `note` stays
+  in the legend (the answer), not on the page. They live in the `drawings` layer (`draw list`
+  shows them as `callout`; `reset`/`draw clear` removes them). `replace:true` starts over.
+  `persist:true` needs selectors. Changes need the lease; `list` does not.
+- **Before / after.** `save:"name"` on `diagnose`/`spacing` keeps that read in the host (8 names
+  per space, kept across navigations); the same call with `against:"name"` after your fix adds
+  `changes:{verdict,fixed,new,remaining,missing,added,moved}` with `verdict`
+  `fixed`\|`improved`\|`unchanged`\|`regressed`\|`clean`. Elements are matched by selector, so
+  the check survives a reload.
+- **`reference`**: the page against a mockup or an earlier capture. `file` is a PNG inside the
+  uploads folder (`PATH_NOT_ALLOWED`, `UPLOAD_NOT_FOUND`, `REFERENCE_INVALID`), compared with the
+  current viewport from the top-left corner. A 2× or 3× export of the same viewport is reduced
+  (`compared.referenceScale`); any other size compares the common area and says so in
+  `sizeMismatch`. `regions` are the zones that differ, largest first, each with the `element`
+  under it; `diffPath` is a PNG of the differences. `overlay:"onion"` lays the mockup over the
+  page at `opacity`, `"difference"` paints the differing pixels (lease; `reference clear` or
+  `reset` removes it; it does not survive a navigation). Anti-aliasing and font rendering differ
+  between tools: treat small regions over text as noise and read `ratio`.
+
+```jsonc
+// diagnose
+{"diagnose":{"elements":[{"ref":"r1","tag":"h2","selector":"h2.title","role":"heading","name":"Order summary",
+  "rect":{"x":37,"y":73,"width":340,"height":25.19},
+  "box":{"margin":[0,0,0,0],"border":[0,0,0,0],"padding":[0,0,0,0],"content":[340,25]},
+  "layout":{"display":"block","position":"static","parent":{"selector":"#card","display":"block","overflow":"hidden"}},
+  "stacking":{"context":"html","zIndex":null},
+  "issues":[{"code":"clipped","severity":"error","by":"#card","overflow":"hidden","cut":{"right":114},"hint":"…"}]}],
+  "total":1,"truncated":false,"summary":{"elements":1,"withIssues":1,"issues":{"clipped":1}}}}
+// cascade
+{"cascade":{"element":"#buy","properties":[{"property":"color","computed":"rgb(255, 255, 255)","value":"#ffffff",
+  "important":true,"selector":".btn.primary","origin":"author","source":{"url":"https://…/site.css","line":7},
+  "overridden":[{"value":"var(--accent)","selector":"#buy","source":{"url":"https://…/site.css","line":6}}]}]}}
 ```
 
 **`style` (spec 041).** Read-only computed CSS (`getComputedStyle`, resolved values) of each

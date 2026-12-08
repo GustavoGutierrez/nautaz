@@ -143,7 +143,7 @@ client sends no handshake: every request carries its version and capabilities in
   `notifications/cancelled` while a call is running; cancel with `nautaz cli cancel '{"space":"SP"}'` from another
   process. Unix-first.
 - The catalog (`tools/list`) is 14 472 B of JSON (~3.6k tokens; 21.7 KB before spec 021, cap
-  14 750 B), much smaller than loading every reference here. Plan steps list their field names
+  14 850 B), much smaller than loading every reference here. Plan steps list their field names
   only: they take the fields of the `act`/`observe` action of the same name. The `canopy`,
   `cookies` and `group` objects list only the actions that tool may send.
 
@@ -227,7 +227,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `back`, `forward`, `reload` | — | same |
 | `dialog` | `dialogAction` (`accept`/`dismiss`, sent as `action`), `promptText` | `dialog` |
 | `upload` | `files` (array, ≤ 8) | `upload` |
-| `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, and `inspect`/`find`/`measure`/`breakpoints` with `highlight`/`draw`) | `canopy` |
+| `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, `annotate add/remove/clear`, `reference` with an `overlay` or `clear`, and `inspect`/`find`/`measure`/`breakpoints`/`diagnose`/`spacing`/`reference` with `highlight`/`draw`; `screenshot` inside any of them) | `canopy` |
 | `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); `import` takes `include` (`cookies`/`localStorage`/`sessionStorage`) and `origins` (spec 040, fresh space); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
 | `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, the review simulations `forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency` (spec 043), `clear:[field…]` (removes those simulations, keeps the rest), … or `reset:true` | `emulation` |
 | `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate` and `state` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI) | `policy` |
@@ -270,7 +270,7 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
 | `connections` | — | `connections` `action:"list"` (spec 042-B: the daemon's clients with `client`, `via`, `state`, counters; this session is the row whose `client` is your host's name). List only |
 | `evidence` | `space`, `evidenceAction` (sent as `action`: `start`/`stop`/`status`/`export`/`exportPreview`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease`, `report` (object, spec 044-A: `format`, `profile`, `locale`, `exclude`, `sections`, `expect`, `maxHtmlBytes`, `brand` — over MCP `brand` is only a saved brand id; an inline brand object is refused with `-32602`). `sections` hides sections by name, `replay` and `case` included (spec 044-B: `{"replay":false,"case":false}`); the options are checked before the daemon, so an unknown or unhideable section is `-32602` | `evidence` |
-| `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `style` (also with `expect`: `EXPECT_FAILED` `reason:"styleMismatch"`), `align` (also with `assert`), `compare`, `ruler list`, `draw list`) | `canopy` (no lease) |
+| `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `style` (also with `expect`: `EXPECT_FAILED` `reason:"styleMismatch"`), `align` (also with `assert`), `compare`, `diagnose`, `spacing`, `cascade` (spec 049; `save`/`against` included), `reference` without `overlay`/`draw`, `annotate list`, `ruler list`, `draw list`) | `canopy` (no lease) |
 | `cookies` | `space?`, `cookies` (object: cookies `action` + parameters) — only reads (`sources`, `default`, `list`) | `cookies` (no lease) |
 | `route` | `space`, `route` (object: `{"action":"list"}`) | `route` (no lease) |
 | `record` | `space`, `lease`, `record` (object: `action` `start`/`stop`/`status` + options) | `record` (like `evidence`: an artifact, the page is untouched) |
@@ -335,6 +335,9 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":49,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"evidence","space":"SP","evidenceAction":"exportPreview","report":{"format":"html","sections":{"replay":false,"case":false}}}}}
 {"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"activity","space":"SP","kinds":["command","navigation"],"limit":20}}}
 {"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"measure","from":{"ref":"r4"},"to":{"ref":"r5"}}}}}
+{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"diagnose","selector":".card .title","save":"title"}}}}
+{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"cascade","selector":"#buy","properties":["color","padding"]}}}}
+{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"act","arguments":{"action":"canopy","space":"SP","lease":"TOKEN","canopy":{"action":"annotate","items":[{"selector":"#buy","label":"Covered by the toast"}],"screenshot":true}}}}
 {"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"act","arguments":{"action":"canopy","space":"SP","canopy":{"action":"highlight","selector":"h1","step":1,"label":"Title"}}}}
 {"jsonrpc":"2.0","id":36,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","steps":[{"op":"canopy","action":"grid","size":8},{"op":"canopy","action":"inspect","selector":"h1","as":"title"}]}}}
 {"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"cookies","cookies":{"action":"sources"}}}}
