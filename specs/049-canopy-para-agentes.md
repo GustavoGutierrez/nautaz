@@ -1,6 +1,6 @@
 # 049 — Canopy para agentes: diagnóstico, medidas, cascada, anotaciones y referencia
 
-> **Estado:** in-progress — 2026-12-08 — investigación cerrada; implementación del conjunto P0/P1 en curso (rama `canopy-agents`). Para una versión posterior a la 0.7.0.
+> **Estado:** in-progress — 2026-12-08 — P0 (R01–R07, R09) y P1 (R08) implementados y verificados en Linux con el motor real; R10 con prueba de modelo, sin E2E de ventana. Rama `canopy-agents`, sin fusionar. Para una versión posterior a la 0.7.0.
 
 ## Objetivo
 
@@ -141,11 +141,75 @@ Casos que fallan primero (en `canopy_agents.rs` y `canopy.rs`):
 6. `s049_r04/r06_*`: validación de `annotate`, `items`, localizadores nuevos, `screenshot`,
    campos rechazados por acción, `is_mutating`.
 
-## Evidencia esperada
+## Procedimiento TDD seguido (tal como ocurrió)
 
-`cargo test --locked`, `-p nautaz-desktop`, los dos `clippy` del CI con Rust 1.100.0,
-`examples/e2e_s3_canopy_agents.py` headless (fixture CSP estricta, layout roto y corregido),
-regresiones de Canopy/QA/MCP y capturas revisadas de cada superposición.
+- La lógica pura (`canopy_agents.rs`, validación en `canopy.rs`) se escribió con las pruebas
+  primero y se comprobó con mutaciones a mano (8 mutantes; 2 sobrevivieron y se reforzaron las
+  pruebas).
+- Dos decisiones de esa lógica resultaron equivocadas al ejecutarlas contra Chromium real y se
+  corrigieron con una prueba roja primero:
+  1. **Cascada.** El JSON supuesto en las pruebas no era el de Blink:
+     `CSS.getMatchedStylesForNode` lista las declaraciones del fuente (con `range`) y después la
+     vista CSSOM del mismo bloque (sin `range`), con los atajos expandidos y, si el atajo usa
+     `var()`, los *longhands* vacíos. Las copias contaban como segundas declaraciones, el
+     ganador salía con el valor resuelto y sin línea, y `background: var(--brand)` no existía
+     para `background-color`. Prueba `s049_r03_cssom_copies_are_not_second_declarations` con
+     el JSON capturado del motor.
+  2. **Alineación.** «El borde con más coincidencias» elegía el derecho en una columna donde un
+     elemento sangrado por un margen es más estrecho (todos los bordes derechos coinciden).
+     Ahora en una columna manda el borde inicial cuando la mayoría lo comparte. Prueba
+     `s049_r02_an_edge_most_items_share_flags_the_one_that_does_not`.
+- Una prueba antigua (`s049_r03_the_last_matching_rule_wins…`) fijaba que los valores por
+  defecto del navegador aparecieran entre las declaraciones vencidas; se cambió la decisión
+  (ruido para el agente) y la prueba con ella.
+- El runtime (`canopy_runtime.js`) y el adaptador del motor no tienen pruebas unitarias: se
+  validan con el E2E real y con la revisión de las capturas.
+
+## Evidencia (2026-12-08, Linux, motor real)
+
+- `cargo test --locked`: 1069 (537 de protocolo; 28 de `canopy_agents`); `-p nautaz-desktop`:
+  231; `cargo fmt --all --check` y los dos `clippy` del CI con Rust 1.100.0, limpios.
+- `examples/e2e_s3_canopy_agents.py` headless: **82 PASS / 0 FAIL**. Fixtures locales sin red:
+  layout roto (cortado, tapado por z-index y por contexto de apilamiento, truncado, objetivo de
+  16 px, elemento flex que desborda, separación de 24 frente a 16, elemento desalineado 6 px),
+  su versión corregida (todos los defectos guardados → `fixed`), página con CSP
+  `script-src 'none'` + `require-trusted-types-for 'script'` (todas las herramientas, cero
+  errores de consola), maqueta 1× y 2×, MCP.
+- Regresiones: `e2e_s3_canopy.py` 60/0, `e2e_s3_design_qa.py` 57/0, `e2e_s3_review043c.py` 34/0,
+  `e2e_s3_audit043.py` 64/0, `e2e_s2_mcp.py --headless` 114/114, `e2e_s3_snapshot_ax.py`
+  119/0/0, `e2e_s2_refs007.py` 78/78 (una primera corrida, con otro motor ejecutándose a la
+  vez, falló 2 comprobaciones de clic; sola pasa completa).
+- Capturas revisadas a mano (página clara, oscura, densa de 96 celdas y viewport de 360 px) y
+  corregidas en tres rondas: las etiquetas de `diagnose` quedaban bajo los contornos
+  posteriores (ahora contornos primero, etiquetas encima); las llamadas de `annotate` tapaban
+  su propio elemento y los de otras (ahora encima del borde, a la izquierda del distintivo si
+  la página acaba ahí, y evitando las cajas anotadas); los distintivos se deslizaban lejos de
+  su caja en rejillas densas; la marca de desalineación estaba en el borde contrario; las
+  etiquetas de huecos mostraban `3.99`/`4.01`.
+- `skills/nautaz-browser/scripts/check_examples.py`: 573 ejemplos, 0 fallos.
+- Catálogo MCP: 14 705 → 14 803 B; tope 14 750 → 14 850 (`docs/mcp-current-state.md`).
+
+## Decisiones tomadas al implementar
+
+- `cascade` informa el valor **tal como se escribió** (`var(--brand)`) y aparte `computed`; un
+  *longhand* fijado por un atajo lleva `via`. Los valores por defecto del navegador solo
+  aparecen como vencidos si el ganador también lo es.
+- `overlapped` exige cobertura real (muestreo de puntos del elemento con el hit-test de la página) y explica el
+  motivo comparando las cadenas de contextos de apilamiento.
+- `reference` parte la diferencia en zonas conectadas sobre celdas de 16 px; un cambio que
+  desplaza varios elementos vecinos da varias zonas (no se fusionan).
+- La imagen de referencia viaja como bytes y se decodifica con `createImageBitmap` en un
+  `<canvas>` del *shadow root*: no pasa por `img-src`.
+- Los errores llevan `hint` en el objeto de error (junto a `candidates`).
+
+## Pendiente
+
+- R10: E2E de ventana de la capa «Referencia (maqueta)» y de las anotaciones en el distintivo
+  (hoy: prueba de modelo de `canopy_ui.rs` y compilación; i18n ES/EN completa).
+- `annotate`/`reference` como paso de `plan` no se han probado en E2E.
+- `reference`: solo el viewport (sin página completa) y sin tolerancia específica para texto.
+- `cascade`: capas `@layer` con `!important` cruzado no se rederivan (se avisa con `note`).
+- P2: atribución de *layout shift*, animaciones.
 
 ## Dependencias y riesgos
 
@@ -153,7 +217,7 @@ regresiones de Canopy/QA/MCP y capturas revisadas de cada superposición.
   (de menor a mayor precedencia) es el que usa el propio DevTools.
 - Decodificar la referencia dentro de la página bajo CSP: se usa un `<canvas>` del *shadow
   root* (no pasa por `img-src`).
-- Tope del catálogo MCP (14 750 B): cinco nombres de acción nuevos.
+- Tope del catálogo MCP: cinco nombres de acción nuevos (+98 B); sube de 14 750 a 14 850 B.
 
 ## Fuentes
 

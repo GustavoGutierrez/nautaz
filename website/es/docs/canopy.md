@@ -55,6 +55,38 @@ nautaz cli canopy '{"space":"SP","action":"align","from":{"selector":"th span"},
 - `compare` lee el mismo componente en dos a cuatro espacios a la vez
   ([Revisión responsive](/es/docs/review#comparar-un-componente-entre-espacios)).
 
+## Canopy para agentes: causas, no imágenes
+
+Cuando un agente implementa interfaz o corrige un defecto visual, una captura le dice que algo
+está mal, no por qué. Estas lecturas devuelven la causa en números y no piden lease.
+
+```bash
+nautaz cli canopy '{"space":"SP","action":"diagnose","selector":".card .title"}'
+nautaz cli canopy '{"space":"SP","action":"spacing","selector":"ul.menu"}'
+nautaz cli canopy '{"space":"SP","action":"cascade","selector":"#buy","properties":["color","padding"]}'
+nautaz cli canopy '{"space":"SP","action":"reference","file":"mock/home.png"}'
+nautaz cli canopy '{"space":"SP","action":"annotate","items":[{"selector":"#buy","label":"Tapado por el aviso"}],"screenshot":true}'
+```
+
+| Acción | Responde |
+| --- | --- |
+| `diagnose` | Por qué un elemento se ve mal: cortado (qué antepasado, cuántos px por lado), tapado (por qué elemento y por qué gana: z-index, orden en el DOM o un contexto de apilamiento del que no puede salir), texto truncado, un elemento flex más ancho que su padre, un objetivo táctil de menos de 24 px, oculto. Cada defecto lleva una pista. |
+| `spacing` | Las separaciones entre hermanos, la habitual, la que difiere, el elemento fuera de la línea que comparten los demás y los márgenes interiores frente al contenedor. `draw` dibuja una regla por hueco. |
+| `cascade` | Qué declaración fijó un valor: selector, hoja y línea, `!important`, el atributo `style`, la herencia, las declaraciones a las que ganó y cada `var()` resuelto hasta donde se define el token. |
+| `reference` | El viewport frente a una maqueta en PNG (1×, 2× o 3×): las zonas que difieren con el elemento que hay debajo, una imagen de diferencias y una superposición semitransparente o de diferencias. |
+| `annotate` | Llamadas numeradas ancladas a elementos, la leyenda en la respuesta y la captura en la misma llamada. |
+
+- **Antes y después.** `save:"nombre"` en `diagnose` o `spacing`, se corrige el código y se repite
+  la llamada con `against:"nombre"`: la respuesta lista lo `fixed`, lo `new` y un `verdict`.
+- **Una llamada.** Las acciones que dibujan aceptan `screenshot` (`true` o `"fullPage"`): la
+  captura se toma con la superposición ya pintada y su ruta llega en la respuesta.
+- **Localizadores.** `ref`, `selector`, `role` + `name` o `text` en `inspect`, `measure`, `color`,
+  `font`, `highlight` y las acciones de arriba; uno ambiguo responde con los candidatos.
+  `measure` también mide hasta la caja del padre o el viewport (`to:{"box":"parent"}`).
+- La maqueta es un PNG en la carpeta de subidas; Nautaz no lee archivos de diseño. El texto no se
+  pinta igual en una herramienta de diseño que en un navegador: hay que leer las zonas, no solo
+  la proporción.
+
 ## Cuadrículas, reglas y anotaciones
 
 ```bash

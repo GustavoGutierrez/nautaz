@@ -1,6 +1,6 @@
 ---
 title: Canopy design tools
-description: Canopy, the design QA tools built into Nautaz — inspect and measure elements, read the real color and font, computed styles in forced states, alignment, X-Ray, grids, rulers and annotations for walkthroughs.
+description: Canopy, the design QA tools built into Nautaz — diagnose why an element looks wrong, find the CSS rule behind a value, compare with a mockup, inspect and measure elements, read the real color and font, computed styles in forced states, alignment, X-Ray, grids, rulers and annotations for walkthroughs.
 ---
 
 # Canopy design tools
@@ -52,6 +52,37 @@ nautaz cli canopy '{"space":"SP","action":"align","from":{"selector":"th span"},
   returns the `delta` of each; with a `tolerance` it becomes a finding and a check.
 - `compare` reads the same component in two to four spaces side by side
   ([Responsive review](/docs/review#compare-one-component-across-spaces)).
+
+## Canopy for agents: causes, not pictures
+
+When an agent implements UI or fixes a visual bug, a screenshot tells it that something is
+wrong, not why. These reads return the cause in numbers, and need no lease.
+
+```bash
+nautaz cli canopy '{"space":"SP","action":"diagnose","selector":".card .title"}'
+nautaz cli canopy '{"space":"SP","action":"spacing","selector":"ul.menu"}'
+nautaz cli canopy '{"space":"SP","action":"cascade","selector":"#buy","properties":["color","padding"]}'
+nautaz cli canopy '{"space":"SP","action":"reference","file":"mock/home.png"}'
+nautaz cli canopy '{"space":"SP","action":"annotate","items":[{"selector":"#buy","label":"Covered by the toast"}],"screenshot":true}'
+```
+
+| Action | Answers |
+| --- | --- |
+| `diagnose` | Why an element looks wrong: clipped (which ancestor, how many px per side), covered (by which element, and why it wins: z-index, DOM order, or a stacking context it cannot leave), truncated text, a flex item wider than its parent, a touch target under 24 px, hidden. Each issue carries a hint. |
+| `spacing` | The gaps between siblings, the usual gap, the one that differs, the item off the line the others share, and the insets against the container. `draw` shows a ruler per gap. |
+| `cascade` | Which declaration set a value: selector, stylesheet and line, `!important`, the `style` attribute, inheritance, the declarations it beat, and each `var()` resolved to where the token is defined. |
+| `reference` | The viewport against a mockup PNG (1×, 2× or 3×): the regions that differ with the element under each, a diff image, and an onion or difference overlay. |
+| `annotate` | Numbered callouts anchored to elements, the legend in the answer and the capture in the same call. |
+
+- **Before and after.** `save:"name"` on `diagnose` or `spacing`, fix the code, then the same
+  call with `against:"name"`: the answer lists what was `fixed`, what is `new` and a `verdict`.
+- **One call.** The drawing actions take `screenshot` (`true` or `"fullPage"`): the capture is
+  taken once the overlay is painted and its path comes back in the answer.
+- **Locators.** `ref`, `selector`, `role` + `name` or `text` on `inspect`, `measure`, `color`,
+  `font`, `highlight` and the actions above; an ambiguous one answers with the candidates.
+  `measure` also measures to the parent box or the viewport (`to:{"box":"parent"}`).
+- The mockup is a PNG in the uploads folder; Nautaz does not read design files. Text rendering
+  differs between a design tool and a browser, so read the regions, not just the ratio.
 
 ## Grids, rulers and annotations
 
