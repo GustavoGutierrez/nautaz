@@ -148,11 +148,36 @@ fn finish_call(era: Era, shape: Shape, result: Result<Value, ToolError>) -> Valu
 pub struct Server {
     socket: PathBuf,
     next_id: u64,
+    /// Spec 042 C03: where observed hosts are recorded (`<config>`), and the state.
+    observer: Option<(PathBuf, crate::connect::observed::Observer)>,
+    /// Spec 042-B: this session's client tag (fresh id; name/version from `clientInfo`).
+    client: nautaz_protocol::ClientTag,
 }
 
 impl Server {
     pub fn new(socket: PathBuf) -> Self {
-        Self { socket, next_id: 0 }
+        Self {
+            socket,
+            next_id: 0,
+            observer: None,
+            client: nautaz_protocol::ClientTag {
+                id: crate::client::session_id("mcp"),
+                kind: "mcp".into(),
+                name: None,
+                version: None,
+            },
+        }
+    }
+
+    /// Spec 042-B: the tag this session sends.
+    pub fn client_tag(&self) -> &nautaz_protocol::ClientTag {
+        &self.client
+    }
+
+    /// Record the calling host (`clientInfo`) under `config_dir/mcp-clients/`.
+    pub fn observing(mut self, config_dir: PathBuf) -> Self {
+        self.observer = Some((config_dir, Default::default()));
+        self
     }
 
     pub fn handle(&mut self, message: Value) -> Option<Value> {
@@ -202,6 +227,20 @@ impl Server {
                 }
             }
         };
+
+        // Spec 042-B: the latest `clientInfo` names this session's requests.
+        if let Some(info) =
+            crate::connect::observed::client_info(method, params.as_ref(), era == Era::Modern)
+        {
+            self.client.name = Some(info.name);
+            self.client.version = info.version;
+        }
+        if let Some((dir, observer)) = self.observer.as_mut() {
+            let now = crate::connect::now_ms();
+            if let Some(touch) = observer.note(method, params.as_ref(), era == Era::Modern, now) {
+                crate::connect::observed::record(dir, &touch, now);
+            }
+        }
 
         let result = match (era, method) {
             (Era::Legacy, "initialize") => json!({
@@ -285,6 +324,7 @@ impl Server {
     fn forward(&mut self, call: DaemonCall) -> Result<Value, ToolError> {
         self.next_id += 1;
         let id = format!("mcp-{}-{}", std::process::id(), self.next_id);
+        crate::client::set_client_tag(Some(self.client.clone()));
         daemon_call(&self.socket, call.method, call.params.as_ref(), &id)
     }
 }
@@ -392,6 +432,12 @@ pub fn run(socket: PathBuf) -> Result<(), String> {
         let stdin = std::io::stdin();
         let mut stdout = std::io::stdout().lock();
         let mut server = Server::new(socket);
+        let observe = std::env::var(crate::connect::observed::ENV_OBSERVE).ok();
+        if crate::connect::observed::enabled(observe.as_deref())
+            && let Some(dir) = crate::connect::command::config_dir()
+        {
+            server = server.observing(dir);
+        }
         for line in stdin.lock().lines() {
             let line = line.map_err(|error| format!("MCP_STDIN: {error}"))?;
             if line.trim().is_empty() {
@@ -481,15 +527,32 @@ fn map_workspace(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> 
     let mut shape = Shape::Raw;
     let method = match action {
         "create" => {
-            ensure_allowed(args, &["action", "viewport"])?;
+            ensure_allowed(args, &["action", "viewport", "profile"])?;
             if let Some(viewport) = args.get("viewport") {
                 if !viewport.is_object() {
                     return Err(invalid("viewport must be an object"));
                 }
                 params.insert("viewport".into(), viewport.clone());
             }
+            // Spec 042-B: open the space on a QA profile (the daemon claims it: PROFILE_BUSY
+            // while another space has it open).
+            if let Some(profile) = args.get("profile") {
+                let profile = profile
+                    .as_str()
+                    .ok_or_else(|| invalid("profile must be a string"))?;
+                nautaz_protocol::validate_qa_profile_name(profile)?;
+                params.insert("profile".into(), json!(profile));
+            }
             "space.create"
         }
+        // Spec 042-B: the QA profiles, read only. Creating and deleting them (delete needs
+        // the user's confirmation) stay with the CLI and the window.
+        "profiles" => {
+            ensure_allowed(args, &["action"])?;
+            params.insert("action".into(), json!("list"));
+            "profiles"
+        }
+        "group" => return map_group(args, false),
         "list" => {
             ensure_allowed(args, &["action"])?;
             return Ok(DaemonCall {
@@ -653,6 +716,51 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             copy(args, &mut params, &["mode", "limit", "includeHidden"]);
             shape = detail(args, Shape::Find)?;
             "find"
+        }
+        // Spec 043: the audit scope is flat like `find` (scopeRef, selector or role+name).
+        "audit" => {
+            ensure_allowed(
+                args,
+                &[
+                    "action",
+                    "space",
+                    "rules",
+                    "limit",
+                    "includePasses",
+                    "crossOriginFrames",
+                    "scopeRef",
+                    "selector",
+                    "role",
+                    "name",
+                    "text",
+                    "assert",
+                ],
+            )?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            // Spec 043 R06: `assert:true` fails with EXPECT_FAILED when a selected rule fails.
+            if args.get("assert").is_some_and(|value| !value.is_boolean()) {
+                return Err(invalid("audit assert is true or false"));
+            }
+            let mut scope = Map::new();
+            if let Some(reference) = args.get("scopeRef") {
+                scope.insert("ref".into(), reference.clone());
+            }
+            copy(args, &mut scope, &["selector", "role", "name", "text"]);
+            if !scope.is_empty() {
+                params.insert("scope".into(), Value::Object(scope));
+            }
+            copy(
+                args,
+                &mut params,
+                &[
+                    "rules",
+                    "limit",
+                    "includePasses",
+                    "crossOriginFrames",
+                    "assert",
+                ],
+            );
+            "audit"
         }
         "wait" => {
             ensure_allowed(
@@ -835,6 +943,51 @@ fn map_canopy(args: &Map<String, Value>, mutating: bool) -> Result<DaemonCall, C
     })
 }
 
+/// Spec 043-A: `group` through `workspace` (create, list, status, dissolve, presets) or `act`
+/// (navigate, sync, update). The group parameters travel in one `group` object, as the
+/// daemon takes them; a group has no `space` and no lease of its own (`navigate` carries one
+/// token per member in `leases`). The saved presets (`setPreset`/`resetPresets`) are the
+/// user's settings and are not reachable here.
+fn map_group(args: &Map<String, Value>, changes: bool) -> Result<DaemonCall, CommandError> {
+    ensure_allowed(args, &["action", "group"])?;
+    let params = args
+        .get("group")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| {
+            invalid("group (object with the group action and its parameters) is required")
+        })?;
+    let query: nautaz_protocol::GroupQuery = serde_json::from_value(Value::Object(params.clone()))
+        .map_err(|error| invalid(format!("group: {error}")))?;
+    let (allowed, other, tool) = if changes {
+        (
+            &nautaz_protocol::GROUP_MCP_ACT[..],
+            &nautaz_protocol::GROUP_MCP_WORKSPACE[..],
+            "workspace",
+        )
+    } else {
+        (
+            &nautaz_protocol::GROUP_MCP_WORKSPACE[..],
+            &nautaz_protocol::GROUP_MCP_ACT[..],
+            "act",
+        )
+    };
+    let action = query.action.as_str();
+    if !allowed.contains(&action) {
+        return Err(invalid(if other.contains(&action) {
+            format!("group {action} goes through {tool}")
+        } else {
+            format!("group {action:?} is not available over MCP")
+        }));
+    }
+    query.validate()?;
+    Ok(DaemonCall {
+        method: "group",
+        params: Some(Value::Object(params)),
+        shape: Shape::Raw,
+    })
+}
+
 /// Spec 017: `cookies` through `act` (import, clear, setDefault) or `inspect` (sources,
 /// default, list). The cookies parameters travel in one `cookies` object; `space`/`lease`
 /// stay top-level.
@@ -985,6 +1138,7 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         Some("evaluate") => return map_environment(args, "evaluate", true),
         Some("state") => return map_environment(args, "state", true),
         Some("consent") => return map_consent(args),
+        Some("group") => return map_group(args, true),
         _ => {}
     }
     if args.get("action").and_then(Value::as_str) == Some("canopy") {
@@ -1319,6 +1473,16 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "trace" => return map_environment(args, "trace", false),
         "storage" => return map_environment(args, "storage", false),
         "state" => return Err(state_not_over_mcp()),
+        // Spec 042-B: the connections of the daemon, list only. Pausing, resuming or
+        // revoking a connection is the user's control: an agent never disables another agent.
+        "connections" => {
+            ensure_allowed(args, &["action"])?;
+            return Ok(DaemonCall {
+                method: "connections",
+                params: Some(json!({"action": "list"})),
+                shape: Shape::Raw,
+            });
+        }
         _ => {}
     }
     if action == "canopy" {
@@ -1392,9 +1556,26 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         }
         // Spec 019: effective output folders and recording defaults (read-only here;
         // changing them is the user's decision: `nautaz cli artifacts` or the window).
+        // Spec 044-A: `brand:"*"` lists the report brands, `brand:"<id>"` reads one
+        // (changing them stays with the CLI or the window: the catalog budget has no room).
         "artifacts" => {
-            ensure_allowed(args, &["action"])?;
-            params.insert("action".into(), json!("dirs"));
+            ensure_allowed(args, &["action", "brand"])?;
+            match args
+                .get("brand")
+                .map(|v| v.as_str().ok_or_else(|| invalid("brand must be a string")))
+                .transpose()?
+            {
+                None => {
+                    params.insert("action".into(), json!("dirs"));
+                }
+                Some("*") => {
+                    params.insert("action".into(), json!("reportBrands"));
+                }
+                Some(id) => {
+                    params.insert("action".into(), json!("reportBrand"));
+                    params.insert("id".into(), json!(id));
+                }
+            }
             "artifacts"
         }
         "activity" => {
@@ -1425,10 +1606,49 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "maxFrames",
                     "maxFrameBytes",
                     "lease",
+                    "report",
                 ],
             )?;
             params.insert("space".into(), json!(require_str(args, "space")?));
             params.insert("action".into(), json!(require_str(args, "evidenceAction")?));
+            // Spec 044-A: report options (format, profile, locale, exclude, sections,
+            // expect, maxHtmlBytes, brand). Over MCP `brand` is only a saved brand id: an
+            // inline brand would read logo files from arbitrary paths.
+            if let Some(report) = args.get("report") {
+                let report = report
+                    .as_object()
+                    .ok_or_else(|| invalid("report must be an object"))?;
+                const KEYS: [&str; 8] = [
+                    "format",
+                    "profile",
+                    "locale",
+                    "exclude",
+                    "sections",
+                    "expect",
+                    "maxHtmlBytes",
+                    "brand",
+                ];
+                if let Some(key) = report.keys().find(|k| !KEYS.contains(&k.as_str())) {
+                    return Err(invalid(format!("unknown report option {key:?}")));
+                }
+                if report.get("brand").is_some_and(|b| !b.is_string()) {
+                    return Err(invalid(
+                        "over MCP report.brand is a saved brand id (artifacts brand:\"*\" lists them)",
+                    ));
+                }
+                // Spec 044-B: the options (sections replay/case included) are checked here
+                // too, so a wrong one is an argument error in both eras.
+                let request: nautaz_protocol::ReportExportRequest =
+                    serde_json::from_value(Value::Object(report.clone()))
+                        .map_err(|error| invalid(format!("report: {error}")))?;
+                nautaz_protocol::parse_report_export_options(
+                    params["action"].as_str().unwrap_or_default(),
+                    &request,
+                )?;
+                for (key, value) in report {
+                    params.insert(key.clone(), value.clone());
+                }
+            }
             copy(
                 args,
                 &mut params,
@@ -1898,6 +2118,47 @@ mod tests {
     }
 
     #[test]
+    fn s043_observe_audit_and_inspect_canopy_compare() {
+        let call = map_tool_call(
+            "observe",
+            &json!({"action":"audit","space":"s","rules":["img.alt"],"limit":5,
+                    "includePasses":true,"crossOriginFrames":true,"selector":"main"}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "audit");
+        let params = call.params.unwrap();
+        assert_eq!(params["scope"], json!({"selector":"main"}));
+        assert_eq!(params["rules"], json!(["img.alt"]));
+        let by_ref = map_tool_call(
+            "observe",
+            &json!({"action":"audit","space":"s","scopeRef":"r4"}),
+        )
+        .unwrap();
+        assert_eq!(by_ref.params.unwrap()["scope"], json!({"ref":"r4"}));
+        assert!(
+            map_tool_call(
+                "observe",
+                &json!({"action":"audit","space":"s","mode":"ax"})
+            )
+            .is_err()
+        );
+        let compare = map_tool_call(
+            "inspect",
+            &json!({"action":"canopy","space":"a","canopy":{"action":"compare","spaces":["b"],
+                    "read":"style","selector":".cta"}}),
+        )
+        .unwrap();
+        assert_eq!(compare.method, "canopy");
+        // An asserting align is still a read.
+        map_tool_call(
+            "inspect",
+            &json!({"action":"canopy","space":"a","canopy":{"action":"align","from":{"selector":"h2"},
+                    "to":{"selector":"input"},"axis":"x","tolerance":0.5,"assert":true}}),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn s041_style_align_reads_and_pointer_locators() {
         for read in [
             json!({"action":"canopy","space":"s","canopy":{"action":"style","selector":"input","properties":["border-radius"],"state":"hover"}}),
@@ -1992,6 +2253,243 @@ mod tests {
             .as_array()
             .unwrap();
         assert!(ops.iter().any(|op| op == "canopy"));
+    }
+
+    fn tool_schema(name: &str) -> Value {
+        tool_definitions()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()
+            .clone()
+    }
+
+    fn action_enum(name: &str) -> Vec<Value> {
+        tool_schema(name)["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn s042b_workspace_create_on_a_qa_profile_and_profiles_list_only() {
+        let create = map_tool_call(
+            "workspace",
+            &json!({"action":"create","profile":"qa-shop","viewport":{"width":800,"height":600}}),
+        )
+        .unwrap();
+        assert_eq!(create.method, "space.create");
+        assert_eq!(
+            create.params.unwrap(),
+            json!({"profile":"qa-shop","viewport":{"width":800,"height":600}})
+        );
+        let wire = json!({"method": "space.create", "params": {"profile": "qa-shop"}});
+        let command: nautaz_protocol::Command = serde_json::from_value(wire).unwrap();
+        command.validate().unwrap();
+        for bad in [
+            json!({"action":"create","profile":"Bad Name"}),
+            json!({"action":"create","profile":""}),
+            json!({"action":"create","profile":1}),
+            json!({"action":"create","profile":"../x"}),
+        ] {
+            assert!(map_tool_call("workspace", &bad).is_err(), "{bad}");
+        }
+        let list = map_tool_call("workspace", &json!({"action":"profiles"})).unwrap();
+        assert_eq!(list.method, "profiles");
+        assert_eq!(list.params.unwrap(), json!({"action":"list"}));
+        // Creating and deleting QA profiles stay with the user (CLI and window): no argument
+        // turns the list into a write.
+        for bad in [
+            json!({"action":"profiles","name":"qa-shop"}),
+            json!({"action":"profiles","confirm":true}),
+            json!({"action":"profiles","profiles":{"action":"delete","name":"qa-shop","confirm":true}}),
+        ] {
+            assert!(map_tool_call("workspace", &bad).is_err(), "{bad}");
+        }
+        assert!(map_tool_call("act", &json!({"action":"profiles","space":"s"})).is_err());
+        assert!(map_tool_call("inspect", &json!({"action":"profiles"})).is_err());
+        let schema = tool_schema("workspace");
+        assert!(action_enum("workspace").contains(&json!("profiles")));
+        assert_eq!(
+            schema["inputSchema"]["properties"]["profile"]["pattern"],
+            "^[a-z0-9][a-z0-9_-]{0,39}$"
+        );
+    }
+
+    #[test]
+    fn s042b_inspect_connections_lists_only_and_never_pauses_or_revokes() {
+        let list = map_tool_call("inspect", &json!({"action":"connections"})).unwrap();
+        assert_eq!(list.method, "connections");
+        assert_eq!(list.params.unwrap(), json!({"action":"list"}));
+        // An agent must never pause or revoke another agent: no MCP path reaches those.
+        for bad in [
+            json!({"action":"connections","connection":"mcp-1a2b"}),
+            json!({"action":"connections","connections":{"action":"pause","connection":"mcp-1a2b"}}),
+            json!({"action":"connections","evidenceAction":"revoke"}),
+        ] {
+            assert!(map_tool_call("inspect", &bad).is_err(), "{bad}");
+        }
+        for tool in ["act", "workspace"] {
+            assert!(
+                map_tool_call(tool, &json!({"action":"connections","connection":"x"})).is_err(),
+                "{tool}"
+            );
+        }
+        assert!(action_enum("inspect").contains(&json!("connections")));
+        let schemas = serde_json::to_string(&tool_definitions()).unwrap();
+        for word in [
+            "\"pause\"",
+            "\"revoke\"",
+            "\"resume\"",
+            "\"setPreset\"",
+            "\"resetPresets\"",
+        ] {
+            assert!(!schemas.contains(word), "{word} is in the catalog");
+        }
+    }
+
+    #[test]
+    fn s043a_group_lifecycle_in_workspace_and_changes_in_act() {
+        let create = map_tool_call(
+            "workspace",
+            &json!({"action":"group","group":{"action":"create","presets":["mobile","desktop"],
+                    "url":"https://example.com/","scroll":true}}),
+        )
+        .unwrap();
+        assert_eq!(create.method, "group");
+        assert_eq!(
+            create.params.unwrap(),
+            json!({"action":"create","presets":["mobile","desktop"],"url":"https://example.com/","scroll":true})
+        );
+        for ok in [
+            json!({"action":"list"}),
+            json!({"action":"status","group":"g1"}),
+            json!({"action":"dissolve","group":"g1","close":true}),
+            json!({"action":"presets"}),
+        ] {
+            let call = map_tool_call("workspace", &json!({"action":"group","group":ok})).unwrap();
+            assert_eq!(call.params.unwrap(), ok);
+        }
+        let navigate = map_tool_call(
+            "act",
+            &json!({"action":"group","group":{"action":"navigate","group":"g1",
+                    "url":"https://example.com/b","leases":{"s2":"TOKEN"}}}),
+        )
+        .unwrap();
+        assert_eq!(navigate.method, "group");
+        assert_eq!(navigate.params.unwrap()["leases"], json!({"s2":"TOKEN"}));
+        for ok in [
+            json!({"action":"sync","group":"g1","scroll":true,"navigation":false}),
+            json!({"action":"update","group":"g1","leader":"s2"}),
+        ] {
+            let call = map_tool_call("act", &json!({"action":"group","group":ok})).unwrap();
+            assert_eq!(call.params.unwrap(), ok);
+        }
+        for (tool, bad) in [
+            // Each action through its own tool.
+            (
+                "workspace",
+                json!({"action":"navigate","group":"g1","url":"https://example.com/"}),
+            ),
+            (
+                "workspace",
+                json!({"action":"sync","group":"g1","scroll":true}),
+            ),
+            (
+                "act",
+                json!({"action":"create","presets":["mobile","desktop"]}),
+            ),
+            ("act", json!({"action":"dissolve","group":"g1"})),
+            // Saved presets are the user's settings (CLI and window).
+            (
+                "workspace",
+                json!({"action":"setPreset","id":"mobile","preset":{"width":400,"height":800,"dpr":2,"touch":true}}),
+            ),
+            ("workspace", json!({"action":"resetPresets"})),
+            ("act", json!({"action":"resetPresets"})),
+            // Validated like the daemon before it is called.
+            ("workspace", json!({"action":"create","presets":["mobile"]})),
+            (
+                "workspace",
+                json!({"action":"create","presets":["mobile","tablet"],"url":"file:///etc/passwd"}),
+            ),
+            (
+                "act",
+                json!({"action":"navigate","group":"g1","url":"https://example.com/","lease":"T"}),
+            ),
+        ] {
+            assert!(
+                map_tool_call(tool, &json!({"action":"group","group":bad})).is_err(),
+                "{tool} {bad}"
+            );
+        }
+        // Member leases travel per member inside the group object, never top-level.
+        for bad in [
+            json!({"action":"group","lease":"T","group":{"action":"navigate","group":"g1","url":"https://example.com/"}}),
+            json!({"action":"group","space":"s1","group":{"action":"sync","group":"g1"}}),
+            json!({"action":"group"}),
+            json!({"action":"group","group":"g1"}),
+        ] {
+            assert!(map_tool_call("act", &bad).is_err(), "{bad}");
+        }
+        assert!(action_enum("workspace").contains(&json!("group")));
+        assert!(action_enum("act").contains(&json!("group")));
+        let group_enum = |tool: &str| {
+            tool_schema(tool)["inputSchema"]["properties"]["group"]["properties"]["action"]["enum"]
+                .clone()
+        };
+        assert_eq!(
+            group_enum("workspace"),
+            json!(nautaz_protocol::GROUP_MCP_WORKSPACE)
+        );
+        assert_eq!(group_enum("act"), json!(nautaz_protocol::GROUP_MCP_ACT));
+        // `group create` with a url opens pages: workspace reaches the open world now.
+        assert_eq!(
+            tool_schema("workspace")["annotations"]["openWorldHint"],
+            true
+        );
+    }
+
+    #[test]
+    fn canopy_action_enums_are_split_by_tool_and_cover_every_action() {
+        use catalog::{CANOPY_CHANGES, CANOPY_READS};
+        for action in nautaz_protocol::CANOPY_ACTIONS {
+            assert!(
+                CANOPY_READS.contains(&action) || CANOPY_CHANGES.contains(&action),
+                "{action} is in neither canopy enum"
+            );
+        }
+        // Actions that only read never appear in act, and pure overlay changes never in inspect.
+        for read in [
+            "status", "color", "font", "cssGrid", "viewport", "page", "style", "align", "compare",
+        ] {
+            assert!(!CANOPY_CHANGES.contains(&read), "{read}");
+        }
+        for change in [
+            "enable",
+            "disable",
+            "reset",
+            "pageRulers",
+            "xray",
+            "grid",
+            "highlight",
+            "laser",
+        ] {
+            assert!(!CANOPY_READS.contains(&change), "{change}");
+        }
+        let tools = tool_definitions();
+        let canopy_enum = |tool: &str| {
+            tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == tool)
+                .unwrap()["inputSchema"]["properties"]["canopy"]["properties"]["action"]["enum"]
+                .clone()
+        };
+        assert_eq!(canopy_enum("inspect"), json!(CANOPY_READS));
+        assert_eq!(canopy_enum("act"), json!(CANOPY_CHANGES));
     }
 
     fn modern(method: &str, id: Value, params: Option<Value>) -> Value {
@@ -2178,16 +2676,21 @@ mod tests {
             let annotations = by_name(name);
             assert_eq!(annotations["readOnlyHint"], false, "{name}");
             assert_eq!(annotations["destructiveHint"], true, "{name}");
-            assert_eq!(annotations["idempotentHint"], false, "{name}");
+            // idempotentHint is left at its default (false), as for every writing tool.
+            assert!(annotations.get("idempotentHint").is_none(), "{name}");
             assert_eq!(annotations["openWorldHint"], true, "{name}");
         }
-        // workspace closes spaces; inspect can clear the console buffer and drive evidence.
+        // workspace closes spaces (and dissolves groups); inspect can clear the console buffer
+        // and drive evidence.
         for name in ["workspace", "inspect"] {
             let annotations = by_name(name);
             assert_eq!(annotations["readOnlyHint"], false, "{name}");
             assert_eq!(annotations["destructiveHint"], true, "{name}");
-            assert_eq!(annotations["openWorldHint"], false, "{name}");
         }
+        // Spec 043-A: `group create` with a url loads pages, so workspace is open world;
+        // inspect stays local.
+        assert_eq!(by_name("workspace")["openWorldHint"], true);
+        assert_eq!(by_name("inspect")["openWorldHint"], false);
     }
 
     #[test]
@@ -2596,6 +3099,204 @@ mod tests {
     }
 
     #[test]
+    fn s044_inspect_maps_report_options_and_brand_reads() {
+        let call = map_tool_call(
+            "inspect",
+            &json!({"action":"evidence","space":"s","evidenceAction":"exportPreview",
+                    "report":{"profile":"share","locale":"es","brand":"acme","sections":{"frames":false}}}),
+        )
+        .unwrap();
+        let params = call.params.unwrap();
+        assert_eq!(params["action"], "exportPreview");
+        assert_eq!(params["brand"], "acme");
+        assert_eq!(params["locale"], "es");
+        assert_eq!(params["sections"]["frames"], false);
+        for bad in [
+            json!({"action":"evidence","space":"s","evidenceAction":"export","report":{"brand":{"issuer":{"name":"x","logo":"/etc/x.png"}}}}),
+            json!({"action":"evidence","space":"s","evidenceAction":"export","report":{"nope":1}}),
+            json!({"action":"evidence","space":"s","evidenceAction":"export","report":"x"}),
+            json!({"action":"artifacts","brand":1}),
+        ] {
+            assert!(map_tool_call("inspect", &bad).is_err(), "{bad}");
+        }
+        let list = map_tool_call("inspect", &json!({"action":"artifacts","brand":"*"})).unwrap();
+        assert_eq!(list.params.unwrap()["action"], "reportBrands");
+        let one = map_tool_call("inspect", &json!({"action":"artifacts","brand":"acme"})).unwrap();
+        assert_eq!(
+            one.params.unwrap(),
+            json!({"action":"reportBrand","id":"acme"})
+        );
+        let dirs = map_tool_call("inspect", &json!({"action":"artifacts"})).unwrap();
+        assert_eq!(dirs.params.unwrap()["action"], "dirs");
+    }
+
+    #[test]
+    fn s044b_report_sections_replay_and_case_are_checked_before_the_daemon() {
+        let call = map_tool_call(
+            "inspect",
+            &json!({"action":"evidence","space":"s","evidenceAction":"export",
+                    "report":{"sections":{"replay":false,"case":false,"frames":true}}}),
+        )
+        .unwrap();
+        assert_eq!(
+            call.params.unwrap()["sections"],
+            json!({"replay":false,"case":false,"frames":true})
+        );
+        for report in [
+            json!({"sections":{"summary":false}}),
+            json!({"sections":{"replay":"no"}}),
+            json!({"sections":["case"]}),
+            json!({"format":"pdf"}),
+            json!({"maxHtmlBytes":1}),
+        ] {
+            let bad =
+                json!({"action":"evidence","space":"s","evidenceAction":"export","report":report});
+            assert!(map_tool_call("inspect", &bad).is_err(), "{bad}");
+        }
+        // expect (the preview's manifestHash) only goes with export.
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"evidence","space":"s","evidenceAction":"exportPreview",
+                        "report":{"expect":"0".repeat(64)}})
+            )
+            .is_err()
+        );
+        // Without report options the other evidence actions are untouched.
+        map_tool_call(
+            "inspect",
+            &json!({"action":"evidence","space":"s","evidenceAction":"status"}),
+        )
+        .unwrap();
+    }
+
+    /// Every field of every step must be declared by the run step schema
+    /// (`additionalProperties:false`), or a strict client drops the call.
+    fn assert_step_fields_declared(steps: &Value) {
+        let run = tool_schema("run");
+        let step = &run["inputSchema"]["properties"]["steps"]["items"]["properties"];
+        let ops = step["op"]["enum"].as_array().unwrap();
+        for item in steps.as_array().unwrap() {
+            assert!(
+                ops.contains(&item["op"]),
+                "op {} not in the enum",
+                item["op"]
+            );
+            for key in item.as_object().unwrap().keys() {
+                assert!(step.get(key).is_some(), "step field {key} is not declared");
+            }
+        }
+    }
+
+    #[test]
+    fn s043_emulation_simulations_and_clear_through_act_and_run() {
+        let call = map_tool_call(
+            "act",
+            &json!({"action":"emulation","space":"s","lease":"t",
+                    "emulation":{"forcedColors":"active","contrast":"more",
+                                 "reducedTransparency":"reduce","visionDeficiency":"deuteranopia"}}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "emulation");
+        let params = call.params.unwrap();
+        assert_eq!(params["visionDeficiency"], "deuteranopia");
+        assert_eq!(params["lease"], "t");
+        let clear = map_tool_call(
+            "act",
+            &json!({"action":"emulation","space":"s","emulation":{"clear":["forcedColors","visionDeficiency"]}}),
+        )
+        .unwrap();
+        assert_eq!(
+            clear.params.unwrap()["clear"],
+            json!(["forcedColors", "visionDeficiency"])
+        );
+        for emulation in [
+            json!({"visionDeficiency":"sepia"}),
+            json!({"forcedColors":"on"}),
+            json!({"clear":["dpr"]}),
+        ] {
+            let bad = json!({"action":"emulation","space":"s","emulation":emulation});
+            assert!(map_tool_call("act", &bad).is_err(), "{bad}");
+        }
+        // Simulations change the page: never through the read-only tools.
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"emulation","space":"s","emulation":{"forcedColors":"active"}})
+            )
+            .is_err()
+        );
+        let steps = json!([
+            {"op":"emulation","forcedColors":"active","contrast":"more"},
+            {"op":"emulation","visionDeficiency":"achromatopsia","reducedTransparency":"reduce"},
+            {"op":"emulation","clear":["forcedColors"]}
+        ]);
+        assert_step_fields_declared(&steps);
+        let plan = map_tool_call("run", &json!({"space":"s","steps":steps})).unwrap();
+        let request = json!({"method":"plan","params":plan.params.unwrap()});
+        serde_json::from_value::<nautaz_protocol::Command>(request)
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
+    fn s043_audit_assert_and_style_expect_in_observe_inspect_and_run() {
+        let audit = map_tool_call(
+            "observe",
+            &json!({"action":"audit","space":"s","rules":["contrast.text"],
+                    "role":"button","name":"Buy","assert":true}),
+        )
+        .unwrap();
+        let params = audit.params.unwrap();
+        assert_eq!(params["assert"], true);
+        assert_eq!(params["scope"], json!({"role":"button","name":"Buy"}));
+        // audit asserts with a boolean; expect keeps its assertion object.
+        for bad in [
+            json!({"action":"audit","space":"s","assert":{"kind":"text"}}),
+            json!({"action":"expect","space":"s","assert":true}),
+        ] {
+            assert!(map_tool_call("observe", &bad).is_err(), "{bad}");
+        }
+        let style = map_tool_call(
+            "inspect",
+            &json!({"action":"canopy","space":"s","canopy":{"action":"style","selector":".cta",
+                    "properties":["color"],"expect":{"color":"rgb(255, 255, 255)"}}}),
+        )
+        .unwrap();
+        assert_eq!(style.method, "canopy");
+        assert_eq!(
+            style.params.unwrap()["expect"],
+            json!({"color":"rgb(255, 255, 255)"})
+        );
+        // An asserting style read is still a read: never through act.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"canopy","space":"s","canopy":{"action":"style","selector":".cta",
+                        "expect":{"color":"red"}}})
+            )
+            .is_err()
+        );
+        // The re-runnable checks of audit findings and style reads (043-C R06) run as plan
+        // steps exactly as the daemon returns them.
+        let steps = json!([
+            {"op":"audit","rules":["img.alt"],"scope":{"selector":"img.hero"},"assert":true},
+            {"op":"audit","rules":["overflow.document"],"assert":true,"includePasses":true,
+             "crossOriginFrames":true,"limit":5},
+            {"op":"canopy","action":"style","role":"button","name":"Buy","pseudo":"::before",
+             "state":"hover","properties":["color"],"expect":{"color":"rgb(0, 0, 0)"}}
+        ]);
+        assert_step_fields_declared(&steps);
+        let plan = map_tool_call("run", &json!({"space":"s","steps":steps})).unwrap();
+        let request = json!({"method":"plan","params":plan.params.unwrap()});
+        serde_json::from_value::<nautaz_protocol::Command>(request)
+            .unwrap()
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
     fn s021_r11_tools_list_fits_the_size_budget() {
         let legacy = serde_json::to_string(&json!({"tools": tool_definitions()}))
             .unwrap()
@@ -2611,8 +3312,29 @@ mod tests {
         // save/load by name in act) adds 71: 14 437 bytes, still under the cap. Spec 040
         // (cookies import include/origins) adds 49: 14 486 bytes, still under the cap. Spec 041
         // (canopy style/align in the two canopy action enums, act `locator` for
-        // click/hover/scrollTo) adds 60: 14 546 bytes, so the cap rises to 14 600.
-        assert!(legacy <= 14_600, "tools/list is {legacy} bytes");
+        // click/hover/scrollTo) adds 60: 14 546 bytes, so the cap rises to 14 600. Spec 043
+        // (observe `audit` with `rules`/`includePasses`, canopy `compare` in the two canopy
+        // action enums, one clause in the observe description) adds 157: 14 703 bytes, so
+        // the cap rises to 14 750. Spec 044-A (evidence `exportPreview`, `report` options,
+        // `brand` for the report brand reads) fits by tightening the inspect description:
+        // 14 739 bytes (14 747 in the E2E framing). Compaction (tighter descriptions, the
+        // Canopy action enum split between inspect reads and act changes, default-valued
+        // annotations and `additionalProperties:true` left out): 13 750 bytes, 989 freed.
+        // Specs 042-B/043-A over MCP (workspace `profiles`/`group` and `create {profile}`,
+        // act `group`, inspect `connections`) add 722: 14 472 bytes, under the same cap.
+        // Specs 043/044-B over MCP (run `audit` steps and the step fields of simulations,
+        // `clear`, audit checks and `canopy style` `expect`; observe audit `assert:true`)
+        // add 245, and `commands.md#` instead of `commands.md § ` frees 12: 14 705 bytes,
+        // under the same cap.
+        for tool in tool_definitions().as_array().unwrap() {
+            println!(
+                "{} {}",
+                tool["name"],
+                serde_json::to_string(tool).unwrap().len()
+            );
+        }
+        println!("tools/list {legacy}");
+        assert!(legacy <= 14_750, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
@@ -2745,5 +3467,45 @@ mod tests {
         set_version("9.9.9-test");
         assert_eq!(server_version(), "9.9.9-test");
         assert_eq!(server_info()["version"], "9.9.9-test");
+    }
+
+    #[test]
+    fn s042_c03_observed_host_is_recorded_without_changing_responses() {
+        let dir = std::env::temp_dir().join(format!("nautaz-s042-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"claude-code","version":"2.1.0","secret":"x"}}});
+        let plain = Server::new(PathBuf::from("/nonexistent.sock")).handle(init.clone());
+        let mut observing = Server::new(PathBuf::from("/nonexistent.sock")).observing(dir.clone());
+        assert_eq!(
+            observing.handle(init),
+            plain,
+            "responses stay byte for byte"
+        );
+        let path = dir.join("mcp-clients").join("claude-code.json");
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["name"], "claude-code");
+        assert_eq!(saved["version"], "2.1.0");
+        assert_eq!(saved["era"], "2025-11-25");
+        assert!(saved["lastToolCallAt"].is_null());
+        assert!(saved.get("secret").is_none());
+        let keys: Vec<&String> = saved.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 6);
+        // A tools/call (here refused before the daemon) updates lastToolCallAt, never arguments.
+        observing.handle(
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"workspace-secret","arguments":{"action":"list"}}}),
+        );
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved["lastToolCallAt"].is_u64());
+        assert!(!saved.to_string().contains("workspace"));
+        // Plain servers (tests, NAUTAZ_MCP_OBSERVE=0) never write.
+        let other =
+            std::env::temp_dir().join(format!("nautaz-s042-mcp-none-{}", std::process::id()));
+        assert!(!other.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(crate::connect::observed::enabled(None));
+        assert!(!crate::connect::observed::enabled(Some("0")));
     }
 }

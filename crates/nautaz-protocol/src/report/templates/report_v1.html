@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- nautaz.report/v1 · template report_v1.html. Rendered by nautaz-protocol/src/report/render.rs:
+     every placeholder is filled by the renderer, text is escaped, the t_ ones are the localized
+     report strings. Opening this file never re-executes anything and never uses the network. -->
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{{csp}}">
+<meta name="referrer" content="no-referrer">
+<meta name="generator" content="Nautaz Browser {{product_version}}">
+<title>{{t_report_title}} · {{run_id}}</title>
+<style>{{fonts_css}}
+{{css}}
+:root{ {{palette_light}} }
+{{palette_dark}}</style>
+</head>
+<body>
+<a class="skip" href="#summary">{{t_skip_to_content}}</a>
+<div class="page">
+
+<!-- ===== Header with logos ===== -->
+<header class="report-header">
+  <div class="brand">
+    {{issuer_mark}}
+    <div>
+      <h1>{{t_report_title}}</h1>
+      <div class="sub">{{issuer_line}}</div>
+    </div>
+  </div>
+  {{recipient_block}}
+</header>
+
+<!-- ===== Run metadata ===== -->
+<dl class="meta">
+  <div><dt>{{t_run_label}}</dt><dd class="mono">{{run_id}}</dd></div>
+  <div><dt>{{t_started}}</dt><dd>{{started}}</dd></div>
+  <div><dt>{{t_stopped}}</dt><dd>{{stopped}}</dd></div>
+  <div><dt>{{t_duration}}</dt><dd>{{duration}}</dd></div>
+  <div><dt>{{t_product}}</dt><dd>{{product}}</dd></div>
+  <div><dt>{{t_engine}}</dt><dd>{{engine}}</dd></div>
+  <div><dt>{{t_viewport}}</dt><dd>{{viewport}}</dd></div>
+  <div><dt>{{t_profile_label}}</dt><dd>{{profile}}</dd></div>
+</dl>
+<p class="notice" role="note">{{redaction_banner}} {{t_replay_note}}</p>
+{{branding_notice}}
+
+<nav class="toc" aria-label="{{t_contents}}"><ol>{{toc}}</ol></nav>
+
+<!-- ===== Summary ===== -->
+<section id="summary" aria-labelledby="h-summary">
+  <h2 id="h-summary">{{t_summary_title}}</h2>
+  <div class="tiles">{{tiles}}</div>
+  {{outcome_chart}}
+</section>
+
+<!-- ===== Filters (scope every table below) ===== -->
+<div class="filters" role="group" aria-label="{{t_filters_title}}">
+  <label>{{t_filter_space}}<select id="f-space"><option value="">{{t_filter_all}}</option>{{space_options}}</select></label>
+  <label>{{t_filter_severity}}<select id="f-severity"><option value="">{{t_filter_all}}</option>{{severity_options}}</select></label>
+  <label>{{t_filter_type}}<select id="f-type"><option value="">{{t_filter_all}}</option>{{type_options}}</select></label>
+  <label>{{t_filter_text}}<input type="search" id="f-text" autocomplete="off" spellcheck="false"></label>
+  <span class="count">{{t_showing}}: <span id="f-count">{{row_count}}</span></span>
+  <button type="button" id="nav-prev">{{t_prev_step}}</button>
+  <button type="button" id="nav-next">{{t_next_step}}</button>
+</div>
+
+{{charts_section}}
+{{conditions_section}}
+{{scenarios_section}}
+{{steps_section}}
+{{replay_section}}
+{{assertions_section}}
+{{findings_section}}
+{{case_section}}
+{{console_section}}
+{{network_section}}
+{{diagnostics_section}}
+{{frames_section}}
+
+<!-- ===== Coverage and limits (always present) ===== -->
+<section id="coverage" aria-labelledby="h-coverage">
+  <h2 id="h-coverage">{{t_coverage_title}}</h2>
+  <ul class="notes">{{coverage_notes}}</ul>
+  {{selection_notes}}
+</section>
+
+<!-- ===== Footer ===== -->
+<footer class="report-footer">
+  {{custom_footer}}
+  <p>{{t_attachments_hash}}: <span class="mono">{{attachments_hash}}</span></p>
+  <p>{{t_manifest_hash}}: <span class="mono">{{manifest_hash}}</span></p>
+  <p>{{t_generated_with}} {{product_version}} · {{t_font_notice}}</p>
+</footer>
+</div>
+<script>{{script}}</script>
+</body>
+</html>

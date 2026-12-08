@@ -1373,6 +1373,12 @@ pub fn expect_evidence_assertion(result: Result<&Value, &CommandError>) -> Optio
     if let Some(reason) = source.get("reason") {
         assertion["reason"] = reason.clone();
     }
+    // Spec 044-A: the report attaches the reference image of a visual assertion.
+    if let Some(path) = source.get("baselinePath").filter(|p| p.is_string())
+        && assertion["expected"].is_object()
+    {
+        assertion["expected"]["baselinePath"] = path.clone();
+    }
     Some(assertion)
 }
 
@@ -2453,6 +2459,15 @@ mod tests {
         recorder
             .record_command("expect", &params, Ok(()), 3, Some(1), 3, 1_003)
             .unwrap();
+        // Spec 044-A: a visual assertion keeps its reference path for the report.
+        let visual_failed = CommandError::new("EXPECT_FAILED", "x").with_details(json!({
+            "kind": "screenshot", "not": false, "reason": "mismatch",
+            "expected": {"baseline": "home"}, "baselinePath": "/b/home.png",
+            "actual": {"actualPath": "/d/a.png", "diffPath": "/d/d.png"}
+        }));
+        let kept = expect_evidence_assertion(Err(&visual_failed)).unwrap();
+        assert_eq!(kept["expected"]["baselinePath"], "/b/home.png");
+        assert_eq!(kept["actual"]["diffPath"], "/d/d.png");
         // Non-assertion errors keep only their code.
         assert!(expect_evidence_assertion(Err(&CommandError::invalid_argument("x"))).is_none());
         let doc = recorder.timeline_document();

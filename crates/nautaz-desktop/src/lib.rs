@@ -25,12 +25,21 @@ use std::{
 };
 
 pub mod about_ui;
+mod agent_icons;
+pub mod agent_identity;
 pub mod artifacts_model;
 mod artifacts_ui;
 pub mod canopy_ui;
 mod commands;
+pub mod connect_port;
+pub mod connect_wizard_model;
+mod connect_wizard_ui;
 mod favicon_ui;
+mod file_chooser;
+pub mod file_chooser_model;
 pub mod frame_rate;
+pub mod group_model;
+mod group_ui;
 pub mod i18n;
 pub mod insights;
 mod insights_ui;
@@ -47,17 +56,26 @@ pub mod observe;
 mod panel;
 pub mod perf;
 mod prefs_ui;
+pub mod report_brands_model;
+mod report_brands_ui;
+pub mod review_i18n;
+pub mod review_model;
+mod review_ui;
 pub mod session_model;
 mod session_ui;
 pub mod settings;
+pub mod settings_nav;
 mod shell;
+pub mod supervision_model;
+mod supervision_ui;
 pub mod textures;
 pub mod upload_limits_model;
 pub mod workspace;
 
 pub use prefs_ui::set_version;
 
-const ICON_128: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
+pub(crate) const ICON_128: &[u8] =
+    include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-128.png");
 const ICON_256: &[u8] = include_bytes!("../../../docs/manual-marca/assets/nautaz-icono-256.png");
 const MANROPE_REGULAR: &[u8] =
     include_bytes!("../../../docs/manual-marca/assets/Manrope-Regular.ttf");
@@ -201,6 +219,16 @@ struct Viewer {
     sessions: session_ui::SessionUi,
     /// Spec 019: the «Grabaciones y capturas» preferences section.
     artifacts: artifacts_ui::ArtifactsUi,
+    /// Spec 043-A: review groups (bar, panel badges) and the «Viewports» section.
+    groups: group_ui::GroupUi,
+    /// Spec 043: the «Accesibilidad» and «Comparar» inspector tabs.
+    review: review_ui::ReviewUi,
+    /// Spec 042-B: «Agentes», «Perfiles de QA» and the manual control.
+    supervision: supervision_ui::SupervisionUi,
+    /// Spec 044-A: the «Informes» section (saved report brands) and its eyedropper.
+    brands: report_brands_ui::BrandsUi,
+    /// Spec 042-A: the «Conectar mi agente» assistant and the «Agentes» summary.
+    connect: connect_wizard_ui::ConnectUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -247,6 +275,17 @@ struct Presentation {
     prefs_keyboard: bool,
     /// Spec 014: a control of the panel has the keyboard focus (reported to `ui.view`).
     prefs_focus_in_panel: bool,
+    /// Settings modal: selected section (memory only), search text, whether the search
+    /// field had the focus last frame, and pending focus moves (first control of the
+    /// section after a keyboard open, the selected nav item, the About item).
+    prefs_section: settings_nav::Section,
+    prefs_search: String,
+    prefs_search_focused: bool,
+    prefs_focus_first: bool,
+    /// Test hook `ui.view prefs {reveal:"agents"}`: scroll the connection rows into view.
+    prefs_reveal_agents: bool,
+    prefs_focus_nav: bool,
+    prefs_focus_about: bool,
     /// Spec 015: last failed Canopy menu action (shown in that space's menu).
     canopy_error: Option<canopy_ui::CanopyError>,
     /// Spec 015: the About modal is open, its rect last frame and whether it opened by
@@ -449,11 +488,16 @@ impl Viewer {
     /// touches a browser. Not part of the protocol.
     ///
     /// Spec 015 adds `"about":{"open":bool,"keyboard":bool}` (opens the About modal as the
-    /// preferences footer button does; `keyboard` = focus on its close button) and
+    /// settings navigation item does; `keyboard` = focus on its close button) and
     /// `"menu":{"space":"ID","open":bool}` (opens/closes that panel's "…" menu with its
     /// Canopy section, as a click on "…"). The report adds `about` (`open`, `rect`),
     /// `menu` (`space`, `rect` of the open menu or `null`) and `canopy` (active layers
     /// per drawn panel). Toggling a layer is `ui.canopy` (same function as the menu).
+    ///
+    /// Settings modal: `"prefs":{"open":bool,"keyboard":bool,"key":"Escape",
+    /// "clickAt":[x,y],"section":"appearance|window|viewports|sessions|recordings|data|shortcuts",
+    /// "search":"text"}`; the report's `prefs` has `open`, `rect` (the modal),
+    /// `focusInPanel`, `section`, `search` and `sections` (visible navigation ids).
     fn ui_view_command(
         &mut self,
         line: &[u8],
@@ -507,7 +551,21 @@ impl Viewer {
         }
         if let Some(prefs) = params.get("prefs") {
             if let Some(name) = prefs.get("key").and_then(|k| k.as_str()) {
-                let Some(key) = egui::Key::from_name(name) else {
+                // Optional modifiers: `Shift+Tab`, `Ctrl+Plus`.
+                let mut modifiers = egui::Modifiers::NONE;
+                let mut rest = name;
+                while let Some((modifier, tail)) =
+                    rest.split_once('+').filter(|(_, t)| !t.is_empty())
+                {
+                    match modifier {
+                        "Ctrl" => modifiers |= egui::Modifiers::COMMAND,
+                        "Shift" => modifiers |= egui::Modifiers::SHIFT,
+                        "Alt" => modifiers |= egui::Modifiers::ALT,
+                        _ => break,
+                    }
+                    rest = tail;
+                }
+                let Some(key) = egui::Key::from_name(rest) else {
                     return Some(respond(id, start, Err(format!("invalid key {name:?}"))));
                 };
                 for pressed in [true, false] {
@@ -516,7 +574,7 @@ impl Viewer {
                         physical_key: None,
                         pressed,
                         repeat: false,
-                        modifiers: egui::Modifiers::NONE,
+                        modifiers,
                     });
                 }
             }
@@ -537,6 +595,38 @@ impl Viewer {
             }
             if prefs.get("keyboard").and_then(|v| v.as_bool()) == Some(true) {
                 self.view.prefs_keyboard = true;
+            }
+            if prefs.get("reveal").and_then(|v| v.as_str()) == Some("agents") {
+                self.view.prefs_reveal_agents = true;
+            }
+            if let Some(section) = prefs.get("section") {
+                match section.as_str().and_then(settings_nav::Section::parse) {
+                    Some(section) => self.view.prefs_section = section,
+                    None => {
+                        return Some(respond(
+                            id,
+                            start,
+                            Err::<serde_json::Value, String>(format!(
+                                "prefs.section must be one of {:?}",
+                                settings_nav::Section::ALL.map(|s| s.id())
+                            )),
+                        ));
+                    }
+                }
+            }
+            if let Some(search) = prefs.get("search") {
+                match search.as_str() {
+                    Some(text) => self.view.prefs_search = text.to_owned(),
+                    None => {
+                        return Some(respond(
+                            id,
+                            start,
+                            Err::<serde_json::Value, String>(
+                                "prefs.search must be a string".into(),
+                            ),
+                        ));
+                    }
+                }
             }
         }
         if let Some(open) = params.get("prefs").and_then(|p| p.get("open")) {
@@ -639,6 +729,18 @@ impl Viewer {
                 "menu": self.view.menu_open.as_ref().map(|(space, r)| serde_json::json!({"space": space, "rect": rect(*r)})),
                 "canopy": canopy,
                 "sessions": sessions,
+                // Spec 042-B: actor chip, QA profile and manual control per drawn panel.
+                "actors": self.view.placed.iter().map(|(space, _)| {
+                    (space.clone(), self.actor_chip(space, locale).map_or(serde_json::Value::Null, |c| serde_json::json!({"label": c.label, "kind": c.kind.id(), "tooltip": c.tooltip, "stopped": c.stopped})))
+                }).collect::<serde_json::Map<String, serde_json::Value>>(),
+                "profiles": self.view.placed.iter().map(|(space, _)| {
+                    let profile = self.engine_view.surfaces.iter().find_map(|shared| {
+                        let surface = shared.lock().unwrap();
+                        (surface.state.id == *space).then(|| surface.state.profile.clone())
+                    }).flatten();
+                    (space.clone(), serde_json::json!(profile))
+                }).collect::<serde_json::Map<String, serde_json::Value>>(),
+                "supervision": self.supervision_report(),
                 "network": self.view.placed.iter().map(|(space, _)| {
                     let badge = self.engine_view.surfaces.iter().find_map(|shared| {
                         let surface = shared.lock().unwrap();
@@ -647,7 +749,14 @@ impl Viewer {
                     }).and_then(|routes| network_ui::badge(locale, &routes));
                     (space.clone(), badge.map_or(serde_json::Value::Null, |b| serde_json::json!({"label": b.label, "tooltip": b.tooltip, "icon": network_ui::BADGE_ICON})))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
-                "prefs": {"open": self.view.prefs_open, "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect), "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel},
+                "prefs": {
+                    "open": self.view.prefs_open,
+                    "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect),
+                    "focusInPanel": self.view.prefs_open && self.view.prefs_focus_in_panel,
+                    "section": settings_nav::reselect(self.view.prefs_section, &settings_nav::visible(locale, &self.view.prefs_search)).unwrap_or(self.view.prefs_section).id(),
+                    "search": self.view.prefs_search,
+                    "sections": settings_nav::visible(locale, &self.view.prefs_search).iter().map(|s| s.id()).collect::<Vec<_>>(),
+                },
                 "inspector": {
                     "open": v.open,
                     "collapsed": v.collapsed,
@@ -659,6 +768,8 @@ impl Viewer {
                     "failedOnly": v.failed_only,
                     "networkText": v.network_text,
                     "activityText": v.activity_text,
+                    "activityFrom": v.activity_from,
+                    "activitySources": inspector_model::activity_sources(&data.activity),
                     "shownRows": v.shown_rows,
                     "cleared": cleared,
                     "console": {"all": counts.all, "errors": counts.errors, "warnings": counts.warnings, "dropped": data.console_dropped},
@@ -686,9 +797,18 @@ impl Viewer {
         use egui::{Key as K, Modifiers as M};
         let ctrl_shift = M::COMMAND | M::SHIFT;
         let (inspector, sidebar, focus, tab, step) = ctx.input_mut(|i| {
-            let tab = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6]
-                .iter()
-                .position(|k| i.consume_key(M::COMMAND, *k));
+            let tab = [
+                K::Num1,
+                K::Num2,
+                K::Num3,
+                K::Num4,
+                K::Num5,
+                K::Num6,
+                K::Num7,
+                K::Num8,
+            ]
+            .iter()
+            .position(|k| i.consume_key(M::COMMAND, *k));
             let step = if i.consume_key(M::ALT, K::ArrowDown) {
                 1
             } else if i.consume_key(M::ALT, K::ArrowUp) {
@@ -808,6 +928,15 @@ impl Viewer {
                 inspector_model::LevelFilter::parse(&l).ok_or(format!("invalid level {l:?}"))?,
             ),
         };
+        // Spec 042-B: provenance filter of Actividad (`null` = all).
+        match params.get("activityFrom") {
+            None => {}
+            Some(serde_json::Value::Null) => self.view.inspector.activity_from = None,
+            Some(v) => {
+                let label = v.as_str().ok_or("activityFrom must be a string or null")?;
+                self.view.inspector.activity_from = Some(label.to_owned());
+            }
+        }
         let open = get_bool("open")?;
         if open.is_some() || tab.is_some() {
             self.set_inspector(open.unwrap_or(true), tab);
@@ -962,6 +1091,8 @@ impl eframe::App for Viewer {
 
         let palette = active_palette(ctx);
         let locale = self.prefs.locale();
+        // Spec 042-A: answers of the assistant's workers (never waited for).
+        self.connect_tick(ctx, locale);
         let surfaces = self.engine_view.surfaces.clone();
         let now_ms = nautaz_protocol::unix_time_ms();
         let app_memory = self
@@ -978,9 +1109,24 @@ impl eframe::App for Viewer {
                 view.favicon = self.sync_favicon(ctx, &surface);
                 // Spec 015: host state only (no probe), read on frames drawn anyway.
                 view.canopy = self.engine_view.canopy_active(&view.id);
+                // Spec 042-B: who changed the space last, and the manual control.
+                view.actor = self.actor_chip(&view.id, locale);
+                view.manual = self.supervision.control.as_deref() == Some(view.id.as_str());
                 view
             })
             .collect();
+        // Spec 043-A: the members of a review group sit together in the mosaic.
+        self.refresh_groups();
+        let (spaces, surfaces) = {
+            let order = group_model::mosaic_order(
+                &spaces.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+                &self.groups.current,
+            );
+            let mut pairs: Vec<(SpaceView, nautaz_cef::Shared)> =
+                spaces.into_iter().zip(surfaces).collect();
+            pairs.sort_by_key(|(space, _)| order.iter().position(|id| *id == space.id));
+            pairs.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()
+        };
         let ids: Vec<String> = spaces.iter().map(|s| s.id.clone()).collect();
         self.textures.retain(&ids);
         self.favicons.retain(|id, _| ids.contains(id));
@@ -1016,16 +1162,23 @@ impl eframe::App for Viewer {
             }
             self.view.last_maximized = maximized.clone();
         }
-        // Spec 014: Esc closes the preferences panel first (focus back to the gear).
-        // Spec 015: while the About modal is open, Esc belongs to it (it closes the modal).
-        let modal = self.view.about_open;
-        if self.view.prefs_open
-            && !modal
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        // Spec 015: while a modal (Settings or About) is open, Esc and the shortcuts
+        // belong to it (the settings modal handles its own Esc, focus back to the gear).
+        let modal = self.view.about_open
+            || self.view.prefs_open
+            || self.brands.armed()
+            || self.connect.is_open();
+        // Spec 042-B: the manual control loses its space when it closes; its keys go first
+        // (Esc leaves the mode before it restores the grid).
+        if self
+            .supervision
+            .control
+            .as_ref()
+            .is_some_and(|id| !ids.contains(id))
         {
-            self.view.prefs_open = false;
-            self.view.prefs_focus_gear = true;
+            self.supervision.control = None;
         }
+        self.manual_control_keys(ctx, modal);
         // Esc restores the grid. The window never forwards keyboard input to pages, so
         // the key cannot reach a page; it is ignored while an egui text field has focus.
         if maximized.is_some()
@@ -1119,6 +1272,8 @@ impl eframe::App for Viewer {
                     mixed_possible,
                 ));
                 ui.add_space(4.0);
+                // Spec 043-A: one bar per review group (sync toggles, mode, ungroup).
+                self.group_bar(ui, locale, &palette);
                 // Spec 012 §10: the inspector docks below the workspace.
                 let full = ui.available_rect_before_wrap();
                 let gap = density::PANEL_GAP;
@@ -1184,8 +1339,16 @@ impl eframe::App for Viewer {
             if let Some(canopy) = action.canopy {
                 self.pending_canopy = Some(canopy);
             }
-            if let Some(session_ui::SessionAction::Run(query)) = action.session {
-                self.submit_session(query, None);
+            match action.session {
+                Some(session_ui::SessionAction::Run(query)) => self.submit_session(*query, None),
+                Some(session_ui::SessionAction::OpenQaProfiles) => {
+                    self.view.prefs_section = settings_nav::Section::Profiles;
+                    self.view.prefs_request = Some(true);
+                }
+                None => {}
+            }
+            if let Some((space, menu)) = action.supervision {
+                self.space_menu_action(space, menu);
             }
             if let Some(id) = action.focus {
                 self.view.selected = Some(id.clone());
@@ -1194,6 +1357,9 @@ impl eframe::App for Viewer {
                 self.pending_layout = Some(layout_ui::layout_command("restore", None));
             }
         }
+        self.settings_modal(ctx, locale);
+        self.connect_modal(ctx, locale);
+        self.report_brands_overlays(ctx, locale);
         self.about_modal(ctx, locale);
         self.run_pending_layout();
         self.run_pending_canopy(locale);
@@ -1255,6 +1421,9 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
         canopy: Vec::new(),
         cookie_sessions: state.cookie_sessions.sessions().to_vec(),
         routes: state.routes.status(state.policies.routes),
+        profile: state.profile.clone(),
+        actor: None,
+        manual: false,
     }
 }
 
@@ -1641,11 +1810,8 @@ fn detect_monitors(_: Backend) -> (Result<Vec<monitor::MonitorInfo>, String>, f6
 /// Spec 013: tell the window manager not to activate the (still hidden) window.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn suppress_activation(cc: &eframe::CreationContext<'_>) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let window = match cc.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Xlib(handle)) => handle.window as u32,
-        Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
-        _ => return,
+    let Some(window) = x11_window(cc) else {
+        return;
     };
     if let Err(error) = monitor_x11::suppress_activation(window) {
         eprintln!("nautaz desktop: warning: cannot set _NET_WM_USER_TIME: {error}");
@@ -1654,6 +1820,22 @@ fn suppress_activation(cc: &eframe::CreationContext<'_>) {
 
 #[cfg(not(all(unix, not(target_os = "macos"))))]
 fn suppress_activation(_: &eframe::CreationContext<'_>) {}
+
+/// X11 id of the window (`None` on Wayland): the parent of the system file chooser.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn x11_window(cc: &eframe::CreationContext<'_>) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Xlib(handle)) => Some(handle.window as u32),
+        Ok(RawWindowHandle::Xcb(handle)) => Some(handle.window.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn x11_window(_: &eframe::CreationContext<'_>) -> Option<u32> {
+    None
+}
 
 pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), String> {
     let DesktopInputs { stdin: rx, socket } = inputs;
@@ -1788,6 +1970,11 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 profile: profile.clone(),
                 sessions: session_ui::SessionUi::default(),
                 artifacts: artifacts_ui::ArtifactsUi::default(),
+                groups: group_ui::GroupUi::default(),
+                review: review_ui::ReviewUi::default(),
+                supervision: supervision_ui::SupervisionUi::default(),
+                brands: report_brands_ui::BrandsUi::with_parent(x11_window(cc)),
+                connect: connect_wizard_ui::ConnectUi::with_parent(x11_window(cc)),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,

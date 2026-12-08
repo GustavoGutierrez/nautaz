@@ -101,6 +101,64 @@ pub fn current_user_hint() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// What a directory probe reports about a path (`stat`, no symlink following needed:
+/// `/run/user/<uid>` is created by logind as a real directory).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirFacts {
+    pub is_dir: bool,
+    /// `st_mode`.
+    pub mode: u32,
+    /// `st_uid`.
+    pub owner: u32,
+}
+
+/// Runtime directory for the default endpoint.
+///
+/// A non-empty `XDG_RUNTIME_DIR` wins everywhere. On Linux, when it is unset (some agent
+/// hosts, like Codex, start MCP servers with a scrubbed environment), the logind directory
+/// `/run/user/<uid>` is used if it is a directory owned by `uid` with mode 0700, so the
+/// server finds the same socket the window or `serve` opened. macOS and Windows: unchanged.
+pub fn runtime_dir_for(
+    platform: TransportPlatform,
+    xdg_runtime: Option<&Path>,
+    uid: Option<u32>,
+    probe: &dyn Fn(&Path) -> Option<DirFacts>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_runtime.filter(|path| !path.as_os_str().is_empty()) {
+        return Some(xdg.to_path_buf());
+    }
+    if platform != TransportPlatform::Linux {
+        return None;
+    }
+    let uid = uid?;
+    let candidate = PathBuf::from(format!("/run/user/{uid}"));
+    let facts = probe(&candidate)?;
+    (facts.is_dir && facts.owner == uid && facts.mode & 0o777 == 0o700).then_some(candidate)
+}
+
+/// User name that names the `<temp>/nautaz-<user>` fallback directory.
+///
+/// Linux: the account name (`getpwuid(getuid())`), then `$USER`, then the numeric uid, so a
+/// scrubbed environment resolves the same directory. macOS keeps the environment first
+/// (unchanged) with the account as fallback; Windows only uses the environment.
+pub fn endpoint_user(
+    platform: TransportPlatform,
+    account: Option<&str>,
+    env_user: Option<&str>,
+    uid: Option<u32>,
+) -> Option<String> {
+    let account = account.filter(|value| !value.is_empty());
+    let env_user = env_user.filter(|value| !value.is_empty());
+    let chosen = match platform {
+        TransportPlatform::Linux => account.or(env_user),
+        TransportPlatform::Bsd => env_user.or(account),
+        TransportPlatform::Windows => return env_user.map(str::to_owned),
+    };
+    chosen
+        .map(str::to_owned)
+        .or_else(|| uid.map(|uid| uid.to_string()))
+}
+
 /// Default Windows pipe name: `\\.\pipe\nautaz-<user>`.
 pub fn default_pipe_name(user: Option<&str>) -> String {
     format!("{PIPE_PREFIX}nautaz-{}", sanitize_user(user))
@@ -507,6 +565,170 @@ mod tests {
         assert!(connect_hint(std::io::ErrorKind::ConnectionRefused).contains("nautaz serve"));
         assert!(connect_hint(std::io::ErrorKind::PermissionDenied).contains("another user"));
         assert!(connect_hint(std::io::ErrorKind::TimedOut).contains("timed out"));
+    }
+
+    fn probe_with(
+        entries: &'static [(&'static str, DirFacts)],
+    ) -> impl Fn(&Path) -> Option<DirFacts> {
+        move |path: &Path| {
+            entries
+                .iter()
+                .find(|(name, _)| Path::new(name) == path)
+                .map(|(_, facts)| *facts)
+        }
+    }
+
+    const PRIVATE_1000: DirFacts = DirFacts {
+        is_dir: true,
+        mode: 0o040700,
+        owner: 1000,
+    };
+
+    #[test]
+    fn s042_scrubbed_env_finds_the_login_runtime_dir() {
+        // Codex starts MCP servers without XDG_RUNTIME_DIR: the logind directory still wins.
+        let probe = probe_with(&[("/run/user/1000", PRIVATE_1000)]);
+        assert_eq!(
+            runtime_dir_for(TransportPlatform::Linux, None, Some(1000), &probe),
+            Some(PathBuf::from("/run/user/1000"))
+        );
+        assert_eq!(
+            runtime_dir_for(
+                TransportPlatform::Linux,
+                Some(Path::new("")),
+                Some(1000),
+                &probe
+            ),
+            Some(PathBuf::from("/run/user/1000")),
+            "an empty XDG_RUNTIME_DIR counts as unset"
+        );
+        // An explicit XDG_RUNTIME_DIR is kept as is.
+        assert_eq!(
+            runtime_dir_for(
+                TransportPlatform::Linux,
+                Some(Path::new("/custom/rt")),
+                Some(1000),
+                &probe
+            ),
+            Some(PathBuf::from("/custom/rt"))
+        );
+    }
+
+    #[test]
+    fn s042_login_runtime_dir_must_be_private_and_ours() {
+        let cases: [(&str, DirFacts); 4] = [
+            ("missing", PRIVATE_1000),
+            (
+                "foreign owner",
+                DirFacts {
+                    owner: 1001,
+                    ..PRIVATE_1000
+                },
+            ),
+            (
+                "group readable",
+                DirFacts {
+                    mode: 0o040750,
+                    ..PRIVATE_1000
+                },
+            ),
+            (
+                "not a directory",
+                DirFacts {
+                    is_dir: false,
+                    ..PRIVATE_1000
+                },
+            ),
+        ];
+        for (label, facts) in cases {
+            let probe = |path: &Path| {
+                (label != "missing" && path == Path::new("/run/user/1000")).then_some(facts)
+            };
+            assert_eq!(
+                runtime_dir_for(TransportPlatform::Linux, None, Some(1000), &probe),
+                None,
+                "{label}"
+            );
+        }
+        let probe = probe_with(&[("/run/user/1000", PRIVATE_1000)]);
+        assert_eq!(
+            runtime_dir_for(TransportPlatform::Linux, None, None, &probe),
+            None,
+            "unknown uid"
+        );
+    }
+
+    #[test]
+    fn s042_runtime_dir_probe_is_linux_only() {
+        let probe = |_: &Path| Some(PRIVATE_1000);
+        for platform in [TransportPlatform::Bsd, TransportPlatform::Windows] {
+            assert_eq!(runtime_dir_for(platform, None, Some(1000), &probe), None);
+            assert_eq!(
+                runtime_dir_for(platform, Some(Path::new("/x")), Some(1000), &probe),
+                Some(PathBuf::from("/x"))
+            );
+        }
+    }
+
+    #[test]
+    fn s042_endpoint_user_prefers_the_account_on_linux() {
+        use TransportPlatform::*;
+        assert_eq!(
+            endpoint_user(Linux, Some("alice"), None, Some(1000)).as_deref(),
+            Some("alice"),
+            "scrubbed env still names the account"
+        );
+        assert_eq!(
+            endpoint_user(Linux, Some("alice"), Some("mallory"), Some(1000)).as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            endpoint_user(Linux, None, Some("bob"), Some(1000)).as_deref(),
+            Some("bob")
+        );
+        assert_eq!(
+            endpoint_user(Linux, None, None, Some(1000)).as_deref(),
+            Some("1000")
+        );
+        assert_eq!(endpoint_user(Linux, None, None, None), None);
+        // macOS keeps the environment first; the account is only a fallback.
+        assert_eq!(
+            endpoint_user(Bsd, Some("alice"), Some("bob"), Some(501)).as_deref(),
+            Some("bob")
+        );
+        assert_eq!(
+            endpoint_user(Bsd, Some("alice"), None, Some(501)).as_deref(),
+            Some("alice")
+        );
+        // Windows: only USERNAME/USER, as before.
+        assert_eq!(
+            endpoint_user(Windows, Some("alice"), Some("Bob"), None).as_deref(),
+            Some("Bob")
+        );
+        assert_eq!(endpoint_user(Windows, Some("alice"), None, None), None);
+    }
+
+    #[test]
+    fn s042_scrubbed_and_live_resolution_agree_on_linux() {
+        let probe = probe_with(&[("/run/user/1000", PRIVATE_1000)]);
+        let live_rt = runtime_dir_for(
+            TransportPlatform::Linux,
+            Some(Path::new("/run/user/1000")),
+            Some(1000),
+            &probe,
+        );
+        let scrubbed_rt = runtime_dir_for(TransportPlatform::Linux, None, Some(1000), &probe);
+        let resolve = |rt: Option<PathBuf>| {
+            resolve_endpoint(
+                TransportPlatform::Linux,
+                None,
+                rt.as_deref(),
+                Path::new("/tmp"),
+                Some("alice"),
+            )
+            .unwrap()
+        };
+        assert_eq!(resolve(live_rt), resolve(scrubbed_rt));
     }
 
     #[test]

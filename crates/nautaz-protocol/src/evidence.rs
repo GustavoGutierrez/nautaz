@@ -82,9 +82,107 @@ pub fn evidence_result_data(op: &str, result: &Value) -> Option<Value> {
             ("encrypted", "encrypted"),
             ("keyId", "keyId"),
         ])),
+        // Spec 044-A: audit findings feed the portable report (bounded; no page HTML).
+        "audit" => {
+            let mut data = pick(&[("summary", "summary"), ("viewport", "viewport")]);
+            let findings: Vec<Value> = result["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(MAX_EVIDENCE_AUDIT_FINDINGS)
+                .cloned()
+                .collect();
+            let eligible = result["eligible"].as_u64().unwrap_or(findings.len() as u64);
+            data["findingsOmitted"] = json!(eligible.saturating_sub(findings.len() as u64));
+            data["findings"] = json!(findings);
+            Some(data)
+        }
+        // Spec 044-B: the element an action reached (role, accessible name, tag; never its
+        // value or ref), so a promoted case can name it with a persistent locator.
+        "click" | "hover" | "fill" | "type" | "clear" | "select" | "drag" | "scrollTo" => {
+            let node = [&result["target"], &result["focus"]]
+                .into_iter()
+                .find(|node| node.is_object())?;
+            let mut target = Map::new();
+            for key in ["role", "name", "tag"] {
+                if let Some(text) = node[key].as_str() {
+                    target.insert(
+                        key.into(),
+                        json!(text.chars().take(200).collect::<String>()),
+                    );
+                }
+            }
+            (!target.is_empty()).then(|| json!({"target": target}))
+        }
+        // Spec 044-C (E06): lab metrics (one sample of the run's series) and the Resource
+        // Timing phases of its requests (URLs already redacted), bounded.
+        "metrics" => {
+            let mut data = Map::new();
+            if let Some(metrics) = result["metrics"].as_array() {
+                let kept: Vec<Value> = metrics
+                    .iter()
+                    .map(|m| {
+                        json!({"name": m["name"], "value": m["value"], "unit": m["unit"],
+                               "available": m["available"], "valid": m["valid"], "reason": m["reason"]})
+                    })
+                    .collect();
+                data.insert("metrics".into(), json!(kept));
+            }
+            let resources = &result["resources"];
+            if let Some(entries) = resources["entries"].as_array() {
+                const FIELDS: [&str; 10] = [
+                    "name",
+                    "startTime",
+                    "duration",
+                    "domainLookupStart",
+                    "connectStart",
+                    "secureConnectionStart",
+                    "connectEnd",
+                    "requestStart",
+                    "responseStart",
+                    "responseEnd",
+                ];
+                let kept: Vec<Value> = entries
+                    .iter()
+                    .take(MAX_EVIDENCE_RESOURCE_TIMINGS)
+                    .map(|e| {
+                        let mut row = Map::new();
+                        for key in FIELDS {
+                            if let Some(v) = e.get(key).filter(|v| !v.is_null()) {
+                                row.insert(key.into(), v.clone());
+                            }
+                        }
+                        Value::Object(row)
+                    })
+                    .collect();
+                data.insert("resourceTiming".into(), json!(kept));
+                data.insert("timeOrigin".into(), resources["timeOrigin"].clone());
+            }
+            (!data.is_empty()).then_some(Value::Object(data))
+        }
+        "trace" => {
+            let summary = &result["summary"];
+            summary.is_object().then(|| {
+                json!({
+                    "summary": {
+                        "longTaskCount": summary["longTaskCount"],
+                        "totalBlockingTimeMs": summary["totalBlockingTimeMs"],
+                        "layoutShifts": summary["layoutShifts"],
+                        "mainThreadMs": summary["mainThreadMs"],
+                    },
+                    "durationMs": result["durationMs"],
+                    "truncated": result["truncated"],
+                })
+            })
+        }
         _ => None,
     }
 }
+
+/// Spec 044-A: audit findings kept per `audit` entry of the timeline.
+pub const MAX_EVIDENCE_AUDIT_FINDINGS: usize = 50;
+/// Spec 044-C: Resource Timing entries kept per `metrics` entry of the timeline.
+pub const MAX_EVIDENCE_RESOURCE_TIMINGS: usize = 200;
 
 /// Spec 027: longest `evaluate` code kept in the timeline (cut, never dropped wholesale).
 const MAX_EVIDENCE_CODE_BYTES: usize = 2_048;
@@ -132,9 +230,12 @@ pub fn validate_evidence(
     max_frames: Option<u32>,
     max_frame_bytes: Option<u64>,
 ) -> Result<(), CommandError> {
-    if !matches!(action, "start" | "stop" | "status" | "export") {
+    if !matches!(
+        action,
+        "start" | "stop" | "status" | "export" | "exportPreview"
+    ) {
         return Err(CommandError::invalid_argument(format!(
-            "evidence action must be start, stop, status or export; got {action:?}"
+            "evidence action must be start, stop, status, export or exportPreview; got {action:?}"
         )));
     }
     let configured = capture_frames
@@ -396,6 +497,11 @@ impl EvidenceRecorder {
     }
     pub fn active(&self) -> bool {
         self.stopped_at_ms.is_none()
+    }
+    /// Spec 044-C: process-monotonic start (the clock of resource records), with the
+    /// wall-clock start, to put both clocks on one time axis.
+    pub fn clocks(&self) -> (u64, u64) {
+        (self.started_mono_ms, self.started_at_ms)
     }
     pub fn stop(&mut self, now_unix_ms: u64) {
         if self.stopped_at_ms.is_none() {
@@ -1030,7 +1136,8 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
                 }
             }
             // Read-only observation is not replayed.
-            "status" | "snapshot" | "find" | "text" | "html" | "meta" | "screenshot" | "pdf"
+            "status" | "snapshot" | "find" | "audit" | "text" | "html" | "meta" | "screenshot"
+            | "pdf"
             | "resources" | "console" | "assets" | "frames" | "metrics" | "space.claim"
             | "space.release" => {}
             // Spec 017: a cookie import reads the user's browser secrets; it is never part

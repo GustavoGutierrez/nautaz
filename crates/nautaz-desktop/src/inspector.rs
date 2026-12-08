@@ -43,6 +43,8 @@ pub(crate) struct InspectorView {
     pub failed_only: bool,
     pub network_text: String,
     pub activity_text: String,
+    /// Spec 042-B: provenance label the Activity tab is filtered by (`None` = all).
+    pub activity_from: Option<String>,
     /// Local "clear view" per space: first console `seq` still shown.
     pub cleared: HashMap<String, u64>,
     /// Console row whose full text is shown below the list (`seq`).
@@ -67,6 +69,7 @@ impl Default for InspectorView {
             failed_only: false,
             network_text: String::new(),
             activity_text: String::new(),
+            activity_from: None,
             cleared: HashMap::new(),
             expanded: None,
             jump_latest: false,
@@ -89,6 +92,17 @@ pub(crate) struct Details {
     pub dialog: Option<String>,
 }
 
+/// What the filtered row cache depends on (data generation, tab, filters, clear).
+type VisibleKey = (
+    u64,
+    InspectorTab,
+    LevelFilter,
+    bool,
+    String,
+    u64,
+    Option<String>,
+);
+
 /// Copies of the inspected space's buffers.
 #[derive(Debug, Default)]
 pub(crate) struct InspectorData {
@@ -108,7 +122,7 @@ pub(crate) struct InspectorData {
     /// Bumped when copied rows change; invalidates the filtered index cache.
     pub generation: u64,
     visible: Vec<usize>,
-    visible_key: Option<(u64, InspectorTab, LevelFilter, bool, String, u64)>,
+    visible_key: Option<VisibleKey>,
 }
 
 impl InspectorData {
@@ -214,6 +228,16 @@ fn channel_key(source: ActivitySource) -> Key {
         ActivitySource::Socket => Key::ChannelSocket,
         ActivitySource::Stdin => Key::ChannelStdin,
         ActivitySource::Ui => Key::ChannelWindow,
+        ActivitySource::Group => Key::ChannelGroup,
+    }
+}
+
+fn tab_label(locale: Locale, tab: InspectorTab) -> &'static str {
+    use crate::review_i18n::{ReviewKey, tr_review};
+    match tab {
+        InspectorTab::Accessibility => tr_review(locale, ReviewKey::TabAccessibility),
+        InspectorTab::Compare => tr_review(locale, ReviewKey::TabCompare),
+        other => tr(locale, tab_key(other)),
     }
 }
 
@@ -225,6 +249,7 @@ fn tab_key(tab: InspectorTab) -> Key {
         InspectorTab::Seo => Key::TabSeo,
         InspectorTab::Performance => Key::TabPerformance,
         InspectorTab::Details => Key::TabDetails,
+        InspectorTab::Accessibility | InspectorTab::Compare => unreachable!("review tabs"),
     }
 }
 
@@ -304,6 +329,10 @@ fn copy_activity(
     let items = entries
         .into_iter()
         .map(|entry| {
+            let from = match &entry.detail {
+                ActivityDetail::Command { client, .. } => Some(client.clone()),
+                _ => None,
+            };
             let (kind, summary, detail, outcome) = match entry.detail {
                 ActivityDetail::Command {
                     method,
@@ -311,9 +340,15 @@ fn copy_activity(
                     code,
                     duration_ms,
                     source,
+                    client,
+                    ..
                 } => {
-                    let mut detail =
-                        format!("{} · {duration_ms:.0} ms", tr(locale, channel_key(source)));
+                    // Spec 042-B: who acted (label) first, then the channel.
+                    let who = model::client_label(locale, &client);
+                    let mut detail = format!(
+                        "{who} · {} · {duration_ms:.0} ms",
+                        tr(locale, channel_key(source))
+                    );
                     if let Some(code) = &code {
                         detail = format!("{code} · {detail}");
                     }
@@ -436,6 +471,7 @@ fn copy_activity(
                 summary,
                 detail,
                 outcome,
+                from,
             }
         })
         .collect();
@@ -557,7 +593,10 @@ impl Viewer {
             }
             InspectorTab::Details => copy_details(data, &surface, clock.1),
             // Spec 014: fetched on demand by `refresh_insights`, not copied here.
-            InspectorTab::Seo | InspectorTab::Performance => {}
+            InspectorTab::Seo
+            | InspectorTab::Performance
+            | InspectorTab::Accessibility
+            | InspectorTab::Compare => {}
         }
         // Console counts stay on the tab label: keep them fresh on other tabs too.
         if tab != InspectorTab::Console {
@@ -645,6 +684,10 @@ impl Viewer {
                         self.performance_tab(&mut child, space, locale, palette)
                     }
                     InspectorTab::Details => self.details_tab(&mut child, space, locale, palette),
+                    InspectorTab::Accessibility => {
+                        self.accessibility_tab(&mut child, space, locale, palette)
+                    }
+                    InspectorTab::Compare => self.compare_tab(&mut child, space, locale, palette),
                 },
             }
         }
@@ -681,11 +724,11 @@ impl Viewer {
         );
         let mut chosen = None;
         for tab in InspectorTab::ALL {
-            let mut label = tr(locale, tab_key(tab)).to_owned();
+            let mut label = tab_label(locale, tab).to_owned();
             if tab == InspectorTab::Console && space.is_some() && counts.errors > 0 {
                 label = format!("{label} · {}", counts.errors);
             }
-            let tip = tr_n(locale, Key::TabTooltip, tr(locale, tab_key(tab)));
+            let tip = tr_n(locale, Key::TabTooltip, tab_label(locale, tab));
             if tool_button(
                 ui,
                 None,
@@ -786,6 +829,7 @@ impl Viewer {
             v.failed_only,
             text.clone(),
             cleared,
+            v.activity_from.clone(),
         );
         if self.inspector.visible_key.as_ref() != Some(&key) {
             let data = &self.inspector;
@@ -796,8 +840,14 @@ impl Viewer {
                 InspectorTab::Network => {
                     model::network_visible(&data.network, v.failed_only, &text)
                 }
-                InspectorTab::Activity => model::activity_visible(&data.activity, &text),
-                InspectorTab::Details | InspectorTab::Seo | InspectorTab::Performance => Vec::new(),
+                InspectorTab::Activity => {
+                    model::activity_visible(&data.activity, &text, v.activity_from.as_deref())
+                }
+                InspectorTab::Details
+                | InspectorTab::Seo
+                | InspectorTab::Performance
+                | InspectorTab::Accessibility
+                | InspectorTab::Compare => Vec::new(),
             };
             self.inspector.visible = visible;
             self.inspector.visible_key = Some(key);
@@ -1184,6 +1234,56 @@ impl Viewer {
                     .desired_width(220.0)
                     .margin(egui::Margin::symmetric(8, 3)),
             );
+            // Spec 042-B: provenance filter (labels seen in this space's log).
+            let sources = model::activity_sources(&self.inspector.activity);
+            let current = self.view.inspector.activity_from.clone();
+            let shown = match &current {
+                Some(label) => model::client_label(locale, label),
+                None => tr(locale, Key::ActivityFromAll).to_owned(),
+            };
+            // Spec 042: the selected client's mark before the filter (its name is in it).
+            if let Some(label) = &current {
+                let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                crate::agent_icons::paint(
+                    ui,
+                    icon,
+                    crate::agent_identity::agent_kind(label, None),
+                    fill(palette.text_muted),
+                );
+            }
+            egui::ComboBox::from_id_salt("activity-from")
+                .selected_text(shown)
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.view.inspector.activity_from,
+                        None,
+                        tr(locale, Key::ActivityFromAll),
+                    );
+                    for label in sources
+                        .iter()
+                        .chain(current.iter().filter(|c| !sources.contains(c)))
+                    {
+                        ui.horizontal(|ui| {
+                            let (icon, _) =
+                                ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                            crate::agent_icons::paint(
+                                ui,
+                                icon,
+                                crate::agent_identity::agent_kind(label, None),
+                                fill(palette.text_muted),
+                            );
+                            ui.selectable_value(
+                                &mut self.view.inspector.activity_from,
+                                Some(label.clone()),
+                                model::client_label(locale, label),
+                            )
+                            .on_hover_text(crate::agent_identity::raw_identity(label, None));
+                        });
+                    }
+                })
+                .response
+                .on_hover_text(tr(locale, Key::ActivityFromLabel));
             ui.label(
                 RichText::new(self.inspector.activity.len().to_string())
                     .size(12.0)

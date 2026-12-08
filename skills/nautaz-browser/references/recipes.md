@@ -29,20 +29,22 @@ whose results arrive over XHR without a stable selector, wait for
 
 ## 2. Login form with `plan` (two calls)
 
-Observe once, then act in one plan. Sensitive variable names (`password`, `user`… see
-`commands.md` § plan) are redacted in the result, and text typed into sensitive fields is
-redacted from later output by value.
+Observe once, then act in one plan. Never type or invent credentials: prefer the user's session
+(recipe "Reuse a browser session") or Gherkin with `NAUTAZ_SECRET_PASSWORD` set by the user.
+Only when the user gave you the value for this task, pass it once in a sensitive variable
+(`password`, `user`… see `commands.md` § plan): it is redacted in the result, and text typed into
+sensitive fields is redacted from later output by value.
 
 ```json
 {"method":"space.create","params":{}}
 {"method":"plan","params":{"space":"SP","steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","limit":20}]}}
-{"method":"plan","params":{"space":"SP","deadlineMs":10000,"variables":{"user":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"fill","ref":"r3","text":"${user}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"snapshot","text":"Signed in","limit":5}]}}
+{"method":"plan","params":{"space":"SP","deadlineMs":10000,"variables":{"user":"agent@example.test","password":"<value the user gave you>"},"steps":[{"op":"fill","ref":"r3","text":"${user}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"snapshot","text":"Signed in","limit":5}]}}
 ```
 
 The first plan's snapshot step lists `r3` Email, `r5` Password, `r6` button "Sign in". The second
 returns `completed:true`, the last step finds `Signed in as [redacted]`, and `variables` shows
-`[redacted]` for both inputs. Check `completed` and `planError`, not only `ok`. Never put real
-credentials in files or logs; take them from the user or a secret store at run time.
+`[redacted]` for both inputs. Check `completed` and `planError`, not only `ok`. Never put
+credentials in files, logs or replies, and never reuse them beyond the task.
 
 ## 3. Multi-step form (select + checkbox)
 
@@ -211,7 +213,7 @@ private URLs are refused with `CRUX_INTERNAL_URL`. Results are Google field data
 {"method":"wait","params":{"space":"SP","condition":{"kind":"load"}}}
 {"method":"snapshot","params":{"space":"SP","limit":20}}
 {"method":"fill","params":{"space":"SP","ref":"r3","text":"agent@example.test"}}
-{"method":"fill","params":{"space":"SP","ref":"r5","text":"demo-pass-123"}}
+{"method":"plan","params":{"space":"SP","variables":{"password":"<value the user gave you>"},"steps":[{"op":"fill","ref":"r5","text":"${password}"}]}}
 {"method":"click","params":{"space":"SP","ref":"r6"}}
 {"method":"wait","params":{"space":"SP","condition":{"kind":"text","text":"Welcome"}}}
 {"method":"evidence","params":{"space":"SP","action":"stop"}}
@@ -453,13 +455,9 @@ An encrypted file opens only for the same user on a machine whose Secret Service
 (`STATE_KEY_UNAVAILABLE` otherwise): keep plain files for CI and other machines. After `load`
 there is no way back to the seed page (`canGoBack:false`).
 
-The user (never an agent, never over MCP) can see and delete that key:
-
-```bash
-nautaz cli state '{"action":"keyStatus"}'     # ids only: present, current, keys[]
-# deleting it makes every file encrypted with it unreadable for good: re-save them plain first
-nautaz cli state '{"action":"keyDelete","keyId":"0123456789abcdef0123456789abcdef","confirm":true}'   # id from keyStatus
-```
+The key lives in the user's system keyring. `nautaz cli state '{"action":"keyStatus"}'` lists
+its ids (never key material). Deleting it (`keyDelete`) is a decision only the user takes in
+their own terminal; an agent never runs it or proposes it (see `commands.md` § state).
 
 ## 22. Run a small script in the page (only if the user enabled it)
 
@@ -570,3 +568,115 @@ URL with the wrong panel. Navigate to the root, then follow the app's own links:
 After any `navigate` to a deep link, check where you really are (`status.url`, or `expect`
 `kind:"url"`) before acting. `match` is `contains`, `exact`, `equals` or `regex`; a guessed
 field (`"contains":"/x"`) is rejected with the list of fields and modes.
+
+## 27. Share a QA report with someone outside
+
+Record the session, then build the report the user will send. Text is redacted (typed secrets,
+sensitive plan variables, URL tokens, route headers; with the default `share` profile also file
+names and local paths); **pixels are not**, so look at the frames before sharing.
+
+```json
+{"method":"evidence","params":{"space":"SP","action":"start","captureFrames":true}}
+{"method":"evidence","params":{"space":"SP","action":"stop"}}
+{"method":"evidence","params":{"space":"SP","action":"exportPreview","format":"html","locale":"es"}}
+{"method":"evidence","params":{"space":"SP","action":"export","format":"html","locale":"es","expect":"a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1","exclude":["frame-000004"]}}
+```
+
+1. Read `items` of the preview: every frame and `expect` image with its id. Ask the user which
+   ones to leave out if any could show private data.
+2. Export with the **same options** plus `expect` and `exclude`. `EXPORT_CHANGED` means the
+   evidence or the options moved since the preview: preview again.
+3. Hand over `report.path` (one HTML file that opens offline) or `report.zip` above 20 MiB, and
+   `ctrf-report.json` for CI dashboards. `report.brand` says which brand was used; a company
+   brand is the user's choice (`artifacts` `setReportBrand`/`setDefaultReportBrand`, or the
+   `brand` export option).
+
+## 28. Turn a recorded session into a repeatable test
+
+After a session was recorded and exported (`evidence` `start` … `export`), write the case and
+let the user review it. Promoting never runs anything.
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --until 12 --out-dir case
+nautaz gherkin case/case.feature --dry-run
+nautaz gherkin case/case.feature --base-url http://127.0.0.1:8765 --secret EMAIL="$EMAIL" --secret PASSWORD="$PASSWORD"
+```
+
+1. Read the JSON summary: `review`, `unsupported` and `omitted` say what to check; `secrets`
+   lists the `--secret` names the case needs (typed values were never stored).
+2. Without `--until` the case ends at the first failure, so it reproduces the bug (exit 1 until
+   it is fixed). `--until` the last passing step gives a regression test that passes now.
+3. Run it only when the user asks, against a test environment (`# REVIEW … changes data`).
+
+## 29. Browser QA in CI (GitHub Actions)
+
+Copy `examples/ci/`: `run-qa.sh SUITE` starts the fixture (or uses `STAGING_URL`), waits for
+`READY_PATH` (2xx, `READY_TIMEOUT` s), runs `nautaz serve --headless` from a private socket
+folder and `nautaz gherkin` with JUnit, CTRF, JSON and a `report.html` per scenario under
+`QA_OUT`, and always shuts the daemon down. `.github/workflows/qa-example.yml` installs the
+released `.deb` and uploads `QA_OUT` with `if: always()`.
+
+```bash
+NAUTAZ_BIN=nautaz STAGING_URL=https://staging.example.com NAUTAZ_SECRET_PASSWORD="$PASSWORD" \
+  QA_RETRIES=1 examples/ci/run-qa.sh smoke
+```
+
+Exit codes: 0 pass (flaky included), 1 assertion, 2 usage, 3 infrastructure (also staging not
+ready), 4 timeout, 5 cancelled. Secrets come from the CI secret store as
+`NAUTAZ_SECRET_<NAME>`; never print them.
+
+## 30. Turn a review finding into a repeatable check
+
+Audit, keep the finding's `check`, and run it in a plan before and after the fix.
+
+```json
+{"method":"audit","params":{"space":"SP","rules":["img.alt","contrast.text"]}}
+{"method":"plan","params":{"space":"SP","steps":[{"op":"audit","rules":["img.alt"],"scope":{"selector":"img.hero"},"assert":true}]}}
+{"method":"canopy","params":{"space":"SP","action":"style","selector":".cta","properties":["color","font-size"]}}
+{"method":"plan","params":{"space":"SP","steps":[{"op":"canopy","action":"style","selector":".cta","properties":["color","font-size"],"expect":{"color":"rgb(35, 111, 122)","font-size":"16px"}}]}}
+{"method":"emulation","params":{"space":"SP","colorScheme":"dark","forcedColors":"active"}}
+{"method":"emulation","params":{"space":"SP","clear":["forcedColors"]}}
+```
+
+- Copy `findings[].check` (audit) or `proposedCheck` (`canopy style`/`align`) as is; while the
+  defect is there the step fails with `EXPECT_FAILED` (`auditFailed`, `styleMismatch`,
+  `misaligned`) and once fixed it passes. A removed element fails with `ELEMENT_NOT_FOUND` or
+  `NO_MATCH`, never as a pass.
+- Re-audit with simulations on (dark scheme, forced colors, contrast): `sitePreference`
+  simulations only change what the site's `@media` rules declare; `forcedColors` and
+  `visionDeficiency` change the painted page. Remove each with `clear`.
+- In the desktop window the inspector's «Accesibilidad» tab does the same per space (filters,
+  highlight, «Proponer comprobación», «Abrir evidencia») and «Comparar» runs `canopy compare`
+  across the review group.
+
+## 31. A QA project: suites × viewports in parallel, retries kept, one report
+
+Put a profile next to the features (paths are relative to it, never absolute or with `..`):
+
+```jsonc
+// qa/nautaz.project.json
+{"schema":"nautaz.project/v1","name":"shop","baseUrl":"http://127.0.0.1:8765",
+ "suites":[{"id":"smoke","features":["features/smoke.feature"]},
+           {"id":"release","features":["features/release.feature"],"tags":["not @wip"]}],
+ "viewports":["mobile","desktop",{"id":"wide","width":1920,"height":1080}],
+ "artifactsDir":"qa-out","stepTimeoutMs":5000,"concurrency":2,"retries":1,
+ "evidence":"onFailure","reportLocale":"en"}
+```
+
+```bash
+nautaz gherkin --project qa/nautaz.project.json --dry-run          # no daemon: profile + steps
+nautaz gherkin --project qa/nautaz.project.json --socket "$SOCK" \
+  --base-url "$STAGING_URL" --artifacts-dir "$OUT" --secret PASSWORD="$PASSWORD"
+```
+
+- Cells are `<suite>-<viewport>`; up to `concurrency` (1–4) run at once, each feature in its own
+  clean spaces at the cell's viewport (over the feature's «a clean space of W by H»).
+- Every run gets its own folder `<artifactsDir>/<name>/<runId>/` (never reused, so two runs at
+  once never mix): `summary.json` (`nautaz.project-run/v1`), `ctrf-report.json`, `report.html`
+  and one folder per cell with `<feature>.json`, `<feature>.junit.xml` and `evidence/`.
+- `evidence`: `always`, `onFailure` (failed and flaky scenarios only) or `never`. A retried
+  scenario keeps its failed attempt's report (`…-attempt1/report.html`), in JSON, CTRF and the
+  suite report.
+- Exit code: the worst cell (cancelled 5 > usage 2 > infrastructure 3 > timeout 4 >
+  assertion 1 > 0). A signal stops the cells not yet started.
+- `examples/ci/nautaz.project.json` and `run-qa.sh --project FILE` are a working example.

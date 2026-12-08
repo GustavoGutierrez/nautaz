@@ -1,6 +1,6 @@
 //! Spec 015: "Acerca de" / "About" modal of the desktop window.
 //!
-//! Opened from the preferences footer and from the header brand. Shows Nautaz Browser
+//! Opened from the settings modal navigation and from the header brand. Shows Nautaz Browser
 //! (icon, name, descriptor, version) and the bundled Canopy Ruler credits (icon, name,
 //! tagline, author, licence and a link to the Chrome Web Store). Canopy's own version is
 //! deliberately not shown. The link opens the person's default system browser with a
@@ -154,7 +154,12 @@ impl Viewer {
         self.view.about_rect = Some(modal.response.rect);
         if modal.inner || modal.should_close() {
             self.view.about_open = false;
-            self.view.prefs_focus_gear = true;
+            // Opened from the settings modal: the focus goes back to its About item.
+            if self.view.prefs_open {
+                self.view.prefs_focus_about = true;
+            } else {
+                self.view.prefs_focus_gear = true;
+            }
         }
     }
 
@@ -285,29 +290,11 @@ impl Viewer {
         close
     }
 
-    /// Small "Acerca de" button of the preferences footer.
-    pub(crate) fn about_button(&mut self, ui: &mut Ui, locale: Locale, palette: &theme::Theme) {
-        let response = crate::shell::tool_button(
-            ui,
-            None,
-            tr(locale, Key::AboutTitle),
-            false,
-            true,
-            tr(locale, Key::AboutOpen),
-            palette,
-            false,
-        );
-        if response.clicked() {
-            self.open_about(response.has_focus());
-        }
-    }
-
-    /// Opens the modal (the preferences panel closes under it).
+    /// Opens the modal (over the settings modal when it was opened from there).
     pub(crate) fn open_about(&mut self, by_keyboard: bool) {
         self.view.about_open = true;
         self.view.about_take_focus = by_keyboard;
         self.view.about_link_error = None;
-        self.view.prefs_open = false;
     }
 }
 

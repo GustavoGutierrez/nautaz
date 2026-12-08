@@ -37,6 +37,9 @@ pub enum Command {
     Create {
         #[serde(default)]
         viewport: Viewport,
+        /// Spec 042-B (C05): open the space on a named persistent QA profile.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     #[serde(rename = "space.close")]
     Close {
@@ -304,6 +307,9 @@ pub enum Command {
         since: Option<u64>,
         #[serde(default)]
         kinds: Option<Vec<String>>,
+        /// Spec 042-B: only commands sent by these labels, channels or connection ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Vec<String>>,
     },
     /// Spec 011: memory of the app process tree and of each space (read-only).
     #[serde(rename = "memory")]
@@ -445,6 +451,18 @@ pub enum Command {
         reduced_motion: Option<String>,
         #[serde(default)]
         touch: Option<bool>,
+        /// Spec 043 R05: review simulations (see `SIMULATIONS`).
+        #[serde(rename = "forcedColors", default)]
+        forced_colors: Option<String>,
+        #[serde(default)]
+        contrast: Option<String>,
+        #[serde(rename = "reducedTransparency", default)]
+        reduced_transparency: Option<String>,
+        #[serde(rename = "visionDeficiency", default)]
+        vision_deficiency: Option<String>,
+        /// Spec 043 R05: simulation fields to remove (the rest of the emulation stays).
+        #[serde(default)]
+        clear: Vec<String>,
         /// Spec 026: `"offline"|"slow3g"|"fast3g"|"none"` or explicit conditions.
         #[serde(default)]
         network: Option<NetworkSpec>,
@@ -546,6 +564,13 @@ pub enum Command {
     /// Spec 015: Canopy design tools (inspect, measure, rulers, grid, X-Ray, drawings…).
     #[serde(rename = "canopy")]
     Canopy(Box<CanopyQuery>),
+    /// Spec 043: local accessibility/responsive audit of one space (read-only).
+    #[serde(rename = "audit")]
+    Audit(Box<AuditQuery>),
+    /// Spec 043-A: responsive review groups (presets, members, leader, scroll/URL sync).
+    /// Host-level: answered by `HostEngine`, never by the engine.
+    #[serde(rename = "group")]
+    Group(Box<GroupQuery>),
     /// Spec 017: import cookies from an installed Chromium-based browser; list/clear the
     /// space's cookies (never values) and manage the default source.
     #[serde(rename = "cookies")]
@@ -554,6 +579,13 @@ pub enum Command {
     /// recording format, read and changed at runtime (host-level, no space, no lease).
     #[serde(rename = "artifacts")]
     Artifacts(Box<ArtifactsQuery>),
+    /// Spec 042-B (C04): connections seen by the host; pause, resume or revoke one
+    /// (host-level, no space, no lease; never over MCP).
+    #[serde(rename = "connections")]
+    Connections(Box<ConnectionsQuery>),
+    /// Spec 042-B (C05): named persistent QA profiles (host-level: list, create, delete).
+    #[serde(rename = "profiles")]
+    Profiles(Box<ProfilesQuery>),
     /// Spec 026: per-space network interception rules (opt-in by `policy.routes`).
     #[serde(rename = "route")]
     Route(Box<RouteQuery>),
@@ -590,6 +622,30 @@ pub enum Command {
         max_frame_bytes: Option<u64>,
         #[serde(default)]
         lease: Option<String>,
+        /// Spec 044-A: `export`/`exportPreview` report options (absent = the 038 export).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exclude: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sections: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+        #[serde(
+            rename = "maxHtmlBytes",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        max_html_bytes: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brand: Option<serde_json::Value>,
+        /// Spec 044-C: compare lab metrics with this earlier exported evidence session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare: Option<String>,
     },
     #[serde(rename = "wait")]
     Wait {
@@ -649,9 +705,44 @@ pub enum Command {
     Shutdown,
 }
 impl Command {
+    /// Spec 044-A: the report options of `evidence` (`None` for other commands).
+    pub fn report_export_request(&self) -> Option<ReportExportRequest> {
+        match self {
+            Self::Evidence {
+                format,
+                profile,
+                locale,
+                exclude,
+                sections,
+                expect,
+                max_html_bytes,
+                brand,
+                compare,
+                ..
+            } => Some(ReportExportRequest {
+                format: format.clone(),
+                profile: profile.clone(),
+                locale: locale.clone(),
+                exclude: exclude.clone(),
+                sections: sections.clone(),
+                expect: expect.clone(),
+                max_html_bytes: *max_html_bytes,
+                brand: brand.clone(),
+                compare: compare.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), CommandError> {
         match self {
-            Self::Create { viewport } | Self::Resize { viewport, .. } => viewport.validate()?,
+            Self::Create { viewport, profile } => {
+                viewport.validate()?;
+                if let Some(profile) = profile {
+                    validate_qa_profile_name(profile)?;
+                }
+            }
+            Self::Resize { viewport, .. } => viewport.validate()?,
             Self::Navigate { url, .. } => validate_navigation_url(url)?,
             Self::Type {
                 text,
@@ -841,8 +932,12 @@ impl Command {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
+            Self::Audit(query) => query.validate()?,
+            Self::Group(query) => query.validate()?,
             Self::Cookies(query) => query.validate()?,
             Self::Artifacts(query) => query.validate()?,
+            Self::Connections(query) => query.validate()?,
+            Self::Profiles(query) => query.validate()?,
             Self::Route(query) => query.validate()?,
             Self::Har(query) => query.validate()?,
             Self::Trace(query) => query.validate()?,
@@ -902,13 +997,14 @@ impl Command {
                 limit,
                 since,
                 kinds,
+                from,
             } => {
                 if space.is_empty() || space.len() > 128 {
                     return Err(CommandError::invalid_argument(
                         "activity space must be 1-128 characters",
                     ));
                 }
-                ActivityQuery::new(*limit, *since, kinds.clone())?;
+                ActivityQuery::new(*limit, *since, kinds.clone())?.with_from(from.clone())?;
             }
             Self::Memory { space: Some(space) } if space.is_empty() || space.len() > 128 => {
                 return Err(CommandError::invalid_argument(
@@ -1020,13 +1116,24 @@ impl Command {
                 max_frames,
                 max_frame_bytes,
                 ..
-            } => validate_evidence(
-                action,
-                *capture_frames,
-                *max_entries,
-                *max_frames,
-                *max_frame_bytes,
-            )?,
+            } => {
+                validate_evidence(
+                    action,
+                    *capture_frames,
+                    *max_entries,
+                    *max_frames,
+                    *max_frame_bytes,
+                )?;
+                let request = self.report_export_request().unwrap_or_default();
+                if !request.is_empty() && !matches!(action.as_str(), "export" | "exportPreview") {
+                    return Err(CommandError::invalid_argument(
+                        "format/profile/locale/exclude/sections/expect/maxHtmlBytes/brand/compare are only valid with export or exportPreview",
+                    ));
+                }
+                if matches!(action.as_str(), "export" | "exportPreview") {
+                    parse_report_export_options(action, &request)?;
+                }
+            }
             Self::Record { action, .. } => {
                 // Built-in defaults: the saved ones are applied by the engine (spec 019).
                 parse_record_request(action, self.record_params(), RecordDefaults::default())?;
@@ -1039,6 +1146,11 @@ impl Command {
                 color_scheme,
                 reduced_motion,
                 touch,
+                forced_colors,
+                contrast,
+                reduced_transparency,
+                vision_deficiency,
+                clear,
                 network,
                 cpu_throttling,
                 geolocation,
@@ -1046,25 +1158,31 @@ impl Command {
                 reset,
                 ..
             } => {
-                validate_emulation_request(
-                    &EmulationState {
-                        dpr: *dpr,
-                        user_agent: user_agent.clone(),
-                        accept_language: accept_language.clone(),
-                        timezone: timezone.clone(),
-                        color_scheme: color_scheme.clone(),
-                        reduced_motion: reduced_motion.clone(),
-                        touch: *touch,
-                        ..Default::default()
-                    },
-                    &EnvironmentPatch {
-                        network: network.clone(),
-                        cpu_throttling: *cpu_throttling,
-                        geolocation: *geolocation,
-                        permissions: permissions.clone(),
-                    },
-                    *reset,
-                )?;
+                let patch = EmulationState {
+                    dpr: *dpr,
+                    user_agent: user_agent.clone(),
+                    accept_language: accept_language.clone(),
+                    timezone: timezone.clone(),
+                    color_scheme: color_scheme.clone(),
+                    reduced_motion: reduced_motion.clone(),
+                    touch: *touch,
+                    forced_colors: forced_colors.clone(),
+                    contrast: contrast.clone(),
+                    reduced_transparency: reduced_transparency.clone(),
+                    vision_deficiency: vision_deficiency.clone(),
+                    ..Default::default()
+                };
+                let environment = EnvironmentPatch {
+                    network: network.clone(),
+                    cpu_throttling: *cpu_throttling,
+                    geolocation: *geolocation,
+                    permissions: permissions.clone(),
+                };
+                validate_emulation_clear(&patch, clear, *reset)?;
+                // A clear-only request needs no other field.
+                if clear.is_empty() || !patch.is_empty() || !environment.is_empty() {
+                    validate_emulation_request(&patch, &environment, *reset)?;
+                }
             }
             Self::Resources {
                 limit,
@@ -1295,6 +1413,8 @@ impl Command {
                 | Self::Memory { .. }
                 | Self::Activity { .. }
                 | Self::Artifacts(_)
+                | Self::Connections(_)
+                | Self::Profiles(_)
                 | Self::Metrics { .. }
                 | Self::Resources { .. }
                 | Self::Console { .. }
@@ -1302,6 +1422,8 @@ impl Command {
                 | Self::Frames { .. }
                 | Self::Snapshot { .. }
                 | Self::Find(_)
+                | Self::Audit(_)
+                | Self::Group(_)
                 | Self::Text(_)
                 | Self::Html(_)
                 | Self::Meta(_)
@@ -1309,7 +1431,7 @@ impl Command {
                 | Self::Claim { .. }
                 | Self::Release { .. }
                 | Self::Shutdown
-        ) && !matches!(self, Self::Evidence { action, .. } if action == "status")
+        ) && !matches!(self, Self::Evidence { action, .. } if action == "status" || action == "exportPreview")
             && !matches!(self, Self::Layout { action, fit_viewport, .. }
                 if !layout_requires_lease(action, *fit_viewport))
             && !matches!(self, Self::Canopy(query) if !query.requires_lease())
@@ -1446,6 +1568,7 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Pdf(query) => Some(&query.space),
         Command::Expect(query) => Some(&query.space),
         Command::Canopy(query) => Some(&query.space),
+        Command::Audit(query) => Some(&query.space),
         Command::Cookies(query) => query.space.as_deref(),
         Command::Route(query) => Some(&query.space),
         Command::Har(query) => Some(&query.space),

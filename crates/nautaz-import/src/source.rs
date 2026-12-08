@@ -28,15 +28,9 @@ pub fn config_subdir(browser: BrowserKind) -> &'static str {
     }
 }
 
-/// `$XDG_CONFIG_HOME` (absolute) or `~/.config`.
+/// `$XDG_CONFIG_HOME` (absolute) or `~/.config` (the Linux browsers' home).
 pub fn config_home(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let non_empty = |name: &str| get(name).filter(|value| !value.trim().is_empty());
-    if let Some(xdg) = non_empty("XDG_CONFIG_HOME").map(PathBuf::from)
-        && xdg.is_absolute()
-    {
-        return Some(xdg);
-    }
-    non_empty("HOME").map(|home| PathBuf::from(home).join(".config"))
+    crate::platform::browsers_home(crate::platform::Platform::Linux, get)
 }
 
 /// The browser of a `.desktop` id (`xdg-settings get default-web-browser`).
@@ -58,27 +52,18 @@ pub fn browser_for_desktop_id(id: &str) -> Option<BrowserKind> {
     }
 }
 
-/// Best guess of the browser that owns a user data dir (keyring entry for `v11`).
+/// Best guess of the browser that owns a user data dir (keyring entry), on any layout.
 pub fn infer_browser_from_dir(dir: &Path) -> Option<BrowserKind> {
-    let text = dir.to_string_lossy().to_ascii_lowercase();
-    if text.contains("google-chrome") {
-        Some(BrowserKind::Chrome)
-    } else if text.contains("bravesoftware") || text.contains("brave-browser") {
-        Some(BrowserKind::Brave)
-    } else if text.contains("microsoft-edge") {
-        Some(BrowserKind::Edge)
-    } else if text.contains("vivaldi") {
-        Some(BrowserKind::Vivaldi)
-    } else if text.contains("chromium") {
-        Some(BrowserKind::Chromium)
-    } else {
-        None
-    }
+    crate::platform::infer_browser(&dir.to_string_lossy())
 }
 
-/// `xdg-settings get default-web-browser` (bounded to 2 s); `None` when unavailable.
+/// `xdg-settings get default-web-browser` (bounded to 2 s); `None` when unavailable (and
+/// always outside Linux: the system default is not read there).
 pub fn system_default_desktop_id() -> Option<String> {
     use std::process::{Command, Stdio};
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
     let mut child = Command::new("xdg-settings")
         .args(["get", "default-web-browser"])
         .stdin(Stdio::null())
@@ -235,16 +220,30 @@ pub trait Catalog {
     fn system_default(&self) -> Option<BrowserKind>;
 }
 
-/// The real user's browsers under `$XDG_CONFIG_HOME`.
+/// The real user's browsers: `$XDG_CONFIG_HOME` (Linux), `~/Library/Application Support`
+/// (macOS) or `%LOCALAPPDATA%` (Windows).
 pub struct SystemCatalog {
-    config_home: Option<PathBuf>,
+    platform: Option<crate::platform::Platform>,
+    env: std::collections::HashMap<&'static str, String>,
     /// The system default browser, asked to `xdg-settings` only when auto-detection needs it.
     system_default: std::sync::OnceLock<Option<BrowserKind>>,
 }
 impl SystemCatalog {
     pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Self {
+        Self::for_platform(crate::platform::Platform::current(), get)
+    }
+    /// Spec 042-C: the catalog of another platform's layout (tests).
+    pub fn for_platform(
+        platform: Option<crate::platform::Platform>,
+        get: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
+        let env = ["XDG_CONFIG_HOME", "HOME", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(|name| get(name).map(|value| (name, value)))
+            .collect();
         Self {
-            config_home: config_home(get),
+            platform,
+            env,
             system_default: std::sync::OnceLock::new(),
         }
     }
@@ -254,8 +253,9 @@ impl SystemCatalog {
 }
 impl Catalog for SystemCatalog {
     fn installation(&self, browser: BrowserKind) -> Option<Installation> {
-        let home = self.config_home.as_ref()?;
-        read_installation(&home.join(config_subdir(browser)), Some(browser))
+        let get = |name: &str| self.env.get(name).cloned();
+        let dir = crate::platform::user_data_dir(self.platform?, browser, &get)?;
+        read_installation(&dir, Some(browser))
     }
     fn installation_at(&self, user_data_dir: &Path) -> Option<Installation> {
         read_installation(user_data_dir, infer_browser_from_dir(user_data_dir))

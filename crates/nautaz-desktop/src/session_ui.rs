@@ -30,7 +30,9 @@ const NOTICE_TTL: Duration = Duration::from_secs(12);
 #[derive(Debug, Clone)]
 pub(crate) enum SessionAction {
     /// Run this `cookies` command (import, clear, setDefault, sources, default).
-    Run(CookiesQuery),
+    Run(Box<CookiesQuery>),
+    /// Spec 042-C: import does not run here; open «Perfiles de QA» to sign in by hand.
+    OpenQaProfiles,
 }
 
 /// A finished action's message for a space's section.
@@ -113,7 +115,7 @@ fn paint_link_glyph(painter: &egui::Painter, center: egui::Pos2, ink: Color32) {
 }
 
 /// Small warning triangle, 12 × 12.
-fn paint_warning_glyph(painter: &egui::Painter, rect: Rect, ink: Color32) {
+pub(crate) fn paint_warning_glyph(painter: &egui::Painter, rect: Rect, ink: Color32) {
     let c = rect.center();
     let points = vec![
         pos2(c.x, c.y - 5.0),
@@ -213,9 +215,9 @@ pub(crate) fn menu_section(
     let mut picked = None;
     if data.sources_stale() {
         data.sources_pending = true;
-        picked = Some(SessionAction::Run(model::action_query(
+        picked = Some(SessionAction::Run(Box::new(model::action_query(
             CookiesAction::Sources,
-        )));
+        ))));
     }
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
@@ -262,15 +264,31 @@ pub(crate) fn menu_section(
                     .add_enabled(!busy, egui::Button::new(tr(locale, Key::SessionDisconnect)))
                     .on_hover_text(tr(locale, Key::SessionDisconnectTooltip));
                 if button.clicked() {
-                    picked = Some(SessionAction::Run(model::disconnect_query(
+                    picked = Some(SessionAction::Run(Box::new(model::disconnect_query(
                         space,
                         &session.id,
-                    )));
+                    ))));
                 }
             });
         }
     }
     ui.add_space(4.0);
+    // Spec 042-C: where importing does not run, say why and offer the QA profiles (a
+    // persistent profile signed in by hand) instead of a form that cannot work.
+    if let Some(reason) = data.picker.import_unavailable.clone() {
+        warning_line(
+            ui,
+            &model::Blocker::ImportUnavailable(reason).text(locale),
+            palette,
+        );
+        if ui.button(tr(locale, Key::SessionOpenQaProfiles)).clicked() {
+            picked = Some(SessionAction::OpenQaProfiles);
+        }
+        return picked;
+    }
+    if data.picker.import_preview {
+        warning_line(ui, tr(locale, Key::SessionImportPreview), palette);
+    }
     // Source picker.
     ui.label(
         RichText::new(tr(locale, Key::SessionSource))
@@ -418,7 +436,7 @@ pub(crate) fn menu_section(
         if button.clicked()
             && let Ok(query) = &ready
         {
-            picked = Some(SessionAction::Run(query.clone()));
+            picked = Some(SessionAction::Run(Box::new(query.clone())));
         }
     });
     if let Err(blocker) = &ready
@@ -608,6 +626,9 @@ impl Viewer {
                 "pending": data.sources_pending,
                 "error": data.sources.as_ref().and_then(|s| s.as_ref().err()),
                 "defaultError": picker.default_error,
+                // Spec 042-C: why import does not run here (`null` = it runs).
+                "importUnavailable": picker.import_unavailable,
+                "importPreview": picker.import_preview,
                 "preselected": picker.preselected,
                 "options": picker.options.iter().map(|o| json!({
                     "label": model::option_label(locale, o, picker),
@@ -686,6 +707,8 @@ impl Viewer {
             reply(id, Err(CommandError::invalid_argument(message.to_owned())))
         };
         if let Some(default) = params.get("default") {
+            // The settings modal shows this choice in «Sesiones».
+            self.view.prefs_section = crate::settings_nav::Section::Sessions;
             let from = if default.as_str() == Some("auto") {
                 None
             } else {

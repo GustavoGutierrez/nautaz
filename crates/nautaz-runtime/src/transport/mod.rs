@@ -13,6 +13,129 @@ mod windows;
 
 pub use endpoint::{EndpointError, TransportPlatform, current_user_hint, resolve_endpoint};
 
+/// Inputs of the default endpoint as one process sees them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointEnv {
+    pub xdg_runtime: Option<std::path::PathBuf>,
+    pub user: Option<String>,
+    pub temp_dir: std::path::PathBuf,
+}
+
+impl EndpointEnv {
+    /// This process: its environment plus the account facts (`getuid`, `/run/user/<uid>`).
+    pub fn current() -> Self {
+        Self::from_env(
+            std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from),
+            current_user_hint(),
+            std::env::temp_dir(),
+        )
+    }
+
+    /// What `nautaz mcp` sees when a host starts it with a scrubbed environment
+    /// (no `XDG_RUNTIME_DIR`, `USER` nor `TMPDIR`), as Codex does.
+    pub fn scrubbed() -> Self {
+        let temp = if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            std::path::PathBuf::from("/tmp")
+        };
+        Self::from_env(None, None, temp)
+    }
+
+    fn from_env(
+        xdg_runtime: Option<std::path::PathBuf>,
+        env_user: Option<String>,
+        temp_dir: std::path::PathBuf,
+    ) -> Self {
+        let platform = TransportPlatform::current();
+        let uid = system::uid();
+        let account = uid.and_then(system::account_name);
+        Self {
+            xdg_runtime: endpoint::runtime_dir_for(
+                platform,
+                xdg_runtime.as_deref(),
+                uid,
+                &system::probe_dir,
+            ),
+            user: endpoint::endpoint_user(platform, account.as_deref(), env_user.as_deref(), uid),
+            temp_dir,
+        }
+    }
+
+    /// The default endpoint for these inputs.
+    pub fn resolve(&self) -> Result<std::path::PathBuf, EndpointError> {
+        resolve_endpoint(
+            TransportPlatform::current(),
+            None,
+            self.xdg_runtime.as_deref(),
+            &self.temp_dir,
+            self.user.as_deref(),
+        )
+    }
+}
+
+/// Account facts behind [`EndpointEnv`]; the decisions live in `endpoint.rs`.
+mod system {
+    use super::endpoint::DirFacts;
+    use std::path::Path;
+
+    #[cfg(unix)]
+    pub fn uid() -> Option<u32> {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        Some(unsafe { libc::getuid() })
+    }
+
+    #[cfg(not(unix))]
+    pub fn uid() -> Option<u32> {
+        None
+    }
+
+    #[cfg(unix)]
+    pub fn account_name(uid: u32) -> Option<String> {
+        let mut buffer = vec![0 as libc::c_char; 4096];
+        // SAFETY: zeroed passwd is a valid out-parameter for getpwuid_r.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is valid for the call and the buffer outlives `entry`.
+        let status = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut entry,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if status != 0 || result.is_null() || entry.pw_name.is_null() {
+            return None;
+        }
+        // SAFETY: pw_name points into `buffer`, NUL-terminated by getpwuid_r.
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) };
+        name.to_str().ok().map(str::to_owned)
+    }
+
+    #[cfg(not(unix))]
+    pub fn account_name(_uid: u32) -> Option<String> {
+        None
+    }
+
+    #[cfg(unix)]
+    pub fn probe_dir(path: &Path) -> Option<DirFacts> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some(DirFacts {
+            is_dir: meta.file_type().is_dir(),
+            mode: meta.mode(),
+            owner: meta.uid(),
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn probe_dir(_path: &Path) -> Option<DirFacts> {
+        None
+    }
+}
+
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;

@@ -29,6 +29,12 @@ Response (one JSON line):
 - **Lease** column: when a lease is active on the space (see `space.claim`) the command must carry
   `"lease":"TOKEN"`, otherwise `LEASE_REQUIRED`/`LEASE_MISMATCH`. Without a lease nothing changes.
 - Coordinates are viewport CSS pixels, `x,y >= 0`; points outside the viewport give `OUT_OF_VIEWPORT`.
+- Optional `client` member (spec 042-B), set by `nautaz mcp`/`cli`/`gherkin` for you:
+  `{"id":"…","method":"…","params":{…},"client":{"id":"mcp-1a2b","kind":"mcp","name":"claude-code","version":"2.1"}}`
+  (`kind` `mcp`/`cli`/`gherkin`; `id` ≤ 64 bytes; unknown members → `COMMAND_ERROR`). It is
+  **self-reported and spoofable**: attribution in `activity` and in the window, and a handle to pause
+  or revoke that client (`connections`), never authority. Leases stay the only authorization.
+  `nautaz cli` uses id `cli` or `NAUTAZ_CLIENT_ID`, name `NAUTAZ_CLIENT_NAME`.
 
 ## Limits
 
@@ -59,7 +65,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
 | `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `window` (`present`, `control`, `socket.{path,status,error}`; status `listening`/`busy`/`disabled`/`error` in the desktop window; desktop also `monitors[]` `{name,x,y,width,height,primary}` and `monitor` `{requested,source:flag\|env\|saved\|cursor,saved,placed,placement,fallback,backend,detectError,focus}`), `maxSpaces`, `protocol` |
-| `space.create` | `viewport` {width,height} (default 1280×800) | no | `{space}` |
+| `space.create` | `viewport` {width,height} (default 1280×800), `profile?` (QA profile name, spec 042-B) | no | `{space}` (`status.profile` names the profile) |
 | `space.list` | none | no | array of status objects |
 | `space.close` | `space`, `lease?` | yes | `{closing:true}` |
 | `status` | `space` | no | see below |
@@ -98,6 +104,48 @@ URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
 `wait`/`act`/`plan` abort with `CANCELLED`/`PLAN_CANCELLED`; later operations run normally.
 It does not release a lease. In `serve` a listener thread answers it even while the UI thread is
 busy; in `--service` stdin mode it is best-effort.
+
+## Connections and QA profiles (spec 042-B; no space, no lease)
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `connections` | `action` `list` (default) / `pause` / `resume` / `revoke`, `connection` (id, not with `list`) | `{connections:[{id, client, via, version, state, firstSeenAt, lastSeenAt, requests, rejected, spaces, changedAt, inFlight:[{method, space, startedAt}], afterPause?}], authority}` or `{connection:{…}, authority}`. A command already running when its client is paused or revoked finishes; `afterPause` `{method, space, state, applied:full\|partial\|none, completedSteps?, totalSteps?}` says what it applied (cleared on `resume`) |
+| `profiles` | `action` `list` (default) / `create` / `delete`, `name` (`[a-z0-9][a-z0-9_-]{0,39}`), `confirm:true` for `delete` | `{profiles:[{name, createdAt, lastUsedAt, busy, space?}], max:32, created?\|deleted?}` |
+
+```json
+{"method":"connections","params":{}}
+{"method":"connections","params":{"action":"pause","connection":"mcp-1a2b"}}
+{"method":"connections","params":{"action":"resume","connection":"mcp-1a2b"}}
+{"method":"connections","params":{"action":"revoke","connection":"mcp-1a2b"}}
+{"method":"profiles","params":{"action":"create","name":"qa-shop"}}
+{"method":"space.create","params":{"profile":"qa-shop"}}
+{"method":"profiles","params":{"action":"delete","name":"qa-shop","confirm":true}}
+```
+
+- `client` is the label shown everywhere: the MCP host's `clientInfo` name, `local` for a client
+  without identity («Cliente local» in the window) and `user` for the person at the window. Those
+  two labels are reserved (`user`, `local`, `ui`, `stdin`, `window`, `nautaz`, `group` map to
+  `local`). `via` = `mcp`/`cli`/`gherkin`/`socket`/`stdin`/`ui`/`group`. At most 64 connections
+  are remembered.
+- **Pause**: new mutations of that connection get `CONNECTION_PAUSED` before reaching the engine
+  (nothing happens); reads, `wait`, `cancel`, `space.release` and `connections` still run. Resume is
+  explicit. **Revoke**: every new request of that connection gets `CONNECTION_REVOKED` until the
+  client reconnects (a new MCP session = a new connection id). A command already running is never
+  interrupted: it ends, or `cancel` stops it. Never pause or revoke another agent on your own: it is
+  the user's control.
+- **QA profiles**: a browser data folder of its own (cookies, storage) kept between restarts, in
+  `NAUTAZ_QA_PROFILES_DIR` > `$XDG_DATA_HOME/nautaz/qa-profiles` > `~/.local/share/nautaz/qa-profiles`
+  (0700). The user signs in once in the window («Ajustes → Perfiles de QA → Abrir espacio», then
+  «Control manual» in the space menu), closes the space, and any later `space.create {profile}`
+  reuses that session. One profile is open in one space at a time, across processes too
+  (`PROFILE_BUSY`). The space works on a copy that is saved back when it closes (also at
+  `shutdown`); a process killed with the space open keeps the profile as it was when opened.
+  Session cookies (no expiry) are kept as cookies that expire 30 days after the space closes
+  (Chromium would drop them at the next opening). A space without `profile` stays ephemeral and never sees a profile's data. Popup child spaces run
+  without the profile. Never delete a profile on your own (`PROFILE_CONFIRM_REQUIRED`).
+- MCP (least privilege): `inspect` `connections` lists, `workspace` `profiles` lists and
+  `workspace create {profile}` opens one. Pausing, resuming or revoking a connection and
+  creating or deleting a profile stay with the user (CLI, socket, window).
 
 ## Navigation
 
@@ -237,6 +285,82 @@ again with `"exact":false`:
 
 ```json
 {"method":"find","params":{"space":"SP","locator":{"role":"button","name":"Create new universe","exact":false}}}
+```
+
+### `audit` (no lease) — accessibility, overflow and contrast findings (spec 043)
+
+| Param | Default | Notes |
+| --- | --- | --- |
+| `space` | required | |
+| `rules` | all | subset of the inventory below |
+| `scope` | document | a locator (`{ref}`, `{selector}`, `{role, name?}`, `{text}`) resolved to one visible element; `overflow.document` is then skipped |
+| `limit` | 50 | 1–200 findings listed (the summary counts every result) |
+| `includePasses` | false | also list `pass` results |
+| `crossOriginFrames` | false | also audit inside cross-origin iframes; otherwise they are listed in `coverage.frames.uncovered` |
+| `assert` | false | spec 043 R06: fail with `EXPECT_FAILED` (`reason:"auditFailed"`, `expected:{fail:0}`, `actual` = the summary, `failing` ≤ 5 findings) when any result is `fail`; `review`/`unsupported` never fail it |
+| `as` | — | plan step only: store the result as a variable |
+
+Local rules (`capabilities.audit.rules`):
+
+| Rule | WCAG | Checks |
+| --- | --- | --- |
+| `name.interactive` | 4.1.2 | buttons, links and ARIA widgets (not form fields) have an accessible name |
+| `img.alt` | 1.1.1 | informative `<img>` has `alt` (or `aria-label`/`labelledby`); `alt=""`, `role=presentation`/`none`, `aria-hidden` = decorative, pass |
+| `form.label` | 1.3.1, 3.3.2, 4.1.2 | fields have a label (`<label>`, `aria-label`, `aria-labelledby`, `title`); placeholder-only, broken `aria-labelledby` and `<label for>` without its field fail |
+| `overflow.document` | 1.4.10 | the document is not wider than the viewport (1 px tolerance) |
+| `overflow.element` | 1.4.10 | the outermost elements past the viewport edges: `fail` when the page scrolls sideways, `review` when the overflow is clipped |
+| `contrast.text` | 1.4.3 | text over resolved solid colors: `(L1+0.05)/(L2+0.05)` ≥ 4.5:1, or 3:1 for large text (≥ 24 px, or ≥ 18.66 px at weight ≥ 700) |
+
+Statuses: `pass`, `fail`, `review` (applies but cannot be decided: gradients, background images,
+ancestor opacity, blend modes, filters, unresolved transparency, clipped overflow) and
+`unsupported` (a computed color that is not sRGB). `review` and `unsupported` never count as
+pass or fail. The background comes from the DOM ancestry; text positioned over another element
+is not detected. This is a partial automated check, not WCAG conformance.
+
+```json
+{"method":"audit","params":{"space":"SP"}}
+{"method":"audit","params":{"space":"SP","rules":["contrast.text","img.alt"],"includePasses":true,"limit":100}}
+{"method":"audit","params":{"space":"SP","scope":{"selector":"form#checkout"},"crossOriginFrames":true}}
+```
+
+```jsonc
+{"space":"SP","viewport":{"width":390,"height":844,"dpr":3.0,"touch":true},
+ "rules":["name.interactive","img.alt","form.label","overflow.document","overflow.element","contrast.text"],
+ "summary":{"pass":13,"fail":9,"review":1,"unsupported":0,"total":23},
+ "byRule":{"contrast.text":{"pass":5,"fail":1,"review":1,"unsupported":0}},
+ "findings":[{"findingId":"contrast.text:2f1c0e9a7b41","fingerprint":"2f1c…(32 hex)","ruleId":"contrast.text",
+   "spaceId":"SP","viewport":{"width":390,"height":844,"dpr":3.0,"touch":true},"status":"fail",
+   "severity":"serious","locator":{"selector":"p.low","verified":true,"ref":"r12"},
+   "summary":"text contrast 2.85:1 (16 px, weight 400)","reason":"contrast 2.85:1 is below 4.5:1",
+   "observed":{"ratio":2.85,"text":"#999999","background":"#ffffff","fontPx":16,"fontWeight":400,"large":false,"sample":"Texto gris claro"},
+   "expected":{"minRatio":4.5},"units":"ratio","coverage":"full"}],
+ "listed":9,"eligible":10,"truncated":false,
+ "coverage":{"partial":true,"scope":"document","scanned":61,"scanTruncated":false,
+   "frames":{"sameOrigin":0,"crossOriginAudited":0,"uncovered":[{"selector":"iframe","origin":"http://127.0.0.1:9","reason":"cross-origin"}]},
+   "openShadowRoots":0,"notes":["1 cross-origin frame(s) not audited; pass crossOriginFrames:true", "…"]},
+ "navigationId":1,"url":"http://127.0.0.1:8080/"}
+```
+
+**Finding model.** `locator` is the persistent way back: `role`+`name` when that pair is unique
+(widgets, fields, images), otherwise a selector checked to match one element (`verified`), plus
+`frame` (same-origin iframe chain, or `cross-origin:<origin>`) and `shadowHost`. The current
+`ref` only accompanies it. `fingerprint` hashes `ruleId` + that locator + the viewport profile
+(width, height, DPR, touch): the same defect gives the same fingerprint on every run, and another
+viewport is another finding. `findingId` is `ruleId:` + 12 hex of the fingerprint (`#2`, `#3`…
+when two elements share a locator). Findings are listed `fail` first, then `review`,
+`unsupported` (and `pass` with `includePasses`). Audit each viewport in its own space
+(`space.create` + `emulation` `dpr`/`touch`), then compare fingerprints.
+
+**Finding → check (spec 043 R06).** A non-pass finding whose locator is persistent carries
+`check`: `{"op":"audit","rules":[RULE],"scope":{role,name}|{selector},"assert":true}`
+(`overflow.document` has no scope). It is a plan step (`{"op":"audit",…}`): it fails with
+`EXPECT_FAILED` while the defect is there and passes once fixed; if the element is gone the
+scope gives `ELEMENT_NOT_FOUND`, never a pass. Findings inside a frame or a shadow root, or
+located only by ref, have no `check`.
+
+```json
+{"method":"audit","params":{"space":"SP","rules":["img.alt"],"scope":{"selector":"img.hero"},"assert":true}}
+{"method":"plan","params":{"space":"SP","steps":[{"op":"navigate","url":"http://127.0.0.1:8765/shop"},{"op":"audit","rules":["img.alt"],"scope":{"selector":"img.hero"},"assert":true}]}}
 ```
 
 ### `text` (no lease) — full visible text, paged
@@ -661,7 +785,8 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `pdf` | same params as the command (no `space`/`lease`: the plan's are used) |
 | `expect` | `assert`, `not?`, `timeoutMs?` (capped by the remaining deadline), `pollMs?`; `${name}` in texts, URLs, locators; `updateBaseline` only with the plan lease |
 | `route` | `action` (`add`/`remove`/`clear`; not `list`), `rule`, `id` (spec 032). `${name}` only in `rule.url`/`urlRegex` and header values, never in bodies. Needs `policy {routes:"allow"}` first (otherwise the step fails with `POLICY_DENY`) |
-| `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032) |
+| `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency`, `clear`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032, 043) |
+| `audit` | the `audit` params (no `space`): `rules`, `scope`, `limit`, `includePasses`, `crossOriginFrames`, `assert` (spec 043; a finding's `check` is this step) |
 | `evaluate` | `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?` (spec 027). Only with `allowEvaluate:true` on the plan (otherwise `INVALID_ARGUMENT`) **and** both evaluate keys on; the code is never interpolated (`${…}` is JavaScript). Not available in MCP `run` |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
@@ -674,8 +799,8 @@ includes `route` and `emulation` steps (bodies and header values come back redac
 ```
 
 ```json
-{"method":"plan","params":{"space":"SP","deadlineMs":15000,"variables":{"email":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}
-{"method":"plan","params":{"space":"SP","variables":{"email":"agent@example.test","password":"demo-pass-123"},"steps":[{"op":"fill","ref":"r3","text":"${email}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"wait","condition":{"kind":"text","text":"Welcome"}}]}}
+{"method":"plan","params":{"space":"SP","deadlineMs":15000,"variables":{"email":"agent@example.test","password":"<value the user gave you>"},"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}
+{"method":"plan","params":{"space":"SP","variables":{"email":"agent@example.test","password":"<value the user gave you>"},"steps":[{"op":"fill","ref":"r3","text":"${email}"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}},{"op":"wait","condition":{"kind":"text","text":"Welcome"}}]}}
 ```
 
 ```jsonc
@@ -704,7 +829,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
-| `emulation` | any of `dpr` (0.5–4), `userAgent` (1–1024 bytes), `acceptLanguage` (≤ 200), `timezone` (≤ 100), `colorScheme` (`light`/`dark`), `reducedMotion` (`reduce`/`no-preference`), `touch` (bool), `network`, `cpuThrottling`, `geolocation`, `permissions` (spec 026, below); or `reset:true` alone | yes | `{accepted, emulation}` |
+| `emulation` | any of `dpr` (0.5–4), `userAgent` (1–1024 bytes), `acceptLanguage` (≤ 200), `timezone` (≤ 100), `colorScheme` (`light`/`dark`), `reducedMotion` (`reduce`/`no-preference`), `forcedColors` (`active`/`none`), `contrast` (`more`/`less`/`custom`/`no-preference`), `reducedTransparency` (`reduce`/`no-preference`), `visionDeficiency` (`blurredVision`/`reducedContrast`/`achromatopsia`/`deuteranopia`/`protanopia`/`tritanopia`), `touch` (bool), `network`, `cpuThrottling`, `geolocation`, `permissions` (spec 026, below); `clear:[field…]` removes those simulations and keeps the rest; or `reset:true` alone | yes | `{accepted, emulation}` |
 
 ```json
 {"method":"policy","params":{"space":"SP","dialogs":"manual","dialogTimeoutMs":30000,"popups":"child"}}
@@ -718,7 +843,16 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 {"method":"emulation","params":{"space":"SP","dpr":2.0,"userAgent":"Mozilla/5.0 (Linux; Android 14) Mobile","touch":true}}
 {"method":"emulation","params":{"space":"SP","timezone":"America/New_York","acceptLanguage":"es-ES,es;q=0.9","colorScheme":"dark","reducedMotion":"reduce"}}
 {"method":"emulation","params":{"space":"SP","reset":true}}
+{"method":"emulation","params":{"space":"SP","forcedColors":"active","visionDeficiency":"deuteranopia"}}
+{"method":"emulation","params":{"space":"SP","clear":["visionDeficiency"]}}
 ```
+
+**Review simulations (spec 043 R05).** `colorScheme`, `reducedMotion`, `contrast` and
+`reducedTransparency` only change what the site declares (`@media`/`matchMedia`):
+`capabilities.emulation.simulations[].kind:"sitePreference"`. `forcedColors` also makes
+Chromium repaint with the system palette (author backgrounds replaced, measured) and
+`visionDeficiency` is a paint filter on the whole page: `kind:"rendering"`. All are per space and
+in memory: `clear` removes one without touching the others or the profile.
 
 - Dialogs: with `manual` a JS dialog blocks the page (`status.dialog`), DOM probes fail with
   `DIALOG_OPEN` until `dialog` answers it or the timeout dismisses it.
@@ -885,7 +1019,7 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 | `assets` | `space` | `{inlineScripts{count,bytes,types}, inlineStyles, stylesheetLinks, inlineCssImports, totalInlineBytes, derivation}` |
 | `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?, emulation:{throttled, network, cpuThrottling}}` |
 | `memory` | `space?` (1–128; unknown space → error) | `{app, spaces:[{space, memory}], intervalMs, staleAfterMs}` |
-| `activity` | `space`, `limit` 1–500 (100), `since?` (cursor = `seq`), `kinds?` (`command`, `navigation`, `dialog`, `popup`, `download`, `fileChooser`, `consent`) | `{space, entries:[{seq, atMs, kind, …}], nextCursor, more, total, commandsDropped, eventsDropped, eventsMissed, capacity, kinds, redaction}` |
+| `activity` | `space`, `limit` 1–500 (100), `since?` (cursor = `seq`), `kinds?` (`command`, `navigation`, `dialog`, `popup`, `download`, `fileChooser`, `consent`), `from?` (provenance labels, e.g. `["claude-code","user"]`; spec 042-B) | `{space, entries:[{seq, atMs, kind, …}], nextCursor, more, total, commandsDropped, eventsDropped, eventsMissed, capacity, kinds, redaction}` |
 | `crux` | exactly one of `url`/`origin`; `formFactor` `PHONE`/`DESKTOP`/`TABLET` (PHONE); `metrics` (≤ 20 snake_case names); `allowInternal` (false) | `{fieldData:true, source:"crux", cached, collectionPeriod, record:{metrics}}` |
 
 ```json
@@ -901,6 +1035,7 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 {"method":"memory","params":{"space":"SP"}}
 {"method":"activity","params":{"space":"SP","limit":50}}
 {"method":"activity","params":{"space":"SP","since":42,"kinds":["command","navigation"]}}
+{"method":"activity","params":{"space":"SP","from":["user"]}}
 {"method":"crux","params":{"url":"https://example.com/page","formFactor":"PHONE","metrics":["largest_contentful_paint"]}}
 {"method":"crux","params":{"origin":"https://example.com","formFactor":"DESKTOP"}}
 ```
@@ -949,7 +1084,13 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 
 Copy the user's logged-in session from an installed Chromium-based browser (Chrome, Brave,
 Chromium, Edge, Vivaldi, or any user data dir in that format) into a space, so the site is
-already signed in. Linux only (`COOKIE_UNSUPPORTED_PLATFORM` elsewhere). Cookies by default;
+already signed in. Verified on Linux. On Windows and macOS (spec 042-C) `import` answers
+`COOKIE_UNSUPPORTED_PLATFORM` with `reason:"unverified-platform"` and `alternative:"qa-profile"`
+(sign in by hand in a QA profile instead) unless the process runs with
+`NAUTAZ_COOKIE_IMPORT_PREVIEW=1` (a preview for the manual test); `sources`/`default`/`setDefault`
+and `list`/`clear` still run. Check `capabilities.cookies.import` and `importVerified` (and
+`importAvailability`) before offering it; `sources` carries the same `import` object. Windows
+app-bound cookies (`v20`) are never opened: counted in `skipped.appBound`. Cookies by default;
 `include` adds the profile's `localStorage`/`sessionStorage` (spec 040, below).
 
 - **Values never leave the engine**: not in results, `list`, `status`, errors or evidence.
@@ -1169,8 +1310,10 @@ plain and portable by default, encrypted with `encrypt:true` (spec 033).
 {"method":"state","params":{"space":"SP","action":"save","name":"shop.json","domains":["shop.example.test"],"encrypt":true}}
 {"method":"state","params":{"space":"NEW","action":"load","name":"shop.json","domains":["shop.example.test"]}}
 {"method":"state","params":{"action":"keyStatus"}}
-{"method":"state","params":{"action":"keyDelete","keyId":"0123456789abcdef0123456789abcdef","confirm":true}}
 ```
+
+`keyDelete` is documented in the table only; agents never call it (it changes the user's system
+keyring and makes their encrypted files unreadable for good).
 
 ### `evaluate` (lease) — restricted JavaScript, off by default
 
@@ -1239,6 +1382,72 @@ F19 plan that never runs automatically: secrets appear as `${secret_N}` with an 
 `reexecution.secrets[]` (`valueFromSecret`), refs from the old session are marked
 `portable:false` (re-resolve them with a fresh snapshot). Errors: `NO_EVIDENCE`,
 `EVIDENCE_ACTIVE`, `EVIDENCE_NOT_ACTIVE`.
+
+#### Portable report (spec 044-A)
+
+Every `export` also writes a self-contained QA report for people who do not have Nautaz:
+`report.html` (opens offline with a double click: summary, conditions, steps, assertions with
+visual diffs, findings, console, network, frames, charts with a table view, filters; since 0.7.0
+a replay of the session and the session as a repeatable Gherkin case + plan, see
+`references/gherkin.md` «Promote») and
+`ctrf-report.json` (CTRF 0.3.0), in the same session folder. `exportPreview` (no lease, writes
+nothing) returns the manifest of what the export would contain, so you or the user can check it
+first. Options (only with `export`/`exportPreview`):
+
+- `format` `html`/`zip`/`auto` (auto): above `maxHtmlBytes` (64 KiB–1 GiB, 20 MiB) `auto`
+  writes `report.zip` (`index.html`, `data/<id>.png`, `ctrf-report.json`).
+- `profile` `share` (default: also hides file names and local paths) or `full`.
+- `locale` `en`/`es` (parameter > brand > `en`).
+- `exclude`: manifest item ids to leave out (a frame whose pixels show something private:
+  **text is redacted, pixels are not**). `sections`: `{"frames":false,…}` hides `conditions`,
+  `charts`, `steps`, `replay`, `assertions`, `findings`, `case`, `console`, `network` or `frames`.
+- `expect`: the preview's `manifestHash`; if anything changed (new evidence, files or options)
+  the export fails with `EXPORT_CHANGED` instead of writing something else. Preview with the
+  **same options** you will export with (they are part of the hash).
+- `brand`: a saved brand id (see `artifacts` report brands) or an inline brand object
+  (`nautaz.report-brand/v1`, example in `assets/report-brand.example.json`). Without it the
+  saved default brand applies, else the built-in Nautaz brand.
+- `compare` (since 0.7.0): the session id of an earlier export of the same flow. The report's
+  «Diagnostics» section then compares lab metrics (median of each run's samples, difference,
+  `partial` with the reason when one side has no data; a notice when viewport, network, CPU or
+  emulation differ). Unknown session: `COMPARE_NOT_FOUND`.
+
+**Diagnostics section** (since 0.7.0): a network waterfall on one time axis (connection,
+waiting and download phases from Resource Timing when a `metrics` call recorded them; else a
+start→end bar and the reason, e.g. a cross-origin response without `Timing-Allow-Origin`), each
+request and console error linked to the step that was running, a steps ↔ requests ↔ console
+table and the lab metrics of the run (every `metrics` and `trace stop` call is one sample;
+call `metrics` after loading and after the action you care about). Every export also writes
+`diagnostics.json` (what `compare` reads) and, when the session has `audit` findings,
+`report.sarif` (SARIF 2.1.0, also inside the ZIP; the export result has `report.sarif`).
+`sections:{"diagnostics":false}` hides it.
+
+```json
+{"method":"evidence","params":{"space":"SP","action":"exportPreview","format":"html","locale":"es"}}
+{"method":"evidence","params":{"space":"SP","action":"export","format":"html","locale":"es","expect":"a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1a3f1","exclude":["frame-000003"]}}
+{"method":"evidence","params":{"space":"SP","action":"export","brand":"acme","sections":{"network":false}}}
+{"method":"evidence","params":{"space":"SP","action":"export","compare":"7d0c2f4e-5b1a-4c3e-9a77-2f1b6c0d9e11"}}
+```
+
+```jsonc
+// exportPreview
+{"schema":"nautaz.report-export/v1","manifestHash":"3f9c…","format":"html","profile":"share","locale":"es",
+ "brand":{"id":"nautaz","source":"builtin","warnings":[]},
+ "summary":{"steps":15,"failedSteps":2,"assertions":2,"findings":1,"consoleErrors":1,"attachments":14},
+ "redaction":{"count":24},
+ "items":[{"id":"frame-000001","kind":"frame","seq":1,"bytes":4367,"sha256":"e807…","included":true,
+           "note":"visualContentNotRedacted"},{"id":"diff-000010","kind":"diff",…}]}
+// export: the 038 fields plus
+{"report":{"format":"html","path":"/…/evidence/<session>/report.html","bytes":512345,"sha256":"…",
+  "ctrf":"/…/evidence/<session>/ctrf-report.json","manifestHash":"3f9c…","redactions":24,
+  "locale":"es","profile":"share","brand":{"id":"nautaz","source":"builtin","warnings":[]}}}
+```
+
+The report page has a strict CSP (one hashed script, images as `data:`), never loads anything
+from the network and never re-runs the session. Report statuses: `pass`, `fail`, `review` (a
+person decides; accessibility follows WCAG-EM: an automated pass is not a conformance claim),
+`unsupported`, `skipped`; severities `critical`/`serious`/`moderate`/`minor`/`info`. A plain
+`export` that cannot build the report still succeeds and returns `reportError`.
 
 ### `record` (lease; needs a build with `--features cef-engine,recording`)
 
@@ -1339,6 +1548,48 @@ Effective fps of page paints is capped by the 15 fps windowless frame rate.
  "perCommandPaths":false,"changed":["recordings"]}
 ```
 
+#### Report brands (spec 044-A)
+
+Named brands for the evidence report, saved in `<config>/report-brands.json` (logos copied
+by content to `<config>/report-brand/`, shared between brands). Ids `[a-z0-9-]{1,40}`, at most
+32; `nautaz` is the built-in brand (read-only, always listed first). Actions:
+`reportBrands`; `reportBrand` `id`; `previewReportBrand` `brand` (+ `id`; writes nothing);
+`setReportBrand` `id` + partial `brand` (`name`, `issuer` and `recipient` `{name, url?, logo?}`,
+`colors` (`primary`, `accent`, `text`, `background`, `surface`, `border`, `danger`, `warning`,
+`info` as `#RRGGBB`), `footer`, `locale`; `null` removes a field); `deleteReportBrand` `id`;
+`setDefaultReportBrand` `id` (`null` or `"nautaz"` = built-in); `resetReportBrand` `id` +
+`fields?`. Logos: PNG/JPEG/WebP/SVG ≤ 512 KiB, absolute paths, or names in the uploads folder
+with `logoRoot:"uploads"`. Colors without enough contrast are adjusted and reported as
+`brandingWarning`; the "Generated with Nautaz Browser" credit always stays. Change brands only
+when the user asks. The user can also manage them in the window («Ajustes → Informes»: list,
+editor, color picker with an eyedropper, contrast check); it uses these same actions.
+
+```json
+{"method":"artifacts","params":{"action":"reportBrands"}}
+{"method":"artifacts","params":{"action":"previewReportBrand","brand":{"name":"Acme QA","colors":{"primary":"#0055AA"}}}}
+{"method":"artifacts","params":{"action":"setReportBrand","id":"acme","brand":{"name":"Acme QA","issuer":{"name":"Acme Corp","url":"https://acme.example"},"colors":{"primary":"#0055AA"},"footer":"Confidential","locale":"en"}}}
+{"method":"artifacts","params":{"action":"setDefaultReportBrand","id":"acme"}}
+{"method":"artifacts","params":{"action":"reportBrand","id":"acme"}}
+{"method":"artifacts","params":{"action":"resetReportBrand","id":"acme","fields":["footer"]}}
+{"method":"artifacts","params":{"action":"setDefaultReportBrand","id":null}}
+{"method":"artifacts","params":{"action":"deleteReportBrand","id":"acme"}}
+```
+
+```jsonc
+// setReportBrand with a logo from the uploads folder
+{"action":"setReportBrand","id":"globex","logoRoot":"uploads",
+ "brand":{"name":"Globex","issuer":{"name":"Globex Inc","logo":"globex.png"}}}
+// reportBrand
+{"id":"acme","name":"Acme QA","readOnly":false,"default":true,
+ "fields":{"issuer":{"source":"saved","name":"Acme Corp","logo":{"mime":"image/png","bytes":2048,"sha256":"…"}},
+           "colors":{"primary":{"source":"saved","requested":"#0055AA","used":"#0055AA"},…}},
+ "warnings":[]}
+```
+
+Errors: `BRAND_NOT_FOUND` (also an unknown `brand` id on export: no silent fallback),
+`BRAND_READ_ONLY`, `BRAND_LIMIT`, `BRAND_STORE_INVALID`, `BRAND_LOGO_NOT_FOUND`,
+`BRAND_LOGO_INVALID`, `PATH_NOT_ALLOWED`.
+
 Upload limits: global (not per space), each limit 1 MiB–64 GiB and the total ≥ the per-file
 limit (`INVALID_ARGUMENT` otherwise; a missing field keeps its saved/default value). Precedence
 per limit: `NAUTAZ_UPLOAD_MAX_FILE_BYTES`/`NAUTAZ_UPLOAD_MAX_TOTAL_BYTES` (whole bytes; invalid
@@ -1394,6 +1645,57 @@ double-click, strip, Esc) or from an agent; `source` says which.
 - `status.layout` (per space, with `maximized`) and `capabilities.layout` report the same state.
   With F38 evidence active, the commands are logged on the maximized space.
 
+## Review groups (spec 043-A)
+
+### `group` (no space; `navigate` respects each member's lease) — responsive review
+
+A group is 2–4 spaces opened at once with different viewports (mobile, tablet, desktop) so one
+page can be reviewed side by side. The first member is the leader. Scroll and URL sync are
+off by default and opt-in. MCP: `workspace` `action:"group"` (`create`, `list`, `status`,
+`dissolve`, `presets`) and `act` `action:"group"` (`navigate`, `sync`, `update`), parameters in a
+`group` object (`capabilities.group.mcp`); `setPreset`/`resetPresets` are the user's (CLI,
+socket, window).
+
+| `action` | Params | Result |
+| --- | --- | --- |
+| `create` | `presets` (2–4: `"mobile"`, `"tablet"`, `"desktop"` or `{width,height,dpr,touch}`, no duplicates), `url?`, `name?`, `scroll?`, `navigation?` | `{group:{id, name, leader, generation, members:[{space, preset, leader}], sync, stats}, navigation?}` |
+| `list` | none | `{groups:[…], presets:[…]}` |
+| `status` | `group` | `{group, members:[{space, url, title, phase, viewport, dpr, touch, leaseOwner}]}` |
+| `update` | `group`, `leader?`, `name?` | `{group}` |
+| `sync` | `group`, `scroll?`, `navigation?` | `{group}`; `sync.mode` `independent`/`mixed`/`synced` |
+| `navigate` | `group`, `url` (http/https), `leases?` (`{space: token}`) | `{members:[{space, ok, error?}], succeeded, failed}` |
+| `dissolve` | `group`, `close?` (false) | the spaces stay unless `close:true` |
+| `presets` | none | `{presets:[{id, preset, saved, default}]}` |
+| `setPreset` | `id`, `preset:{width,height,dpr,touch}` | saved for the user in `<config>/viewports.json` (0600) |
+| `resetPresets` | `ids?` (all) | back to the defaults (mobile 390×844 DPR 3 touch, tablet 820×1180 DPR 2 touch, desktop 1440×900 DPR 1) |
+
+```json
+{"method":"group","params":{"action":"create","presets":["mobile","tablet","desktop"],"url":"https://example.com/"}}
+{"method":"group","params":{"action":"sync","group":"g1","scroll":true,"navigation":true}}
+{"method":"group","params":{"action":"navigate","group":"g1","url":"https://example.com/precios","leases":{"SP2":"TOKEN"}}}
+{"method":"group","params":{"action":"status","group":"g1"}}
+{"method":"group","params":{"action":"dissolve","group":"g1","close":true}}
+```
+
+- Capacity is checked before anything is created: over the 8-space limit, `SPACE_LIMIT` with
+  `needed`, `free`, `fits` and `closeToFit`, and no space is opened. A failure halfway closes
+  what was created (`details.groupRolledBack`).
+- Scroll sync follows the member that scrolled (the leader when several did): the element with
+  a unique `id` nearest the top of the viewport and its offset, else the scroll fraction. Top
+  document only. A member leased by someone else is skipped (`skippedLeased`), never moved; `group.stats.scroll` counts it (`skippedLeased`, `echoesSuppressed`, …).
+- URL sync repeats a member's http(s) navigation in the others (activity source `group`); a
+  `navigate` on a synced member returns `result.group.members`. Echoes are discarded by
+  generation, so nothing bounces.
+- Closing the leader promotes the next member; with fewer than 2 members left the group
+  dissolves. `status` of a member space carries `group:{id, leader}`.
+- Every member command keeps the client of the `group` request in `activity` (`client`, `via`,
+  `connection`); member navigations are `source:"group"`. What the group's own sync does has
+  `client:"group"`, `via:"group"` (`activity` `from:["group"]`). A paused connection gets
+  `CONNECTION_PAUSED` for every `group` action but `list`/`status`/`presets`; closing a member
+  that runs on a QA profile (`dissolve close:true`) saves and frees the profile.
+- The desktop window has the same through «Grupo responsive», the group bar and Settings
+  «Viewports»; both edit the same saved presets.
+
 ## Canopy design tools
 
 ### `canopy` (reads: no lease; overlay changes: lease)
@@ -1441,8 +1743,9 @@ with `pointer-events:none`.
 | `draw` | `verb` `add` (default) + `shape` (below); `list`; `remove` `id`; `undo`; `clear` | `{shape}` / `{shapes,count}` / `{removed,count}` |
 | `highlight` | `ref` or `selector` (or `x`,`y`,`width`,`height`), `label?`, `step?` (1–999), `color?`, `persist?` | `{shape}` (kind `highlight`, follows its element) |
 | `laser` | `x`, `y`, `durationMs?` (1500, 100–10000) | transient pointer, not kept in state |
-| `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via,transitions,transitionsFinished,transitionsFinishedAfter,runningAnimations}}` |
-| `align` | `from`, `to` (each one of `ref`/`selector`/`text`/`role`+`name?`), `axis` (`x`\|`y`, required), `mode?` (`center` default, `start`, `end`), `tolerance?` (px, 0–1000), `limit?` (50, ≤200 pairs) | `{align:{axis,mode,pairing,pairs:[{from:{ref,coordinate},to:{ref,coordinate},delta}],total,truncated,summary:{pairs,maxAbsDelta,minDelta,maxDelta,meanDelta,tolerance?,withinTolerance?,allWithinTolerance?}}}` |
+| `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100); `expect?` (spec 043: `{property: value}`, see below) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via,transitions,transitionsFinished,transitionsFinishedAfter,runningAnimations},proposedCheck?}` |
+| `align` | `from`, `to` (each one of `ref`/`selector`/`text`/`role`+`name?`), `axis` (`x`\|`y`, required), `mode?` (`center` default, `start`, `end`), `tolerance?` (px, 0–1000), `limit?` (50, ≤200 pairs), `assert?` (needs `tolerance`) | `{align:{axis,mode,pairing,pairs:[{from:{ref,coordinate},to:{ref,coordinate},delta}],total,truncated,summary:{pairs,maxAbsDelta,minDelta,maxDelta,meanDelta,tolerance?,withinTolerance?,allWithinTolerance?}},finding?,proposedCheck?}` |
+| `compare` | `spaces` (1–3 other spaces), `read` (`style`\|`align`) + that read's fields (no `ref`) | `{read,base,spaces:[{space,status,viewport,…}],comparable,differences:[{field,values:{space:value}}],same}` |
 
 Shapes for `draw add`: `rect`/`ellipse`/`highlight` take `x,y,width,height` or `ref`/`selector`;
 `line`/`arrow` take `from`/`to` points; `text` takes `x,y,text` (≤500 chars, `\n` for lines);
@@ -1470,6 +1773,9 @@ lines/markers), `opacity` (0.05–1), `label`, `step`; `anchor` `document` (foll
 {"method":"canopy","params":{"space":"SP","action":"style","selector":".chip","pseudo":"::before","properties":["border-radius","width"]}}
 {"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":"th.mat-column-name span"},"to":{"selector":"td.mat-column-name"},"axis":"x","tolerance":1}}
 {"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":".label"},"to":{"selector":".value"},"axis":"y","mode":"start"}}
+{"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":"h2.title"},"to":{"selector":"#city"},"axis":"x","mode":"start","tolerance":0.5,"assert":true}}
+{"method":"canopy","params":{"space":"MOBILE","action":"compare","spaces":["DESKTOP"],"read":"style","selector":".cta","properties":["font-size","padding-top"]}}
+{"method":"canopy","params":{"space":"MOBILE","action":"compare","spaces":["TABLET","DESKTOP"],"read":"align","from":{"selector":"h2.title"},"to":{"selector":"#city"},"axis":"x","mode":"start","tolerance":0.5}}
 ```
 
 **`style` (spec 041).** Read-only computed CSS (`getComputedStyle`, resolved values) of each
@@ -1502,6 +1808,33 @@ with every `to` element (`pairing:"oneToMany"`, e.g. a header label against ever
 column); equal counts pair by index (`byIndex`); anything else → `INVALID_ARGUMENT` with both
 counts. Only visible matches count; an empty side → `NO_MATCH`. `delta = to − from` in document
 CSS px; the summary covers every pair even past `limit`.
+
+**`align` as a finding and a check (spec 043 R06).** With `tolerance` the result adds `finding`
+(the audit finding model: rule `align.<axis>.<mode>`, `pass`/`fail`, worst `|Δ|` in CSS px,
+`tolerance`, `locator` = the `to` side, `related` = the `from` side, stable `fingerprint`) and,
+when both sides use `selector`/`text`/`role`+`name` (not refs), `proposedCheck`: the same
+`canopy align` with `"assert":true` as a plan step (`{"op":"canopy",…}`). `assert:true` fails
+with `EXPECT_FAILED` (`reason:"misaligned"`, `expected`, `actual`, `outOfTolerance` pairs,
+`finding`) when a pair is out of tolerance; a missing element is still `NO_MATCH`, never a
+measurement failure. Keep the check in a plan: it fails on the defect and passes once fixed.
+
+**`style` as a check (spec 043 R06).** One visible match, explicit `properties` and a
+persistent locator (not a ref) → `proposedCheck`: the same read with `expect` = the values read
+now (`{"op":"canopy","action":"style",…,"expect":{…}}`). With `expect` (its keys become the
+properties when `properties` is omitted; otherwise each key must be listed) the read is an
+assertion: every match must have those values (whitespace-normalized) or it fails with
+`EXPECT_FAILED` (`reason:"styleMismatch"`, `actual` = the first mismatching match,
+`mismatches`); nothing matched → `NO_MATCH`.
+
+**`compare` (spec 043 R03).** Runs one `style` or `align` read in `space` and in each of
+`spaces` (2–4 in total, e.g. the mobile, tablet and desktop spaces of the same page) and diffs
+them. Each space answers on its own with its `viewport` profile: `ok` (style: `ref`, `selector`,
+`rect`, `values`; align: `summary`, `pairs`, `finding`), `notFound`, `ambiguous` (style: `total`
+and up to 5 `matches` with `ref`/`selector`/`rect` to narrow the locator; align: the pairing
+error) or `error`. `differences` lists the fields whose values differ between the `ok` spaces
+(style: `box.width`, `box.height` and each property; align: the `summary.*` fields) with the
+value of each space; `same` lists the equal ones. Read-only, no lease; refs are refused (they
+belong to one space).
 
 **`font` matching (spec 041).** `rendered` is the platform font name stored in the font file
 (`renderedNote`): for a variable font it is the name of its default instance (a variable

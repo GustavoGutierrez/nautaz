@@ -8,6 +8,9 @@ use std::time::Instant;
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub id: String,
+    /// Spec 042-B: who sends it (attribution only; see `connections`).
+    #[serde(default)]
+    pub client: Option<ClientTag>,
     #[serde(flatten)]
     pub command: Command,
 }

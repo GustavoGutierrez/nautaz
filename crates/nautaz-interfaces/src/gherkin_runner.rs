@@ -14,6 +14,8 @@ use crate::gherkin::params::canonical_secret_name;
 use crate::gherkin::steps::registry;
 use crate::gherkin::steps::{Registry, Resolved, registry_for};
 use crate::gherkin::suggest;
+pub use crate::gherkin_ci::Attempt;
+use crate::gherkin_ci::{Failure, scenario_failure, scenario_status};
 use gherkin::{Feature, GherkinEnv, Scenario, Step};
 use nautaz_protocol::{CommandError, ElementState, MAX_TIMEOUT_MS, is_interactive_role};
 use serde_json::{Value, json};
@@ -89,18 +91,29 @@ impl StepResult {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ScenarioResult {
     pub name: String,
     pub tags: Vec<String>,
     pub steps: Vec<StepResult>,
     pub duration_ms: u64,
     pub error: Option<String>,
+    /// Spec 044-B: code of `error` (a scenario-level failure, e.g. `GHERKIN_DAEMON`).
+    pub error_code: Option<String>,
+    /// Spec 044-B: earlier failed attempts when `--retries` ran it again.
+    pub attempts: Vec<Attempt>,
+    /// Spec 044-B: the code that stopped the run before this scenario (`CANCELLED`,
+    /// `GHERKIN_DAEMON`…): it never ran.
+    pub not_run: Option<String>,
+    /// Spec 044-B: `--evidence` export of its space (`dir`, `timeline`, `report`, `ctrf`).
+    pub evidence: Option<Value>,
 }
 
 impl ScenarioResult {
     pub fn passed(&self) -> bool {
-        self.error.is_none() && self.steps.iter().all(|step| step.error.is_none())
+        self.not_run.is_none()
+            && self.error.is_none()
+            && self.steps.iter().all(|step| step.error.is_none())
     }
 }
 
@@ -123,7 +136,14 @@ impl RunReport {
             .count()
     }
     pub fn failed_scenarios(&self) -> usize {
-        self.scenarios.len() - self.passed_scenarios()
+        self.scenarios.len() - self.passed_scenarios() - self.skipped_scenarios()
+    }
+    /// Spec 044-B: scenarios that never ran because the run stopped.
+    pub fn skipped_scenarios(&self) -> usize {
+        self.scenarios
+            .iter()
+            .filter(|scenario| scenario.not_run.is_some())
+            .count()
     }
 }
 
@@ -515,21 +535,29 @@ pub fn json_report(feature: &str, path: &str, scenarios: &[ScenarioResult]) -> V
         .iter()
         .map(|scenario| scenario.steps.iter().filter(|step| step.reported()).count())
         .sum::<usize>();
-    let failed = scenarios.len() - passed;
+    let skipped = scenarios.iter().filter(|s| s.not_run.is_some()).count();
+    let failed = scenarios.len() - passed - skipped;
+    let flaky = scenarios
+        .iter()
+        .filter(|s| scenario_status(s) == "flaky")
+        .count();
     json!({
         "feature": feature,
         "path": path,
-        "status": if failed == 0 { "passed" } else { "failed" },
+        "status": if failed == 0 && skipped == 0 { "passed" } else { "failed" },
         "summary": {
             "scenarios": scenarios.len(),
             "passed": passed,
             "failed": failed,
+            "skipped": skipped,
+            "flaky": flaky,
             "steps": steps
         },
-        "scenarios": scenarios.iter().map(|scenario| json!({
+        "scenarios": scenarios.iter().map(|scenario| {
+            let mut entry = json!({
             "name": scenario.name,
             "tags": scenario.tags,
-            "status": if scenario.passed() { "passed" } else { "failed" },
+            "status": if scenario.not_run.is_some() { "skipped" } else if scenario.passed() { "passed" } else { "failed" },
             "durationMs": scenario.duration_ms,
             "error": scenario.error,
             "steps": scenario.steps.iter().filter(|step| step.reported()).map(|step| {
@@ -551,7 +579,34 @@ pub fn json_report(feature: &str, path: &str, scenarios: &[ScenarioResult]) -> V
                 }
                 entry
             }).collect::<Vec<_>>()
-        })).collect::<Vec<_>>()
+            });
+            // Spec 044-B: why it failed, retries and the evidence report.
+            if let Some((failure, _)) = scenario_failure(scenario) {
+                entry["failure"] = json!(failure.as_str());
+            }
+            if scenario_status(scenario) == "flaky" {
+                entry["flaky"] = json!(true);
+            }
+            if !scenario.attempts.is_empty() {
+                entry["attempts"] = json!(scenario.attempts.iter().map(|a| {
+                    let mut attempt = json!({
+                        "failure": a.failure.as_str(), "error": a.message, "durationMs": a.duration_ms,
+                    });
+                    // Spec 044-C: the failed attempt's own evidence report.
+                    if let Some(evidence) = &a.evidence {
+                        attempt["evidence"] = evidence.clone();
+                    }
+                    attempt
+                }).collect::<Vec<_>>());
+            }
+            if let Some(reason) = &scenario.not_run {
+                entry["notRun"] = json!(reason);
+            }
+            if let Some(evidence) = &scenario.evidence {
+                entry["evidence"] = evidence.clone();
+            }
+            entry
+        }).collect::<Vec<_>>()
     })
 }
 
@@ -565,17 +620,14 @@ fn xml_escape(value: &str) -> String {
 }
 
 pub fn junit_report(feature: &str, scenarios: &[ScenarioResult]) -> String {
-    let failures = scenarios
-        .iter()
-        .filter(|scenario| !scenario.passed())
-        .count();
+    let (failures, errors, skipped) = crate::gherkin_ci::junit_counts(scenarios);
     let total_time = scenarios
         .iter()
         .map(|scenario| scenario.duration_ms as f64 / 1000.0)
         .sum::<f64>();
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     xml.push_str(&format!(
-        "<testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"0\" skipped=\"0\" time=\"{total_time:.3}\">\n",
+        "<testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"{errors}\" skipped=\"{skipped}\" time=\"{total_time:.3}\">\n",
         xml_escape(feature),
         scenarios.len(),
         failures
@@ -627,17 +679,8 @@ pub fn junit_report(feature: &str, scenarios: &[ScenarioResult]) -> String {
                 xml_escape(&output)
             ));
         }
-        let failure = scenario
-            .error
-            .clone()
-            .or_else(|| scenario.steps.iter().find_map(|step| step.error.clone()));
-        if let Some(failure) = failure {
-            xml.push_str(&format!(
-                "    <failure message=\"{}\">{}</failure>\n",
-                xml_escape(&failure),
-                xml_escape(&failure)
-            ));
-        }
+        // Spec 044-B: failure class, skipped and Surefire retries.
+        xml.push_str(&crate::gherkin_ci::junit_outcome(scenario));
         xml.push_str("  </testcase>\n");
     }
     xml.push_str("</testsuite>\n");
@@ -674,11 +717,15 @@ fn redact_report(report: &mut RunReport, secrets: &SecretStore) {
 pub fn human_summary(report: &RunReport) -> String {
     let mut output = format!("Feature: {}\n  {}\n", report.feature, report.path);
     for scenario in &report.scenarios {
+        let label = match scenario_status(scenario) {
+            "passed" => "PASS".to_string(),
+            "flaky" => format!("FLAKY (passed after {} retries)", scenario.attempts.len()),
+            "skipped" => "SKIP (not run)".to_string(),
+            other => format!("FAIL ({other})"),
+        };
         output.push_str(&format!(
-            "  {} {} ({} ms)\n",
-            if scenario.passed() { "PASS" } else { "FAIL" },
-            scenario.name,
-            scenario.duration_ms
+            "  {label} {} ({} ms)\n",
+            scenario.name, scenario.duration_ms
         ));
         for step in scenario.steps.iter().filter(|step| step.reported()) {
             output.push_str(&format!(
@@ -697,10 +744,11 @@ pub fn human_summary(report: &RunReport) -> String {
         }
     }
     output.push_str(&format!(
-        "Summary: {} scenarios, {} passed, {} failed, {} ms\n",
+        "Summary: {} scenarios, {} passed, {} failed, {} skipped, {} ms\n",
         report.scenarios.len(),
         report.passed_scenarios(),
         report.failed_scenarios(),
+        report.skipped_scenarios(),
         report.duration_ms
     ));
     output
@@ -815,6 +863,12 @@ struct Runner {
     allow_console_errors: Vec<String>,
     /// Spec 031 R3: element lookup, `expect` and load waits.
     step_timeout_ms: u64,
+    /// Spec 044-B: the space running now, for the signal watcher's `cancel`.
+    current_space: std::sync::Arc<Mutex<Option<String>>>,
+    /// Spec 044-B: `--evidence` with the report locale.
+    evidence: Option<Option<String>>,
+    /// Spec 044-C: the project cell's viewport, over the feature's own size.
+    viewport: Option<(u32, u32)>,
 }
 
 impl Runner {
@@ -828,13 +882,26 @@ impl Runner {
         for attempt in 0..40 {
             match self.call("space.create", params.clone()) {
                 Ok(created) => {
-                    return created
+                    let space = created
                         .get("space")
                         .and_then(Value::as_str)
                         .map(str::to_string)
                         .ok_or_else(|| {
                             CommandError::new("GHERKIN_DAEMON", "space.create returned no space")
-                        });
+                        })?;
+                    if let Ok(mut current) = self.current_space.lock() {
+                        *current = Some(space.clone());
+                    }
+                    if self.evidence.is_some() {
+                        // The report is evidence: without it the run still counts.
+                        if let Err(error) = self.call(
+                            "evidence",
+                            json!({"space": space, "action": "start", "captureFrames": true}),
+                        ) {
+                            eprintln!("evidence start {space}: {}: {}", error.code, error.message);
+                        }
+                    }
+                    return Ok(space);
                 }
                 Err(error)
                     if attempt < 39 && error.message.contains("Maximum 8 live/closing spaces") =>
@@ -867,6 +934,7 @@ impl Runner {
             .collect();
         let mut steps: Vec<StepResult> = Vec::new();
         let mut error = None;
+        let mut evidence = None;
         // Spec 031 R2: the shared Background failed in an earlier scenario of the Rule.
         if let Some(group) = shared.as_deref()
             && group.ready == Some(false)
@@ -891,6 +959,7 @@ impl Runner {
                 steps,
                 duration_ms: started.elapsed().as_millis() as u64,
                 error: None,
+                ..Default::default()
             });
         }
         // Load errors (unknown, ambiguous, bad parameter or argument) fail the scenario
@@ -920,6 +989,7 @@ impl Runner {
                 steps,
                 duration_ms: started.elapsed().as_millis() as u64,
                 error: None,
+                ..Default::default()
             });
         }
         let space = match shared.as_deref_mut() {
@@ -927,13 +997,17 @@ impl Runner {
                 space: Some(space), ..
             }) => space.clone(),
             Some(group) => {
-                let viewport = scenario_viewport(&prepared);
+                let viewport = self
+                    .viewport
+                    .unwrap_or_else(|| scenario_viewport(&prepared));
                 let space = self.create_space(viewport.0, viewport.1)?;
                 group.space = Some(space.clone());
                 space
             }
             None => {
-                let viewport = scenario_viewport(&prepared);
+                let viewport = self
+                    .viewport
+                    .unwrap_or_else(|| scenario_viewport(&prepared));
                 self.create_space(viewport.0, viewport.1)?
             }
         };
@@ -946,7 +1020,16 @@ impl Runner {
             result.captures = resolved.captures.clone();
             if error.is_none() {
                 let step_started = Instant::now();
-                match self.execute_step(&space, &resolved.action) {
+                // Spec 044-B: SIGINT/SIGTERM stop the run at the next step.
+                let outcome = if nautaz_runtime::signals::termination_requested() {
+                    Err(CommandError::new(
+                        "CANCELLED",
+                        "the runner received a termination signal",
+                    ))
+                } else {
+                    self.execute_step(&space, &resolved.action)
+                };
+                match outcome {
                     Ok(()) => result.status = "passed".into(),
                     Err(step_error) => self.fail(&mut result, &step_error),
                 }
@@ -968,23 +1051,66 @@ impl Runner {
                 }
             }
             None => {
+                evidence = self.export_evidence(&space);
                 if let Err(message) = self.close_space(&space) {
                     error.get_or_insert(message);
                 }
             }
         }
         let steps_failed = steps.iter().any(|step| step.error.is_some());
+        let error = if steps_failed { None } else { error };
         Ok(ScenarioResult {
             name: self.secrets.redact(&scenario.name),
             tags: scenario.tags.clone(),
             steps,
             duration_ms: started.elapsed().as_millis() as u64,
-            error: if steps_failed { None } else { error },
+            error_code: error.as_ref().map(|_| "GHERKIN_DAEMON".to_string()),
+            error,
+            evidence,
+            ..Default::default()
         })
+    }
+
+    /// Spec 044-B: `--evidence`: export the space's evidence and portable report.
+    fn export_evidence(&self, space: &str) -> Option<Value> {
+        let locale = self.evidence.as_ref()?;
+        let _ = self.call("evidence", json!({"space": space, "action": "stop"}));
+        // The plain export writes timeline.json and the report (English); a report option
+        // (the locale) rewrites only the report.
+        let plain = self.call("evidence", json!({"space": space, "action": "export"}));
+        let mut result = match plain {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("evidence export {space}: {}: {}", error.code, error.message);
+                return None;
+            }
+        };
+        if let Some(locale) = locale {
+            match self.call(
+                "evidence",
+                json!({"space": space, "action": "export", "locale": locale}),
+            ) {
+                Ok(localized) => result["report"] = localized["report"].clone(),
+                Err(error) => {
+                    eprintln!("evidence export {space}: {}: {}", error.code, error.message)
+                }
+            }
+        }
+        Some(json!({
+            "dir": result["dir"],
+            "timeline": result["timeline"],
+            "report": result["report"]["path"],
+            "ctrf": result["report"]["ctrf"],
+        }))
     }
 
     /// Close a space; the error message is redacted.
     fn close_space(&self, space: &str) -> Result<(), String> {
+        if let Ok(mut current) = self.current_space.lock()
+            && current.as_deref() == Some(space)
+        {
+            *current = None;
+        }
         self.call("space.close", json!({"space": space}))
             .map(|_| ())
             .map_err(|close_error| {
@@ -1418,11 +1544,62 @@ fn finish_shared(runner: &Runner, shared: Option<SharedSpace>, results: &mut [Sc
     let Some(space) = shared.and_then(|group| group.space) else {
         return;
     };
+    // Spec 044-B: one evidence session for the whole Rule, on its last scenario.
+    let evidence = runner.export_evidence(&space);
+    if let Some(last) = results.last_mut() {
+        last.evidence = evidence;
+    }
     if let Err(message) = runner.close_space(&space)
         && let Some(last) = results.last_mut()
         && last.passed()
     {
         last.error = Some(message);
+        last.error_code = Some("GHERKIN_DAEMON".into());
+    }
+}
+
+/// Spec 044-B: a scenario the daemon could not run at all (no space).
+fn infrastructure_result(
+    scenario: &ExpandedScenario,
+    error: &CommandError,
+    secrets: &SecretStore,
+) -> ScenarioResult {
+    ScenarioResult {
+        name: secrets.redact(&scenario.name),
+        tags: scenario.tags.clone(),
+        error: Some(secrets.redact(&format!("{}: {}", error.code, error.message))),
+        error_code: Some(error.code.clone()),
+        ..Default::default()
+    }
+}
+
+/// Spec 044-B: a scenario left out because the run stopped (cancel or infrastructure).
+fn not_run_result(
+    scenario: &ExpandedScenario,
+    code: &str,
+    secrets: &SecretStore,
+) -> ScenarioResult {
+    ScenarioResult {
+        name: secrets.redact(&scenario.name),
+        tags: scenario.tags.clone(),
+        not_run: Some(code.to_string()),
+        ..Default::default()
+    }
+}
+
+/// Spec 044-B: the code that stops the run after this scenario, if any.
+fn stop_code(result: &ScenarioResult) -> Option<String> {
+    match scenario_failure(result) {
+        Some((Failure::Cancelled, _)) => Some("CANCELLED".into()),
+        Some((Failure::Infrastructure, _)) => Some(
+            result
+                .error_code
+                .clone()
+                .or_else(|| result.steps.iter().find_map(|s| s.code.clone()))
+                .unwrap_or_else(|| "GHERKIN_DAEMON".into()),
+        ),
+        _ if nautaz_runtime::signals::termination_requested() => Some("CANCELLED".into()),
+        _ => None,
     }
 }
 
@@ -1497,10 +1674,13 @@ fn select_scenarios(scenarios: Vec<ExpandedScenario>, filter: &TagFilter) -> Vec
 }
 
 fn load(options: &GherkinOptions) -> Result<Loaded, CommandError> {
-    let source = read_feature(&options.feature)?;
+    load_source(read_feature(&options.feature)?, &options.tags)
+}
+
+fn load_source(source: String, tags: &[String]) -> Result<Loaded, CommandError> {
     let (feature, language) = parse_feature_with_language(&source)?;
     let scenarios = expand_feature(&feature)?;
-    let filter = TagFilter::parse(&options.tags)?;
+    let filter = TagFilter::parse(tags)?;
     let scenarios = select_scenarios(scenarios, &filter);
     Ok(Loaded {
         source,
@@ -1527,6 +1707,56 @@ fn base_url(options: &GherkinOptions) -> Result<Option<Url>, CommandError> {
     }
 }
 
+/// Spec 044-B: SIGINT/SIGTERM during a run cancel the running space through the daemon
+/// (`cancel`), so a long wait ends now; the runner then stops, writes its reports and
+/// exits 5.
+struct CancelWatcher {
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CancelWatcher {
+    fn start(runner: &Runner) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        nautaz_runtime::signals::install_termination_handlers();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let current = runner.current_space.clone();
+        let socket = runner.socket.clone();
+        let handle = std::thread::Builder::new()
+            .name("nautaz-gherkin-cancel".into())
+            .spawn(move || {
+                let mut cancelled: Option<String> = None;
+                while !flag.load(Ordering::Relaxed) {
+                    if nautaz_runtime::signals::termination_requested() {
+                        let space = current.lock().ok().and_then(|c| c.clone());
+                        if let Some(space) = space
+                            && cancelled.as_deref() != Some(space.as_str())
+                        {
+                            let _ = daemon_call(
+                                &socket,
+                                "cancel",
+                                &json!({"space": space, "reason": "gherkin runner stopped by a signal"}),
+                                "gherkin-cancel",
+                            );
+                            cancelled = Some(space);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            })
+            .ok();
+        Self { done, handle }
+    }
+
+    fn stop(mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// A run: the report plus what Cucumber Messages need.
 pub struct Execution {
     pub report: RunReport,
@@ -1540,8 +1770,27 @@ pub struct Execution {
     registry: &'static Registry,
 }
 
+fn unix_ms(time: std::time::SystemTime) -> u64 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub fn execute(options: &GherkinOptions) -> Result<RunReport, CommandError> {
     execute_run(options).map(|execution| execution.report)
+}
+
+/// Spec 044-C: a feature run for a project cell, with its start and stop (unix ms).
+pub(crate) fn execute_feature(
+    options: &GherkinOptions,
+) -> Result<(RunReport, u64, u64), CommandError> {
+    execute_run(options).map(|execution| {
+        (
+            execution.report,
+            unix_ms(execution.started),
+            unix_ms(execution.finished),
+        )
+    })
 }
 
 fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
@@ -1555,12 +1804,21 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
         secrets,
         allow_console_errors: options.allow_console_errors.clone(),
         step_timeout_ms: options.step_timeout_ms,
+        current_space: std::sync::Arc::new(Mutex::new(None)),
+        evidence: options.evidence.then(|| options.report_locale.clone()),
+        viewport: options.viewport,
     };
+    let watcher = CancelWatcher::start(&runner);
     let started_at = std::time::SystemTime::now();
     let started = Instant::now();
     let mut results: Vec<ScenarioResult> = Vec::new();
     let mut shared: Option<SharedSpace> = None;
+    let mut stopped: Option<String> = None;
     for scenario in &loaded.scenarios {
+        if let Some(code) = &stopped {
+            results.push(not_run_result(scenario, code, &runner.secrets));
+            continue;
+        }
         if shared.as_ref().map(|group| group.group) != scenario.shared_group {
             finish_shared(&runner, shared.take(), &mut results);
             shared = scenario.shared_group.map(|group| SharedSpace {
@@ -1569,9 +1827,44 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
                 ready: None,
             });
         }
-        results.push(runner.run_scenario(scenario, shared.as_mut())?);
+        if nautaz_runtime::signals::termination_requested() {
+            stopped = Some("CANCELLED".into());
+            results.push(not_run_result(scenario, "CANCELLED", &runner.secrets));
+            continue;
+        }
+        let mut attempts: Vec<Attempt> = Vec::new();
+        let result = loop {
+            let mut result = match runner.run_scenario(scenario, shared.as_mut()) {
+                Ok(result) => result,
+                Err(error) => infrastructure_result(scenario, &error, &runner.secrets),
+            };
+            // Spec 044-B: `--retries` re-runs assertion and timeout failures (never a
+            // @shared-space scenario: its space carries the previous attempt's state).
+            match scenario_failure(&result) {
+                Some((failure, message))
+                    if failure.retryable()
+                        && scenario.shared_group.is_none()
+                        && (attempts.len() as u32) < options.retries
+                        && !nautaz_runtime::signals::termination_requested() =>
+                {
+                    attempts.push(Attempt {
+                        failure,
+                        message,
+                        duration_ms: result.duration_ms,
+                        evidence: result.evidence.take(),
+                    });
+                }
+                _ => {
+                    result.attempts = attempts;
+                    break result;
+                }
+            }
+        };
+        stopped = stop_code(&result);
+        results.push(result);
     }
     finish_shared(&runner, shared.take(), &mut results);
+    watcher.stop();
     let mut report = RunReport {
         feature: loaded.feature.name.clone(),
         path: options.feature.display().to_string(),
@@ -1595,9 +1888,27 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
 /// Spec 025 `--dry-run`: resolve every selected step without the daemon. Secrets are
 /// checked by name only; output text is redacted with the `--secret` values given.
 pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> {
-    let registry = registry_for(options.steps.as_deref())?;
-    let loaded = load(options)?;
-    let secrets = SecretStore::from_cli(&options.secrets)?;
+    let source = read_feature(&options.feature)?;
+    dry_run_source(
+        source,
+        &options.feature.display().to_string(),
+        options.steps.as_deref(),
+        &options.tags,
+        &options.secrets,
+    )
+}
+
+/// [`dry_run`] on feature text (spec 044-B: validates a promoted case before writing it).
+pub fn dry_run_source(
+    source: String,
+    path: &str,
+    steps: Option<&Path>,
+    tags: &[String],
+    secret_specs: &[String],
+) -> Result<(Value, bool), CommandError> {
+    let registry = registry_for(steps)?;
+    let loaded = load_source(source, tags)?;
+    let secrets = SecretStore::from_cli(secret_specs)?;
     let mut ok = true;
     let scenarios: Vec<Value> = loaded
         .scenarios
@@ -1664,7 +1975,7 @@ pub fn dry_run(options: &GherkinOptions) -> Result<(Value, bool), CommandError> 
     Ok((
         json!({
             "feature": secrets.redact(&loaded.feature.name),
-            "path": options.feature.display().to_string(),
+            "path": path,
             "status": if ok { "resolved" } else { "unresolved" },
             "scenarios": scenarios,
         }),
@@ -1706,6 +2017,13 @@ fn print_json(value: &Value) {
 }
 
 pub fn run(options: &GherkinOptions) -> i32 {
+    // Spec 042-B: one session per run, shown as «nautaz-gherkin» in the window.
+    crate::client::set_client_tag(Some(nautaz_protocol::ClientTag {
+        id: crate::client::session_id("gherkin"),
+        kind: "gherkin".into(),
+        name: Some("nautaz-gherkin".into()),
+        version: Some(env!("CARGO_PKG_VERSION").into()),
+    }));
     match &options.mode {
         GherkinMode::ListSteps => match registry_for(options.steps.as_deref()) {
             Ok(registry) => {
@@ -1732,6 +2050,10 @@ pub fn run(options: &GherkinOptions) -> i32 {
                 2
             }
         },
+        // Spec 044-C: `--project FILE` runs the profile's matrix.
+        GherkinMode::Run | GherkinMode::DryRun if options.project.is_some() => {
+            crate::gherkin_project::run(options)
+        }
         GherkinMode::DryRun => match dry_run(options) {
             Ok((value, ok)) => {
                 print_json(&value);
@@ -1742,6 +2064,7 @@ pub fn run(options: &GherkinOptions) -> i32 {
                 2
             }
         },
+        GherkinMode::Promote(args) => crate::gherkin_promote::run(args, options.steps.as_deref()),
         GherkinMode::Run => run_feature(options),
     }
 }
@@ -1777,7 +2100,21 @@ fn run_feature(options: &GherkinOptions) -> i32 {
                     return code;
                 }
             }
-            if report.passed() { 0 } else { 1 }
+            if let Some(path) = &options.ctrf_report {
+                let doc = crate::gherkin_ci::ctrf_run_report(
+                    report,
+                    unix_ms(execution.started),
+                    unix_ms(execution.finished),
+                );
+                let content = serde_json::to_string_pretty(&execution.secrets.redact_value(&doc))
+                    .unwrap_or_else(|_| "{}".into());
+                if let Err(code) = write_report(path, &content) {
+                    return code;
+                }
+            }
+            // Spec 044-B: 0 pass (flaky included), 1 assertion, 3 infrastructure,
+            // 4 timeout, 5 cancelled; 2 stays usage/load errors.
+            crate::gherkin_ci::exit_code(report)
         }
         Err(error) => {
             eprintln!("{}: {}", error.code, error.message);
@@ -1987,6 +2324,7 @@ Característica: Login
             ],
             duration_ms: 5,
             error: None,
+            ..Default::default()
         }];
         let json_value = json_report("Demo", "/tmp/demo.feature", &scenarios);
         assert_eq!(json_value["feature"], "Demo");
@@ -2065,6 +2403,7 @@ Feature: Messages <demo>
             steps,
             duration_ms: 10,
             error: None,
+            ..Default::default()
         }
     }
 
@@ -2309,6 +2648,13 @@ Feature: Messages <demo>
             connect_timeout: None,
             steps: None,
             step_timeout_ms: crate::gherkin::params::DEFAULT_STEP_TIMEOUT_MS,
+            ctrf_report: None,
+            retries: 0,
+            evidence: false,
+            report_locale: None,
+            project: None,
+            viewport: None,
+            artifacts_dir: None,
         };
         let (value, ok) = dry_run(&options).unwrap();
         std::fs::remove_file(&path).ok();
@@ -2337,6 +2683,9 @@ Feature: Messages <demo>
             secrets: SecretStore::from_cli(&[]).unwrap(),
             allow_console_errors: Vec::new(),
             step_timeout_ms: STEP_TIMEOUT_MS,
+            current_space: Default::default(),
+            evidence: None,
+            viewport: None,
         };
         let scenarios = expand_feature(&parse_feature_text(S025_FEATURE).unwrap()).unwrap();
         let result = runner.run_scenario(&scenarios[1], None).unwrap();
@@ -2396,6 +2745,7 @@ Feature: Messages <demo>
             }],
             duration_ms: 1,
             error: None,
+            ..Default::default()
         };
         let mut report = RunReport {
             feature: leak.clone(),
@@ -2491,6 +2841,9 @@ Feature: Messages <demo>
             secrets: SecretStore::from_cli(&[]).unwrap(),
             allow_console_errors: Vec::new(),
             step_timeout_ms: STEP_TIMEOUT_MS,
+            current_space: Default::default(),
+            evidence: None,
+            viewport: None,
         };
         let text = "Feature: F\n  @shared-space\n  Rule: R\n    Background:\n      Given I clik \"x\"\n\n    Scenario: A\n      Then I see \"a\"\n\n    Scenario: B\n      Then I see \"b\"\n";
         let scenarios = select_scenarios(

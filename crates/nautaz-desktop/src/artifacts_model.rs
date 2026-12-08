@@ -133,7 +133,7 @@ impl DirsView {
     }
 }
 
-/// Where the effective folder comes from, in words («Guardada en preferencias»,
+/// Where the effective folder comes from, in words («Guardada en ajustes»,
 /// «Variable NAUTAZ_RECORDINGS_DIR»…).
 pub fn via_text(locale: Locale, kind: ArtifactKind, via: DirVia) -> String {
     match via {
@@ -488,11 +488,11 @@ mod tests {
         let rec = ArtifactKind::Recordings;
         assert_eq!(
             via_text(Locale::Es, rec, DirVia::Config),
-            "Guardada en preferencias"
+            "Guardada en ajustes"
         );
         assert_eq!(
             via_text(Locale::En, rec, DirVia::Config),
-            "Saved in preferences"
+            "Saved in settings"
         );
         assert_eq!(via_text(Locale::Es, rec, DirVia::Default), "Por defecto");
         assert_eq!(

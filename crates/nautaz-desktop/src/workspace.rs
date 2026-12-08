@@ -294,6 +294,20 @@ pub fn use_mixed(pref: DistributionPref, viewports: &[(u32, u32)]) -> bool {
     pref != DistributionPref::Grid && mixed_partition(viewports).is_some()
 }
 
+/// Spec 043-A: with review groups open, «Automática» keeps the grid so the members of a
+/// group stay side by side in their order (mobile, tablet, desktop); «Mixta» chosen by the
+/// person still splits portrait and landscape.
+pub fn use_mixed_with_groups(
+    pref: DistributionPref,
+    viewports: &[(u32, u32)],
+    has_groups: bool,
+) -> bool {
+    match pref {
+        DistributionPref::Auto if has_groups => false,
+        _ => use_mixed(pref, viewports),
+    }
+}
+
 /// Share of the width the portrait column takes by default: the panels at full height,
 /// side by side, clamped to 15–50 % of `area`.
 pub fn side_fraction(side: &[(u32, u32)], area: Vec2, gap: f32) -> f32 {
@@ -471,6 +485,27 @@ mod tests {
         assert!(use_mixed(DistributionPref::Mixed, &spaces));
         assert!(!use_mixed(DistributionPref::Grid, &spaces));
         assert!(!use_mixed(DistributionPref::Mixed, &[DESKTOP]));
+        // Spec 043-A: a review group keeps «Automática» on the grid; «Mixta» still splits.
+        assert!(!use_mixed_with_groups(
+            DistributionPref::Auto,
+            &spaces,
+            true
+        ));
+        assert!(use_mixed_with_groups(
+            DistributionPref::Auto,
+            &spaces,
+            false
+        ));
+        assert!(use_mixed_with_groups(
+            DistributionPref::Mixed,
+            &spaces,
+            true
+        ));
+        assert!(!use_mixed_with_groups(
+            DistributionPref::Grid,
+            &spaces,
+            true
+        ));
         // One phone at full height in a 1600×900 workspace: about a fifth of the width.
         let share = side_fraction(&[PHONE], vec2(1600.0, 900.0), 8.0);
         let natural = (900.0 - PANEL_CHROME.y) * 390.0 / 844.0 + PANEL_CHROME.x;

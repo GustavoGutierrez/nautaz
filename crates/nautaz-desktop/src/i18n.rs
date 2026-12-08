@@ -3,7 +3,7 @@
 //! Every string is an arm of an exhaustive `match` per locale: adding a `Key`
 //! without translating it in both `es` and `en` fails to compile.
 //! The names `Nautaz` and `Browser` are not keys on purpose. Spec 012 removed the
-//! tagline from the main screen; the descriptor stays in the preferences menu.
+//! tagline from the main screen; the descriptor stays in the settings modal.
 
 /// UI language of the Nautaz frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +267,7 @@ pub enum Key {
     ChannelSocket,
     ChannelStdin,
     ChannelWindow,
+    ChannelGroup,
     NavStart,
     NavCommit,
     NavFinish,
@@ -452,6 +453,10 @@ pub enum Key {
     SessionNone,
     SessionDisconnect,
     SessionDisconnectTooltip,
+    SessionImportUnverified,
+    SessionImportUnsupported,
+    SessionImportPreview,
+    SessionOpenQaProfiles,
     SessionAllDomainsShort,
     SessionCookiesOne,
     SessionCookiesMany,
@@ -556,10 +561,119 @@ pub enum Key {
     UploadsErrorNumber,
     UploadsErrorRange,
     UploadsErrorBelowFile,
+    SettingsNavWindow,
+    SettingsNavSessions,
+    SettingsNavData,
+    SettingsNavAbout,
+    SettingsSearch,
+    SettingsSearchLabel,
+    SettingsNoResults,
+    SettingsFoldersHeading,
+    SettingsThemeHint,
+    SettingsLanguageHint,
+    SettingsDistributionHint,
+    SettingsSidebarHint,
+    SettingsCookieHint,
+    // Spec 043-A: review groups and viewport presets.
+    GroupCreate,
+    GroupCreateTooltip,
+    GroupCreateNoRoom,
+    GroupCreating,
+    GroupError,
+    GroupLabel,
+    GroupLeader,
+    GroupLeaderTooltip,
+    GroupMemberTooltip,
+    GroupScrollOn,
+    GroupScrollOff,
+    GroupScrollTooltip,
+    GroupNavOn,
+    GroupNavOff,
+    GroupNavTooltip,
+    GroupMode,
+    GroupModeSynced,
+    GroupModeIndependent,
+    GroupModeTooltip,
+    GroupDissolve,
+    GroupDissolveTooltip,
+    PresetMobile,
+    PresetTablet,
+    PresetDesktop,
+    SettingsNavViewports,
+    ViewportsIntro,
+    ViewportsWidth,
+    ViewportsHeight,
+    ViewportsDpr,
+    ViewportsTouch,
+    ViewportsSaved,
+    ViewportsDefault,
+    ViewportsInvalid,
+    ViewportsApplyTooltip,
+    ViewportsResetTooltip,
+    ViewportsResetNothing,
+    SettingsNavAgents,
+    SettingsNavProfiles,
+    AgentsHint,
+    AgentsEmpty,
+    AgentsPause,
+    AgentsResume,
+    AgentsRevoke,
+    AgentsRevokeConfirm,
+    AgentsPausedNote,
+    AgentsRequests,
+    AgentsRequestsOne,
+    AgentsRejected,
+    AgentsInFlight,
+    AgentsAfterPause,
+    AgentsAfterRevoke,
+    AppliedFull,
+    AppliedPartial,
+    AppliedNone,
+    AppliedSteps,
+    AppliedSpace,
+    ConnectionActive,
+    ConnectionPaused,
+    ConnectionRevoked,
+    ViaMcp,
+    ViaCli,
+    ViaGherkin,
+    AgeSeconds,
+    AgeMinutes,
+    AgeHours,
+    ActorTooltip,
+    ActorNoAuthority,
+    ActivityFromAll,
+    ActivityFromLabel,
+    ProfilesHint,
+    ProfilesSteps,
+    ProfilesEmpty,
+    ProfilesNameLabel,
+    ProfilesNameRule,
+    ProfilesCreate,
+    ProfilesOpen,
+    ProfilesDelete,
+    ProfilesDeleteConfirm,
+    ProfilesInUse,
+    ProfilesBusyElsewhere,
+    ProfilesNeverUsed,
+    ProfilesLastUsed,
+    ProfileChip,
+    ConfirmCancel,
+    MenuManualControl,
+    MenuManualControlHint,
+    MenuManualControlOff,
+    MenuCloseSpace,
+    ManualControlBanner,
+    ConnectionsId,
+    // Spec 044-A: «Informes» settings section (title and search keywords).
+    SettingsNavReports,
+    ReportsBrandsKeyword,
+    ReportsLogoKeyword,
+    ReportsLanguageKeyword,
 }
 
 impl Key {
-    pub const ALL: [Key; 486] = [
+    pub const ALL: [Key; 598] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -760,6 +874,7 @@ impl Key {
         Key::ChannelSocket,
         Key::ChannelStdin,
         Key::ChannelWindow,
+        Key::ChannelGroup,
         Key::NavStart,
         Key::NavCommit,
         Key::NavFinish,
@@ -943,6 +1058,10 @@ impl Key {
         Key::SessionNone,
         Key::SessionDisconnect,
         Key::SessionDisconnectTooltip,
+        Key::SessionImportUnverified,
+        Key::SessionImportUnsupported,
+        Key::SessionImportPreview,
+        Key::SessionOpenQaProfiles,
         Key::SessionAllDomainsShort,
         Key::SessionCookiesOne,
         Key::SessionCookiesMany,
@@ -1046,6 +1165,113 @@ impl Key {
         Key::UploadsErrorNumber,
         Key::UploadsErrorRange,
         Key::UploadsErrorBelowFile,
+        Key::SettingsNavWindow,
+        Key::SettingsNavSessions,
+        Key::SettingsNavData,
+        Key::SettingsNavAbout,
+        Key::SettingsSearch,
+        Key::SettingsSearchLabel,
+        Key::SettingsNoResults,
+        Key::SettingsFoldersHeading,
+        Key::SettingsThemeHint,
+        Key::SettingsLanguageHint,
+        Key::SettingsDistributionHint,
+        Key::SettingsSidebarHint,
+        Key::SettingsCookieHint,
+        Key::GroupCreate,
+        Key::GroupCreateTooltip,
+        Key::GroupCreateNoRoom,
+        Key::GroupCreating,
+        Key::GroupError,
+        Key::GroupLabel,
+        Key::GroupLeader,
+        Key::GroupLeaderTooltip,
+        Key::GroupMemberTooltip,
+        Key::GroupScrollOn,
+        Key::GroupScrollOff,
+        Key::GroupScrollTooltip,
+        Key::GroupNavOn,
+        Key::GroupNavOff,
+        Key::GroupNavTooltip,
+        Key::GroupMode,
+        Key::GroupModeSynced,
+        Key::GroupModeIndependent,
+        Key::GroupModeTooltip,
+        Key::GroupDissolve,
+        Key::GroupDissolveTooltip,
+        Key::PresetMobile,
+        Key::PresetTablet,
+        Key::PresetDesktop,
+        Key::SettingsNavViewports,
+        Key::ViewportsIntro,
+        Key::ViewportsWidth,
+        Key::ViewportsHeight,
+        Key::ViewportsDpr,
+        Key::ViewportsTouch,
+        Key::ViewportsSaved,
+        Key::ViewportsDefault,
+        Key::ViewportsInvalid,
+        Key::ViewportsApplyTooltip,
+        Key::ViewportsResetTooltip,
+        Key::ViewportsResetNothing,
+        Key::SettingsNavAgents,
+        Key::SettingsNavProfiles,
+        Key::AgentsHint,
+        Key::AgentsEmpty,
+        Key::AgentsPause,
+        Key::AgentsResume,
+        Key::AgentsRevoke,
+        Key::AgentsRevokeConfirm,
+        Key::AgentsPausedNote,
+        Key::AgentsRequests,
+        Key::AgentsRequestsOne,
+        Key::AgentsRejected,
+        Key::AgentsInFlight,
+        Key::AgentsAfterPause,
+        Key::AgentsAfterRevoke,
+        Key::AppliedFull,
+        Key::AppliedPartial,
+        Key::AppliedNone,
+        Key::AppliedSteps,
+        Key::AppliedSpace,
+        Key::ConnectionActive,
+        Key::ConnectionPaused,
+        Key::ConnectionRevoked,
+        Key::ViaMcp,
+        Key::ViaCli,
+        Key::ViaGherkin,
+        Key::AgeSeconds,
+        Key::AgeMinutes,
+        Key::AgeHours,
+        Key::ActorTooltip,
+        Key::ActorNoAuthority,
+        Key::ActivityFromAll,
+        Key::ActivityFromLabel,
+        Key::ProfilesHint,
+        Key::ProfilesSteps,
+        Key::ProfilesEmpty,
+        Key::ProfilesNameLabel,
+        Key::ProfilesNameRule,
+        Key::ProfilesCreate,
+        Key::ProfilesOpen,
+        Key::ProfilesDelete,
+        Key::ProfilesDeleteConfirm,
+        Key::ProfilesInUse,
+        Key::ProfilesBusyElsewhere,
+        Key::ProfilesNeverUsed,
+        Key::ProfilesLastUsed,
+        Key::ProfileChip,
+        Key::ConfirmCancel,
+        Key::MenuManualControl,
+        Key::MenuManualControlHint,
+        Key::MenuManualControlOff,
+        Key::MenuCloseSpace,
+        Key::ManualControlBanner,
+        Key::ConnectionsId,
+        Key::SettingsNavReports,
+        Key::ReportsBrandsKeyword,
+        Key::ReportsLogoKeyword,
+        Key::ReportsLanguageKeyword,
     ];
 }
 
@@ -1099,6 +1325,70 @@ pub fn active_spaces(locale: Locale, count: usize) -> String {
 
 fn es(key: Key) -> &'static str {
     match key {
+        Key::ConnectionsId => "Sesión {n}",
+        Key::SettingsNavAgents => "Agentes",
+        Key::SettingsNavProfiles => "Perfiles de QA",
+        Key::AgentsHint => {
+            "Clientes que han enviado órdenes a esta ventana. Cada cliente declara su propio nombre: sirve para reconocerlo, no da permisos. El bloqueo de un espacio (lease) sigue siendo la única autoridad."
+        }
+        Key::AgentsEmpty => "Aún no se ha conectado ningún cliente.",
+        Key::AgentsPause => "Pausar",
+        Key::AgentsResume => "Reanudar",
+        Key::AgentsRevoke => "Revocar",
+        Key::AgentsRevokeConfirm => {
+            "¿Revocar «{n}»? Todas sus órdenes se rechazarán hasta que el cliente se vuelva a conectar."
+        }
+        Key::AgentsPausedNote => "En pausa: puede leer, pero sus cambios se rechazan sin efecto.",
+        Key::AgentsRequests => "{n} órdenes",
+        Key::AgentsRequestsOne => "{n} orden",
+        Key::AgentsRejected => "rechazadas: {n}",
+        Key::AgentsInFlight => "{n} en curso: pausar no la interrumpe, termina sola",
+        Key::AgentsAfterPause => "{n} en curso al pausar",
+        Key::AgentsAfterRevoke => "{n} en curso al revocar",
+        Key::AppliedFull => "aplicado entero",
+        Key::AppliedPartial => "aplicado en parte",
+        Key::AppliedNone => "no se aplicó",
+        Key::AppliedSteps => "pasos: {n} de {m}",
+        Key::AppliedSpace => "espacio {n}",
+        Key::ConnectionActive => "Activa",
+        Key::ConnectionPaused => "En pausa",
+        Key::ConnectionRevoked => "Revocada",
+        Key::ViaMcp => "MCP",
+        Key::ViaCli => "CLI",
+        Key::ViaGherkin => "Gherkin",
+        Key::AgeSeconds => "hace {n} s",
+        Key::AgeMinutes => "hace {n} min",
+        Key::AgeHours => "hace {n} h",
+        Key::ActorTooltip => "Último cambio: {n}",
+        Key::ActorNoAuthority => "El nombre lo declara el cliente y no da permisos.",
+        Key::ActivityFromAll => "Todas las procedencias",
+        Key::ActivityFromLabel => "Procedencia",
+        Key::ProfilesHint => {
+            "Perfiles con su propio inicio de sesión, guardados entre sesiones. Un perfil se abre en un solo espacio a la vez."
+        }
+        Key::ProfilesSteps => {
+            "Para iniciar sesión: abre un espacio con el perfil, activa «Control manual» en su menú «…», entra en el sitio y cierra el espacio para guardarlo."
+        }
+        Key::ProfilesEmpty => "Aún no hay perfiles de QA.",
+        Key::ProfilesNameLabel => "Nombre del perfil",
+        Key::ProfilesNameRule => "Minúsculas, números, - y _ (hasta 40).",
+        Key::ProfilesCreate => "Crear perfil",
+        Key::ProfilesOpen => "Abrir espacio",
+        Key::ProfilesDelete => "Eliminar",
+        Key::ProfilesDeleteConfirm => {
+            "¿Eliminar «{n}» y su inicio de sesión? No se puede deshacer."
+        }
+        Key::ProfilesInUse => "Abierto en un espacio",
+        Key::ProfilesBusyElsewhere => "En uso por otro proceso de Nautaz",
+        Key::ProfilesNeverUsed => "Sin usar",
+        Key::ProfilesLastUsed => "Último uso: {n}",
+        Key::ProfileChip => "Perfil de QA: {n}",
+        Key::ConfirmCancel => "Cancelar",
+        Key::MenuManualControl => "Control manual",
+        Key::MenuManualControlHint => "Tus clics y teclas van a esta página. Esc para salir.",
+        Key::MenuManualControlOff => "Salir del control manual",
+        Key::MenuCloseSpace => "Cerrar espacio",
+        Key::ManualControlBanner => "Control manual · Esc para salir",
         Key::Descriptor => "El navegador que tus agentes pueden controlar",
         Key::Workspaces => "Espacios de trabajo",
         Key::ActiveSpacesOne => "{n} espacio activo",
@@ -1194,7 +1484,7 @@ fn es(key: Key) -> &'static str {
         Key::ControlNoneTooltip => {
             "stdin está cerrado y no hay socket: la ventana solo observa los espacios existentes."
         }
-        Key::Settings => "Preferencias",
+        Key::Settings => "Ajustes",
         Key::SettingsTheme => "Tema",
         Key::SettingsLanguage => "Idioma",
         Key::SpacesHeading => "Espacios",
@@ -1357,6 +1647,7 @@ fn es(key: Key) -> &'static str {
         Key::ChannelSocket => "socket",
         Key::ChannelStdin => "stdin",
         Key::ChannelWindow => "ventana",
+        Key::ChannelGroup => "grupo",
         Key::NavStart => "inicio",
         Key::NavCommit => "confirmada",
         Key::NavFinish => "completada",
@@ -1481,8 +1772,8 @@ fn es(key: Key) -> &'static str {
         Key::PerfRequests => "{n} peticiones",
         Key::PerfErrors => "{n} con error",
         Key::PerfResourcesNote => "Resumen del buffer de recursos de CEF (pestaña Red).",
-        Key::PrefsTitle => "Preferencias",
-        Key::PrefsClose => "Cerrar preferencias (Esc)",
+        Key::PrefsTitle => "Ajustes",
+        Key::PrefsClose => "Cerrar ajustes (Esc)",
         Key::PrefsAppearance => "Apariencia",
         Key::PrefsThemeTooltip => "Tema: {n}",
         Key::PrefsWindow => "Ventana · abrir en monitor",
@@ -1569,7 +1860,19 @@ fn es(key: Key) -> &'static str {
         Key::SessionConnected => "Sesiones conectadas",
         Key::SessionNone => "Este espacio no tiene sesiones importadas.",
         Key::SessionDisconnect => "Desconectar",
-        Key::SessionDisconnectTooltip => "Borra de este espacio las cookies de esta importación",
+        Key::SessionDisconnectTooltip => {
+            "Borra de este espacio las cookies y el almacenamiento de esta importación; no toca el navegador ni el perfil de origen."
+        }
+        Key::SessionImportUnverified => {
+            "Importar desde un navegador instalado aún no está verificado en este sistema. Inicia sesión a mano en un perfil de QA: la sesión se guarda y se reutiliza."
+        }
+        Key::SessionImportUnsupported => {
+            "Importar desde un navegador instalado no está disponible en este sistema. Inicia sesión a mano en un perfil de QA: la sesión se guarda y se reutiliza."
+        }
+        Key::SessionImportPreview => {
+            "Vista previa: importar en este sistema aún no está verificado (NAUTAZ_COOKIE_IMPORT_PREVIEW)."
+        }
+        Key::SessionOpenQaProfiles => "Abrir Perfiles de QA",
         Key::SessionAllDomainsShort => "todos los dominios",
         Key::SessionCookiesOne => "{n} cookie",
         Key::SessionCookiesMany => "{n} cookies",
@@ -1604,7 +1907,7 @@ fn es(key: Key) -> &'static str {
         Key::PrefsCookieNone => "Ningún navegador compatible detectado.",
         Key::SessionViaAuto => "automático",
         Key::SessionViaStateFile => "archivo de estado",
-        Key::SessionViaConfig => "guardado en Preferencias",
+        Key::SessionViaConfig => "guardado en Ajustes",
         Key::SessionViaExplicit => "elegido en la llamada",
         Key::SessionSensitiveHeading => {
             "Sitios sensibles: no se importan salvo que marques su categoría"
@@ -1658,7 +1961,7 @@ fn es(key: Key) -> &'static str {
         Key::ArtifactsDataHeading => "Otros datos",
         Key::ArtifactsViaFlag => "Opción {n}",
         Key::ArtifactsViaEnv => "Variable {n}",
-        Key::ArtifactsViaConfig => "Guardada en preferencias",
+        Key::ArtifactsViaConfig => "Guardada en ajustes",
         Key::ArtifactsViaArtifacts => "Dentro de NAUTAZ_ARTIFACTS",
         Key::ArtifactsViaDefault => "Por defecto",
         Key::ArtifactsOverridden => "{n} sustituye a la carpeta guardada mientras esté definida.",
@@ -1685,7 +1988,7 @@ fn es(key: Key) -> &'static str {
         Key::ArtifactsErrorInvalid => "Carpeta no válida: {n}",
         Key::ArtifactsErrorRefused => "Nautaz no guarda en esa carpeta: {n}",
         Key::ArtifactsErrorUnwritable => "No se puede escribir en esa carpeta: {n}",
-        Key::ArtifactsErrorConfig => "No se pudo guardar la preferencia: {n}",
+        Key::ArtifactsErrorConfig => "No se pudo guardar el ajuste: {n}",
         Key::ArtifactsErrorGeneric => "No se pudo completar: {n}",
         Key::ArtifactsErrorOpen => "No se pudo abrir la carpeta: {n}",
         Key::UploadsSection => "Archivos adjuntos",
@@ -1695,7 +1998,7 @@ fn es(key: Key) -> &'static str {
         Key::UploadsPerFile => "Por archivo",
         Key::UploadsTotal => "En total por envío",
         Key::UploadsSizeHint => "p. ej. 500 MB o 4 GB",
-        Key::UploadsViaConfig => "Guardado en preferencias",
+        Key::UploadsViaConfig => "Guardado en ajustes",
         Key::UploadsViaDefault => "Por defecto",
         Key::UploadsDefault => "Por defecto: {n} por archivo, {total} en total.",
         Key::UploadsApplyTooltip => {
@@ -1707,11 +2010,140 @@ fn es(key: Key) -> &'static str {
         Key::UploadsErrorNumber => "Escribe un tamaño, p. ej. 500 MB o 4 GB.",
         Key::UploadsErrorRange => "Escribe un tamaño entre {n} y {max}.",
         Key::UploadsErrorBelowFile => "El total no puede ser menor que el límite por archivo.",
+        Key::SettingsNavWindow => "Ventana",
+        Key::SettingsNavSessions => "Sesiones",
+        Key::SettingsNavData => "Datos y archivos",
+        Key::SettingsNavAbout => "Acerca de Nautaz",
+        Key::SettingsSearch => "Buscar",
+        Key::SettingsSearchLabel => "Buscar en ajustes",
+        Key::SettingsNoResults => "Sin resultados",
+        Key::SettingsFoldersHeading => "Carpetas",
+        Key::SettingsThemeHint => "«Sistema» sigue el tema del escritorio.",
+        Key::SettingsLanguageHint => "Idioma de los controles de Nautaz. Las páginas no cambian.",
+        Key::SettingsDistributionHint => "Cómo se reparten los espacios en la vista general.",
+        Key::SettingsSidebarHint => "Ctrl+B la pliega o la despliega en cualquier momento.",
+        Key::SettingsCookieHint => {
+            "Navegador y perfil desde los que se importa la sesión al conectar."
+        }
+        Key::GroupCreate => "Grupo responsive",
+        Key::GroupCreateTooltip => {
+            "Abre tres espacios (móvil, tableta y escritorio) con los viewports guardados y los agrupa."
+        }
+        Key::GroupCreateNoRoom => "No caben tres espacios más: cierra {n} para crear el grupo.",
+        Key::GroupCreating => "Creando el grupo…",
+        Key::GroupError => "No se pudo crear el grupo: {n}",
+        Key::GroupLabel => "Grupo",
+        Key::GroupLeader => "Conductor",
+        Key::GroupLeaderTooltip => {
+            "Espacio conductor: si varios miembros se mueven a la vez, los demás siguen a este."
+        }
+        Key::GroupMemberTooltip => "Miembro del grupo {n}.",
+        Key::GroupScrollOn => "Desplazamiento sincronizado",
+        Key::GroupScrollOff => "Desplazamiento independiente",
+        Key::GroupScrollTooltip => {
+            "Al desplazar un miembro, los demás le siguen por un elemento ancla o, si no lo hay, en proporción. Solo el documento principal."
+        }
+        Key::GroupNavOn => "URL sincronizada",
+        Key::GroupNavOff => "URL independiente",
+        Key::GroupNavTooltip => {
+            "Una navegación en un miembro se repite en los demás (respetando sus leases). Clics y texto se quedan en su espacio."
+        }
+        Key::GroupMode => "Modo",
+        Key::GroupModeSynced => "Sincronizado",
+        Key::GroupModeIndependent => "Independiente",
+        Key::GroupModeTooltip => {
+            "Sincronizado enciende el desplazamiento y la URL; Independiente devuelve el control a cada espacio."
+        }
+        Key::GroupDissolve => "Desagrupar",
+        Key::GroupDissolveTooltip => "Deshace el grupo. Los espacios siguen abiertos.",
+        Key::PresetMobile => "Móvil",
+        Key::PresetTablet => "Tableta",
+        Key::PresetDesktop => "Escritorio",
+        Key::SettingsNavViewports => "Viewports",
+        Key::ViewportsIntro => {
+            "Medidas con las que «Grupo responsive» abre cada espacio. Se guardan para este usuario y valen también para los agentes."
+        }
+        Key::ViewportsWidth => "Ancho",
+        Key::ViewportsHeight => "Alto",
+        Key::ViewportsDpr => "DPR",
+        Key::ViewportsTouch => "Táctil",
+        Key::ViewportsSaved => "Guardado",
+        Key::ViewportsDefault => "Por defecto: {n}",
+        Key::ViewportsInvalid => "Ancho 240–3840, alto 200–2160 y DPR entre 0,5 y 4.",
+        Key::ViewportsApplyTooltip => "Guarda estas medidas para los grupos nuevos.",
+        Key::ViewportsResetTooltip => "Vuelve a las medidas por defecto de los tres viewports.",
+        Key::ViewportsResetNothing => "Ya son las medidas por defecto.",
+        Key::SettingsNavReports => "Informes",
+        Key::ReportsBrandsKeyword => "Marcas de informe",
+        Key::ReportsLogoKeyword => "Logotipo y colores",
+        Key::ReportsLanguageKeyword => "Idioma del informe",
     }
 }
 
 fn en(key: Key) -> &'static str {
     match key {
+        Key::ConnectionsId => "Session {n}",
+        Key::SettingsNavAgents => "Agents",
+        Key::SettingsNavProfiles => "QA profiles",
+        Key::AgentsHint => {
+            "Clients that sent commands to this window. Each client states its own name: it helps you recognize it and grants nothing. A space's lease remains the only authority."
+        }
+        Key::AgentsEmpty => "No client has connected yet.",
+        Key::AgentsPause => "Pause",
+        Key::AgentsResume => "Resume",
+        Key::AgentsRevoke => "Revoke",
+        Key::AgentsRevokeConfirm => {
+            "Revoke “{n}”? All its commands are refused until the client reconnects."
+        }
+        Key::AgentsPausedNote => "Paused: it can read, but its changes are refused with no effect.",
+        Key::AgentsRequests => "{n} commands",
+        Key::AgentsRequestsOne => "{n} command",
+        Key::AgentsRejected => "refused: {n}",
+        Key::AgentsInFlight => "{n} running: pausing does not stop it, it ends on its own",
+        Key::AgentsAfterPause => "{n} running when paused",
+        Key::AgentsAfterRevoke => "{n} running when revoked",
+        Key::AppliedFull => "fully applied",
+        Key::AppliedPartial => "partly applied",
+        Key::AppliedNone => "not applied",
+        Key::AppliedSteps => "steps: {n} of {m}",
+        Key::AppliedSpace => "space {n}",
+        Key::ConnectionActive => "Active",
+        Key::ConnectionPaused => "Paused",
+        Key::ConnectionRevoked => "Revoked",
+        Key::ViaMcp => "MCP",
+        Key::ViaCli => "CLI",
+        Key::ViaGherkin => "Gherkin",
+        Key::AgeSeconds => "{n} s ago",
+        Key::AgeMinutes => "{n} min ago",
+        Key::AgeHours => "{n} h ago",
+        Key::ActorTooltip => "Last change: {n}",
+        Key::ActorNoAuthority => "The client states its own name; it grants nothing.",
+        Key::ActivityFromAll => "All sources",
+        Key::ActivityFromLabel => "Source",
+        Key::ProfilesHint => {
+            "Profiles with their own sign-in, kept between sessions. A profile opens in one space at a time."
+        }
+        Key::ProfilesSteps => {
+            "To sign in: open a space on the profile, turn on “Manual control” in its “…” menu, sign in to the site and close the space to save it."
+        }
+        Key::ProfilesEmpty => "No QA profiles yet.",
+        Key::ProfilesNameLabel => "Profile name",
+        Key::ProfilesNameRule => "Lowercase letters, digits, - and _ (up to 40).",
+        Key::ProfilesCreate => "Create profile",
+        Key::ProfilesOpen => "Open space",
+        Key::ProfilesDelete => "Delete",
+        Key::ProfilesDeleteConfirm => "Delete “{n}” and its sign-in? This cannot be undone.",
+        Key::ProfilesInUse => "Open in a space",
+        Key::ProfilesBusyElsewhere => "In use by another Nautaz process",
+        Key::ProfilesNeverUsed => "Never used",
+        Key::ProfilesLastUsed => "Last used: {n}",
+        Key::ProfileChip => "QA profile: {n}",
+        Key::ConfirmCancel => "Cancel",
+        Key::MenuManualControl => "Manual control",
+        Key::MenuManualControlHint => "Your clicks and keys go to this page. Esc to leave.",
+        Key::MenuManualControlOff => "Leave manual control",
+        Key::MenuCloseSpace => "Close space",
+        Key::ManualControlBanner => "Manual control · Esc to leave",
         Key::Descriptor => "The browser your agents can control",
         Key::Workspaces => "Workspaces",
         Key::ActiveSpacesOne => "{n} active space",
@@ -1805,7 +2237,7 @@ fn en(key: Key) -> &'static str {
         Key::ControlNoneTooltip => {
             "stdin is closed and there is no socket: the window only observes the existing spaces."
         }
-        Key::Settings => "Preferences",
+        Key::Settings => "Settings",
         Key::SettingsTheme => "Theme",
         Key::SettingsLanguage => "Language",
         Key::SpacesHeading => "Spaces",
@@ -1956,6 +2388,7 @@ fn en(key: Key) -> &'static str {
         Key::ChannelSocket => "socket",
         Key::ChannelStdin => "stdin",
         Key::ChannelWindow => "window",
+        Key::ChannelGroup => "group",
         Key::NavStart => "start",
         Key::NavCommit => "commit",
         Key::NavFinish => "finished",
@@ -2080,8 +2513,8 @@ fn en(key: Key) -> &'static str {
         Key::PerfRequests => "{n} requests",
         Key::PerfErrors => "{n} failed",
         Key::PerfResourcesNote => "Summary of the CEF resource buffer (Network tab).",
-        Key::PrefsTitle => "Preferences",
-        Key::PrefsClose => "Close preferences (Esc)",
+        Key::PrefsTitle => "Settings",
+        Key::PrefsClose => "Close settings (Esc)",
         Key::PrefsAppearance => "Appearance",
         Key::PrefsThemeTooltip => "Theme: {n}",
         Key::PrefsWindow => "Window · open on monitor",
@@ -2166,7 +2599,19 @@ fn en(key: Key) -> &'static str {
         Key::SessionConnected => "Connected sessions",
         Key::SessionNone => "This space has no imported sessions.",
         Key::SessionDisconnect => "Disconnect",
-        Key::SessionDisconnectTooltip => "Deletes this import's cookies from this space",
+        Key::SessionDisconnectTooltip => {
+            "Deletes this import's cookies and storage from this space. The source browser and profile are not touched."
+        }
+        Key::SessionImportUnverified => {
+            "Importing from an installed browser is not verified on this system yet. Sign in by hand in a QA profile: the session is saved and reused."
+        }
+        Key::SessionImportUnsupported => {
+            "Importing from an installed browser is not available on this system. Sign in by hand in a QA profile: the session is saved and reused."
+        }
+        Key::SessionImportPreview => {
+            "Preview: importing on this system is not verified yet (NAUTAZ_COOKIE_IMPORT_PREVIEW)."
+        }
+        Key::SessionOpenQaProfiles => "Open QA profiles",
         Key::SessionAllDomainsShort => "all domains",
         Key::SessionCookiesOne => "{n} cookie",
         Key::SessionCookiesMany => "{n} cookies",
@@ -2201,7 +2646,7 @@ fn en(key: Key) -> &'static str {
         Key::PrefsCookieNone => "No supported browser detected.",
         Key::SessionViaAuto => "automatic",
         Key::SessionViaStateFile => "state file",
-        Key::SessionViaConfig => "saved in Preferences",
+        Key::SessionViaConfig => "saved in Settings",
         Key::SessionViaExplicit => "chosen in the call",
         Key::SessionSensitiveHeading => {
             "Sensitive sites: not imported unless you tick their category"
@@ -2253,7 +2698,7 @@ fn en(key: Key) -> &'static str {
         Key::ArtifactsDataHeading => "Other data",
         Key::ArtifactsViaFlag => "Option {n}",
         Key::ArtifactsViaEnv => "Variable {n}",
-        Key::ArtifactsViaConfig => "Saved in preferences",
+        Key::ArtifactsViaConfig => "Saved in settings",
         Key::ArtifactsViaArtifacts => "Under NAUTAZ_ARTIFACTS",
         Key::ArtifactsViaDefault => "Default",
         Key::ArtifactsOverridden => "{n} overrides the saved folder while it is set.",
@@ -2278,7 +2723,7 @@ fn en(key: Key) -> &'static str {
         Key::ArtifactsErrorInvalid => "Invalid folder: {n}",
         Key::ArtifactsErrorRefused => "Nautaz does not save in that folder: {n}",
         Key::ArtifactsErrorUnwritable => "Cannot write to that folder: {n}",
-        Key::ArtifactsErrorConfig => "Could not save the preference: {n}",
+        Key::ArtifactsErrorConfig => "Could not save the setting: {n}",
         Key::ArtifactsErrorGeneric => "Could not complete: {n}",
         Key::ArtifactsErrorOpen => "Could not open the folder: {n}",
         Key::UploadsSection => "Attachments",
@@ -2288,7 +2733,7 @@ fn en(key: Key) -> &'static str {
         Key::UploadsPerFile => "Per file",
         Key::UploadsTotal => "Total per upload",
         Key::UploadsSizeHint => "e.g. 500 MB or 4 GB",
-        Key::UploadsViaConfig => "Saved in preferences",
+        Key::UploadsViaConfig => "Saved in settings",
         Key::UploadsViaDefault => "Default",
         Key::UploadsDefault => "Default: {n} per file, {total} in total.",
         Key::UploadsApplyTooltip => {
@@ -2300,6 +2745,1397 @@ fn en(key: Key) -> &'static str {
         Key::UploadsErrorNumber => "Type a size, e.g. 500 MB or 4 GB.",
         Key::UploadsErrorRange => "Type a size between {n} and {max}.",
         Key::UploadsErrorBelowFile => "The total cannot be below the per-file limit.",
+        Key::SettingsNavWindow => "Window",
+        Key::SettingsNavSessions => "Sessions",
+        Key::SettingsNavData => "Data and files",
+        Key::SettingsNavAbout => "About Nautaz",
+        Key::SettingsSearch => "Search",
+        Key::SettingsSearchLabel => "Search settings",
+        Key::SettingsNoResults => "No results",
+        Key::SettingsFoldersHeading => "Folders",
+        Key::SettingsThemeHint => "“System” follows the desktop theme.",
+        Key::SettingsLanguageHint => "Language of the Nautaz controls. Pages do not change.",
+        Key::SettingsDistributionHint => "How the spaces share the overview.",
+        Key::SettingsSidebarHint => "Ctrl+B collapses or expands it at any time.",
+        Key::SettingsCookieHint => {
+            "Browser and profile the session is imported from when you connect."
+        }
+        Key::GroupCreate => "Responsive group",
+        Key::GroupCreateTooltip => {
+            "Opens three spaces (mobile, tablet and desktop) with the saved viewports and groups them."
+        }
+        Key::GroupCreateNoRoom => "Three more spaces do not fit: close {n} to create the group.",
+        Key::GroupCreating => "Creating the group…",
+        Key::GroupError => "Could not create the group: {n}",
+        Key::GroupLabel => "Group",
+        Key::GroupLeader => "Leader",
+        Key::GroupLeaderTooltip => {
+            "Leading space: when several members move at once, the others follow this one."
+        }
+        Key::GroupMemberTooltip => "Member of group {n}.",
+        Key::GroupScrollOn => "Scroll synced",
+        Key::GroupScrollOff => "Scroll independent",
+        Key::GroupScrollTooltip => {
+            "Scrolling one member scrolls the others, by an anchor element or, without one, proportionally. Top document only."
+        }
+        Key::GroupNavOn => "URL synced",
+        Key::GroupNavOff => "URL independent",
+        Key::GroupNavTooltip => {
+            "A navigation in one member is repeated in the others (their leases apply). Clicks and typing stay in their space."
+        }
+        Key::GroupMode => "Mode",
+        Key::GroupModeSynced => "Synced",
+        Key::GroupModeIndependent => "Independent",
+        Key::GroupModeTooltip => {
+            "Synced turns scroll and URL sync on; Independent gives each space its own control back."
+        }
+        Key::GroupDissolve => "Ungroup",
+        Key::GroupDissolveTooltip => "Dissolves the group. The spaces stay open.",
+        Key::PresetMobile => "Mobile",
+        Key::PresetTablet => "Tablet",
+        Key::PresetDesktop => "Desktop",
+        Key::SettingsNavViewports => "Viewports",
+        Key::ViewportsIntro => {
+            "Sizes «Responsive group» opens each space with. Saved for this user; agents use them too."
+        }
+        Key::ViewportsWidth => "Width",
+        Key::ViewportsHeight => "Height",
+        Key::ViewportsDpr => "DPR",
+        Key::ViewportsTouch => "Touch",
+        Key::ViewportsSaved => "Saved",
+        Key::ViewportsDefault => "Default: {n}",
+        Key::ViewportsInvalid => "Width 240–3840, height 200–2160 and DPR between 0.5 and 4.",
+        Key::ViewportsApplyTooltip => "Saves these sizes for new groups.",
+        Key::ViewportsResetTooltip => "Back to the default sizes of the three viewports.",
+        Key::ViewportsResetNothing => "These are already the default sizes.",
+        Key::SettingsNavReports => "Reports",
+        Key::ReportsBrandsKeyword => "Report brands",
+        Key::ReportsLogoKeyword => "Logo and colors",
+        Key::ReportsLanguageKeyword => "Report language",
+    }
+}
+
+/// Spec 044-A: strings of the «Informes» / «Reports» settings section (report brands).
+/// Same rule as [`Key`]: an exhaustive `match` per locale, so a missing translation does
+/// not compile. Kept apart from `Key` so the section's many strings stay in one block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BrandKey {
+    NewBrandName,
+    CopySuffix,
+    ErrNameRequired,
+    ErrTooLong,
+    ErrIdFormat,
+    ErrIdTaken,
+    ErrPartyName,
+    ErrLogoPath,
+    ErrHex,
+    ErrNotFound,
+    ErrReadOnly,
+    ErrLimit,
+    ErrLogoNotFound,
+    ErrLogoInvalid,
+    ErrPathNotAllowed,
+    ErrStoreInvalid,
+    ErrInvalid,
+    ErrOther,
+    ColorPrimary,
+    ColorAccent,
+    ColorText,
+    ColorTextMuted,
+    ColorBackground,
+    ColorSurface,
+    ColorBorder,
+    ColorOnPrimary,
+    ColorDanger,
+    ColorWarning,
+    ColorInfo,
+    ColorPass,
+    PairOn,
+    Intro,
+    ListHeading,
+    Add,
+    AddTooltip,
+    Duplicate,
+    DuplicateTooltip,
+    Delete,
+    DeleteTooltip,
+    MakeDefault,
+    MakeDefaultTooltip,
+    UseNautaz,
+    UseNautazTooltip,
+    LimitReached,
+    NothingSelected,
+    DefaultChip,
+    ReadOnly,
+    BuiltinNote,
+    EmptyTitle,
+    EmptyBody,
+    Loading,
+    LoadError,
+    RowWarnings,
+    RowError,
+    EditorNew,
+    Unsaved,
+    SavedState,
+    Save,
+    SaveTooltip,
+    SaveNothing,
+    SaveInvalid,
+    Discard,
+    DiscardTooltip,
+    ResetField,
+    ResetFieldTooltip,
+    Working,
+    FieldName,
+    FieldId,
+    FieldIdHint,
+    IssuerHeading,
+    IssuerHint,
+    RecipientHeading,
+    RecipientHint,
+    PartyName,
+    PartyUrl,
+    PartyUrlHint,
+    PartyLogo,
+    LogoHint,
+    LogoRemove,
+    LogoStored,
+    LogoNoPreview,
+    LogoUnreadable,
+    Browse,
+    BrowseTooltip,
+    BrowseOpen,
+    BrowseChecking,
+    BrowseUnavailable,
+    BrowseNotLocal,
+    BrowseNotUtf8,
+    BrowseFailed,
+    BrowseTitleIssuer,
+    BrowseTitleRecipient,
+    BrowseAccept,
+    BrowseFilterImages,
+    BrowseFilterAll,
+    FieldFooter,
+    FooterHint,
+    FieldLocale,
+    LocaleEn,
+    LocaleEs,
+    ColorsHeading,
+    ColorsHint,
+    ColorCustom,
+    ColorDefault,
+    SwatchTooltip,
+    Eyedropper,
+    EyedropperStatus,
+    EyedropperCancel,
+    EyedropperNoSpace,
+    EyedropperMissed,
+    Picked,
+    PickerHue,
+    PickerSv,
+    PickerHex,
+    PickerCurrent,
+    ContrastHeading,
+    ContrastHint,
+    ContrastPass,
+    ContrastFail,
+    ContrastPending,
+    AdjustedAs,
+    AdjustedNote,
+    PreviewHeading,
+    PreviewTitle,
+    PreviewFor,
+    PreviewCredit,
+    PreviewError,
+    DeleteTitle,
+    DeleteBody,
+    DeleteConfirm,
+    Cancel,
+    DeletedNote,
+    SavedNote,
+}
+
+impl BrandKey {
+    pub const ALL: [BrandKey; 133] = [
+        BrandKey::NewBrandName,
+        BrandKey::CopySuffix,
+        BrandKey::ErrNameRequired,
+        BrandKey::ErrTooLong,
+        BrandKey::ErrIdFormat,
+        BrandKey::ErrIdTaken,
+        BrandKey::ErrPartyName,
+        BrandKey::ErrLogoPath,
+        BrandKey::ErrHex,
+        BrandKey::ErrNotFound,
+        BrandKey::ErrReadOnly,
+        BrandKey::ErrLimit,
+        BrandKey::ErrLogoNotFound,
+        BrandKey::ErrLogoInvalid,
+        BrandKey::ErrPathNotAllowed,
+        BrandKey::ErrStoreInvalid,
+        BrandKey::ErrInvalid,
+        BrandKey::ErrOther,
+        BrandKey::ColorPrimary,
+        BrandKey::ColorAccent,
+        BrandKey::ColorText,
+        BrandKey::ColorTextMuted,
+        BrandKey::ColorBackground,
+        BrandKey::ColorSurface,
+        BrandKey::ColorBorder,
+        BrandKey::ColorOnPrimary,
+        BrandKey::ColorDanger,
+        BrandKey::ColorWarning,
+        BrandKey::ColorInfo,
+        BrandKey::ColorPass,
+        BrandKey::PairOn,
+        BrandKey::Intro,
+        BrandKey::ListHeading,
+        BrandKey::Add,
+        BrandKey::AddTooltip,
+        BrandKey::Duplicate,
+        BrandKey::DuplicateTooltip,
+        BrandKey::Delete,
+        BrandKey::DeleteTooltip,
+        BrandKey::MakeDefault,
+        BrandKey::MakeDefaultTooltip,
+        BrandKey::UseNautaz,
+        BrandKey::UseNautazTooltip,
+        BrandKey::LimitReached,
+        BrandKey::NothingSelected,
+        BrandKey::DefaultChip,
+        BrandKey::ReadOnly,
+        BrandKey::BuiltinNote,
+        BrandKey::EmptyTitle,
+        BrandKey::EmptyBody,
+        BrandKey::Loading,
+        BrandKey::LoadError,
+        BrandKey::RowWarnings,
+        BrandKey::RowError,
+        BrandKey::EditorNew,
+        BrandKey::Unsaved,
+        BrandKey::SavedState,
+        BrandKey::Save,
+        BrandKey::SaveTooltip,
+        BrandKey::SaveNothing,
+        BrandKey::SaveInvalid,
+        BrandKey::Discard,
+        BrandKey::DiscardTooltip,
+        BrandKey::ResetField,
+        BrandKey::ResetFieldTooltip,
+        BrandKey::Working,
+        BrandKey::FieldName,
+        BrandKey::FieldId,
+        BrandKey::FieldIdHint,
+        BrandKey::IssuerHeading,
+        BrandKey::IssuerHint,
+        BrandKey::RecipientHeading,
+        BrandKey::RecipientHint,
+        BrandKey::PartyName,
+        BrandKey::PartyUrl,
+        BrandKey::PartyUrlHint,
+        BrandKey::PartyLogo,
+        BrandKey::LogoHint,
+        BrandKey::LogoRemove,
+        BrandKey::LogoStored,
+        BrandKey::LogoNoPreview,
+        BrandKey::LogoUnreadable,
+        BrandKey::Browse,
+        BrandKey::BrowseTooltip,
+        BrandKey::BrowseOpen,
+        BrandKey::BrowseChecking,
+        BrandKey::BrowseUnavailable,
+        BrandKey::BrowseNotLocal,
+        BrandKey::BrowseNotUtf8,
+        BrandKey::BrowseFailed,
+        BrandKey::BrowseTitleIssuer,
+        BrandKey::BrowseTitleRecipient,
+        BrandKey::BrowseAccept,
+        BrandKey::BrowseFilterImages,
+        BrandKey::BrowseFilterAll,
+        BrandKey::FieldFooter,
+        BrandKey::FooterHint,
+        BrandKey::FieldLocale,
+        BrandKey::LocaleEn,
+        BrandKey::LocaleEs,
+        BrandKey::ColorsHeading,
+        BrandKey::ColorsHint,
+        BrandKey::ColorCustom,
+        BrandKey::ColorDefault,
+        BrandKey::SwatchTooltip,
+        BrandKey::Eyedropper,
+        BrandKey::EyedropperStatus,
+        BrandKey::EyedropperCancel,
+        BrandKey::EyedropperNoSpace,
+        BrandKey::EyedropperMissed,
+        BrandKey::Picked,
+        BrandKey::PickerHue,
+        BrandKey::PickerSv,
+        BrandKey::PickerHex,
+        BrandKey::PickerCurrent,
+        BrandKey::ContrastHeading,
+        BrandKey::ContrastHint,
+        BrandKey::ContrastPass,
+        BrandKey::ContrastFail,
+        BrandKey::ContrastPending,
+        BrandKey::AdjustedAs,
+        BrandKey::AdjustedNote,
+        BrandKey::PreviewHeading,
+        BrandKey::PreviewTitle,
+        BrandKey::PreviewFor,
+        BrandKey::PreviewCredit,
+        BrandKey::PreviewError,
+        BrandKey::DeleteTitle,
+        BrandKey::DeleteBody,
+        BrandKey::DeleteConfirm,
+        BrandKey::Cancel,
+        BrandKey::DeletedNote,
+        BrandKey::SavedNote,
+    ];
+}
+
+pub fn tr_brand(locale: Locale, key: BrandKey) -> &'static str {
+    match locale {
+        Locale::Es => brand_es(key),
+        Locale::En => brand_en(key),
+    }
+}
+
+/// [`tr_brand`] with `{n}` substituted.
+pub fn tr_brand_n(locale: Locale, key: BrandKey, n: impl std::fmt::Display) -> String {
+    tr_brand(locale, key).replace("{n}", &n.to_string())
+}
+
+fn brand_es(key: BrandKey) -> &'static str {
+    match key {
+        BrandKey::NewBrandName => "Marca nueva",
+        BrandKey::CopySuffix => "(copia)",
+        BrandKey::ErrNameRequired => "Escribe un nombre para la marca.",
+        BrandKey::ErrTooLong => "Demasiado largo (máximo 200 caracteres; 300 en la web).",
+        BrandKey::ErrIdFormat => "Usa de 1 a 40 letras minúsculas, cifras o guiones (a-z, 0-9, -).",
+        BrandKey::ErrIdTaken => "Ese id ya existe. Elige otro.",
+        BrandKey::ErrPartyName => "Falta el nombre: es obligatorio si hay web o logotipo.",
+        BrandKey::ErrLogoPath => "Escribe una ruta absoluta (empieza por /) sin «..».",
+        BrandKey::ErrHex => "Escribe el color como #RRGGBB (por ejemplo #236F7A).",
+        BrandKey::ErrNotFound => "Esa marca ya no existe. Actualiza la lista.",
+        BrandKey::ErrReadOnly => {
+            "La marca Nautaz es de solo lectura. Duplícala para crear una propia."
+        }
+        BrandKey::ErrLimit => {
+            "Ya hay {n} marcas guardadas, el máximo. Elimina una para añadir otra."
+        }
+        BrandKey::ErrLogoNotFound => "No se encontró el archivo del logotipo. Revisa la ruta.",
+        BrandKey::ErrLogoInvalid => {
+            "El logotipo debe ser un PNG, JPEG, WebP o SVG de hasta 512 KB."
+        }
+        BrandKey::ErrPathNotAllowed => {
+            "Esa ruta no está permitida. Usa un archivo normal, sin enlaces."
+        }
+        BrandKey::ErrStoreInvalid => {
+            "El archivo de marcas está dañado. Revísalo o bórralo para empezar de cero."
+        }
+        BrandKey::ErrInvalid => "Valor no válido: {n}",
+        BrandKey::ErrOther => "No se pudo aplicar el cambio ({n}).",
+        BrandKey::ColorPrimary => "Primario",
+        BrandKey::ColorAccent => "Acento",
+        BrandKey::ColorText => "Texto",
+        BrandKey::ColorTextMuted => "Texto secundario",
+        BrandKey::ColorBackground => "Fondo",
+        BrandKey::ColorSurface => "Superficie",
+        BrandKey::ColorBorder => "Borde",
+        BrandKey::ColorOnPrimary => "Texto sobre el primario",
+        BrandKey::ColorDanger => "Error",
+        BrandKey::ColorWarning => "Aviso",
+        BrandKey::ColorInfo => "Información",
+        BrandKey::ColorPass => "Correcto",
+        BrandKey::PairOn => "{fg} sobre {bg}",
+        BrandKey::Intro => {
+            "La marca que llevan los informes que exportas: nombres, logotipos, colores y pie. La marca por defecto se usa cuando no eliges otra al exportar."
+        }
+        BrandKey::ListHeading => "Marcas",
+        BrandKey::Add => "Añadir marca",
+        BrandKey::AddTooltip => "Crea una marca nueva con los colores de Nautaz.",
+        BrandKey::Duplicate => "Duplicar",
+        BrandKey::DuplicateTooltip => "Crea una copia de la marca seleccionada.",
+        BrandKey::Delete => "Eliminar",
+        BrandKey::DeleteTooltip => "Elimina la marca seleccionada (pide confirmación).",
+        BrandKey::MakeDefault => "Usar por defecto",
+        BrandKey::MakeDefaultTooltip => "Los informes usarán esta marca cuando no elijas otra.",
+        BrandKey::UseNautaz => "Volver a Nautaz",
+        BrandKey::UseNautazTooltip => "Los informes vuelven a usar la marca Nautaz por defecto.",
+        BrandKey::LimitReached => "Máximo {n} marcas: elimina una para añadir otra.",
+        BrandKey::NothingSelected => "Selecciona una marca de la lista.",
+        BrandKey::DefaultChip => "Por defecto",
+        BrandKey::ReadOnly => "Solo lectura",
+        BrandKey::BuiltinNote => {
+            "La marca Nautaz viene integrada y no se puede cambiar. Duplícala para crear una propia con tus colores."
+        }
+        BrandKey::EmptyTitle => "Aún no tienes marcas propias.",
+        BrandKey::EmptyBody => {
+            "Crea una con el nombre, el logotipo y los colores de tu equipo o de tu cliente."
+        }
+        BrandKey::Loading => "Cargando marcas…",
+        BrandKey::LoadError => "No se pudieron leer las marcas: {n}",
+        BrandKey::RowWarnings => "Colores ajustados: {n}",
+        BrandKey::RowError => "No se puede usar: {n}",
+        BrandKey::EditorNew => "Marca nueva (sin guardar)",
+        BrandKey::Unsaved => "Cambios sin guardar",
+        BrandKey::SavedState => "Guardada",
+        BrandKey::Save => "Guardar",
+        BrandKey::SaveTooltip => "Guarda la marca para los próximos informes.",
+        BrandKey::SaveNothing => "No hay cambios que guardar.",
+        BrandKey::SaveInvalid => "Corrige los campos marcados para guardar.",
+        BrandKey::Discard => "Descartar",
+        BrandKey::DiscardTooltip => "Deshace los cambios sin guardar.",
+        BrandKey::ResetField => "Restablecer",
+        BrandKey::ResetFieldTooltip => "Vuelve al valor de Nautaz para este campo.",
+        BrandKey::Working => "Aplicando…",
+        BrandKey::FieldName => "Nombre visible",
+        BrandKey::FieldId => "Id",
+        BrandKey::FieldIdHint => {
+            "Se usa al exportar: brand «{n}». Solo se elige al crear la marca."
+        }
+        BrandKey::IssuerHeading => "Emisor",
+        BrandKey::IssuerHint => "Quien firma el informe (tu equipo o empresa).",
+        BrandKey::RecipientHeading => "Destinatario (opcional)",
+        BrandKey::RecipientHint => "Para quién es el informe. Déjalo vacío si no aplica.",
+        BrandKey::PartyName => "Nombre",
+        BrandKey::PartyUrl => "Web",
+        BrandKey::PartyUrlHint => "Se muestra como texto, nunca como enlace activo.",
+        BrandKey::PartyLogo => "Logotipo",
+        BrandKey::LogoHint => {
+            "Ruta absoluta a un PNG, JPEG, WebP o SVG de hasta 512 KB. Se guarda una copia."
+        }
+        BrandKey::LogoRemove => "Quitar logotipo",
+        BrandKey::LogoStored => "Guardado · {n}",
+        BrandKey::LogoNoPreview => "Sin vista previa en la ventana ({n})",
+        BrandKey::LogoUnreadable => "No se puede leer el archivo.",
+        BrandKey::Browse => "Buscar…",
+        BrandKey::BrowseTooltip => "Elegir la imagen con el selector de archivos del sistema",
+        BrandKey::BrowseOpen => "El selector de archivos está abierto; elige la imagen o ciérralo.",
+        BrandKey::BrowseChecking => "Comprobando el selector de archivos del sistema…",
+        BrandKey::BrowseUnavailable => "No hay selector de archivos del sistema; escribe la ruta.",
+        BrandKey::BrowseNotLocal => {
+            "Ese archivo no está en este equipo ({n}). Elige un archivo local."
+        }
+        BrandKey::BrowseNotUtf8 => {
+            "El nombre del archivo no es texto válido; renómbralo o escribe la ruta."
+        }
+        BrandKey::BrowseFailed => "No se pudo usar el selector de archivos ({n}); escribe la ruta.",
+        BrandKey::BrowseTitleIssuer => "Elegir el logotipo del emisor",
+        BrandKey::BrowseTitleRecipient => "Elegir el logotipo del destinatario",
+        BrandKey::BrowseAccept => "Elegir",
+        BrandKey::BrowseFilterImages => "Imágenes (PNG, JPEG, WebP, SVG)",
+        BrandKey::BrowseFilterAll => "Todos los archivos",
+        BrandKey::FieldFooter => "Pie de página",
+        BrandKey::FooterHint => "Texto breve al final del informe, por ejemplo «Confidencial».",
+        BrandKey::FieldLocale => "Idioma del informe",
+        BrandKey::LocaleEn => "Inglés (por defecto)",
+        BrandKey::LocaleEs => "Español",
+        BrandKey::ColorsHeading => "Colores",
+        BrandKey::ColorsHint => {
+            "Sin color propio se usa el de Nautaz. Los colores son opacos (sin transparencia) para poder garantizar el contraste."
+        }
+        BrandKey::ColorCustom => "Color personalizado",
+        BrandKey::ColorDefault => "Color de Nautaz",
+        BrandKey::SwatchTooltip => "Elegir color",
+        BrandKey::Eyedropper => "Tomar color de un espacio",
+        BrandKey::EyedropperStatus => {
+            "Haz clic en un espacio para tomar su color para «{n}». Esc cancela."
+        }
+        BrandKey::EyedropperCancel => "Cancelar",
+        BrandKey::EyedropperNoSpace => "No hay espacios abiertos de los que tomar un color.",
+        BrandKey::EyedropperMissed => {
+            "Ese punto no es parte de una página. Haz clic dentro de la página."
+        }
+        BrandKey::Picked => "Color tomado: {n}",
+        BrandKey::PickerHue => "Tono",
+        BrandKey::PickerSv => "Saturación y brillo",
+        BrandKey::PickerHex => "Hex",
+        BrandKey::PickerCurrent => "Color actual",
+        BrandKey::ContrastHeading => "Contraste (WCAG)",
+        BrandKey::ContrastHint => {
+            "Cada pareja de texto debe llegar a 4,5:1. Si no llega, el informe usa el tono más cercano que cumple."
+        }
+        BrandKey::ContrastPass => "Cumple",
+        BrandKey::ContrastFail => "No cumple",
+        BrandKey::ContrastPending => "Comprobando…",
+        BrandKey::AdjustedAs => "Se verá como {n}",
+        BrandKey::AdjustedNote => {
+            "No llega al contraste mínimo ({n}); el informe usa el tono más cercano que cumple."
+        }
+        BrandKey::PreviewHeading => "Vista previa",
+        BrandKey::PreviewTitle => "Informe de QA",
+        BrandKey::PreviewFor => "Para {n}",
+        BrandKey::PreviewCredit => "Generado con Nautaz Browser",
+        BrandKey::PreviewError => "No se pudo comprobar: {n}",
+        BrandKey::DeleteTitle => "¿Eliminar la marca «{n}»?",
+        BrandKey::DeleteBody => {
+            "Los informes ya exportados no cambian. Si era la marca por defecto, los próximos usarán Nautaz."
+        }
+        BrandKey::DeleteConfirm => "Eliminar marca",
+        BrandKey::Cancel => "Cancelar",
+        BrandKey::DeletedNote => "Marca «{n}» eliminada.",
+        BrandKey::SavedNote => "Marca «{n}» guardada.",
+    }
+}
+
+fn brand_en(key: BrandKey) -> &'static str {
+    match key {
+        BrandKey::NewBrandName => "New brand",
+        BrandKey::CopySuffix => "(copy)",
+        BrandKey::ErrNameRequired => "Enter a name for the brand.",
+        BrandKey::ErrTooLong => "Too long (200 characters at most; 300 for the website).",
+        BrandKey::ErrIdFormat => "Use 1 to 40 lowercase letters, digits or hyphens (a-z, 0-9, -).",
+        BrandKey::ErrIdTaken => "That id is already used. Choose another.",
+        BrandKey::ErrPartyName => "Name missing: it is required when there is a website or logo.",
+        BrandKey::ErrLogoPath => "Enter an absolute path (starting with /) without \"..\".",
+        BrandKey::ErrHex => "Write the color as #RRGGBB (for example #236F7A).",
+        BrandKey::ErrNotFound => "That brand no longer exists. Refresh the list.",
+        BrandKey::ErrReadOnly => "The Nautaz brand is read-only. Duplicate it to make your own.",
+        BrandKey::ErrLimit => {
+            "There are already {n} saved brands, the maximum. Delete one to add another."
+        }
+        BrandKey::ErrLogoNotFound => "The logo file was not found. Check the path.",
+        BrandKey::ErrLogoInvalid => "The logo must be a PNG, JPEG, WebP or SVG of up to 512 KB.",
+        BrandKey::ErrPathNotAllowed => "That path is not allowed. Use a regular file, not a link.",
+        BrandKey::ErrStoreInvalid => {
+            "The brands file is damaged. Check it or delete it to start over."
+        }
+        BrandKey::ErrInvalid => "Invalid value: {n}",
+        BrandKey::ErrOther => "Could not apply the change ({n}).",
+        BrandKey::ColorPrimary => "Primary",
+        BrandKey::ColorAccent => "Accent",
+        BrandKey::ColorText => "Text",
+        BrandKey::ColorTextMuted => "Secondary text",
+        BrandKey::ColorBackground => "Background",
+        BrandKey::ColorSurface => "Surface",
+        BrandKey::ColorBorder => "Border",
+        BrandKey::ColorOnPrimary => "Text on primary",
+        BrandKey::ColorDanger => "Error",
+        BrandKey::ColorWarning => "Warning",
+        BrandKey::ColorInfo => "Info",
+        BrandKey::ColorPass => "Pass",
+        BrandKey::PairOn => "{fg} on {bg}",
+        BrandKey::Intro => {
+            "The brand your exported reports carry: names, logos, colors and footer. The default brand is used when you do not choose another one on export."
+        }
+        BrandKey::ListHeading => "Brands",
+        BrandKey::Add => "Add brand",
+        BrandKey::AddTooltip => "Creates a new brand with the Nautaz colors.",
+        BrandKey::Duplicate => "Duplicate",
+        BrandKey::DuplicateTooltip => "Creates a copy of the selected brand.",
+        BrandKey::Delete => "Delete",
+        BrandKey::DeleteTooltip => "Deletes the selected brand (asks first).",
+        BrandKey::MakeDefault => "Use as default",
+        BrandKey::MakeDefaultTooltip => "Reports use this brand when you do not choose another.",
+        BrandKey::UseNautaz => "Back to Nautaz",
+        BrandKey::UseNautazTooltip => "Reports go back to the Nautaz brand by default.",
+        BrandKey::LimitReached => "At most {n} brands: delete one to add another.",
+        BrandKey::NothingSelected => "Select a brand in the list.",
+        BrandKey::DefaultChip => "Default",
+        BrandKey::ReadOnly => "Read-only",
+        BrandKey::BuiltinNote => {
+            "The Nautaz brand is built in and cannot be changed. Duplicate it to make your own with your colors."
+        }
+        BrandKey::EmptyTitle => "You have no brands of your own yet.",
+        BrandKey::EmptyBody => {
+            "Create one with the name, logo and colors of your team or your client."
+        }
+        BrandKey::Loading => "Loading brands…",
+        BrandKey::LoadError => "Could not read the brands: {n}",
+        BrandKey::RowWarnings => "Adjusted colors: {n}",
+        BrandKey::RowError => "Cannot be used: {n}",
+        BrandKey::EditorNew => "New brand (not saved)",
+        BrandKey::Unsaved => "Unsaved changes",
+        BrandKey::SavedState => "Saved",
+        BrandKey::Save => "Save",
+        BrandKey::SaveTooltip => "Saves the brand for the next reports.",
+        BrandKey::SaveNothing => "There are no changes to save.",
+        BrandKey::SaveInvalid => "Fix the marked fields to save.",
+        BrandKey::Discard => "Discard",
+        BrandKey::DiscardTooltip => "Undoes the unsaved changes.",
+        BrandKey::ResetField => "Reset",
+        BrandKey::ResetFieldTooltip => "Goes back to the Nautaz value for this field.",
+        BrandKey::Working => "Applying…",
+        BrandKey::FieldName => "Display name",
+        BrandKey::FieldId => "Id",
+        BrandKey::FieldIdHint => {
+            "Used on export: brand \"{n}\". Chosen only when the brand is created."
+        }
+        BrandKey::IssuerHeading => "Issuer",
+        BrandKey::IssuerHint => "Who signs the report (your team or company).",
+        BrandKey::RecipientHeading => "Recipient (optional)",
+        BrandKey::RecipientHint => "Who the report is for. Leave it empty if it does not apply.",
+        BrandKey::PartyName => "Name",
+        BrandKey::PartyUrl => "Website",
+        BrandKey::PartyUrlHint => "Shown as text, never as an active link.",
+        BrandKey::PartyLogo => "Logo",
+        BrandKey::LogoHint => {
+            "Absolute path to a PNG, JPEG, WebP or SVG of up to 512 KB. A copy is stored."
+        }
+        BrandKey::LogoRemove => "Remove logo",
+        BrandKey::LogoStored => "Stored · {n}",
+        BrandKey::LogoNoPreview => "No preview in the window ({n})",
+        BrandKey::LogoUnreadable => "The file cannot be read.",
+        BrandKey::Browse => "Browse…",
+        BrandKey::BrowseTooltip => "Choose the image with the system file chooser",
+        BrandKey::BrowseOpen => "The file chooser is open; pick the image or close it.",
+        BrandKey::BrowseChecking => "Checking for the system file chooser…",
+        BrandKey::BrowseUnavailable => "No system file chooser; type the path.",
+        BrandKey::BrowseNotLocal => "That file is not on this computer ({n}). Choose a local file.",
+        BrandKey::BrowseNotUtf8 => "The file name is not valid text; rename it or type the path.",
+        BrandKey::BrowseFailed => "The file chooser could not be used ({n}); type the path.",
+        BrandKey::BrowseTitleIssuer => "Choose the issuer logo",
+        BrandKey::BrowseTitleRecipient => "Choose the recipient logo",
+        BrandKey::BrowseAccept => "Choose",
+        BrandKey::BrowseFilterImages => "Images (PNG, JPEG, WebP, SVG)",
+        BrandKey::BrowseFilterAll => "All files",
+        BrandKey::FieldFooter => "Footer",
+        BrandKey::FooterHint => {
+            "Short text at the end of the report, for example \"Confidential\"."
+        }
+        BrandKey::FieldLocale => "Report language",
+        BrandKey::LocaleEn => "English (default)",
+        BrandKey::LocaleEs => "Spanish",
+        BrandKey::ColorsHeading => "Colors",
+        BrandKey::ColorsHint => {
+            "Without a color of its own, the Nautaz color is used. Colors are opaque (no transparency) so contrast can be guaranteed."
+        }
+        BrandKey::ColorCustom => "Custom color",
+        BrandKey::ColorDefault => "Nautaz color",
+        BrandKey::SwatchTooltip => "Choose a color",
+        BrandKey::Eyedropper => "Pick a color from a space",
+        BrandKey::EyedropperStatus => "Click a space to take its color for \"{n}\". Esc cancels.",
+        BrandKey::EyedropperCancel => "Cancel",
+        BrandKey::EyedropperNoSpace => "There are no open spaces to take a color from.",
+        BrandKey::EyedropperMissed => "That point is not part of a page. Click inside the page.",
+        BrandKey::Picked => "Color taken: {n}",
+        BrandKey::PickerHue => "Hue",
+        BrandKey::PickerSv => "Saturation and brightness",
+        BrandKey::PickerHex => "Hex",
+        BrandKey::PickerCurrent => "Current color",
+        BrandKey::ContrastHeading => "Contrast (WCAG)",
+        BrandKey::ContrastHint => {
+            "Every text pair must reach 4.5:1. If it does not, the report uses the nearest shade that does."
+        }
+        BrandKey::ContrastPass => "Passes",
+        BrandKey::ContrastFail => "Fails",
+        BrandKey::ContrastPending => "Checking…",
+        BrandKey::AdjustedAs => "Will look like {n}",
+        BrandKey::AdjustedNote => {
+            "Below the minimum contrast ({n}); the report uses the nearest shade that passes."
+        }
+        BrandKey::PreviewHeading => "Preview",
+        BrandKey::PreviewTitle => "QA report",
+        BrandKey::PreviewFor => "For {n}",
+        BrandKey::PreviewCredit => "Generated with Nautaz Browser",
+        BrandKey::PreviewError => "Could not check: {n}",
+        BrandKey::DeleteTitle => "Delete the brand \"{n}\"?",
+        BrandKey::DeleteBody => {
+            "Reports already exported do not change. If it was the default brand, the next ones use Nautaz."
+        }
+        BrandKey::DeleteConfirm => "Delete brand",
+        BrandKey::Cancel => "Cancel",
+        BrandKey::DeletedNote => "Brand \"{n}\" deleted.",
+        BrandKey::SavedNote => "Brand \"{n}\" saved.",
+    }
+}
+
+/// Spec 042-A: strings of the «Conectar mi agente» / «Connect my agent» assistant and of
+/// its summary in «Agentes». Same rule as [`Key`]: an exhaustive `match` per locale, so a
+/// missing translation does not compile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConnectKey {
+    Title,
+    StepOf,
+    StepChoose,
+    StepConfigure,
+    StepVerify,
+    Back,
+    Next,
+    Done,
+    Close,
+    CloseNote,
+    ChooseIntro,
+    GenericName,
+    GenericHint,
+    DetectChecking,
+    DetectCli,
+    DetectCliVersion,
+    DetectConfig,
+    DetectManual,
+    DetectNone,
+    DetectNoneHint,
+    Selected,
+    ConfigureIntro,
+    ScopeLabel,
+    ScopeUser,
+    ScopeProject,
+    ProjectLabel,
+    ProjectBrowse,
+    ProjectUse,
+    ProjectChooserTitle,
+    ProjectChooserAccept,
+    ProjectHint,
+    ChooserUnavailable,
+    ChooserFailed,
+    ChooserNotLocal,
+    PreviewHeading,
+    PreviewLoading,
+    TargetFile,
+    TargetCli,
+    TargetCliNoFile,
+    TargetManual,
+    OtherServers,
+    ForeignHidden,
+    ManualHeading,
+    StateAbsent,
+    StateOutdated,
+    StateConfigured,
+    StateForeign,
+    StateManual,
+    Apply,
+    Applying,
+    Copy,
+    Copied,
+    Revert,
+    Reverting,
+    ApplyDisabledUnchanged,
+    ApplyDisabledConflict,
+    ApplyDisabledError,
+    RevertDisabled,
+    ResultCreate,
+    ResultUpdate,
+    ResultUnchanged,
+    ResultRemove,
+    ResultNothing,
+    ErrConflict,
+    ErrConflictAction,
+    ErrInvalid,
+    ErrInvalidAction,
+    ErrChanged,
+    ErrChangedAction,
+    ErrRevertConflict,
+    ErrRevertConflictAction,
+    ErrCliMissing,
+    ErrCliMissingAction,
+    ErrCliFailed,
+    ErrCliFailedAction,
+    ErrScope,
+    ErrScopeAction,
+    ErrProject,
+    ErrProjectAction,
+    ErrWrite,
+    ErrWriteAction,
+    ErrExecutable,
+    ErrExecutableAction,
+    ErrEndpoint,
+    ErrEndpointAction,
+    ErrMcp,
+    ErrMcpAction,
+    ErrMcpTools,
+    ErrMcpToolsAction,
+    ErrIsolated,
+    ErrIsolatedAction,
+    ErrUnavailable,
+    ErrUnavailableAction,
+    ErrOther,
+    ErrOtherAction,
+    VerifyIntro,
+    RunChecks,
+    RunAgain,
+    StageExecutable,
+    StageEndpoint,
+    StageMcp,
+    StageIsolated,
+    StageWaiting,
+    StageRunning,
+    StagePass,
+    StageFail,
+    StageSkip,
+    DetailTools,
+    DetailMarker,
+    DetailMarkerClosed,
+    DetailEndpointEnv,
+    SkipNoBrowser,
+    SkipEndpoint,
+    SkipEarlier,
+    LevelsHeading,
+    LevelConfigured,
+    LevelServer,
+    LevelAgent,
+    LevelYes,
+    LevelNo,
+    LevelNotChecked,
+    LevelWaiting,
+    LevelNa,
+    AgentHint,
+    AgentSeen,
+    Recheck,
+    GenericAgentNote,
+    AgentsConnectHint,
+    SummaryHeading,
+    SummaryChecking,
+    EmptyConnectHint,
+}
+
+impl ConnectKey {
+    pub const ALL: [ConnectKey; 131] = [
+        ConnectKey::Title,
+        ConnectKey::StepOf,
+        ConnectKey::StepChoose,
+        ConnectKey::StepConfigure,
+        ConnectKey::StepVerify,
+        ConnectKey::Back,
+        ConnectKey::Next,
+        ConnectKey::Done,
+        ConnectKey::Close,
+        ConnectKey::CloseNote,
+        ConnectKey::ChooseIntro,
+        ConnectKey::GenericName,
+        ConnectKey::GenericHint,
+        ConnectKey::DetectChecking,
+        ConnectKey::DetectCli,
+        ConnectKey::DetectCliVersion,
+        ConnectKey::DetectConfig,
+        ConnectKey::DetectManual,
+        ConnectKey::DetectNone,
+        ConnectKey::DetectNoneHint,
+        ConnectKey::Selected,
+        ConnectKey::ConfigureIntro,
+        ConnectKey::ScopeLabel,
+        ConnectKey::ScopeUser,
+        ConnectKey::ScopeProject,
+        ConnectKey::ProjectLabel,
+        ConnectKey::ProjectBrowse,
+        ConnectKey::ProjectUse,
+        ConnectKey::ProjectChooserTitle,
+        ConnectKey::ProjectChooserAccept,
+        ConnectKey::ProjectHint,
+        ConnectKey::ChooserUnavailable,
+        ConnectKey::ChooserFailed,
+        ConnectKey::ChooserNotLocal,
+        ConnectKey::PreviewHeading,
+        ConnectKey::PreviewLoading,
+        ConnectKey::TargetFile,
+        ConnectKey::TargetCli,
+        ConnectKey::TargetCliNoFile,
+        ConnectKey::TargetManual,
+        ConnectKey::OtherServers,
+        ConnectKey::ForeignHidden,
+        ConnectKey::ManualHeading,
+        ConnectKey::StateAbsent,
+        ConnectKey::StateOutdated,
+        ConnectKey::StateConfigured,
+        ConnectKey::StateForeign,
+        ConnectKey::StateManual,
+        ConnectKey::Apply,
+        ConnectKey::Applying,
+        ConnectKey::Copy,
+        ConnectKey::Copied,
+        ConnectKey::Revert,
+        ConnectKey::Reverting,
+        ConnectKey::ApplyDisabledUnchanged,
+        ConnectKey::ApplyDisabledConflict,
+        ConnectKey::ApplyDisabledError,
+        ConnectKey::RevertDisabled,
+        ConnectKey::ResultCreate,
+        ConnectKey::ResultUpdate,
+        ConnectKey::ResultUnchanged,
+        ConnectKey::ResultRemove,
+        ConnectKey::ResultNothing,
+        ConnectKey::ErrConflict,
+        ConnectKey::ErrConflictAction,
+        ConnectKey::ErrInvalid,
+        ConnectKey::ErrInvalidAction,
+        ConnectKey::ErrChanged,
+        ConnectKey::ErrChangedAction,
+        ConnectKey::ErrRevertConflict,
+        ConnectKey::ErrRevertConflictAction,
+        ConnectKey::ErrCliMissing,
+        ConnectKey::ErrCliMissingAction,
+        ConnectKey::ErrCliFailed,
+        ConnectKey::ErrCliFailedAction,
+        ConnectKey::ErrScope,
+        ConnectKey::ErrScopeAction,
+        ConnectKey::ErrProject,
+        ConnectKey::ErrProjectAction,
+        ConnectKey::ErrWrite,
+        ConnectKey::ErrWriteAction,
+        ConnectKey::ErrExecutable,
+        ConnectKey::ErrExecutableAction,
+        ConnectKey::ErrEndpoint,
+        ConnectKey::ErrEndpointAction,
+        ConnectKey::ErrMcp,
+        ConnectKey::ErrMcpAction,
+        ConnectKey::ErrMcpTools,
+        ConnectKey::ErrMcpToolsAction,
+        ConnectKey::ErrIsolated,
+        ConnectKey::ErrIsolatedAction,
+        ConnectKey::ErrUnavailable,
+        ConnectKey::ErrUnavailableAction,
+        ConnectKey::ErrOther,
+        ConnectKey::ErrOtherAction,
+        ConnectKey::VerifyIntro,
+        ConnectKey::RunChecks,
+        ConnectKey::RunAgain,
+        ConnectKey::StageExecutable,
+        ConnectKey::StageEndpoint,
+        ConnectKey::StageMcp,
+        ConnectKey::StageIsolated,
+        ConnectKey::StageWaiting,
+        ConnectKey::StageRunning,
+        ConnectKey::StagePass,
+        ConnectKey::StageFail,
+        ConnectKey::StageSkip,
+        ConnectKey::DetailTools,
+        ConnectKey::DetailMarker,
+        ConnectKey::DetailMarkerClosed,
+        ConnectKey::DetailEndpointEnv,
+        ConnectKey::SkipNoBrowser,
+        ConnectKey::SkipEndpoint,
+        ConnectKey::SkipEarlier,
+        ConnectKey::LevelsHeading,
+        ConnectKey::LevelConfigured,
+        ConnectKey::LevelServer,
+        ConnectKey::LevelAgent,
+        ConnectKey::LevelYes,
+        ConnectKey::LevelNo,
+        ConnectKey::LevelNotChecked,
+        ConnectKey::LevelWaiting,
+        ConnectKey::LevelNa,
+        ConnectKey::AgentHint,
+        ConnectKey::AgentSeen,
+        ConnectKey::Recheck,
+        ConnectKey::GenericAgentNote,
+        ConnectKey::AgentsConnectHint,
+        ConnectKey::SummaryHeading,
+        ConnectKey::SummaryChecking,
+        ConnectKey::EmptyConnectHint,
+    ];
+}
+
+pub fn tr_connect(locale: Locale, key: ConnectKey) -> &'static str {
+    match locale {
+        Locale::Es => connect_es(key),
+        Locale::En => connect_en(key),
+    }
+}
+
+/// [`tr_connect`] with `{n}` substituted.
+pub fn tr_connect_n(locale: Locale, key: ConnectKey, n: impl std::fmt::Display) -> String {
+    tr_connect(locale, key).replace("{n}", &n.to_string())
+}
+
+fn connect_es(key: ConnectKey) -> &'static str {
+    match key {
+        ConnectKey::Title => "Conectar mi agente",
+        ConnectKey::StepOf => "Paso {n} de 3",
+        ConnectKey::StepChoose => "Elegir agente",
+        ConnectKey::StepConfigure => "Configurar",
+        ConnectKey::StepVerify => "Verificar",
+        ConnectKey::Back => "Atrás",
+        ConnectKey::Next => "Siguiente",
+        ConnectKey::Done => "Listo",
+        ConnectKey::Close => "Cerrar el asistente",
+        ConnectKey::CloseNote => "Cerrar no escribe nada: los cambios solo se hacen con «Aplicar».",
+        ConnectKey::ChooseIntro => {
+            "Elige el cliente MCP que usarás con Nautaz. La detección solo mira este equipo."
+        }
+        ConnectKey::GenericName => "Otro cliente MCP",
+        ConnectKey::GenericHint => "Comando y JSON para copiar en cualquier cliente MCP.",
+        ConnectKey::DetectChecking => "Comprobando…",
+        ConnectKey::DetectCli => "CLI encontrada",
+        ConnectKey::DetectCliVersion => "CLI encontrada · {n}",
+        ConnectKey::DetectConfig => "Configuración encontrada",
+        ConnectKey::DetectManual => "Configuración manual",
+        ConnectKey::DetectNone => "No detectado",
+        ConnectKey::DetectNoneHint => {
+            "Puedes configurarlo por proyecto o copiar la configuración a mano."
+        }
+        ConnectKey::Selected => "Seleccionado",
+        ConnectKey::ConfigureIntro => {
+            "Revisa el cambio antes de aplicarlo. Nautaz solo toca la entrada «nautaz» del alcance que elijas."
+        }
+        ConnectKey::ScopeLabel => "Dónde",
+        ConnectKey::ScopeUser => "Para mi usuario",
+        ConnectKey::ScopeProject => "Solo un proyecto",
+        ConnectKey::ProjectLabel => "Carpeta del proyecto",
+        ConnectKey::ProjectBrowse => "Buscar…",
+        ConnectKey::ProjectUse => "Usar carpeta",
+        ConnectKey::ProjectChooserTitle => "Elegir la carpeta del proyecto",
+        ConnectKey::ProjectChooserAccept => "Elegir",
+        ConnectKey::ProjectHint => "Elige la carpeta del proyecto para ver el cambio.",
+        ConnectKey::ChooserUnavailable => {
+            "No hay selector de carpetas del sistema: escribe la ruta y pulsa «Usar carpeta»."
+        }
+        ConnectKey::ChooserFailed => "No se pudo abrir el selector de carpetas. Escribe la ruta.",
+        ConnectKey::ChooserNotLocal => "Elige una carpeta de este equipo.",
+        ConnectKey::PreviewHeading => "Cambio propuesto",
+        ConnectKey::PreviewLoading => "Leyendo la configuración…",
+        ConnectKey::TargetFile => "Nautaz edita este archivo:",
+        ConnectKey::TargetCli => "Nautaz ejecuta la CLI oficial del cliente (archivo {n}):",
+        ConnectKey::TargetCliNoFile => "Nautaz ejecuta la CLI oficial del cliente:",
+        ConnectKey::TargetManual => {
+            "Nautaz no escribe nada: copia esta configuración en tu cliente MCP."
+        }
+        ConnectKey::OtherServers => {
+            "Otros servidores en este destino: {n}. No se muestran ni se tocan."
+        }
+        ConnectKey::ForeignHidden => {
+            "La entrada «nautaz» existente no se muestra: no la escribió Nautaz."
+        }
+        ConnectKey::ManualHeading => "Alternativa manual",
+        ConnectKey::StateAbsent => "Sin configurar: Nautaz añadirá la entrada «nautaz».",
+        ConnectKey::StateOutdated => "La entrada de Nautaz está desactualizada: se actualizará.",
+        ConnectKey::StateConfigured => "Configurado: la entrada «nautaz» es la de Nautaz.",
+        ConnectKey::StateForeign => {
+            "Ya hay una entrada «nautaz» que no escribió Nautaz. Se conserva tal cual."
+        }
+        ConnectKey::StateManual => "Este cliente se configura a mano.",
+        ConnectKey::Apply => "Aplicar",
+        ConnectKey::Applying => "Aplicando…",
+        ConnectKey::Copy => "Copiar alternativa manual",
+        ConnectKey::Copied => "Copiado al portapapeles.",
+        ConnectKey::Revert => "Revertir mi cambio",
+        ConnectKey::Reverting => "Revirtiendo…",
+        ConnectKey::ApplyDisabledUnchanged => "Ya está aplicado.",
+        ConnectKey::ApplyDisabledConflict => "Hay un conflicto: no se escribe nada.",
+        ConnectKey::ApplyDisabledError => "No se puede aplicar: revisa el aviso.",
+        ConnectKey::RevertDisabled => "Solo se revierte la entrada que escribió Nautaz.",
+        ConnectKey::ResultCreate => "Hecho: entrada «nautaz» añadida.",
+        ConnectKey::ResultUpdate => "Hecho: entrada «nautaz» actualizada.",
+        ConnectKey::ResultUnchanged => "Ya estaba aplicado: no se escribió nada.",
+        ConnectKey::ResultRemove => "Hecho: se quitó la entrada de Nautaz.",
+        ConnectKey::ResultNothing => "No había nada que revertir.",
+        ConnectKey::ErrConflict => {
+            "Ya existe una entrada «nautaz» que no escribió Nautaz. No se cambió nada."
+        }
+        ConnectKey::ErrConflictAction => "Quítala o renómbrala tú, o copia la alternativa manual.",
+        ConnectKey::ErrInvalid => "El archivo no es JSON válido. No se cambió nada.",
+        ConnectKey::ErrInvalidAction => "Corrígelo a mano o copia la alternativa manual.",
+        ConnectKey::ErrChanged => "El destino cambió desde la vista previa. No se cambió nada.",
+        ConnectKey::ErrChangedAction => "Revisa el cambio propuesto otra vez y vuelve a aplicar.",
+        ConnectKey::ErrRevertConflict => {
+            "La entrada «nautaz» ya no es la que escribió Nautaz. No se cambió nada."
+        }
+        ConnectKey::ErrRevertConflictAction => "Edítala o quítala tú si ya no la quieres.",
+        ConnectKey::ErrCliMissing => "No se encontró la orden «{n}» en el PATH.",
+        ConnectKey::ErrCliMissingAction => {
+            "Instálala, elige el alcance de proyecto si lo hay, o copia la alternativa manual."
+        }
+        ConnectKey::ErrCliFailed => "La CLI del cliente devolvió un error.",
+        ConnectKey::ErrCliFailedAction => {
+            "Ejecuta la alternativa manual en una terminal para ver el error completo."
+        }
+        ConnectKey::ErrScope => "Nautaz no gestiona este alcance.",
+        ConnectKey::ErrScopeAction => "Copia la alternativa manual.",
+        ConnectKey::ErrProject => "La carpeta del proyecto no existe.",
+        ConnectKey::ErrProjectAction => "Elige una carpeta existente.",
+        ConnectKey::ErrWrite => "No se pudo escribir el archivo. No se cambió nada.",
+        ConnectKey::ErrWriteAction => {
+            "Revisa los permisos de la carpeta o copia la alternativa manual."
+        }
+        ConnectKey::ErrExecutable => "No se encontró el ejecutable de Nautaz.",
+        ConnectKey::ErrExecutableAction => {
+            "Abre Nautaz desde su instalación (paquete, AppImage o carpeta del build)."
+        }
+        ConnectKey::ErrEndpoint => "Nautaz no responde en su socket.",
+        ConnectKey::ErrEndpointAction => {
+            "Comprueba que la ventana sirve el socket (Ajustes › Ventana) o arranca «nautaz serve»."
+        }
+        ConnectKey::ErrMcp => "El servidor MCP de Nautaz no arrancó o no respondió.",
+        ConnectKey::ErrMcpAction => "Ejecuta «nautaz mcp» en una terminal para ver el error.",
+        ConnectKey::ErrMcpTools => "Al servidor MCP le faltan herramientas.",
+        ConnectKey::ErrMcpToolsAction => "Actualiza Nautaz y vuelve a comprobar.",
+        ConnectKey::ErrIsolated => "La prueba aislada no leyó el marcador de la página local.",
+        ConnectKey::ErrIsolatedAction => "Reinicia Nautaz y vuelve a comprobar.",
+        ConnectKey::ErrUnavailable => "El asistente no está disponible en esta compilación.",
+        ConnectKey::ErrUnavailableAction => {
+            "Usa «nautaz connect» y «nautaz doctor» en una terminal."
+        }
+        ConnectKey::ErrOther => "No se pudo completar ({n}).",
+        ConnectKey::ErrOtherAction => {
+            "Inténtalo de nuevo; si sigue, usa «nautaz connect» en una terminal."
+        }
+        ConnectKey::VerifyIntro => {
+            "Nautaz comprueba el servidor por etapas. La prueba aislada abre un espacio propio con una página local y lo cierra al terminar."
+        }
+        ConnectKey::RunChecks => "Comprobar",
+        ConnectKey::RunAgain => "Comprobar otra vez",
+        ConnectKey::StageExecutable => "Ejecutable",
+        ConnectKey::StageEndpoint => "Conexión con Nautaz",
+        ConnectKey::StageMcp => "Negociación MCP",
+        ConnectKey::StageIsolated => "Prueba aislada",
+        ConnectKey::StageWaiting => "En espera",
+        ConnectKey::StageRunning => "Comprobando…",
+        ConnectKey::StagePass => "Correcto",
+        ConnectKey::StageFail => "Falló",
+        ConnectKey::StageSkip => "Omitida",
+        ConnectKey::DetailTools => "{n} herramientas",
+        ConnectKey::DetailMarker => "Marcador leído en {n} ms.",
+        ConnectKey::DetailMarkerClosed => "Marcador leído en {n} ms; espacio de prueba cerrado.",
+        ConnectKey::DetailEndpointEnv => {
+            "un agente que arranque Nautaz sin XDG_RUNTIME_DIR buscaría otro socket; vuelve a aplicar la conexión para fijarlo con --socket."
+        }
+        ConnectKey::SkipNoBrowser => "Esta compilación no tiene navegador.",
+        ConnectKey::SkipEndpoint => "Nautaz no responde en su socket.",
+        ConnectKey::SkipEarlier => "Falló una etapa anterior.",
+        ConnectKey::LevelsHeading => "Estado",
+        ConnectKey::LevelConfigured => "Configurado",
+        ConnectKey::LevelServer => "Servidor comprobado",
+        ConnectKey::LevelAgent => "Agente conectado",
+        ConnectKey::LevelYes => "Sí",
+        ConnectKey::LevelNo => "No",
+        ConnectKey::LevelNotChecked => "Sin comprobar",
+        ConnectKey::LevelWaiting => "Esperando una llamada del agente",
+        ConnectKey::LevelNa => "No aplica",
+        ConnectKey::AgentHint => {
+            "Abre {n} y pídele cualquier cosa con Nautaz, por ejemplo «abre example.com con Nautaz»."
+        }
+        ConnectKey::AgentSeen => "Llamada recibida de {n}.",
+        ConnectKey::Recheck => "Volver a mirar",
+        ConnectKey::GenericAgentNote => {
+            "Con un cliente genérico Nautaz no sabe qué nombre usa: su llamada aparece en Ajustes › Agentes."
+        }
+        ConnectKey::AgentsConnectHint => {
+            "Configura un cliente MCP en tres pasos y comprueba que llega a Nautaz."
+        }
+        ConnectKey::SummaryHeading => "Clientes en este equipo",
+        ConnectKey::SummaryChecking => "Comprobando clientes…",
+        ConnectKey::EmptyConnectHint => {
+            "Configura Claude Code, Codex, Cursor u otro cliente MCP sin editar JSON."
+        }
+    }
+}
+
+fn connect_en(key: ConnectKey) -> &'static str {
+    match key {
+        ConnectKey::Title => "Connect my agent",
+        ConnectKey::StepOf => "Step {n} of 3",
+        ConnectKey::StepChoose => "Choose agent",
+        ConnectKey::StepConfigure => "Configure",
+        ConnectKey::StepVerify => "Verify",
+        ConnectKey::Back => "Back",
+        ConnectKey::Next => "Next",
+        ConnectKey::Done => "Done",
+        ConnectKey::Close => "Close the assistant",
+        ConnectKey::CloseNote => "Closing writes nothing: changes only happen with “Apply”.",
+        ConnectKey::ChooseIntro => {
+            "Choose the MCP client you will use with Nautaz. Detection only looks at this computer."
+        }
+        ConnectKey::GenericName => "Other MCP client",
+        ConnectKey::GenericHint => "Command and JSON to copy into any MCP client.",
+        ConnectKey::DetectChecking => "Checking…",
+        ConnectKey::DetectCli => "CLI found",
+        ConnectKey::DetectCliVersion => "CLI found · {n}",
+        ConnectKey::DetectConfig => "Configuration found",
+        ConnectKey::DetectManual => "Manual configuration",
+        ConnectKey::DetectNone => "Not detected",
+        ConnectKey::DetectNoneHint => {
+            "You can set it up per project or copy the configuration by hand."
+        }
+        ConnectKey::Selected => "Selected",
+        ConnectKey::ConfigureIntro => {
+            "Review the change before applying it. Nautaz only touches the “nautaz” entry of the scope you choose."
+        }
+        ConnectKey::ScopeLabel => "Where",
+        ConnectKey::ScopeUser => "For my user",
+        ConnectKey::ScopeProject => "One project only",
+        ConnectKey::ProjectLabel => "Project folder",
+        ConnectKey::ProjectBrowse => "Browse…",
+        ConnectKey::ProjectUse => "Use folder",
+        ConnectKey::ProjectChooserTitle => "Choose the project folder",
+        ConnectKey::ProjectChooserAccept => "Choose",
+        ConnectKey::ProjectHint => "Choose the project folder to see the change.",
+        ConnectKey::ChooserUnavailable => {
+            "No system folder chooser: type the path and press “Use folder”."
+        }
+        ConnectKey::ChooserFailed => "The folder chooser could not open. Type the path.",
+        ConnectKey::ChooserNotLocal => "Choose a folder on this computer.",
+        ConnectKey::PreviewHeading => "Proposed change",
+        ConnectKey::PreviewLoading => "Reading the configuration…",
+        ConnectKey::TargetFile => "Nautaz edits this file:",
+        ConnectKey::TargetCli => "Nautaz runs the client's official CLI (file {n}):",
+        ConnectKey::TargetCliNoFile => "Nautaz runs the client's official CLI:",
+        ConnectKey::TargetManual => {
+            "Nautaz writes nothing: copy this configuration into your MCP client."
+        }
+        ConnectKey::OtherServers => "Other servers in this target: {n}. Never shown or touched.",
+        ConnectKey::ForeignHidden => {
+            "The existing “nautaz” entry is not shown: Nautaz did not write it."
+        }
+        ConnectKey::ManualHeading => "Manual alternative",
+        ConnectKey::StateAbsent => "Not configured: Nautaz will add the “nautaz” entry.",
+        ConnectKey::StateOutdated => "Nautaz's entry is out of date: it will be updated.",
+        ConnectKey::StateConfigured => "Configured: the “nautaz” entry is Nautaz's.",
+        ConnectKey::StateForeign => {
+            "There is already a “nautaz” entry that Nautaz did not write. It is kept as it is."
+        }
+        ConnectKey::StateManual => "This client is set up by hand.",
+        ConnectKey::Apply => "Apply",
+        ConnectKey::Applying => "Applying…",
+        ConnectKey::Copy => "Copy manual alternative",
+        ConnectKey::Copied => "Copied to the clipboard.",
+        ConnectKey::Revert => "Revert my change",
+        ConnectKey::Reverting => "Reverting…",
+        ConnectKey::ApplyDisabledUnchanged => "Already applied.",
+        ConnectKey::ApplyDisabledConflict => "There is a conflict: nothing is written.",
+        ConnectKey::ApplyDisabledError => "Cannot apply: see the notice.",
+        ConnectKey::RevertDisabled => "Only the entry Nautaz wrote can be reverted.",
+        ConnectKey::ResultCreate => "Done: “nautaz” entry added.",
+        ConnectKey::ResultUpdate => "Done: “nautaz” entry updated.",
+        ConnectKey::ResultUnchanged => "Already applied: nothing was written.",
+        ConnectKey::ResultRemove => "Done: Nautaz's entry was removed.",
+        ConnectKey::ResultNothing => "There was nothing to revert.",
+        ConnectKey::ErrConflict => {
+            "A “nautaz” entry that Nautaz did not write already exists. Nothing was changed."
+        }
+        ConnectKey::ErrConflictAction => {
+            "Remove or rename it yourself, or copy the manual alternative."
+        }
+        ConnectKey::ErrInvalid => "The file is not valid JSON. Nothing was changed.",
+        ConnectKey::ErrInvalidAction => "Fix it by hand or copy the manual alternative.",
+        ConnectKey::ErrChanged => "The target changed since the preview. Nothing was changed.",
+        ConnectKey::ErrChangedAction => "Review the proposed change again and apply again.",
+        ConnectKey::ErrRevertConflict => {
+            "The “nautaz” entry is no longer the one Nautaz wrote. Nothing was changed."
+        }
+        ConnectKey::ErrRevertConflictAction => {
+            "Edit or remove it yourself if you no longer want it."
+        }
+        ConnectKey::ErrCliMissing => "The “{n}” command was not found on PATH.",
+        ConnectKey::ErrCliMissingAction => {
+            "Install it, choose the project scope if there is one, or copy the manual alternative."
+        }
+        ConnectKey::ErrCliFailed => "The client's CLI returned an error.",
+        ConnectKey::ErrCliFailedAction => {
+            "Run the manual alternative in a terminal to see the full error."
+        }
+        ConnectKey::ErrScope => "Nautaz does not manage this scope.",
+        ConnectKey::ErrScopeAction => "Copy the manual alternative.",
+        ConnectKey::ErrProject => "The project folder does not exist.",
+        ConnectKey::ErrProjectAction => "Choose an existing folder.",
+        ConnectKey::ErrWrite => "The file could not be written. Nothing was changed.",
+        ConnectKey::ErrWriteAction => {
+            "Check the folder permissions or copy the manual alternative."
+        }
+        ConnectKey::ErrExecutable => "The Nautaz executable was not found.",
+        ConnectKey::ErrExecutableAction => {
+            "Open Nautaz from its installation (package, AppImage or build folder)."
+        }
+        ConnectKey::ErrEndpoint => "Nautaz does not answer on its socket.",
+        ConnectKey::ErrEndpointAction => {
+            "Check that the window serves the socket (Settings › Window) or start “nautaz serve”."
+        }
+        ConnectKey::ErrMcp => "The Nautaz MCP server did not start or did not answer.",
+        ConnectKey::ErrMcpAction => "Run “nautaz mcp” in a terminal to see the error.",
+        ConnectKey::ErrMcpTools => "The MCP server is missing tools.",
+        ConnectKey::ErrMcpToolsAction => "Update Nautaz and check again.",
+        ConnectKey::ErrIsolated => "The isolated test did not read the local page's marker.",
+        ConnectKey::ErrIsolatedAction => "Restart Nautaz and check again.",
+        ConnectKey::ErrUnavailable => "The assistant is not available in this build.",
+        ConnectKey::ErrUnavailableAction => {
+            "Use “nautaz connect” and “nautaz doctor” in a terminal."
+        }
+        ConnectKey::ErrOther => "Could not complete ({n}).",
+        ConnectKey::ErrOtherAction => {
+            "Try again; if it persists, use “nautaz connect” in a terminal."
+        }
+        ConnectKey::VerifyIntro => {
+            "Nautaz checks the server in stages. The isolated test opens its own space with a local page and closes it when done."
+        }
+        ConnectKey::RunChecks => "Run checks",
+        ConnectKey::RunAgain => "Check again",
+        ConnectKey::StageExecutable => "Executable",
+        ConnectKey::StageEndpoint => "Nautaz endpoint",
+        ConnectKey::StageMcp => "MCP handshake",
+        ConnectKey::StageIsolated => "Isolated test",
+        ConnectKey::StageWaiting => "Waiting",
+        ConnectKey::StageRunning => "Checking…",
+        ConnectKey::StagePass => "Passed",
+        ConnectKey::StageFail => "Failed",
+        ConnectKey::StageSkip => "Skipped",
+        ConnectKey::DetailTools => "{n} tools",
+        ConnectKey::DetailMarker => "Marker read in {n} ms.",
+        ConnectKey::DetailMarkerClosed => "Marker read in {n} ms; test space closed.",
+        ConnectKey::DetailEndpointEnv => {
+            "an agent that starts Nautaz without XDG_RUNTIME_DIR would look for another socket; apply the connection again to pin it with --socket."
+        }
+        ConnectKey::SkipNoBrowser => "This build has no browser.",
+        ConnectKey::SkipEndpoint => "Nautaz does not answer on its socket.",
+        ConnectKey::SkipEarlier => "An earlier stage failed.",
+        ConnectKey::LevelsHeading => "Status",
+        ConnectKey::LevelConfigured => "Configured",
+        ConnectKey::LevelServer => "Server checked",
+        ConnectKey::LevelAgent => "Agent connected",
+        ConnectKey::LevelYes => "Yes",
+        ConnectKey::LevelNo => "No",
+        ConnectKey::LevelNotChecked => "Not checked",
+        ConnectKey::LevelWaiting => "Waiting for a call from the agent",
+        ConnectKey::LevelNa => "Not applicable",
+        ConnectKey::AgentHint => {
+            "Open {n} and ask it anything with Nautaz, for example “open example.com with Nautaz”."
+        }
+        ConnectKey::AgentSeen => "Call received from {n}.",
+        ConnectKey::Recheck => "Look again",
+        ConnectKey::GenericAgentNote => {
+            "With a generic client Nautaz does not know the name it uses: its call shows in Settings › Agents."
+        }
+        ConnectKey::AgentsConnectHint => {
+            "Set up an MCP client in three steps and check that it reaches Nautaz."
+        }
+        ConnectKey::SummaryHeading => "Clients on this computer",
+        ConnectKey::SummaryChecking => "Checking clients…",
+        ConnectKey::EmptyConnectHint => {
+            "Set up Claude Code, Codex, Cursor or another MCP client without editing JSON."
+        }
+    }
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use super::*;
+
+    #[test]
+    fn s042_every_connect_key_is_translated_with_the_same_placeholders() {
+        for key in ConnectKey::ALL {
+            for locale in Locale::ALL {
+                assert!(
+                    !tr_connect(locale, key).trim().is_empty(),
+                    "{key:?} {locale:?}"
+                );
+            }
+            assert_eq!(
+                tr_connect(Locale::Es, key).contains("{n}"),
+                tr_connect(Locale::En, key).contains("{n}"),
+                "{key:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+
+    #[test]
+    fn every_brand_key_is_translated_with_the_same_placeholders() {
+        for key in BrandKey::ALL {
+            for locale in Locale::ALL {
+                assert!(
+                    !tr_brand(locale, key).trim().is_empty(),
+                    "{key:?} {locale:?}"
+                );
+            }
+            for placeholder in ["{n}", "{fg}", "{bg}"] {
+                assert_eq!(
+                    tr_brand(Locale::Es, key).contains(placeholder),
+                    tr_brand(Locale::En, key).contains(placeholder),
+                    "{key:?} {placeholder}"
+                );
+            }
+        }
     }
 }
 

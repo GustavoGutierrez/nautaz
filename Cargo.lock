@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "nautaz"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "nautaz-cef",
  "nautaz-desktop",
@@ -2224,6 +2224,7 @@ name = "nautaz-desktop"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "futures-core",
  "nautaz-cef",
  "nautaz-protocol",
  "nautaz-theme",
@@ -2232,6 +2233,7 @@ dependencies = [
  "serde_json",
  "wgpu",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
@@ -2250,6 +2252,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.10.9",
+ "windows-sys 0.61.2",
  "zbus",
  "zeroize",
 ]
@@ -2263,7 +2266,9 @@ dependencies = [
  "nautaz-protocol",
  "nautaz-runtime",
  "regex",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "url",
 ]
 
@@ -2271,10 +2276,14 @@ dependencies = [
 name = "nautaz-protocol"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "crc32fast",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4039,6 +4048,7 @@ dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 

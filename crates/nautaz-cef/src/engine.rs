@@ -1331,8 +1331,16 @@ payload.resource = performance.getEntriesByType('resource').map((entry) => ({
   decodedBodySize: entry.decodedBodySize,
   initiatorType: entry.initiatorType,
   nextHopProtocol: entry.nextHopProtocol,
-  renderBlockingStatus: entry.renderBlockingStatus || null
+  renderBlockingStatus: entry.renderBlockingStatus || null,
+  domainLookupStart: entry.domainLookupStart,
+  connectStart: entry.connectStart,
+  secureConnectionStart: entry.secureConnectionStart,
+  connectEnd: entry.connectEnd,
+  requestStart: entry.requestStart,
+  responseStart: entry.responseStart,
+  responseEnd: entry.responseEnd
 }));
+payload.timeOrigin = performance.timeOrigin;
 let lcp = null;
 let cls = 0;
 let clsObserved = false;
@@ -2273,6 +2281,8 @@ impl FileRoots {
             downloads: pick(cli_downloads, "NAUTAZ_DOWNLOADS", "downloads"),
             uploads: pick(cli_uploads, "NAUTAZ_UPLOADS", "uploads"),
         };
+        // Spec 044-A: MCP brand logos come only from this folder.
+        nautaz_runtime::report_brands::set_uploads_dir(roots.uploads.clone());
         for dir in [&roots.downloads, &roots.uploads] {
             if let Err(error) = create_private_dir(dir) {
                 tracing::warn!(dir = %dir.display(), error = %error, "cannot create F35 directory");
@@ -4608,20 +4618,24 @@ fn media_features(state: &EmulationState) -> Result<ListValue, CommandError> {
             "CEF could not create media features",
         )
     })?;
-    let mut index = 0;
-    for (name, value) in [
-        ("prefers-color-scheme", state.color_scheme.as_deref()),
-        ("prefers-reduced-motion", state.reduced_motion.as_deref()),
-    ] {
-        if let Some(value) = value {
-            let mut feature = devtools_dict()?;
-            set_string(&feature, "name", name);
-            set_string(&feature, "value", value);
-            features.set_dictionary(index, Some(&mut feature));
-            index += 1;
-        }
+    // Spec 043 R05: always the complete list (DevTools replaces it on every call).
+    for (index, (name, value)) in nautaz_protocol::emulated_media_features(state)
+        .into_iter()
+        .enumerate()
+    {
+        let mut feature = devtools_dict()?;
+        set_string(&feature, "name", name);
+        set_string(&feature, "value", &value);
+        features.set_dictionary(index, Some(&mut feature));
     }
     Ok(features)
+}
+
+/// Spec 043 R05: the vision-deficiency paint filter (`none` removes it).
+fn set_vision_deficiency(host: &BrowserHost, value: Option<&str>) -> Result<(), CommandError> {
+    let params = devtools_dict()?;
+    set_string(&params, "type", value.unwrap_or("none"));
+    devtools_execute(host, "Emulation.setEmulatedVisionDeficiency", Some(params))
 }
 
 /// Spec 008: list `pdf` in `capabilities.commands` and describe it in `capabilities.pdf`.
@@ -4640,6 +4654,18 @@ fn with_pdf_capabilities(mut capabilities: Value) -> Value {
     if let Some(commands) = capabilities["commands"].as_array_mut() {
         commands.push(json!("pdf"));
     }
+    // Spec 043 R05: review simulations (media features and the vision filter).
+    if let Some(supported) = capabilities["emulation"]["supported"].as_array_mut() {
+        for field in [
+            "forcedColors",
+            "contrast",
+            "reducedTransparency",
+            "visionDeficiency",
+        ] {
+            supported.push(json!(field));
+        }
+    }
+    capabilities["emulation"]["simulations"] = nautaz_protocol::simulations_capability();
     capabilities["pdf"] = pdf_capability();
     capabilities
 }
@@ -4697,27 +4723,9 @@ fn set_locale(host: &BrowserHost, locale: &str) -> Result<(), CommandError> {
     devtools_execute(host, "Emulation.setLocaleOverride", Some(params))
 }
 
+/// Media features of the whole (merged) space state: a later patch keeps earlier ones.
 fn set_media(host: &BrowserHost, state: &EmulationState) -> Result<(), CommandError> {
-    let mut features = list_value_create().ok_or_else(|| {
-        CommandError::new(
-            "UNSUPPORTED_EMULATION",
-            "CEF could not create media features",
-        )
-    })?;
-    let mut index = 0;
-    if let Some(scheme) = state.color_scheme.as_deref() {
-        let mut feature = devtools_dict()?;
-        set_string(&feature, "name", "prefers-color-scheme");
-        set_string(&feature, "value", scheme);
-        features.set_dictionary(index, Some(&mut feature));
-        index += 1;
-    }
-    if let Some(motion) = state.reduced_motion.as_deref() {
-        let mut feature = devtools_dict()?;
-        set_string(&feature, "name", "prefers-reduced-motion");
-        set_string(&feature, "value", motion);
-        features.set_dictionary(index, Some(&mut feature));
-    }
+    let mut features = media_features(state)?;
     let params = devtools_dict()?;
     params.set_list(Some(&CefString::from("features")), Some(&mut features));
     devtools_execute(host, "Emulation.setEmulatedMedia", Some(params))
@@ -4785,9 +4793,6 @@ fn apply_emulation(
         set_string(&params, "timezoneId", timezone);
         devtools_execute(host, "Emulation.setTimezoneOverride", Some(params))?;
     }
-    if state.color_scheme.is_some() || state.reduced_motion.is_some() {
-        set_media(host, state)?;
-    }
     if let Some(touch) = state.touch {
         set_touch(host, touch)?;
     }
@@ -4817,6 +4822,7 @@ fn reset_emulation(host: &BrowserHost) -> Result<(), CommandError> {
     })?;
     media.set_list(Some(&CefString::from("features")), Some(&mut features));
     devtools_execute(host, "Emulation.setEmulatedMedia", Some(media))?;
+    set_vision_deficiency(host, None)?;
     let touch = devtools_dict()?;
     touch.set_bool(Some(&CefString::from("enabled")), 0);
     devtools_execute(host, "Emulation.setTouchEmulationEnabled", Some(touch))?;
@@ -5143,6 +5149,8 @@ fn take_metrics(
         let (entries, total, truncated) = bound_resource_entries(filtered, limit);
         Some(json!({
             "summary": summary,
+            // Spec 044-C: wall clock of startTime 0 (to line entries up with requests).
+            "timeOrigin": value.get("timeOrigin").cloned().unwrap_or(Value::Null),
             "entries": entries,
             "count": entries.len(),
             "total": total,
@@ -6134,6 +6142,7 @@ impl CancelContext {
     }
 }
 
+mod audit;
 mod ax;
 mod canopy;
 mod cookies;
@@ -6141,8 +6150,11 @@ mod devtools;
 mod evaluate;
 mod expect;
 mod find;
+mod group;
 mod layout;
 mod network;
+mod report;
+pub use report::set_product_version;
 mod state;
 mod storage;
 
@@ -6429,6 +6441,12 @@ impl Engine {
         }
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
+        // Spec 042-B: popups running on this space's QA profile context close first (the
+        // profile's working copy is saved and removed once its space closes).
+        for child in self.profile_popups_of(space) {
+            let _ = self.close_page(&child);
+        }
+        self.flush_profile_cookies(space);
         self.trace_space_closed(space);
         self.sw_routes.remove(space);
         let p = self.pages.remove(space).ok_or("Unknown space")?;
@@ -6453,6 +6471,25 @@ impl Engine {
         self.closing.push(p);
         self.memory.request_now();
         Ok(json!({"closing":true}))
+    }
+    /// Popup children of `space` that share its QA profile context.
+    fn profile_popups_of(&self, space: &str) -> Vec<String> {
+        let opener_has_profile = self
+            .pages
+            .get(space)
+            .is_some_and(|page| page.shared.lock().unwrap().state.profile.is_some());
+        if !opener_has_profile {
+            return Vec::new();
+        }
+        self.pages
+            .iter()
+            .filter(|(_, page)| {
+                let surface = page.shared.lock().unwrap();
+                surface.state.opener_space.as_deref() == Some(space)
+                    && surface.state.profile.is_some()
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
     fn run_plan(
         &mut self,
@@ -6679,12 +6716,68 @@ impl Engine {
 
     /// Create one live space (shared by `space.create` and F36 child popups).
     fn create_space(&mut self, viewport: Viewport) -> Result<String, CommandError> {
+        self.create_space_on(viewport, None)
+    }
+
+    /// Spec 042-B: a popup child of a space opened on a QA profile runs on the opener's
+    /// request context (same cookies and storage, so a sign-in popup sees the session);
+    /// it is not a second claim of the profile and it closes with its opener.
+    fn create_popup_space(
+        &mut self,
+        viewport: Viewport,
+        opener: &str,
+    ) -> Result<String, CommandError> {
+        let inherited = self.pages.get(opener).and_then(|page| {
+            let profile = page.shared.lock().unwrap().state.profile.clone()?;
+            Some((profile, page.context.clone()))
+        });
+        match inherited {
+            Some((profile, context)) => {
+                self.create_space_with(viewport, Some(&profile), Some(context))
+            }
+            None => self.create_space(viewport),
+        }
+    }
+
+    /// Spec 042-B: `profile` = a QA profile opened by the host (its lock is held there);
+    /// the request context runs on its working copy `<root>/qa-profile-<name>`.
+    fn create_space_on(
+        &mut self,
+        viewport: Viewport,
+        profile: Option<&str>,
+    ) -> Result<String, CommandError> {
+        self.create_space_with(viewport, profile, None)
+    }
+
+    /// `inherited` = an existing request context to run on (a profile popup's opener's).
+    fn create_space_with(
+        &mut self,
+        viewport: Viewport,
+        profile: Option<&str>,
+        inherited: Option<RequestContext>,
+    ) -> Result<String, CommandError> {
         if self.pages.len() + self.closing.len() >= MAX_SPACES {
             return Err("Maximum 8 live/closing spaces".into());
         }
         let mut state = SpaceState::new(viewport);
         state.memory = self.memory.initial_space_memory();
+        state.profile = profile.map(str::to_owned);
         let id = state.id.clone();
+        let context_settings = match profile {
+            Some(name) => {
+                let root = nautaz_runtime::qa_profiles::browser_root().ok_or_else(|| {
+                    CommandError::new("PROFILE_UNAVAILABLE", "no browser root for QA profiles")
+                })?;
+                let path = nautaz_runtime::qa_profiles::working_dir(root, name);
+                RequestContextSettings {
+                    cache_path: CefString::from(path.to_string_lossy().as_ref()),
+                    // Sign-in cookies are often session cookies: keep them too.
+                    persist_session_cookies: 1,
+                    ..Default::default()
+                }
+            }
+            None => RequestContextSettings::default(),
+        };
         let shared = Arc::new(Mutex::new(Surface {
             state,
             frame: SurfaceFrame::default(),
@@ -6709,9 +6802,35 @@ impl Engine {
             LifeHandler::new(shared.clone()),
             shared.clone(),
         );
-        let mut context =
-            request_context_create_context(Some(&RequestContextSettings::default()), None)
-                .ok_or("Request context creation failed")?;
+        let fresh_profile = profile.is_some() && inherited.is_none();
+        let initialized = Arc::new(std::sync::atomic::AtomicBool::new(!fresh_profile));
+        let mut handler = ContextReady::new(initialized.clone());
+        // Spec 042-B: a context on disk makes Chromium create a profile, which records a
+        // `StackTrace` by walking frame pointers to the thread's stack bounds; on a
+        // cooperative task's stack that walk read past it (SIGSEGV). Run it on the thread's.
+        let mut context = match inherited {
+            Some(context) => context,
+            None => nautaz_runtime::cooperative::on_thread_stack(|| {
+                request_context_create_context(
+                    Some(&context_settings),
+                    fresh_profile.then_some(&mut handler),
+                )
+            })
+            .ok_or("Request context creation failed")?,
+        };
+        // Spec 042-B: a context on disk is a Chrome profile, created asynchronously; a
+        // browser on it before `on_request_context_initialized` fails.
+        let started = Instant::now();
+        while !initialized.load(std::sync::atomic::Ordering::SeqCst) {
+            if started.elapsed() > Duration::from_secs(10) {
+                return Err(CommandError::new(
+                    "PROFILE_UNAVAILABLE",
+                    "the QA profile did not open within 10 s",
+                ));
+            }
+            crate::pump::wait_pump();
+            crate::pump::pause(Duration::from_millis(2));
+        }
         let info = WindowInfo {
             windowless_rendering_enabled: 1,
             ..Default::default()
@@ -6720,14 +6839,17 @@ impl Engine {
             windowless_frame_rate: DEFAULT_FRAME_RATE,
             ..Default::default()
         };
-        let browser = browser_host_create_browser_sync(
-            Some(&info),
-            Some(&mut client),
-            Some(&"about:blank".into()),
-            Some(&settings),
-            None,
-            Some(&mut context),
-        )
+        // Same reason as the context above: native creation code may walk the stack.
+        let browser = nautaz_runtime::cooperative::on_thread_stack(|| {
+            browser_host_create_browser_sync(
+                Some(&info),
+                Some(&mut client),
+                Some(&"about:blank".into()),
+                Some(&settings),
+                None,
+                Some(&mut context),
+            )
+        })
         .ok_or("Browser creation failed")?;
         self.pages.insert(
             id.clone(),
@@ -6760,7 +6882,7 @@ impl Engine {
             let live = self.pages.len() + self.closing.len();
             let (result, child_space, reason) =
                 match decide_popup(policies.popups, &request.url, live, MAX_SPACES) {
-                    PopupDecision::Child => match self.create_space(viewport) {
+                    PopupDecision::Child => match self.create_popup_space(viewport, &opener) {
                         Ok(child) => {
                             let page = &self.pages[&child];
                             {
@@ -6990,9 +7112,10 @@ impl Engine {
         action: String,
         config: EvidenceConfig,
         lease: Option<String>,
+        report: nautaz_protocol::ReportExportRequest,
     ) -> Result<Value, CommandError> {
         if let Some(page) = self.pages.get(&space) {
-            if action != "status" {
+            if action != "status" && action != "exportPreview" {
                 page.shared
                     .lock()
                     .unwrap()
@@ -7059,6 +7182,16 @@ impl Engine {
                 let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
                 Ok(recorder.summary())
             }
+            // Spec 044-A: the manifest of the report, nothing written.
+            "exportPreview" => self.evidence_export_preview(&space, &report),
+            "export" if !report.is_empty() => {
+                let mut summary = self.evidence_export_report(&space, &report)?;
+                let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
+                let mut out = recorder.summary();
+                out["dir"] = json!(evidence_dir(&recorder.id));
+                out["report"] = summary.take();
+                Ok(out)
+            }
             "export" => {
                 self.harvest_evidence(&space);
                 let recorder = self.evidence.get(&space).ok_or_else(no_session)?;
@@ -7090,6 +7223,16 @@ impl Engine {
                     "visual": {"viewer": viewer, "timeline": timeline, "reExecutes": false},
                     "reexecution": {"pointer": "timeline.json#/reexecution/plan", "automatic": false}
                 });
+                // Spec 044-A: the plain export also writes the portable report (defaults:
+                // share profile, saved default brand); a report failure never fails the 038
+                // export.
+                match self.evidence_export_report(&space, &report) {
+                    Ok(report) => summary["report"] = report,
+                    Err(error) => {
+                        summary["reportError"] =
+                            json!({"code": error.code, "message": error.message})
+                    }
+                }
                 Ok(summary)
             }
             _ => unreachable!("validated"),
@@ -7101,7 +7244,7 @@ impl Engine {
             Command::Capabilities => {
                 let upload_limits = nautaz_runtime::artifact_dirs::upload_limits();
                 Ok(ax::with_capabilities(self.storage_state_capabilities(network::with_capabilities(self.cookies_capabilities(Self::canopy_capabilities(self.with_memory_capabilities(with_pdf_capabilities(crate::recording::with_capabilities(
-                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export"],"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"baselinesPerParameters":nautaz_protocol::MAX_SNAPSHOT_BASELINES_PER_PARAMETERS,"parameterSets":nautaz_protocol::MAX_SNAPSHOT_PARAMETER_SETS,"axCrossOriginFrames":"frame-session","axCrossOriginFallback":"dom-js","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"nearCandidates":nautaz_protocol::MAX_LOCATOR_CANDIDATES,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability(),"pointerTargets":{"commands":["click","hover","scrollTo","drag","act click"],"forms":["ref","x/y","locator"],"locator":"role+name, name, text or selector; one visible match, else ELEMENT_NOT_FOUND (with near) or AMBIGUOUS_ELEMENT","touch":"ref or x/y"}}),
+                    json!({"product":"Nautaz Browser","cli":"nautaz","engine":"cef","protocol":1,"stage":"S2-experimental","desktop":cfg!(feature="desktop"),"headlessNativeValidated":false,"profileMode":self.profile.mode,"profileName":self.profile.name,"commands":["space.create","space.list","space.close","space.claim","space.release","navigate","back","forward","reload","status","viewport","click","type","press","fill","clear","hover","mouseMove","wheel","drag","touch","select","scroll","scrollTo","scrollBy","screenshot","snapshot","find","audit","text","html","meta","wait","expect","act","cancel","crux","metrics","consent","dialog","policy","upload","emulation","resources","console","assets","frames","evidence","shutdown"],"maxSpaces":MAX_SPACES,"touch":{"gestures":["tap","longPress","swipe","pinch"],"delivery":"cef-send-touch-event","pointerType":"touch","maxTouchPoints":nautaz_protocol::MAX_TOUCH_POINTS,"maxSteps":nautaz_protocol::MAX_TOUCH_STEPS,"maxDurationMs":nautaz_protocol::MAX_TOUCH_DURATION_MS,"defaultLongPressMs":nautaz_protocol::DEFAULT_LONG_PRESS_MS,"featureDetectionRequiresEmulation":true,"mouseFallback":false},"emulation":{"supported":["dpr","userAgent","acceptLanguage","timezone","colorScheme","reducedMotion","touch"],"partial":[]},"consent":{"default":"off","actions":["reject","accept"],"acceptRequiresMarketing":true},"dialogs":{"default":"manual","policies":["manual","accept","dismiss"],"defaultTimeoutMs":nautaz_protocol::DEFAULT_DIALOG_TIMEOUT_MS,"types":["alert","confirm","prompt","beforeunload"]},"popups":{"default":"child","policies":["child","sameSpace","block"],"nativeWindows":false,"openerScripting":false},"downloads":{"default":"deny","policies":["deny","allow"],"dir":self.files.downloads.display().to_string(),"perSpaceSubdir":true,"defaultMaxBytes":nautaz_protocol::DEFAULT_DOWNLOAD_MAX_BYTES,"defaultQuotaBytes":nautaz_protocol::DEFAULT_DOWNLOAD_QUOTA_BYTES,"hash":"sha256","nativeDialog":false},"uploads":{"dir":self.files.uploads.display().to_string(),"mode":"armed","maxFiles":nautaz_protocol::MAX_UPLOAD_FILES,"maxFileBytes":upload_limits.max_file_bytes,"maxTotalBytes":upload_limits.max_total_bytes,"defaultMaxFileBytes":nautaz_protocol::MAX_UPLOAD_FILE_BYTES,"defaultMaxTotalBytes":nautaz_protocol::MAX_UPLOAD_TOTAL_BYTES,"minLimitBytes":nautaz_protocol::MIN_UPLOAD_LIMIT_BYTES,"maxLimitBytes":nautaz_protocol::MAX_UPLOAD_LIMIT_BYTES,"configure":"artifacts setUploadLimits","env":[nautaz_protocol::ENV_UPLOAD_MAX_FILE_BYTES,nautaz_protocol::ENV_UPLOAD_MAX_TOTAL_BYTES],"nativeDialog":false},"metrics":{"lab":true,"fieldData":false,"scopes":["page","resources","all"]},"crux":{"fieldData":true,"source":"crux","apiKeyEnv":"NAUTAZ_CRUX_API_KEY","cacheTtlMs":3600000,"allowInternal":"opt-in"},"frames":{"enumeration":"cef-frame-tree","crossOriginSnapshot":"opt-in","refFormat":"f<frame>:r<n>","maxProbedFrames":MAX_PROBED_FRAMES,"siteIsolation":true,"closedShadowRoots":false,"unsupportedRefCommands":["screenshot element","consent"]},"evidence":{"default":"off","actions":["start","stop","status","export","exportPreview"],"report":{"schema":nautaz_protocol::REPORT_SCHEMA,"formats":["html","zip","auto"],"profiles":["share","full"],"locales":["en","es"],"defaultMaxHtmlBytes":nautaz_protocol::DEFAULT_REPORT_MAX_HTML_BYTES,"sections":nautaz_protocol::REPORT_HIDEABLE_SECTIONS,"ctrf":nautaz_protocol::CTRF_SPEC_VERSION,"brands":{"builtin":nautaz_protocol::BUILTIN_BRAND_ID,"configure":"artifacts reportBrands|setReportBrand|setDefaultReportBrand","max":nautaz_protocol::MAX_SAVED_BRANDS}},"schema":EVIDENCE_SCHEMA,"replayKinds":["visual","reexecution"],"automaticReexecution":false,"maxEntries":nautaz_protocol::MAX_EVIDENCE_ENTRIES,"maxFrames":nautaz_protocol::MAX_EVIDENCE_FRAMES,"maxFrameBytes":nautaz_protocol::MAX_EVIDENCE_FRAME_BYTES,"defaultMaxFrameBytes":nautaz_protocol::DEFAULT_EVIDENCE_MAX_FRAME_BYTES},"cancellation":{"supported":true,"mode":"generation","control":"socket-listener","stdinBestEffort":true},"text":{"formats":["plain","markdown"],"links":"markdown-opt-in","cursor":"char-offset","defaultMaxChars":nautaz_protocol::DEFAULT_CONTENT_MAX_CHARS,"maxChars":nautaz_protocol::MAX_CONTENT_MAX_CHARS,"maxSourceChars":nautaz_protocol::MAX_CONTENT_SOURCE_CHARS,"frames":"same-origin-iframes+open-shadow","formValues":false},"html":{"modes":["outer","inner"],"strip":["scripts","styles","comments","svg","attributes"],"keptAttributes":nautaz_protocol::HTML_KEPT_ATTRIBUTES,"maxDepth":nautaz_protocol::MAX_HTML_DEPTH,"shadowRoots":"template-shadowrootmode-open","sensitiveValues":"dropped","untrusted":true},"meta":{"sections":["basic","meta","links","og","twitter","jsonld","headings","images","hreflang","robots","head"],"defaultExcludes":["head"],"maxLimit":nautaz_protocol::MAX_META_LIMIT,"robotsTxt":"never-fetched","xRobotsTag":"main-document-response","issueThresholds":"heuristic"},"refs":{"validity":"element-identity","strictMode":"revision","stableAcrossSnapshots":true,"uniquePerSpace":true,"rebind":false,"sharedAcrossModes":true},"snapshot":{"modes":["dom","ax"],"defaultMode":"dom","interactiveOnly":true,"interactiveRoles":nautaz_protocol::AX_INTERACTIVE_ROLES,"scopeRef":true,"delta":true,"maxBaselines":nautaz_protocol::MAX_SNAPSHOT_BASELINES,"baselinesPerParameters":nautaz_protocol::MAX_SNAPSHOT_BASELINES_PER_PARAMETERS,"parameterSets":nautaz_protocol::MAX_SNAPSHOT_PARAMETER_SETS,"axCrossOriginFrames":"frame-session","axCrossOriginFallback":"dom-js","axClosedShadowRoots":true},"find":{"modes":["dom","ax"],"locators":["role","text","selector"],"exactNameDefault":true,"nearCandidates":nautaz_protocol::MAX_LOCATOR_CANDIDATES,"defaultLimit":nautaz_protocol::DEFAULT_FIND_LIMIT,"maxLimit":nautaz_protocol::MAX_FIND_LIMIT,"nameChars":nautaz_protocol::FIND_NAME_CHARS,"readOnly":true},"expect":nautaz_protocol::expect_capability(),"audit":nautaz_protocol::audit_capability(),"pointerTargets":{"commands":["click","hover","scrollTo","drag","act click"],"forms":["ref","x/y","locator"],"locator":"role+name, name, text or selector; one visible match, else ELEMENT_NOT_FOUND (with near) or AMBIGUOUS_ELEMENT","touch":"ref or x/y"}}),
                 )))))))))
             }
             Command::Memory { space } => {
@@ -7132,8 +7275,8 @@ impl Engine {
                     })
                     .collect::<Vec<_>>()
             )),
-            Command::Create { viewport } => {
-                let id = self.create_space(viewport)?;
+            Command::Create { viewport, profile } => {
+                let id = self.create_space_on(viewport, profile.as_deref())?;
                 Ok(json!({"space":id}))
             }
             Command::Close { space, lease } => {
@@ -7403,23 +7546,33 @@ impl Engine {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
                 take_frames(page)
             }
-            Command::Evidence {
-                space,
-                action,
-                capture_frames,
-                max_entries,
-                max_frames,
-                max_frame_bytes,
-                lease,
-            } => self.evidence_command(
-                space,
-                action,
-                EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
-                lease,
-            ),
+            command @ Command::Evidence { .. } => {
+                let request = command.report_export_request().unwrap_or_default();
+                let Command::Evidence {
+                    space,
+                    action,
+                    capture_frames,
+                    max_entries,
+                    max_frames,
+                    max_frame_bytes,
+                    lease,
+                    ..
+                } = command
+                else {
+                    unreachable!()
+                };
+                self.evidence_command(
+                    space,
+                    action,
+                    EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
+                    lease,
+                    request,
+                )
+            }
             command @ Command::Layout { .. } => self.execute_layout(command),
             Command::Canopy(query) => self.execute_canopy(*query),
             Command::Expect(query) => self.execute_expect(*query),
+            Command::Audit(query) => self.execute_audit(*query),
             Command::Cookies(query) => self.execute_cookies(*query),
             Command::Route(query) => self.execute_route(*query),
             Command::Har(query) => self.execute_har(*query),
@@ -7455,6 +7608,11 @@ impl Engine {
             Command::Activity { .. } => Err(CommandError::new(
                 "UNSUPPORTED_ACTION",
                 "activity is answered by the host engine",
+            )),
+            // Spec 043-A: review groups are host state too.
+            Command::Group(_) => Err(CommandError::new(
+                "UNSUPPORTED_ACTION",
+                "group is answered by the host engine",
             )),
             command => {
                 let space = match &command {
@@ -7550,6 +7708,11 @@ impl Engine {
                         color_scheme,
                         reduced_motion,
                         touch,
+                        forced_colors,
+                        contrast,
+                        reduced_transparency,
+                        vision_deficiency,
+                        clear,
                         network,
                         cpu_throttling,
                         geolocation,
@@ -7571,11 +7734,45 @@ impl Engine {
                                 color_scheme,
                                 reduced_motion,
                                 touch,
+                                forced_colors,
+                                contrast,
+                                reduced_transparency,
+                                vision_deficiency,
                                 ..Default::default()
                             };
                             let viewport = p.shared.lock().unwrap().state.viewport.clone();
                             apply_emulation(&host, &patch, viewport)?;
-                            merge_emulation(&mut p.shared.lock().unwrap().state.emulation, &patch);
+                            // Spec 043 R05: simulations are applied from the merged state
+                            // (media features as one complete list) and removable one by
+                            // one with `clear`; nothing is written to the profile.
+                            let merged = {
+                                let mut shared = p.shared.lock().unwrap();
+                                let previous_vision =
+                                    shared.state.emulation.vision_deficiency.clone();
+                                merge_emulation(&mut shared.state.emulation, &patch);
+                                nautaz_protocol::clear_simulations(
+                                    &mut shared.state.emulation,
+                                    &clear,
+                                );
+                                (shared.state.emulation.clone(), previous_vision)
+                            };
+                            let media_touched = clear.iter().any(|field| {
+                                nautaz_protocol::simulation(field)
+                                    .is_some_and(|s| s.media_feature.is_some())
+                            }) || patch.color_scheme.is_some()
+                                || patch.reduced_motion.is_some()
+                                || patch.forced_colors.is_some()
+                                || patch.contrast.is_some()
+                                || patch.reduced_transparency.is_some();
+                            if media_touched {
+                                set_media(&host, &merged.0)?;
+                            }
+                            if merged.0.vision_deficiency != merged.1 {
+                                set_vision_deficiency(
+                                    &host,
+                                    merged.0.vision_deficiency.as_deref(),
+                                )?;
+                            }
                             let own_agent = p
                                 .shared
                                 .lock()
@@ -7801,5 +7998,32 @@ impl nautaz_runtime::BrowserEngine for Engine {
         let page = self.pages.get(space).ok_or("Unknown space")?;
         let surface = page.shared.lock().unwrap();
         Ok(surface.state.to_json(surface.frame.generation))
+    }
+
+    fn sync_sample(
+        &mut self,
+        space: &str,
+        scroll: bool,
+    ) -> Result<nautaz_runtime::SyncSample, CommandError> {
+        self.group_sync_sample(space, scroll)
+    }
+
+    fn scroll_follow(
+        &mut self,
+        apply: &nautaz_protocol::ScrollApply,
+    ) -> Result<nautaz_runtime::ScrollFollow, CommandError> {
+        self.group_scroll_follow(apply)
+    }
+}
+
+// Spec 042-B: signals that a QA profile's request context finished initializing.
+wrap_request_context_handler! {
+    struct ContextReady {
+        ready: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, _request_context: Option<&mut RequestContext>) {
+            self.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 }

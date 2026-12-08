@@ -16,7 +16,14 @@ use zeroize::Zeroizing;
 /// Source of `v11` passwords (the real keyring, or a fixed map in tests).
 pub trait Keyring {
     /// `Ok(None)`: the keyring answered but holds no entry for this browser.
-    fn password(&self, browser: BrowserKind) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError>;
+    /// The secret that opens `browser`'s cookies: the `v11` password (Linux), the
+    /// Keychain «Safe Storage» password (macOS) or the unprotected AES key of
+    /// `<user_data_dir>/Local State` (Windows).
+    fn password(
+        &self,
+        browser: BrowserKind,
+        user_data_dir: &std::path::Path,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError>;
 }
 
 /// libsecret `application` attribute Chromium-family browsers store.
@@ -56,7 +63,11 @@ pub struct SecretService;
 
 #[cfg(target_os = "linux")]
 impl Keyring for SecretService {
-    fn password(&self, browser: BrowserKind) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
+    fn password(
+        &self,
+        browser: BrowserKind,
+        _user_data_dir: &std::path::Path,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
         // D-Bus calls have no short default timeout; bound the whole lookup.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -72,8 +83,161 @@ impl Keyring for SecretService {
 
 #[cfg(not(target_os = "linux"))]
 impl Keyring for SecretService {
-    fn password(&self, _browser: BrowserKind) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
-        Err(unavailable("only the Linux Secret Service is supported"))
+    fn password(
+        &self,
+        _browser: BrowserKind,
+        _user_data_dir: &std::path::Path,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
+        Err(unavailable("the Secret Service only exists on Linux"))
+    }
+}
+
+/// Spec 042-C: the system store of this platform — the Secret Service (Linux), the
+/// Keychain (macOS, `security find-generic-password`) or DPAPI over `Local State`
+/// (Windows). Secrets are zeroized and never logged.
+pub struct SystemKeyring;
+
+impl Keyring for SystemKeyring {
+    #[allow(unreachable_code)]
+    fn password(
+        &self,
+        browser: BrowserKind,
+        user_data_dir: &std::path::Path,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
+        // Each platform uses one of the two.
+        let _ = (&browser, &user_data_dir);
+        #[cfg(target_os = "linux")]
+        return SecretService.password(browser, user_data_dir);
+        #[cfg(target_os = "macos")]
+        return macos::keychain_password(browser);
+        #[cfg(windows)]
+        return windows::local_state_key(user_data_dir);
+        Err(unavailable("no system key store is known on this system"))
+    }
+}
+
+// Built on every Unix in tests (with a fake `security`) so the macOS path is checked here.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod macos {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    pub(super) fn keychain_password(
+        browser: BrowserKind,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
+        keychain_password_with(std::path::Path::new("/usr/bin/security"), browser)
+    }
+
+    /// `security find-generic-password -w -s "<Name> Safe Storage" -a "<Name>"`: macOS may
+    /// ask the person to allow it (bounded to 60 s). Exit 44 = no such item.
+    pub(super) fn keychain_password_with(
+        program: &std::path::Path,
+        browser: BrowserKind,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
+        let (service, account) = crate::platform::keychain_item(browser);
+        let mut child = Command::new(program)
+            .args(["find-generic-password", "-w", "-s", service, "-a", account])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| unavailable(format!("cannot run security: {}", error.kind())))?;
+        let mut stdout = child.stdout.take().expect("piped");
+        let reader = std::thread::spawn(move || {
+            let mut out = Zeroizing::new(Vec::new());
+            let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
+            out
+        });
+        let started = std::time::Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() > std::time::Duration::from_secs(60) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(unavailable(
+                        "the Keychain did not answer within 60 s (was the prompt allowed?)",
+                    ));
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(error) => return Err(unavailable(format!("security: {}", error.kind()))),
+            }
+        };
+        let mut out = reader.join().unwrap_or_default();
+        match status.code() {
+            Some(0) => {
+                while out.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                    out.pop();
+                }
+                Ok((!out.is_empty()).then_some(out))
+            }
+            Some(44) => Ok(None),
+            code => Err(unavailable(format!(
+                "the Keychain refused the {service} item (security exit {code:?}); allow Nautaz when macOS asks"
+            ))),
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
+
+    /// The AES-256-GCM key of a user data dir: `Local State` → `DPAPI` blob → unprotected
+    /// for the current Windows user. The app-bound key is never touched.
+    pub(super) fn local_state_key(
+        user_data_dir: &std::path::Path,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
+        let state = match std::fs::read(user_data_dir.join("Local State")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(unavailable(format!(
+                    "cannot read Local State: {}",
+                    error.kind()
+                )));
+            }
+        };
+        let mut blob = crate::platform::local_state_dpapi_blob(&state)?;
+        let input = CRYPT_INTEGER_BLOB {
+            cbData: blob.len() as u32,
+            pbData: blob.as_mut_ptr(),
+        };
+        let mut output = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        // SAFETY: `input` points to `blob` for the whole call; on success DPAPI allocates
+        // `output` with LocalAlloc, which is copied and then freed exactly once.
+        let ok = unsafe {
+            CryptUnprotectData(
+                &input,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                &mut output,
+            )
+        };
+        zeroize::Zeroize::zeroize(&mut blob);
+        if ok == 0 || output.pbData.is_null() {
+            return Err(unavailable(
+                "DPAPI could not unprotect the browser key (another Windows user's profile?)",
+            ));
+        }
+        // SAFETY: DPAPI returned `cbData` bytes at `pbData`.
+        let key = unsafe {
+            let bytes = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+            let copy = Zeroizing::new(bytes.to_vec());
+            zeroize::Zeroize::zeroize(bytes);
+            LocalFree(output.pbData.cast());
+            copy
+        };
+        Ok(Some(key))
     }
 }
 
@@ -191,6 +355,51 @@ mod linux {
     }
 }
 
+#[cfg(all(test, unix))]
+mod keychain_tests {
+    use super::*;
+
+    fn fake_security(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("security");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn s042c_c06_keychain_reader_asks_the_exact_item_and_maps_exit_codes() {
+        let tmp = crate::source::testutil::TempDir::new("keychain");
+        let args = tmp.path().join("args");
+        let ok = fake_security(
+            tmp.path(),
+            &format!("echo \"$@\" > '{}'; printf 'pa55\\n'", args.display()),
+        );
+        let secret = macos::keychain_password_with(&ok, BrowserKind::Edge)
+            .unwrap()
+            .unwrap();
+        assert_eq!(secret.as_slice(), b"pa55");
+        assert_eq!(
+            std::fs::read_to_string(&args).unwrap().trim(),
+            "find-generic-password -w -s Microsoft Edge Safe Storage -a Microsoft Edge"
+        );
+        let missing = fake_security(tmp.path(), "exit 44");
+        assert!(
+            macos::keychain_password_with(&missing, BrowserKind::Chrome)
+                .unwrap()
+                .is_none()
+        );
+        let denied = fake_security(tmp.path(), "exit 51");
+        let error = macos::keychain_password_with(&denied, BrowserKind::Chrome).unwrap_err();
+        assert_eq!(error.code, "COOKIE_KEYRING_UNAVAILABLE");
+        assert!(
+            error.message.contains("Chrome Safe Storage"),
+            "{}",
+            error.message
+        );
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod fixed {
     use super::*;
@@ -206,6 +415,7 @@ pub(crate) mod fixed {
         fn password(
             &self,
             browser: BrowserKind,
+            _user_data_dir: &std::path::Path,
         ) -> Result<Option<Zeroizing<Vec<u8>>>, CommandError> {
             self.calls.set(self.calls.get() + 1);
             if self.unavailable {

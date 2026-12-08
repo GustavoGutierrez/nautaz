@@ -61,8 +61,9 @@ Cargo). Se construye con VitePress y la sirven los *static assets* de Cloudflare
   anterior/siguiente) en `components/DocsLayout.vue`, cargado de forma asíncrona: el CSS del tema
   por defecto (con sus *resets* globales) va en su propio *chunk* y nunca llega a la landing. Un
   `buildEnd` de `config.ts` enlaza ese CSS en el `<head>` de cada página de `docs/`.
-- Barra lateral y orden: `DOC_PAGES` en `config.ts`. Página nueva = archivo en `docs/` y en
-  `es/docs/` con el mismo nombre + entrada en `DOC_PAGES`.
+- Barra lateral y orden: `DOC_GROUPS` en `config.ts` (grupos por tarea: primeros pasos, agentes,
+  manejar páginas, pruebas, revisión y evidencia, referencia). Página nueva = archivo en `docs/` y
+  en `es/docs/` con el mismo nombre + entrada en su grupo de `DOC_GROUPS`.
 - Colores: `styles/docs.css` mapea las variables `--vp-*` a los roles `--nz-*`, así que siguen al
   sistema y al botón claro/oscuro (`:root[data-theme]`). Bloques de código siempre sobre el fondo
   oscuro de terminal (`github-dark-high-contrast`, contraste AA).

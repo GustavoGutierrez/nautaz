@@ -66,6 +66,32 @@ pub fn offload<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// Runs `work` on the thread's own stack: inside a task, on the driver's stack (the task is
+/// suspended meanwhile, nothing else runs); outside, inline. For native calls that walk the
+/// stack up to the thread's bounds, like Chromium's `StackTrace` when it creates a profile on
+/// disk (spec 042-B: a QA profile opened from the window crashed with SIGSEGV there).
+pub fn on_thread_stack<T>(work: impl FnOnce() -> T) -> T {
+    let yielder = CURRENT.with(|c| c.replace(std::ptr::null()));
+    if yielder.is_null() {
+        return work();
+    }
+    let _restore = Restore(yielder);
+    /// Same thread throughout: corosensei's `Send` bound only keeps the yielder from
+    /// escaping to another thread, and `work` never sees it.
+    struct SameThread<F>(F);
+    // SAFETY: `on_parent_stack` runs the closure on this same thread, synchronously.
+    unsafe impl<F> Send for SameThread<F> {}
+    impl<F: FnOnce() -> T, T> SameThread<F> {
+        fn run(self) -> T {
+            (self.0)()
+        }
+    }
+    let job = SameThread(work);
+    // SAFETY: `yielder` is the live yielder of the coroutine whose stack we are on (see
+    // `suspend`); CURRENT is null while the closure runs and restored on return or unwind.
+    unsafe { (*yielder).on_parent_stack(move || job.run()) }
+}
+
 /// Suspends the current task with `yielded`; `false` when not inside a task.
 fn suspend(yielded: Yield) -> bool {
     // Cleared while suspended: code the driver runs meanwhile is outside any task.
@@ -453,5 +479,34 @@ mod tests {
         drop(task);
         assert_eq!(*engine.try_borrow().expect("released by the unwind"), 1);
         assert!(!in_task());
+    }
+    #[test]
+    fn s042b_on_thread_stack_runs_off_the_task_stack_and_returns() {
+        // Chromium walks frame pointers up to the thread's stack bounds (crash keys on
+        // profile creation): such calls must not run on the coroutine's own stack.
+        fn stack_addr() -> usize {
+            let marker = 0u8;
+            std::hint::black_box(&marker as *const u8 as usize)
+        }
+        let outside = stack_addr();
+        let mut task = Task::spawn(move || {
+            let inside = stack_addr();
+            let (on_thread, nested_in_task) = on_thread_stack(|| (stack_addr(), in_task()));
+            assert!(in_task(), "the task context comes back afterwards");
+            (inside, on_thread, nested_in_task)
+        })
+        .expect("task stack");
+        let (inside, on_thread, nested_in_task) = drive(&mut task, 8, &mut || {});
+        let near = |a: usize, b: usize| a.abs_diff(b) < TASK_STACK_BYTES;
+        assert!(!near(inside, outside), "the task runs on its own stack");
+        assert!(
+            near(on_thread, outside),
+            "the closure runs on the thread's stack"
+        );
+        assert!(
+            !nested_in_task,
+            "code on the thread stack is outside the task"
+        );
+        assert_eq!(on_thread_stack(|| 7), 7, "outside a task it runs inline");
     }
 }

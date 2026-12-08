@@ -1,0 +1,111 @@
+//! Test fixtures shared by the report tests (a small timeline with every kind of row).
+
+use super::super::*;
+use serde_json::{Value, json};
+
+pub(crate) const START_MS: u64 = 1_796_724_903_000;
+
+pub(crate) fn timeline() -> Value {
+    json!({
+        "schema": EVIDENCE_SCHEMA,
+        "schemaVersion": 1,
+        "session": "11111111-2222-3333-4444-555555555555",
+        "space": "s1",
+        "active": false,
+        "startedAt": START_MS,
+        "stoppedAt": START_MS + 9_000,
+        "truncated": true,
+        "counts": {"entries": 9, "droppedEntries": 0, "frames": 2, "frameBytes": 300,
+                   "droppedFrames": 1, "frameDropReasons": {"NO_FRAME": 1}, "missedEvents": 0},
+        "entries": [
+            {"seq": 1, "tMs": 10, "atMs": START_MS + 10, "kind": "command", "op": "navigate",
+             "args": {"url": "http://127.0.0.1:8080/login?token=[redacted]"}, "ok": true, "code": "OK",
+             "durationMs": 400, "effects": true, "navigationId": 1, "frame": "frames/000001.png"},
+            {"seq": 2, "tMs": 420, "atMs": START_MS + 420, "kind": "navigation", "navigationId": 1,
+             "data": {"type": "finish", "navigationId": 1, "url": "http://127.0.0.1:8080/login"}},
+            {"seq": 3, "tMs": 500, "atMs": START_MS + 500, "kind": "command", "op": "fill",
+             "args": {"ref": "r3"}, "ok": true, "code": "OK", "durationMs": 60, "effects": true,
+             "navigationId": 1},
+            {"seq": 4, "tMs": 600, "atMs": START_MS + 600, "kind": "command", "op": "upload",
+             "args": {"files": ["contrato-secreto.pdf"]}, "ok": true, "code": "OK", "durationMs": 5,
+             "effects": true, "navigationId": 1},
+            {"seq": 5, "tMs": 700, "atMs": 0, "kind": "console", "data": {"level": "error",
+             "message": "Uncaught <b>TypeError</b>: x is undefined", "source": "http://127.0.0.1:8080/app.js?key=abc",
+             "line": 12, "monotonicMs": 99, "truncated": false}},
+            {"seq": 6, "tMs": 800, "atMs": START_MS + 800, "kind": "command", "op": "expect",
+             "args": {"assert": {"kind": "screenshot", "baseline": "home"}}, "ok": false,
+             "code": "EXPECT_FAILED", "durationMs": 900, "effects": false, "navigationId": 1,
+             "data": {"assertion": {"passed": false, "kind": "screenshot", "not": false,
+               "expected": {"baseline": "home", "baselinePath": "/home/u/.local/share/nautaz/baselines/home.png"},
+               "actual": {"diffPixels": 1200, "diffRatio": 0.012,
+                 "actualPath": "/home/u/.local/share/nautaz/screenshots/diffs/x-actual.png",
+                 "diffPath": "/home/u/.local/share/nautaz/screenshots/diffs/x-diff.png"},
+               "reason": "pixels differ"}}},
+            {"seq": 7, "tMs": 1_800, "atMs": START_MS + 1_800, "kind": "command", "op": "audit",
+             "args": {}, "ok": true, "code": "OK", "durationMs": 120, "effects": false, "navigationId": 1,
+             "data": {"summary": {"pass": 3, "fail": 1, "review": 1, "unsupported": 0, "total": 5},
+               "viewport": {"width": 1280, "height": 800, "dpr": 1.0, "touch": false},
+               "findingsOmitted": 2,
+               "findings": [
+                 {"findingId": "f1", "fingerprint": "aa", "ruleId": "img.alt", "spaceId": "s1",
+                  "viewport": {"width": 1280, "height": 800, "dpr": 1.0, "touch": false},
+                  "status": "fail", "severity": "serious",
+                  "locator": {"selector": "img.hero", "verified": true, "frame": "iframe#a"},
+                  "summary": "Image without alt", "reason": "no alt attribute",
+                  "observed": {}, "expected": {}, "coverage": "full"},
+                 {"findingId": "f2", "fingerprint": "bb", "ruleId": "contrast.text", "spaceId": "s1",
+                  "viewport": {"width": 1280, "height": 800, "dpr": 1.0, "touch": false},
+                  "status": "review", "severity": "serious",
+                  "locator": {"role": "button", "name": "Entrar"},
+                  "summary": "Text over an image", "reason": "background image",
+                  "observed": {}, "expected": {}, "coverage": "partial"}
+               ]}},
+            {"seq": 8, "tMs": 2_000, "atMs": START_MS + 2_000, "kind": "command", "op": "click",
+             "args": {"x": 10, "y": 20}, "ok": false, "code": "TARGET_OBSCURED", "durationMs": 30,
+             "effects": true, "navigationId": 2, "frame": "../../etc/passwd"},
+            {"seq": 9, "tMs": 2_100, "atMs": START_MS + 2_100, "kind": "fileChooser",
+             "data": {"files": ["contrato-secreto.pdf"], "result": "accepted"}}
+        ]
+    })
+}
+
+pub(crate) fn attachments() -> Vec<ReportAttachment> {
+    vec![
+        ReportAttachment::found("frame-000001", "frame", 1, "image/png", 100, "f1hash"),
+        ReportAttachment::found("baseline-000006", "baseline", 6, "image/png", 120, "b6hash"),
+        ReportAttachment::found("actual-000006", "actual", 6, "image/png", 110, "a6hash"),
+        ReportAttachment::missing("diff-000006", "diff", 6, "image/png"),
+    ]
+}
+
+pub(crate) fn inputs() -> ReportInputs {
+    ReportInputs {
+        timeline: timeline(),
+        environment: json!({
+            "product": {"name": "Nautaz Browser", "version": "0.7.0"},
+            "engine": {"name": "cef", "cef": "154.5.0", "chromium": "154.0.8037.98"},
+            "os": {"platform": "linux", "arch": "x86_64", "release": "6.8.0"}
+        }),
+        conditions: json!({
+            "viewport": {"width": 1280, "height": 800, "dpr": 1.0},
+            "emulation": {"timezone": "Europe/Madrid", "acceptLanguage": "es-ES"},
+            "network": null,
+            "cpuThrottling": null
+        }),
+        network: Some(json!({
+            "summary": {"total": 4, "errors": 1, "byStatus": {"2xx": 2, "4xx": 1, "unknown": 1},
+                        "byType": {"document": 1, "script": 2, "image": 1}, "receivedBytes": 2048},
+            "records": [
+                {"id": 1, "url": "http://127.0.0.1:8080/login", "method": "GET", "resourceType": "document",
+                 "status": 200, "error": null, "startedAtMs": START_MS + 20, "durationMs": 30},
+                {"id": 2, "url": "http://127.0.0.1:8080/missing.js", "method": "GET", "resourceType": "script",
+                 "status": 404, "error": null, "startedAtMs": START_MS + 40, "durationMs": 5},
+                {"id": 3, "url": "http://127.0.0.1:9/down.png", "method": "GET", "resourceType": "image",
+                 "status": null, "error": "ERR_CONNECTION_REFUSED", "startedAtMs": START_MS + 41, "durationMs": 1}
+            ],
+            "nextCursor": null
+        })),
+        gherkin: None,
+        attachments: attachments(),
+    }
+}

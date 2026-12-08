@@ -34,7 +34,7 @@ pub const MAX_CANOPY_LASER_MS: u64 = 10_000;
 /// Version of the in-page runtime contract; a page holding another version is rebuilt.
 pub const CANOPY_RUNTIME_VERSION: u32 = 1;
 
-pub const CANOPY_ACTIONS: [&str; 22] = [
+pub const CANOPY_ACTIONS: [&str; 23] = [
     "status",
     "enable",
     "disable",
@@ -57,6 +57,7 @@ pub const CANOPY_ACTIONS: [&str; 22] = [
     "laser",
     "style",
     "align",
+    "compare",
 ];
 
 /// Overlay layers. Content layers (`rulers`, `drawings`, `marks`) are visible by default
@@ -234,6 +235,19 @@ pub struct CanopyQuery {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tolerance: Option<f64>,
+    /// Spec 043 R06 (`align`): fail with `EXPECT_FAILED` when a pair is out of tolerance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assert: bool,
+    /// Spec 043 R06 (043-C, `style`): expected computed values; every match must have
+    /// them, else `EXPECT_FAILED` (`reason:"styleMismatch"`); no match is `NO_MATCH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<std::collections::BTreeMap<String, String>>,
+    /// Spec 043 R03 (`compare`): the other spaces (1–3) the read runs in, after `space`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spaces: Option<Vec<String>>,
+    /// Spec 043 R03 (`compare`): the read to run in each space: `style` or `align`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<String>,
     #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
@@ -596,6 +610,13 @@ pub enum CanopyRequest {
         mode: AlignMode,
         tolerance: Option<f64>,
         limit: u32,
+        /// Spec 043 R06: out-of-tolerance pairs fail with `EXPECT_FAILED`.
+        assert: bool,
+    },
+    /// Spec 043 R03: one `style`/`align` read in each space (`spaces` = base first).
+    Compare {
+        read: Box<CanopyRequest>,
+        spaces: Vec<String>,
     },
 }
 
@@ -613,6 +634,7 @@ impl CanopyRequest {
             | Self::Page { .. }
             | Self::Style { .. }
             | Self::Align { .. }
+            | Self::Compare { .. }
             | Self::DrawList => false,
             Self::Inspect { highlight, .. } | Self::Find { highlight, .. } => *highlight,
             Self::Measure { draw, .. } | Self::Breakpoints { draw } => *draw,
@@ -936,8 +958,26 @@ impl CanopyQuery {
                 "pseudo",
                 "state",
                 "limit",
+                "expect",
             ],
-            "align" => &["from", "to", "axis", "mode", "tolerance", "limit"],
+            "align" => &["from", "to", "axis", "mode", "tolerance", "limit", "assert"],
+            "compare" => &[
+                "spaces",
+                "read",
+                "selector",
+                "text",
+                "role",
+                "name",
+                "properties",
+                "pseudo",
+                "state",
+                "limit",
+                "from",
+                "to",
+                "axis",
+                "mode",
+                "tolerance",
+            ],
             _ => &[],
         }
     }
@@ -1086,7 +1126,67 @@ impl CanopyQuery {
             }
             "style" => self.parse_style()?,
             "align" => self.parse_align()?,
+            "compare" => self.parse_compare()?,
             _ => unreachable!("action checked above"),
+        })
+    }
+
+    /// Spec 043 R03: the inner read with this query's fields, run once per space.
+    pub fn compare_read_query(&self, space: &str) -> CanopyQuery {
+        CanopyQuery {
+            space: space.to_string(),
+            action: self.read.clone().unwrap_or_default(),
+            spaces: None,
+            read: None,
+            lease: None,
+            as_var: None,
+            ..self.clone()
+        }
+    }
+
+    fn parse_compare(&self) -> Result<CanopyRequest, CommandError> {
+        let others = self.spaces.as_deref().unwrap_or_default();
+        if others.is_empty() || others.len() + 1 > MAX_COMPARE_SPACES {
+            return Err(CommandError::invalid_argument(format!(
+                "compare requires spaces: 1..={} other spaces besides `space` ({}–{} in total)",
+                MAX_COMPARE_SPACES - 1,
+                MIN_COMPARE_SPACES,
+                MAX_COMPARE_SPACES
+            )));
+        }
+        let mut spaces = vec![self.space.clone()];
+        for space in others {
+            if space.trim().is_empty() || spaces.contains(space) {
+                return Err(CommandError::invalid_argument(format!(
+                    "compare spaces must be distinct ids different from `space`; got {space:?}"
+                )));
+            }
+            spaces.push(space.clone());
+        }
+        let read = match self.read.as_deref() {
+            Some(read @ ("style" | "align")) => read,
+            other => {
+                return Err(CommandError::invalid_argument(format!(
+                    "compare read must be style or align, not {other:?}"
+                )));
+            }
+        };
+        let request = self.compare_read_query(&self.space).parse()?;
+        let has_ref = match &request {
+            CanopyRequest::Style { elements, .. } => elements.reference().is_some(),
+            CanopyRequest::Align { from, to, .. } => {
+                from.reference().is_some() || to.reference().is_some()
+            }
+            _ => false,
+        };
+        if has_ref {
+            return Err(CommandError::invalid_argument(format!(
+                "compare {read} takes selector, text or role (+ name): refs belong to one space"
+            )));
+        }
+        Ok(CanopyRequest::Compare {
+            read: Box::new(request),
+            spaces,
         })
     }
 
@@ -1120,9 +1220,30 @@ impl CanopyQuery {
                 )));
             }
         };
+        // Spec 043 R06: the expected values name the properties to read when `properties`
+        // is absent; with `properties`, every expected name must be one of them.
+        let expected: Option<Vec<String>> = self
+            .expect
+            .as_ref()
+            .map(|expect| expect.keys().cloned().collect());
+        if let Some(names) = &expected {
+            if names.is_empty() {
+                return Err(CommandError::invalid_argument(
+                    "style expect must name at least one property",
+                ));
+            }
+            if let Some(properties) = &self.properties
+                && let Some(missing) = names.iter().find(|name| !properties.contains(name))
+            {
+                return Err(CommandError::invalid_argument(format!(
+                    "style expect names {missing:?}, which is not in properties"
+                )));
+            }
+        }
+        let properties = self.properties.as_deref().or(expected.as_deref());
         Ok(CanopyRequest::Style {
             elements,
-            properties: style_properties(self.properties.as_deref())?,
+            properties: style_properties(properties)?,
             pseudo,
             state,
             limit: bounded_u32(
@@ -1188,6 +1309,11 @@ impl CanopyQuery {
                 ));
             }
         };
+        if self.assert && tolerance.is_none() {
+            return Err(CommandError::invalid_argument(
+                "align assert requires tolerance (CSS px)",
+            ));
+        }
         Ok(CanopyRequest::Align {
             from: side(&self.from, "from")?,
             to: side(&self.to, "to")?,
@@ -1200,6 +1326,7 @@ impl CanopyQuery {
                 MAX_CANOPY_FIND_LIMIT,
                 "limit",
             )?,
+            assert: self.assert,
         })
     }
 
@@ -2060,6 +2187,15 @@ pub fn canopy_capability() -> Value {
             "modes": ["center", "start", "end"],
             "pairing": "one from vs every to, or equal counts by index",
             "limit": {"default": DEFAULT_CANOPY_FIND_LIMIT, "max": MAX_CANOPY_FIND_LIMIT},
+            "assert": "with tolerance: EXPECT_FAILED when a pair is out of tolerance; a missing side stays NO_MATCH",
+            "finding": "with tolerance: a structured finding (spec 043) and the re-runnable check",
+        },
+        "compare": {
+            "reads": ["style", "align"],
+            "spaces": {"min": MIN_COMPARE_SPACES, "max": MAX_COMPARE_SPACES},
+            "statuses": ["ok", "notFound", "ambiguous", "error"],
+            "locators": "selector, text or role (+ name); refs belong to one space",
+            "readOnly": true,
         },
         "runtimeVersion": CANOPY_RUNTIME_VERSION,
     })
@@ -2622,6 +2758,7 @@ mod tests {
             mode,
             tolerance,
             limit,
+            ..
         } = parse(json!({
             "action":"align","from":{"selector":"th.name span"},"to":{"role":"cell"},"axis":"x"
         }))

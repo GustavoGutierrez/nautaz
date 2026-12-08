@@ -19,16 +19,22 @@ pub enum InspectorTab {
     /// Spec 014: lab Core Web Vitals (`metrics`), optional CrUX field data.
     Performance,
     Details,
+    /// Spec 043-B: on-demand `audit` findings of the space and its simulations.
+    Accessibility,
+    /// Spec 043-B: `canopy compare` across the space's group (or the open spaces).
+    Compare,
 }
 
 impl InspectorTab {
-    pub const ALL: [InspectorTab; 6] = [
+    pub const ALL: [InspectorTab; 8] = [
         InspectorTab::Console,
         InspectorTab::Network,
         InspectorTab::Activity,
         InspectorTab::Seo,
         InspectorTab::Performance,
         InspectorTab::Details,
+        InspectorTab::Accessibility,
+        InspectorTab::Compare,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -38,6 +44,8 @@ impl InspectorTab {
             InspectorTab::Seo => "seo",
             InspectorTab::Performance => "performance",
             InspectorTab::Details => "details",
+            InspectorTab::Accessibility => "accessibility",
+            InspectorTab::Compare => "compare",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -323,6 +331,29 @@ pub struct ActivityItem {
     pub summary: String,
     pub detail: Option<String>,
     pub outcome: Outcome,
+    /// Spec 042-B: provenance label of a command (`user`, `local` or the client name);
+    /// `None` for page events.
+    pub from: Option<String>,
+}
+
+/// Spec 042-B: how a provenance label reads in the window. `user` = the window itself,
+/// `local` = a client without an identity («Cliente local»); known hosts read as their
+/// product («Claude Code», «Codex»); other labels are the self-reported client name
+/// (untrusted text, shown as text only).
+pub fn client_label(locale: Locale, label: &str) -> String {
+    crate::agent_identity::agent_name(locale, label)
+}
+
+/// Spec 042-B: distinct provenance labels of the rows, in order of first appearance
+/// (the Activity filter's choices).
+pub fn activity_sources(items: &[ActivityItem]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for label in items.iter().filter_map(|i| i.from.as_ref()) {
+        if !out.contains(label) {
+            out.push(label.clone());
+        }
+    }
+    out
 }
 
 /// Oldest first; equal times keep their source order (stable sort).
@@ -331,10 +362,13 @@ pub fn merge_activity(mut items: Vec<ActivityItem>) -> Vec<ActivityItem> {
     items
 }
 
-pub fn activity_visible(items: &[ActivityItem], text: &str) -> Vec<usize> {
+/// Rows matching `text`; with `from`, only commands with that provenance label
+/// (spec 042-B; page events have none and are hidden by it).
+pub fn activity_visible(items: &[ActivityItem], text: &str, from: Option<&str>) -> Vec<usize> {
     items
         .iter()
         .enumerate()
+        .filter(|(_, i)| from.is_none_or(|from| i.from.as_deref() == Some(from)))
         .filter(|(_, i)| text_matches(text, &[&i.summary, i.detail.as_deref().unwrap_or("")]))
         .map(|(i, _)| i)
         .collect()
@@ -562,6 +596,7 @@ mod tests {
             summary: summary.into(),
             detail: None,
             outcome: Outcome::Info,
+            from: None,
         };
         let merged = merge_activity(vec![
             item(30, ActivityKind::Dialog, "alert"),
@@ -579,8 +614,48 @@ mod tests {
                 "alert"
             ]
         );
-        assert_eq!(activity_visible(&merged, "A.TEST"), vec![2]);
-        assert_eq!(activity_visible(&merged, "").len(), 4);
+        assert_eq!(activity_visible(&merged, "A.TEST", None), vec![2]);
+        assert_eq!(activity_visible(&merged, "", None).len(), 4);
+    }
+
+    #[test]
+    fn s042b_c04_activity_filters_by_provenance_and_names_local_clients() {
+        let item = |summary: &str, from: Option<&str>| ActivityItem {
+            at_ms: 1,
+            kind: ActivityKind::Command,
+            summary: summary.into(),
+            detail: None,
+            outcome: Outcome::Ok,
+            from: from.map(str::to_owned),
+        };
+        let items = vec![
+            item("navigate", Some("claude-code")),
+            item("click", Some("local")),
+            item("start https://a.test", None),
+            item("press", Some("claude-code")),
+            item("layout", Some("user")),
+        ];
+        assert_eq!(activity_sources(&items), ["claude-code", "local", "user"]);
+        assert_eq!(
+            activity_visible(&items, "", Some("claude-code")),
+            vec![0, 3]
+        );
+        assert_eq!(
+            activity_visible(&items, "PRESS", Some("claude-code")),
+            vec![3]
+        );
+        assert_eq!(
+            activity_visible(&items, "", Some("codex")),
+            Vec::<usize>::new()
+        );
+        assert_eq!(activity_visible(&items, "", None).len(), 5);
+        assert_eq!(client_label(Locale::Es, "local"), "Cliente local");
+        assert_eq!(client_label(Locale::En, "local"), "Local client");
+        assert_eq!(client_label(Locale::Es, "user"), "Tú (ventana)");
+        assert_eq!(client_label(Locale::Es, "group"), "Grupo (sincronización)");
+        assert_eq!(client_label(Locale::En, "group"), "Group (sync)");
+        assert_eq!(client_label(Locale::En, "codex-mcp-client"), "Codex");
+        assert_eq!(client_label(Locale::En, "some-host"), "some-host");
     }
 
     #[test]

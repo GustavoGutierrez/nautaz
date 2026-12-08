@@ -134,7 +134,7 @@ def main():
         rec = row(res.get("section") or sec, "recordings")
         r.check("A4 «Aplicar» saves the folder through the protocol (trimmed)",
                 ok.get("ok") and res["artifacts"]["changed"] == ["recordings"] and rec["path"] == str(target)
-                and rec["via"] == "config" and rec["viaText"] == "Guardada en preferencias" and rec["resetEnabled"], ok)
+                and rec["via"] == "config" and rec["viaText"] == "Guardada en ajustes" and rec["resetEnabled"], ok)
         dirs = cli_dirs()
         r.check("A4 `nautaz cli artifacts dirs` over the socket: via config, saved",
                 dirs["dirs"]["recordings"]["via"] == "config" and dirs["dirs"]["recordings"]["path"] == str(target)
@@ -246,7 +246,7 @@ def main():
         r.check("U2 «Aplicar» saves 2 MB / 10 MB through the protocol",
                 u.get("ok") and u["result"]["artifacts"]["changed"] == ["uploadLimits"]
                 and usec.get("maxFileBytes") == 2 * mib and usec.get("maxTotalBytes") == 10 * mib
-                and usec["viaText"]["maxFileBytes"] == "Guardado en preferencias" and usec["resetEnabled"], u)
+                and usec["viaText"]["maxFileBytes"] == "Guardado en ajustes" and usec["resetEnabled"], u)
         after = app.raw("upload", {"space": space, "files": ["big.bin"]})
         r.check("U3 the next upload over 2 MB is refused (UPLOAD_TOO_LARGE), no restart",
                 before.get("ok") and (after.get("error") or {}).get("code") == "UPLOAD_TOO_LARGE"

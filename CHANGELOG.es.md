@@ -11,6 +11,228 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
+Conexión guiada de agentes desde la línea de órdenes y la ventana (spec 042, corte A), supervisión de quién
+actúa y perfiles de QA con nombre (spec 042, corte B), perfiles de navegador de Windows y macOS
+solo donde están verificados (spec 042, corte C), grupos de revisión
+responsive, auditorías de accesibilidad y maquetación por viewport con sus pestañas del inspector, simulaciones de revisión y hallazgos convertidos en comprobaciones (spec 043), un informe de QA portátil para
+compartir con reproducción, sesiones convertidas en pruebas repetibles un ejemplo de CI, perfiles de proyecto de QA ejecutados como matrices de viewports en paralelo y diagnóstico con cascada de red y comparación de ejecuciones (spec 044) y una ventana de Ajustes nueva.
+
+### Añadido
+
+- `nautaz connect` configura un cliente MCP para que lance `nautaz mcp`: `list`, vista previa
+  (plan y huella, sin escribir nada), `--apply [--expect HUELLA]`, `--revert`, `--manual` y
+  `--json`. Clientes: Claude Code (`.mcp.json` del proyecto, o alcance de usuario con `claude
+  mcp add-json`), Codex (alcance de usuario con `codex mcp add`), Cursor (`~/.cursor/mcp.json`
+  o el `.cursor/mcp.json` del proyecto) y una opción genérica manual. Solo se toca la entrada
+  `nautaz`: el resto del archivo queda byte a byte, una segunda aplicación da `unchanged`, una
+  entrada que no escribió Nautaz es un `CONFLICT` y no se toca, se rechazan el JSON inválido y
+  un archivo cambiado desde la vista previa, y `--revert` solo quita la entrada que escribió
+  Nautaz. Las escrituras son atómicas. Comprobado con Claude Code 2.1.339 y Codex 0.174.0.
+- `nautaz doctor [--json]` comprueba el ejecutable, el endpoint (ventana o `serve`), la
+  negociación MCP y, en un espacio temporal aislado, una fixture local con un marcador (el
+  espacio se cierra siempre). Por cliente informa `configured`, `serverVerified` y
+  `agentConnected`; lo último exige una llamada real del host. Cada etapa fallida dice qué
+  hacer.
+- `nautaz mcp` registra el `clientInfo` del host (solo nombre y versión) para que `doctor`
+  sepa que el agente se conectó de verdad.
+- «Conectar mi agente» en la ventana: asistente de tres pasos (elegir agente, configurar,
+  verificar) desde el espacio vacío y Ajustes › Agentes, que además resume cada cliente. Usa el
+  mismo código de `nautaz connect`/`nautaz doctor` fuera del hilo de la interfaz, muestra el
+  cambio exacto como diff de la entrada `nautaz` (los demás servidores solo se cuentan, nunca
+  se muestran), aplica con la huella de la vista previa, ofrece la alternativa manual para
+  copiar y revertir su propio cambio, elige la carpeta del proyecto con el selector del
+  sistema, ejecuta las etapas del doctor con progreso y marca «agente conectado» solo tras la
+  primera llamada del host. Cerrar no escribe nada.
+- `audit` (spec 043, corte B): hallazgos de accesibilidad y maquetación por
+  viewport para nombre accesible ausente, `alt` de imágenes, labels de formulario, overflow
+  horizontal y contraste de texto calculable, cada uno `pass`/`fail`/`review`/`unsupported` con
+  regla, localizador estable, motivo, cobertura y una huella que no cambia entre corridas.
+  `canopy compare` lee un componente en dos a cuatro espacios a la vez, y `canopy align` con
+  tolerancia convierte un desalineado en un hallazgo y una comprobación `assert` repetible.
+  También por MCP (`observe audit`, `canopy compare`). Comprobaciones automáticas parciales, no
+  conformidad WCAG.
+- Pestañas «Accesibilidad» y «Comparar» del inspector (spec 043): auditan el espacio
+  seleccionado, filtran por estado, regla y texto, muestran la cobertura y el aviso WCAG-EM,
+  resaltan con Canopy el elemento de una fila, «Proponer comprobación» (copiarla o ejecutarla) y
+  «Abrir evidencia»; comparan un componente en el grupo de revisión con el valor de cada espacio
+  y los estados no encontrado/ambiguo. Ajustes › «Viewports» muestra una vista previa
+  proporcional de cada preajuste.
+- Simulaciones de revisión (spec 043): `emulation` `forcedColors`, `contrast`,
+  `reducedTransparency` y `visionDeficiency`, `clear` para quitar una y conservar las demás, y
+  `capabilities.emulation.simulations` dice si cada una solo cambia una preferencia del sitio o
+  también cómo pinta Chromium; la pestaña Accesibilidad las lista con «Quitar».
+- Hallazgos como comprobaciones (spec 043): cada hallazgo con ubicación persistente lleva
+  `check`, un paso de plan `audit` tipado con `assert:true` que falla con `EXPECT_FAILED`
+  mientras el defecto siga; `canopy style` propone una comprobación y acepta `expect`. La
+  sincronización del scroll del grupo sigue también el contenedor principal de las SPA.
+- Informe de QA portátil (spec 044, corte A): `evidence export` también escribe `report.html`,
+  una página autocontenida que se abre sin conexión (resumen, condiciones, pasos, aserciones
+  con sus diferencias visuales, hallazgos, consola, red, capturas, gráficos con vista de tabla
+  y filtros por espacio, gravedad y tipo), más `ctrf-report.json` (CTRF 0.3.0). Por encima de
+  `maxHtmlBytes` (20 MiB por defecto) pasa a `report.zip`. `exportPreview` enumera lo que se
+  exportará sin escribir nada, y `export` con `expect` se niega con `EXPORT_CHANGED` si el
+  resultado no coincide con la vista previa. El perfil `share` (por defecto) redacta los
+  secretos conocidos (valores escritos, variables de plan sensibles, tokens de URL, cabeceras
+  de `route`, en crudo, URL-encoded y base64), los nombres de archivo y las rutas locales; las
+  capturas se pueden retirar con `exclude`, porque los píxeles nunca se redactan. En inglés o
+  español (`locale`), marca Nautaz en claro y oscuro, CSP estricta y sin red.
+- Marcas del informe: marcas guardadas con nombre, logos de emisor y destinatario, colores, pie
+  e idioma (`artifacts` `reportBrands`, `setReportBrand`, `setDefaultReportBrand`,
+  `deleteReportBrand`, `resetReportBrand`, `previewReportBrand`). Se exporta con `brand` (un id
+  o una marca en línea), si no con la marca por defecto guardada y si no con la integrada de
+  Nautaz. Los colores sin contraste suficiente se ajustan y se avisa. Por MCP se leen las
+  marcas y se exporta por id. En la ventana, Ajustes tiene la sección «Informes»: la lista de
+  marcas (añadir, duplicar, eliminar con confirmación, usar por defecto, volver a Nautaz), un
+  editor con logos por ruta y miniatura («Buscar…» abre el selector de archivos del sistema
+  filtrado a imágenes: el portal del escritorio, si no zenity o kdialog), un selector de color opaco con cuentagotas que toma el
+  color de una página del mosaico, el contraste en vivo («Se verá como #…» si se ajusta) y una
+  tarjeta de vista previa.
+- Grupos de revisión (spec 043, corte A): `group` abre de 2 a 4 espacios a la vez con
+  viewports guardados (móvil 390×844 DPR 3 táctil, tableta 820×1180 DPR 2 táctil, escritorio
+  1440×900 DPR 1; editables, en `viewports.json`), con un conductor y sincronización opcional
+  del scroll (misma sección y desplazamiento por `id` de elemento, si no la misma fracción) y
+  de la URL, sin rebotes. Por encima del límite de espacios el error dice cuántos caben y no se
+  crea nada; los leases se respetan por miembro y los resultados son por miembro. En la
+  ventana: «Grupo responsive» abre los tres en un clic, los miembros van juntos en el mosaico
+  con una etiqueta y la marca del conductor, una barra activa scroll, URL y el modo
+  independiente/sincronizado, y Ajustes tiene la sección «Viewports». Por MCP: `workspace`
+  `group` (crear, listar, estado, disolver, preajustes) y `act` `group` (navegar con un lease
+  por miembro, sincronizar, actualizar); los preajustes guardados siguen siendo del usuario.
+- Supervisión (spec 042, corte B): `nautaz mcp`, `nautaz cli` y `nautaz gherkin` marcan cada
+  petición con su cliente (el nombre `clientInfo` del host MCP, una sesión por proceso de
+  `nautaz mcp`; la CLI puede nombrarse con `NAUTAZ_CLIENT_NAME`). Las entradas de `activity`
+  dicen quién (`client`, `via`, `connection`) y se filtran por ello (`from`); la ventana muestra
+  un distintivo con el último cliente que cambió cada espacio («Cliente local» sin identidad,
+  «Tú (ventana)» para ti) y la pestaña Actividad del inspector filtra por procedencia.
+  `connections` lista los clientes y pausa (`CONNECTION_PAUSED`, sin aplicar nada; las
+  lecturas siguen), reanuda o revoca (`CONNECTION_REVOKED` hasta que se reconecte) uno, también
+  desde la nueva sección «Agentes» de Ajustes. El nombre lo declara el cliente y se puede
+  falsear: no da permisos; los leases siguen siendo la única autoridad. Por MCP,
+  `inspect connections` solo lista: un agente nunca pausa ni revoca a otro.
+- La ventana muestra cada agente con su marca y su nombre de producto en lugar del id crudo de
+  `clientInfo`: «Claude Code» con la marca de Claude, «Codex» con la de OpenAI, «Cursor», la
+  marca de MCP para otros hosts, una terminal para la CLI y Gherkin y la marca de Nautaz para ti
+  y la sincronización de grupos. Aparece en el distintivo «quién actúa», Ajustes › Agentes, el
+  filtro de Actividad y las tarjetas y el resumen de «Conectar mi agente»; el nombre siempre
+  acompaña a la marca y la descripción emergente conserva el `clientInfo` crudo y su versión.
+  Las marcas son los archivos oficiales de cada empresa, usados solo para identificar al
+  cliente (orígenes en `crates/nautaz-desktop/assets/agents/NOTICE.md`).
+- Perfiles de QA con nombre (spec 042, corte B): `profiles` crea, lista y borra (con `confirm`)
+  perfiles con sus propias cookies y almacenamiento que sobreviven a los reinicios, y
+  `space.create {profile}` abre un espacio sobre uno. Se inicia sesión una vez desde la ventana
+  (Ajustes «Perfiles de QA» → Abrir espacio, y «Control manual» en el menú del espacio para
+  hacer clic y escribir en la página), se cierra el espacio y la sesión queda guardada. Un
+  perfil se abre en un solo espacio a la vez, también entre procesos de Nautaz
+  (`PROFILE_BUSY`); los espacios sin perfil nunca ven sus datos. Las cookies de sesión se
+  conservan 30 días tras cerrar el espacio. Por MCP, `workspace profiles` los lista y
+  `workspace create {profile}` abre un espacio sobre uno; crearlos y borrarlos sigue siendo
+  del usuario.
+- Los popups que abre un espacio con perfil de QA comparten su perfil (cookies y almacenamiento,
+  sin un segundo reclamo) y se cierran con él; un espacio cuyo renderer falló conserva su perfil
+  y se recupera con la sesión iniciada en el siguiente `navigate` (spec 042, corte B).
+- Si se pausa o se revoca un cliente mientras corre una de sus órdenes, la orden termina y
+  `connections list` dice qué aplicó (`afterPause`: `full`/`partial`/`none`, y los pasos hechos
+  de un plan); Ajustes › Agentes lo muestra, por ejemplo «plan en curso al pausar · aplicado en
+  parte · pasos: 3 de 5».
+- Perfiles de navegador en Windows y macOS (spec 042, corte C): el importador conoce sus carpetas
+  (`%LOCALAPPDATA%`, `~/Library/Application Support`) y sus claves (DPAPI sobre `Local State` con
+  AES-256-GCM; el ítem «Safe Storage» del Llavero). Las cookies ligadas a la app de Windows
+  (`v20`) nunca se abren y se cuentan en `skipped.appBound`. Hasta que pase la prueba manual en
+  equipos reales, `cookies import` responde allí `COOKIE_UNSUPPORTED_PLATFORM` con el motivo y la
+  alternativa (un perfil de QA); `NAUTAZ_COOKIE_IMPORT_PREVIEW=1` lo activa como vista previa.
+  `capabilities.cookies` dice si se importa y si está verificado. La sección de sesión de la
+  ventana lo explica y ofrece «Abrir Perfiles de QA», y «Desconectar» aclara que nunca toca el
+  navegador ni el perfil de origen. En Windows los perfiles de QA viven en
+  `%LOCALAPPDATA%\nautaz\qa-profiles`.
+- Reproducción y caso repetible en el informe portátil (spec 044, corte B): el informe recorre
+  los pasos, eventos de página y errores de consola grabados en sus tiempos con el fotograma
+  de cada momento (anterior/siguiente, reproducir a 1–8×, barra de tiempo); solo muestra la
+  evidencia, nunca toca el sitio probado ni ejecuta nada. La sección «Caso repetible» convierte
+  la sesión en Gherkin (en el idioma del informe) y en un plan tipado hasta el primer fallo, con
+  lo que hay que revisar, lo que no tiene paso y lo que se omitió; el texto escrito es siempre
+  un marcador `${secret_…}`. `nautaz gherkin promote <timeline|carpeta de evidencia>` escribe
+  `case.feature` y `case.plan.json` (`--until`, `--finding`, `--locale`, `--base-url`) y valida
+  los dos sin conexión; nunca los ejecuta.
+- Herramientas de revisión por MCP (specs 043 y 044, corte B), sin herramienta nueva: las
+  simulaciones y `clear` por `act` `emulation` y como pasos de `run`, `observe` `audit` con
+  `assert:true`, pasos `audit` en `run` (el `check` de un hallazgo se ejecuta tal como llega),
+  `canopy style` con `expect` por `inspect` y como paso de `run`, y las `sections` `replay` y
+  `case` del informe, que ahora se validan antes del daemon. `nautaz gherkin promote` sigue en la
+  CLI: no es un comando del daemon, lee y escribe archivos por ruta y el caso ya llega al agente
+  dentro del informe exportado.
+- Runner Gherkin para CI (spec 044, corte B): cada escenario fallido se clasifica como aserción,
+  timeout, cancelación o fallo de infraestructura, en el código de salida (1, 4, 5, 3), en JUnit
+  (`<failure type>`, `<error type>`, `<skipped>`) y en la nueva salida CTRF (`--ctrf FILE`).
+  `--retries N` (hasta 3) repite un escenario que falló por aserción o timeout y marca como
+  intermitente el que pasa después, con `flakyFailure`/`rerunFailure` de Maven Surefire;
+  `--evidence [--report-locale]` exporta un informe portátil por escenario. SIGINT/SIGTERM
+  cancela el espacio en curso y escribe igualmente todos los informes. `examples/ci/` trae una
+  app de fixture, una suite verde y otra roja a propósito, `run-qa.sh` (URL de staging, espera
+  de disponibilidad, daemon headless, informes conservados siempre) y un workflow manual de
+  GitHub Actions (`qa-example.yml`).
+- Perfil de proyecto de QA (spec 044, corte C): un archivo `nautaz.project/v1` versionado con
+  las features (URL base, suites con etiquetas, viewports, carpeta de artefactos, tiempo por
+  paso, concurrencia, reintentos acotados, política de evidencia `always`/`onFailure`/`never` e
+  idioma del informe). `nautaz gherkin --project FILE` lo comprueba antes de tocar el daemon
+  (salida 2, `PROJECT_INVALID` con el campo; `--dry-run` resuelve todas las suites), ejecuta
+  suites × viewports en hasta cuatro celdas en paralelo, cada feature en sus propios espacios
+  limpios, y da a cada ejecución su propia carpeta con `summary.json`, un único CTRF y un
+  `report.html` de la suite que enlaza el informe de evidencia de cada escenario. Un escenario
+  repetido conserva el informe de su intento fallido en el JSON, el CTRF y el informe.
+  `--artifacts-dir` lleva la salida a la carpeta de un CI; `run-qa.sh --project FILE` y
+  `qa-example.yml` tienen un job de proyecto.
+- «Diagnóstico» en el informe portátil (spec 044, corte C): cascada de red sobre un eje de
+  tiempo común con las fases de conexión, espera y descarga de Resource Timing (una barra de
+  inicio a fin y el motivo cuando el navegador las oculta, p. ej. otro origen sin
+  `Timing-Allow-Origin`), cada petición y error de consola ligado al paso que estaba en curso,
+  una tabla pasos ↔ peticiones ↔ consola, las métricas de laboratorio de la ejecución (mediana,
+  rango y muestras de cada llamada a `metrics` y `trace`) y, con `evidence export {compare}`, la
+  diferencia frente a otra ejecución con las métricas parciales marcadas y su motivo. Un filtro
+  de texto libre se suma a los de espacio, gravedad y tipo. `metrics` devuelve ahora las fases de
+  Resource Timing y `timeOrigin`.
+- SARIF 2.1.0 (spec 044, corte C): una exportación con hallazgos de `audit` escribe también
+  `report.sarif` (reglas con sus referencias WCAG, `kind`/`level`, ubicación lógica y la huella
+  estable), también dentro del ZIP.
+
+### Cambiado
+
+- Códigos de salida de `nautaz gherkin` (spec 044, corte B): un daemon inalcanzable ahora es 3
+  (infraestructura) en lugar de 2, un timeout 4 en lugar de 1 y una cancelación 5 en lugar de
+  1. 0, 1 (aserción) y 2 (uso, archivos, parseo) no cambian; la línea de resumen añade
+  `skipped`.
+- Catálogo de herramientas MCP compactado de 14 739 a 13 750 bytes antes de añadir los grupos
+  de revisión, los perfiles de QA, las conexiones y las herramientas de revisión (ahora 14 705 bytes, mismo tope de 14 750):
+  descripciones más ajustadas, la lista de acciones de Canopy repartida entre `inspect`
+  (lecturas) y `act` (cambios de la superposición) y sin las anotaciones con su valor por
+  defecto. `workspace` se marca como de mundo abierto (`group create` carga páginas). Mismas
+  herramientas y argumentos; el alias antiguo `inspect` `profile` sigue funcionando, pero ya no
+  aparece en la lista.
+- Preferencias pasa a ser el modal **Ajustes**: navegación con buscador a la izquierda, con
+  secciones agrupadas (Apariencia, Ventana, Viewports, Sesiones, Grabaciones y capturas, Datos y archivos,
+  Atajos de teclado, Acerca de Nautaz), y los ajustes a la derecha. Esc o un clic fuera lo
+  cierra.
+- Skill `nautaz-browser` (avisos W007, W011 y W013 de la revisión de seguridad): los ejemplos ya
+  no llevan contraseñas ni PIN literales; una regla dice que el agente nunca escribe credenciales
+  en una llamada y que prefiere la sesión del usuario o los secretos de Gherkin que define el
+  usuario; la regla sobre el contenido no confiable de las páginas es más fuerte; `state
+  keyDelete` se describe sin ejemplo ejecutable y el agente nunca lo ejecuta ni lo propone.
+
+### Corregido
+
+- `nautaz mcp` no encontraba Nautaz cuando un host de agentes lo arrancaba con el entorno
+  limpio: Codex lanza los servidores MCP sin `XDG_RUNTIME_DIR` ni `USER`, así que el socket por
+  defecto pasaba a `/tmp/nautaz-user/nautaz.sock` en lugar del de la ventana,
+  `/run/user/<uid>/nautaz/nautaz.sock`. En Linux el endpoint por defecto recurre ahora a
+  `/run/user/<uid>` (tuyo y con modo 0700) y nombra la alternativa de `/tmp` con tu cuenta en
+  lugar de `$USER`. `nautaz doctor` y el paso «Comprobar» del asistente dicen qué endpoint usaría
+  ese host y avisan si no coincide, y `nautaz connect` fija `--socket` en ese caso.
+- La sección de red del informe portátil y la nueva cascada vuelven a llenarse: desde 044-A la
+  exportación filtraba los registros de recursos por el inicio de la sesión en reloj de pared,
+  pero esos registros usan el reloj monotónico del proceso, así que faltaban casi todas las
+  peticiones.
+
 ## [0.6.1] - 2026-12-07
 
 Dos correcciones de las herramientas de QA de diseño de la 0.6.0, encontradas en una QA real

@@ -49,7 +49,13 @@ document.getElementById('reject').onclick = () => { banner.hidden = true; docume
 document.getElementById('accept').onclick = () => { banner.hidden = true; document.title = 'accepted'; };
 </script>"""
 
-PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED, "/consent": CONSENT}
+# Spec 043 over MCP: an image without alt (img.alt fails) and a button with a known style.
+REVIEW = """<!doctype html><meta charset="utf-8"><title>review</title>
+<style>.cta{color:rgb(255, 255, 255);background:rgb(0, 64, 128);padding:8px}</style>
+<main><img class="hero" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40">
+<button class="cta">Buy</button></main>"""
+
+PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED, "/consent": CONSENT, "/review": REVIEW}
 reports = {}
 report_lock = threading.Lock()
 
@@ -303,7 +309,34 @@ def main():
             legacy_hints,
         )
         list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
-        check("021/026/027/032/041 tools/list under 14 600 bytes", list_bytes <= 14600, list_bytes)
+        check("021/026/027/032/041/043/044 tools/list under 14 750 bytes", list_bytes <= 14750, list_bytes)
+        by_tool = {tool["name"]: tool for tool in listed["result"]["tools"]}
+        def enum_of(name, *path):
+            node = by_tool[name]["inputSchema"]["properties"]
+            for key in path:
+                node = node[key]
+            return node.get("enum", [])
+        check(
+            "042-B/043-A catalog: workspace profiles/group, act group, inspect connections; no pause/revoke/delete/setPreset",
+            {"profiles", "group"} <= set(enum_of("workspace", "action"))
+            and "group" in enum_of("act", "action")
+            and "connections" in enum_of("inspect", "action")
+            and enum_of("workspace", "group", "properties", "action") == ["create", "list", "status", "dissolve", "presets"]
+            and enum_of("act", "group", "properties", "action") == ["navigate", "sync", "update"]
+            and not any(word in json.dumps(listed["result"]) for word in ('"pause"', '"revoke"', '"resume"', '"setPreset"', '"resetPresets"', '"delete"')),
+            {name: enum_of(name, "action") for name in by_tool if name != "run"},
+        )
+        run_step = by_tool["run"]["inputSchema"]["properties"]["steps"]["items"]["properties"]
+        check("043 catalog: run audit steps, simulations, style expect; observe audit assert is a boolean",
+              "audit" in run_step["op"]["enum"]
+              and {"forcedColors", "contrast", "reducedTransparency", "visionDeficiency", "clear", "rules",
+                   "properties", "expect", "pseudo", "state"} <= set(run_step)
+              and "boolean" in by_tool["observe"]["inputSchema"]["properties"]["assert"]["type"]
+              and "promote" not in json.dumps(listed["result"]),
+              sorted(run_step))
+        check("043-A workspace annotations: open world (group create loads pages)",
+              legacy_hints["workspace"].get("openWorldHint") is True
+              and legacy_hints["inspect"].get("openWorldHint") is False, legacy_hints)
 
         _, created = tool("workspace", {"action": "create", "viewport": {"width": 800, "height": 600}})
         space = created["space"]
@@ -460,6 +493,91 @@ def main():
         tool("act", {"action": "route", "space": space, "route": {"action": "clear"}})
         tool("act", {"action": "emulation", "space": space, "emulation": {"reset": True}})
 
+        # Spec 043 over MCP: review simulations (act emulation), audit assert and its checks
+        # (observe + run), canopy style expect (inspect), report sections replay/case.
+        tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "start"})
+        tool("act", {"action": "navigate", "space": space, "url": base + "/review"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "review", 10)
+        _, simulated = tool("act", {"action": "emulation", "space": space, "emulation": {
+            "forcedColors": "active", "contrast": "more", "reducedTransparency": "reduce",
+            "visionDeficiency": "deuteranopia"}})
+        state = simulated.get("emulation", {})
+        check("043 act emulation simulations",
+              state.get("forcedColors") == "active" and state.get("visionDeficiency") == "deuteranopia"
+              and state.get("contrast") == "more" and state.get("reducedTransparency") == "reduce", simulated)
+        _, cleared = tool("act", {"action": "emulation", "space": space, "emulation": {"clear": ["forcedColors", "contrast"]}})
+        state = cleared.get("emulation", {})
+        check("043 act emulation clear keeps the other simulations",
+              "forcedColors" not in state and "contrast" not in state
+              and state.get("visionDeficiency") == "deuteranopia", cleared)
+        bad_sim = rpc("tools/call", {"name": "act", "arguments": {"action": "emulation", "space": space,
+                                                                   "emulation": {"visionDeficiency": "sepia"}}})
+        check("043 unknown simulation value -> invalid params (-32602)", bad_sim.get("error", {}).get("code") == -32602, bad_sim)
+        _, sim_plan = tool("run", {"space": space, "steps": [
+            {"op": "emulation", "forcedColors": "active"}, {"op": "emulation", "clear": ["forcedColors", "visionDeficiency",
+                                                                                      "reducedTransparency"]}]})
+        check("043 run emulation steps with a simulation and clear", sim_plan.get("completed") is True, sim_plan)
+        _, audited = tool("observe", {"action": "audit", "space": space, "rules": ["img.alt"]})
+        failing = [f for f in audited.get("findings", []) if f.get("status") == "fail"]
+        finding_check = (failing[0] if failing else {}).get("check") or {}
+        check("043 observe audit finds the image without alt with its re-runnable check",
+              len(failing) == 1 and finding_check.get("op") == "audit" and finding_check.get("assert") is True, audited)
+        asserted, asserted_body = tool("observe", {"action": "audit", "space": space, "rules": ["img.alt"],
+                                                  "selector": "img.hero", "assert": True})
+        check("043 observe audit assert -> isError EXPECT_FAILED auditFailed",
+              asserted.get("isError") is True and asserted_body.get("error", {}).get("code") == "EXPECT_FAILED"
+              and asserted_body["error"].get("details", {}).get("reason") == "auditFailed", asserted_body)
+        _, passing = tool("observe", {"action": "audit", "space": space, "rules": ["name.interactive"], "assert": True})
+        check("043 observe audit assert passes when no rule fails", passing.get("summary", {}).get("fail") == 0, passing)
+        wrong_assert = rpc("tools/call", {"name": "observe", "arguments": {"action": "audit", "space": space,
+                                                                          "assert": {"kind": "text"}}})
+        check("043 audit assert must be a boolean (-32602)", wrong_assert.get("error", {}).get("code") == -32602, wrong_assert)
+        _, styled = tool("inspect", {"action": "canopy", "space": space, "canopy": {
+            "action": "style", "selector": ".cta", "properties": ["color"], "expect": {"color": "rgb(255, 255, 255)"}}})
+        check("043 inspect canopy style expect passes", styled.get("total") == 1, styled)
+        mismatch, mismatch_body = tool("inspect", {"action": "canopy", "space": space, "canopy": {
+            "action": "style", "selector": ".cta", "expect": {"color": "rgb(1, 2, 3)"}}})
+        check("043 inspect canopy style expect mismatch -> EXPECT_FAILED styleMismatch",
+              mismatch.get("isError") is True and mismatch_body.get("error", {}).get("code") == "EXPECT_FAILED"
+              and mismatch_body["error"].get("details", {}).get("reason") == "styleMismatch", mismatch_body)
+        style_through_act = rpc("tools/call", {"name": "act", "arguments": {"action": "canopy", "space": space, "canopy": {
+            "action": "style", "selector": ".cta", "expect": {"color": "red"}}}})
+        check("043 canopy style expect through act -> invalid params (-32602)",
+              style_through_act.get("error", {}).get("code") == -32602, style_through_act)
+        checks_plan, checks_body = tool("run", {"space": space, "stopOnError": False, "steps": [
+            {"op": "canopy", "action": "style", "selector": ".cta", "properties": ["color"],
+             "expect": {"color": "rgb(255, 255, 255)"}},
+            {"op": "audit", "rules": ["name.interactive"], "assert": True},
+            finding_check or {"op": "audit", "rules": ["img.alt"], "assert": True}]})
+        plan_text = json.dumps(checks_body)
+        plan_steps = checks_body.get("steps") or checks_body.get("error", {}).get("details", {}).get("steps") or []
+        check("043 run: style expect and audit assert steps pass, the finding's check fails while the defect is there",
+              len(plan_steps) == 3 and plan_steps[0].get("ok") is True and plan_steps[1].get("ok") is True
+              and plan_steps[2].get("ok") is False and "auditFailed" in plan_text, (checks_plan.get("isError"), checks_body))
+        tool("act", {"action": "emulation", "space": space, "emulation": {"reset": True}})
+        tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "stop"})
+        _, preview = tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "exportPreview",
+                                      "report": {"format": "html", "sections": {"replay": False, "case": False}}})
+        _, exported = tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "export",
+                                       "report": {"format": "html", "expect": preview.get("manifestHash", ""),
+                                                  "sections": {"replay": False, "case": False}}})
+        hidden_path = pathlib.Path(exported.get("report", {}).get("path", "/nonexistent"))
+        # The export of a session rewrites the same report.html: read it before the next one.
+        hidden_text = hidden_path.read_text() if hidden_path.exists() else ""
+        _, full_export = tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "export",
+                                          "report": {"format": "html"}})
+        full_html = pathlib.Path(full_export.get("report", {}).get("path", "/nonexistent"))
+        check("044-B report sections: replay and case hidden on request, present by default",
+              hidden_text and full_html.exists()
+              and 'id="replay"' not in hidden_text and 'id="case"' not in hidden_text
+              and 'id="replay"' in full_html.read_text() and 'id="case"' in full_html.read_text(),
+              (exported, full_export))
+        bad_section = rpc("tools/call", {"name": "inspect", "arguments": {"action": "evidence", "space": space,
+                                                                         "evidenceAction": "export",
+                                                                         "report": {"sections": {"summary": False}}}})
+        check("044-B a section that cannot be hidden -> invalid params (-32602)",
+              bad_section.get("error", {}).get("code") == -32602, bad_section)
+
         # Spec 032 R2: claim/release through workspace; the token is returned once.
         _, claimed = tool("workspace", {"action": "claim", "space": space, "owner": "mcp-e2e", "ttlMs": 60000})
         lease = claimed.get("lease")
@@ -490,6 +608,102 @@ def main():
         # Back to the page the later checks (029, modern era) expect.
         tool("act", {"action": "navigate", "space": space, "url": base + "/submitted"})
         wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "Submitted", 10)
+
+
+        # Specs 042-B and 043-A over MCP, least privilege: QA profiles (list, open), the
+        # daemon's connections (list), review groups (lifecycle in workspace, changes in act).
+        def cli(method, params):
+            return subprocess.run([str(binary), "cli", method, json.dumps(params), "--socket", str(socket)],
+                                  capture_output=True, text=True, env=env_for(None))
+
+        made = cli("profiles", {"action": "create", "name": "qa-e2e"})
+        check("042-B the CLI creates a QA profile", made.returncode == 0, made.stdout + made.stderr)
+        _, profiles = tool("workspace", {"action": "profiles"})
+        check("042-B workspace profiles lists the QA profiles",
+              "qa-e2e" in [row.get("name") for row in profiles.get("profiles", [])], profiles)
+        _, on_profile = tool("workspace", {"action": "create", "profile": "qa-e2e"})
+        profile_space = on_profile.get("space")
+        check("042-B workspace create {profile} opens a space on it", bool(profile_space), on_profile)
+        _, profiles = tool("workspace", {"action": "profiles"})
+        row = next((r for r in profiles.get("profiles", []) if r.get("name") == "qa-e2e"), {})
+        check("042-B the profile is busy with that space", row.get("busy") is True and row.get("space") == profile_space, row)
+        busy, busy_body = tool("workspace", {"action": "create", "profile": "qa-e2e"})
+        check("042-B a second space on the same profile -> PROFILE_BUSY",
+              busy.get("isError") is True and busy_body.get("error", {}).get("code") == "PROFILE_BUSY", busy_body)
+        bad_name = rpc("tools/call", {"name": "workspace", "arguments": {"action": "create", "profile": "Bad Name"}})
+        check("042-B an invalid profile name -> -32602 before the daemon",
+              bad_name.get("error", {}).get("code") == -32602, bad_name)
+        _, closed_profile = tool("workspace", {"action": "close", "space": profile_space})
+        check("042-B closing the space frees the profile", closed_profile.get("closing") is True
+              and wait_until(lambda: next((r for r in tool("workspace", {"action": "profiles"})[1].get("profiles", [])
+                                           if r.get("name") == "qa-e2e"), {}).get("busy") is False, 10), closed_profile)
+        refused = [rpc("tools/call", {"name": name, "arguments": arguments}) for name, arguments in [
+            ("workspace", {"action": "profiles", "name": "qa-e2e", "confirm": True}),
+            ("workspace", {"action": "profiles", "profiles": {"action": "delete", "name": "qa-e2e", "confirm": True}}),
+            ("inspect", {"action": "profiles"}),
+            ("inspect", {"action": "connections", "connection": "mcp-x"}),
+            ("inspect", {"action": "connections", "connections": {"action": "pause", "connection": "mcp-x"}}),
+            ("act", {"action": "connections", "space": space}),
+            ("workspace", {"action": "connections"}),
+        ]]
+        check("042-B profile delete and connection pause/resume/revoke are not reachable over MCP",
+              all(r.get("error", {}).get("code") == -32602 for r in refused), refused)
+        still = cli("profiles", {})
+        check("042-B the profile is still there", made.returncode == 0 and '"qa-e2e"' in still.stdout, still.stdout)
+        _, conns = tool("inspect", {"action": "connections"})
+        mine = [c for c in conns.get("connections", []) if c.get("client") == "nautaz-e2e"]
+        check("042-B inspect connections lists this MCP session, read only",
+              len(mine) == 1 and mine[0].get("via") == "mcp" and mine[0].get("state") == "active"
+              and str(mine[0].get("id", "")).startswith("mcp-"), conns)
+
+        _, made_group = tool("workspace", {"action": "group", "group": {
+            "action": "create", "presets": ["mobile", "desktop"], "url": base + "/form-nav"}})
+        group = made_group.get("group", {})
+        gid = group.get("id")
+        members = [m.get("space") for m in group.get("members", [])]
+        check("043-A workspace group create opens two members and loads the url in both",
+              bool(gid) and len(members) == 2 and group.get("leader") == members[0]
+              and all(m.get("ok") for m in made_group.get("navigation", [])) and len(made_group.get("navigation", [])) == 2,
+              made_group)
+        _, gstatus = tool("workspace", {"action": "group", "group": {"action": "status", "group": gid}})
+        widths = [(m.get("viewport") or {}).get("width") for m in gstatus.get("members", [])]
+        check("043-A workspace group status: member viewports (mobile 390, desktop 1440)", widths == [390, 1440], gstatus)
+        _, glist = tool("workspace", {"action": "group", "group": {"action": "list"}})
+        _, gpresets = tool("workspace", {"action": "group", "group": {"action": "presets"}})
+        check("043-A workspace group list and presets (read)",
+              any(g.get("id") == gid for g in glist.get("groups", [])) and len(gpresets.get("presets", [])) == 3,
+              (glist, gpresets))
+        _, member_claim = tool("workspace", {"action": "claim", "space": members[1], "owner": "other-agent"})
+        member_lease = member_claim.get("lease")
+        _, nav_blocked = tool("act", {"action": "group", "group": {"action": "navigate", "group": gid, "url": base + "/submitted"}})
+        outcome = {m.get("space"): m for m in nav_blocked.get("members", [])}
+        check("043-A act group navigate respects member leases (leased member refused, the other moves)",
+              nav_blocked.get("succeeded") == 1 and nav_blocked.get("failed") == 1
+              and outcome.get(members[1], {}).get("error", {}).get("code") in ("LEASE_REQUIRED", "LEASE_MISMATCH"),
+              nav_blocked)
+        _, nav_leased = tool("act", {"action": "group", "group": {"action": "navigate", "group": gid,
+                                                                 "url": base + "/submitted", "leases": {members[1]: member_lease}}})
+        check("043-A act group navigate with the member's lease moves both", nav_leased.get("succeeded") == 2, nav_leased)
+        tool("workspace", {"action": "release", "space": members[1], "lease": member_lease})
+        _, synced = tool("act", {"action": "group", "group": {"action": "sync", "group": gid, "scroll": True, "navigation": True}})
+        _, updated = tool("act", {"action": "group", "group": {"action": "update", "group": gid, "leader": members[1]}})
+        check("043-A act group sync and update",
+              synced.get("group", {}).get("sync", {}).get("scroll") is True
+              and updated.get("group", {}).get("leader") == members[1], (synced, updated))
+        wrong_tool = [rpc("tools/call", {"name": name, "arguments": {"action": "group", "group": g}}) for name, g in [
+            ("workspace", {"action": "navigate", "group": gid, "url": base + "/form-nav"}),
+            ("act", {"action": "dissolve", "group": gid}),
+            ("act", {"action": "setPreset", "id": "mobile", "preset": {"width": 400, "height": 800, "dpr": 2, "touch": True}}),
+            ("workspace", {"action": "resetPresets"}),
+            ("act", {"action": "navigate", "group": gid, "url": "file:///etc/passwd"}),
+        ]]
+        check("043-A group: wrong tool, saved presets and non-web URLs -> -32602",
+              all(r.get("error", {}).get("code") == -32602 for r in wrong_tool), wrong_tool)
+        _, dissolved = tool("workspace", {"action": "group", "group": {"action": "dissolve", "group": gid, "close": True}})
+        _, after_spaces = tool("workspace", {"action": "list"})
+        open_ids = {item.get("id") for item in after_spaces}
+        check("043-A workspace group dissolve close:true closes the members",
+              dissolved.get("dissolved") == gid and not (set(members) & open_ids) and space in open_ids, (dissolved, open_ids))
 
         error, error_body = tool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(
@@ -657,6 +871,35 @@ def main():
             {"op": "expect", "assert": {"kind": "title", "title": "Submitted"}}]})
         check("029 modern run with an expect step",
               mplan.get("isError") is False and mplan.get("structuredContent", {}).get("completed") is True, mplan)
+        tool("act", {"action": "navigate", "space": space, "url": base + "/review"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "review", 10)
+        msim = mtool("act", {"action": "emulation", "space": space, "emulation": {"visionDeficiency": "protanopia"}})
+        check("043 modern act emulation simulation in structuredContent",
+              msim.get("isError") is False
+              and msim.get("structuredContent", {}).get("emulation", {}).get("visionDeficiency") == "protanopia", msim)
+        mclear = mtool("act", {"action": "emulation", "space": space, "emulation": {"clear": ["visionDeficiency"]}})
+        check("043 modern act emulation clear",
+              "visionDeficiency" not in mclear.get("structuredContent", {}).get("emulation", {}), mclear)
+        maudit = mtool("observe", {"action": "audit", "space": space, "rules": ["img.alt"], "assert": True})
+        check("043 modern observe audit assert -> isError EXPECT_FAILED, no structuredContent",
+              maudit.get("isError") is True and "structuredContent" not in maudit
+              and "auditFailed" in maudit["content"][0]["text"], maudit)
+        msection = mtool("inspect", {"action": "evidence", "space": space, "evidenceAction": "exportPreview",
+                                     "report": {"sections": {"summary": False}}})
+        check("044-B modern era: a section that cannot be hidden is an INVALID_ARGUMENT tool error",
+              msection.get("isError") is True and "INVALID_ARGUMENT" in msection["content"][0]["text"], msection)
+        tool("act", {"action": "navigate", "space": space, "url": base + "/submitted"})
+        mworkspace = next((t for t in mtools if t["name"] == "workspace"), {})
+        mprofiles = mtool("workspace", {"action": "profiles"})
+        check("042-B/043-A modern era: same new actions, profiles list in structuredContent",
+              {"profiles", "group"} <= set(mworkspace.get("inputSchema", {}).get("properties", {}).get("action", {}).get("enum", []))
+              and mworkspace.get("annotations", {}).get("openWorldHint") is True
+              and mprofiles.get("isError") is False
+              and "qa-e2e" in [r.get("name") for r in mprofiles.get("structuredContent", {}).get("profiles", [])],
+              mprofiles)
+        mpause = mtool("inspect", {"action": "connections", "connections": {"action": "pause", "connection": "mcp-x"}})
+        check("042-B modern era: a pause attempt is an INVALID_ARGUMENT tool error",
+              mpause.get("isError") is True and "INVALID_ARGUMENT" in mpause["content"][0]["text"], mpause)
         legacy_init = mrpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "x", "version": "1"}})
         check(
             "021 initialize still answers the legacy revision in the same process",

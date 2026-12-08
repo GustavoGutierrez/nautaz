@@ -149,7 +149,7 @@ Las specs viven en `specs/`, numeradas con tres dígitos. Reglas de estado y TDD
 - [001 — Arquitectura y ADR](../specs/done/001-arquitectura.md): investigación, comparación, decisiones, seguridad, licencias y presupuestos. **done**.
 - [002 — S1 base ejecutable](../specs/done/002-base-ejecutable.md): alcance, protocolo, casos de uso y gate S1. **done**.
 - [003 — S2 control, E2E y observabilidad](../specs/done/003-control-e2e-observabilidad.md): CLI/MCP/skill, Gherkin, snapshots, recursos, video y métricas. **done**.
-- [004 — S3 plataformas y release](../specs/004-plataformas-rendimiento-release.md): slice Linux (headless, servicio, crash, retención, perf) verificado; parte B en Linux: paquete, SBOM/licencias/`cargo deny` y núcleo de actualización firmada ([release Linux](../docs/release-linux.md)); Windows/macOS/firma pendientes. **in-progress**.
+- [004 — S3 plataformas y release](../specs/done/004-plataformas-rendimiento-release.md): slice Linux (headless, servicio, crash, retención, perf) verificado; parte B en Linux: paquete, SBOM/licencias/`cargo deny` y núcleo de actualización firmada ([release Linux](../docs/release-linux.md)); Windows/macOS/firma pendientes. **in-progress**.
 - [005 — Brechas de control](../specs/done/005-brechas-de-control.md): capacidades que faltaron al operar el navegador; auditadas B01–B17 con evidencia. **done**.
 - [007 — Refs estables ante mutaciones](../specs/done/007-refs-estables-ante-mutaciones.md): refs ligadas al elemento, `revision` como modo estricto; cierra G1/E2. **done**.
 

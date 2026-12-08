@@ -1,6 +1,6 @@
 # Benchmarks S3: latencia, CPU y RSS (headless frente a display)
 
-Parte F48 de la [spec 004](../specs/004-plataformas-rendimiento-release.md), slice Linux. Mide el host real con CEF; no mide tokens, éxito ni fidelidad (eso está en [benchmarks S2](benchmarks-s2.md)). Se publican todas las corridas, también los fallos.
+Parte F48 de la [spec 004](../specs/done/004-plataformas-rendimiento-release.md), slice Linux. Mide el host real con CEF; no mide tokens, éxito ni fidelidad (eso está en [benchmarks S2](benchmarks-s2.md)). Se publican todas las corridas, también los fallos.
 
 ## Cómo reproducir
 

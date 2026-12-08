@@ -73,6 +73,8 @@ pub struct SpaceState {
     pub memory: SpaceMemory,
     /// Spec 017: cookie import sessions of this space (memory only; dropped on close).
     pub cookie_sessions: CookieSessions,
+    /// Spec 042-B: QA profile of the space (persistent request context), if any.
+    pub profile: Option<String>,
     /// Spec 024: the latest snapshot baselines for `delta` (memory only, never values).
     pub snapshot_baselines: nautaz_protocol::SnapshotBaselines,
     /// Spec 026: network interception rules (`policy.routes` must be `allow`).
@@ -136,6 +138,7 @@ impl SpaceState {
             recording: None,
             memory: SpaceMemory::default(),
             cookie_sessions: CookieSessions::default(),
+            profile: None,
             snapshot_baselines: nautaz_protocol::SnapshotBaselines::default(),
             routes: RouteTable::default(),
             route_events: EventTimeline::default(),
@@ -212,6 +215,7 @@ impl SpaceState {
             consent_events: self.consent.events().to_vec(),
             consent_events_dropped: self.consent.dropped(),
             cookie_sessions: self.cookie_sessions.sessions().to_vec(),
+            profile: self.profile.clone(),
             cursor: self.cursor,
             dialog,
             dialog_events,

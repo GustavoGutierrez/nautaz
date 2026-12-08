@@ -1,12 +1,12 @@
 # 040 — Importar `localStorage` y `sessionStorage` de un navegador instalado
 
-> **Estado:** in-progress — 2026-12-07 — implementada y verificada en Linux con CEF real
-> (`e2e_s3_storage_import.py` 30/0/0 headless, fuente generada por Google Chrome 158). Falta la
-> prueba manual con un perfil real del usuario y una SPA con la sesión en `localStorage`
-> (Angular + ngrx-store-localstorage); se cierra con esa prueba. Amplía la
-> [017](done/017-importar-cookies-de-navegador.md) y reutiliza la siembra de `state load`
-> ([027](done/027-storage-estado-y-evaluate.md), [033](done/033-storage-estado-seguimiento.md),
-> [039](done/039-estado-seguimiento.md)).
+> **Estado:** done — 2026-12-08 — verificada en Linux con CEF real
+> (`e2e_s3_storage_import.py` 30/0/0 headless, fuente generada por Google Chrome 158).
+> Verificado manualmente por el usuario (2026-12-08): acceso a una SPA Angular sin
+> volver a iniciar sesión tras importar un perfil real de Chrome (R13). Amplía la
+> [017](017-importar-cookies-de-navegador.md) y reutiliza la siembra de `state load`
+> ([027](027-storage-estado-y-evaluate.md), [033](033-storage-estado-seguimiento.md),
+> [039](039-estado-seguimiento.md)).
 
 ## Problema
 
@@ -31,7 +31,7 @@ almacenamiento sin pedir al usuario que vuelva a iniciar sesión dentro de Nauta
 | R10 | Vida del espacio; `cookies clear session:ID` quita solo las cookies y claves de esa sesión; `status.cookieSessions` con recuentos; lease | E2E: dos sesiones, una clave propia de la página sobrevive | Hecho |
 | R11 | `capabilities` anuncia `include`; MCP expone `include`/`origins` bajo el tope del catálogo | Catálogo ≤ 14 500 B | Hecho (14 486 B) |
 | R12 | `sessionStorage` con las mismas reglas; varios *namespaces* (pestañas) por origen: unión de claves, conflictos omitidos (`conflicting`) | TDD con varios *namespaces* y conflicto; E2E: una página que lee el token de `sessionStorage` muestra «signed in» y `storage list` lo enseña | Hecho |
-| R13 | Prueba manual con un perfil real y una SPA real | El usuario la confirma | Comprobada 2026-12-07 con la ventana: perfil real de Chrome (`Profile 2`) y una SPA Angular en `http://localhost:4200` (`include` los tres, `origins` ese origen): 7 claves de `localStorage` (9 816 B), 1 cookie; `navigate /admin` entra en la página interna sin pasar por el login; `storage list` muestra las 7 claves sin valores. Falta la confirmación del usuario |
+| R13 | Prueba manual con un perfil real y una SPA real | El usuario la confirma | Comprobada 2026-12-07 con la ventana: perfil real de Chrome (`Profile 2`) y una SPA Angular en `http://localhost:4200` (`include` los tres, `origins` ese origen): 7 claves de `localStorage` (9 816 B), 1 cookie; `navigate /admin` entra en la página interna sin pasar por el login; `storage list` muestra las 7 claves sin valores. Verificado manualmente por el usuario (2026-12-08) |
 
 ## Decisiones
 
@@ -167,7 +167,7 @@ almacenamiento sin pedir al usuario que vuelva a iniciar sesión dentro de Nauta
   `STORAGE_SPACE_NOT_FRESH`, sitio sensible omitido y con `allowSensitive`, LevelDB corrupto sin
   efectos, `indexedDb` rechazado, perfil de un Chrome en marcha, MCP, sin tokens en respuestas,
   actividad, evidencia exportada, HAR ni el log `NAUTAZ_LOG=info`, sin copias temporales.
-- Regresiones: ver `specs/README.md` y el CHANGELOG de la 0.6.0.
+- Regresiones: ver el [índice de specs](../README.md) y el [CHANGELOG](../../CHANGELOG.md) de la 0.6.0.
 
 ## Fuera de alcance
 

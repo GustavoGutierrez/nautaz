@@ -1,9 +1,9 @@
 ---
-title: Primeros pasos
+title: Guía rápida
 description: Abre un espacio, navega, lee la página como un snapshot con refs, rellena y haz clic por ref, comprueba el resultado con expect y haz una captura, todo desde la CLI de Nautaz.
 ---
 
-# Primeros pasos
+# Guía rápida
 
 Esta página maneja una pequeña página de acceso desde una terminal con `nautaz cli`. Los agentes
 usan las mismas órdenes por [MCP](/es/docs/agents). Arranca antes la ventana (`nautaz`) o el
@@ -117,3 +117,9 @@ nautaz cli shutdown              # detiene el daemon (o cierra la ventana)
 La lista completa de órdenes, con cada parámetro y límite, está en
 [`references/commands.md`](https://github.com/GustavoGutierrez/nautaz/blob/main/skills/nautaz-browser/references/commands.md)
 (en inglés).
+
+## Siguientes pasos
+
+- [Conectar tu agente](/es/docs/connect) para que maneje Nautaz por MCP.
+- [Leer y actuar en una página](/es/docs/pages): snapshots, localizadores, esperas y planes a fondo.
+- [Aserciones y comparación visual](/es/docs/assertions) y [Pruebas Gherkin](/es/docs/gherkin).

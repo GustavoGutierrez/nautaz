@@ -44,6 +44,10 @@ pub(crate) struct SpaceView {
     pub cookie_sessions: Vec<nautaz_protocol::CookieSession>,
     /// Spec 026: `status.routes` (badge «Red simulada» while rules are active).
     pub routes: nautaz_protocol::RouteStatus,
+    /// Spec 042-B: QA profile the space runs on, who changed it last, manual control on.
+    pub profile: Option<String>,
+    pub actor: Option<crate::supervision_model::ActorChip>,
+    pub manual: bool,
 }
 
 /// Control channel the window really has (spec §6.1 "estado de conexión").
@@ -86,6 +90,8 @@ pub(crate) struct ShellActions {
     pub canopy: Option<(String, crate::canopy_ui::CanopyAction)>,
     /// Spec 018: a "Sesión" section action (a `cookies` command).
     pub session: Option<crate::session_ui::SessionAction>,
+    /// Spec 042-B: manual control on/off or close, from the space menu.
+    pub supervision: Option<(String, crate::supervision_ui::MenuAction)>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -141,6 +147,27 @@ pub(crate) enum Icon {
     Check,
     /// Mouse pointer («Donde está el cursor»).
     Pointer,
+    /// Settings modal navigation: Appearance, Window, Sessions, Recordings, Data,
+    /// Shortcuts, About, and the search field.
+    Palette,
+    Window,
+    Key,
+    Camera,
+    Folder,
+    Keyboard,
+    Info,
+    Search,
+    /// Spec 043-A: phone + monitor («Grupo responsive»), chain links (a sync on) and
+    /// broken links (a sync off).
+    Devices,
+    Linked,
+    Unlinked,
+    /// Spec 044-A «Informes»: a report page, a lock (read-only brand), an eyedropper
+    /// (take a color from a space) and a warning triangle (an adjusted color).
+    Report,
+    Lock,
+    Eyedropper,
+    Warning,
 }
 
 /// Line icons in a 16 × 16 box centered at `center`.
@@ -306,10 +333,183 @@ pub(crate) fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon
             ];
             painter.add(egui::Shape::closed_line(shape, stroke));
         }
+        Icon::Palette => {
+            // Painter's palette: a rounded blob with a thumb notch and three paint dots.
+            let points: Vec<egui::Pos2> = (0..=28)
+                .map(|i| {
+                    let t = 0.55 + i as f32 / 28.0 * (std::f32::consts::TAU - 1.1);
+                    center + vec2(7.0 * t.cos(), 6.0 * t.sin())
+                })
+                .collect();
+            let (first, last) = (points[0], *points.last().unwrap());
+            painter.add(egui::Shape::line(points, stroke));
+            let notch = center + vec2(3.0, 0.0);
+            painter.line_segment([first, notch], stroke);
+            painter.line_segment([notch, last], stroke);
+            for (dx, dy) in [(-3.5, -2.0), (0.0, -3.5), (-3.5, 2.0)] {
+                painter.circle_filled(center + vec2(dx, dy), 1.2, ink);
+            }
+        }
+        Icon::Window => {
+            let r = Rect::from_center_size(center, vec2(14.0, 12.0));
+            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            painter.line_segment(
+                [
+                    r.left_top() + vec2(0.0, 3.5),
+                    r.right_top() + vec2(0.0, 3.5),
+                ],
+                stroke,
+            );
+        }
+        Icon::Key => {
+            let ring = center + vec2(-3.0, 0.0);
+            painter.circle_stroke(ring, 3.5, stroke);
+            let shaft = ring + vec2(3.5, 0.0);
+            painter.line_segment([shaft, center + vec2(7.0, 0.0)], stroke);
+            painter.line_segment([center + vec2(4.0, 0.0), center + vec2(4.0, 3.0)], stroke);
+            painter.line_segment([center + vec2(6.5, 0.0), center + vec2(6.5, 2.5)], stroke);
+        }
+        Icon::Camera => {
+            let body = Rect::from_center_size(center + vec2(0.0, 1.0), vec2(14.0, 10.0));
+            painter.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Middle);
+            painter.line_segment(
+                [
+                    body.left_top() + vec2(4.0, 0.0),
+                    body.left_top() + vec2(5.5, -2.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    body.left_top() + vec2(5.5, -2.5),
+                    body.left_top() + vec2(8.5, -2.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    body.left_top() + vec2(8.5, -2.5),
+                    body.left_top() + vec2(10.0, 0.0),
+                ],
+                stroke,
+            );
+            painter.circle_stroke(body.center(), 2.75, stroke);
+        }
+        Icon::Folder => {
+            let l = center.x - 7.0;
+            let r = center.x + 7.0;
+            let t = center.y - 5.0;
+            let b = center.y + 5.5;
+            let shape = vec![
+                egui::pos2(l, b),
+                egui::pos2(l, t),
+                egui::pos2(l + 4.5, t),
+                egui::pos2(l + 6.0, t + 2.0),
+                egui::pos2(r, t + 2.0),
+                egui::pos2(r, b),
+            ];
+            painter.add(egui::Shape::closed_line(shape, stroke));
+        }
+        Icon::Keyboard => {
+            let r = Rect::from_center_size(center, vec2(15.0, 10.0));
+            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            for row in 0..2 {
+                for col in 0..4 {
+                    let p = r.left_top() + vec2(3.0 + col as f32 * 3.0, 3.0 + row as f32 * 2.5);
+                    painter.circle_filled(p, 0.8, ink);
+                }
+            }
+            painter.line_segment(
+                [
+                    r.left_bottom() + vec2(4.5, -2.5),
+                    r.right_bottom() + vec2(-4.5, -2.5),
+                ],
+                stroke,
+            );
+        }
+        Icon::Info => {
+            painter.circle_stroke(center, 6.5, stroke);
+            painter.circle_filled(center + vec2(0.0, -3.0), 1.1, ink);
+            painter.line_segment([center + vec2(0.0, -0.5), center + vec2(0.0, 3.5)], stroke);
+        }
+        Icon::Search => {
+            let lens = center + vec2(-1.5, -1.5);
+            painter.circle_stroke(lens, 4.5, stroke);
+            painter.line_segment([lens + vec2(3.3, 3.3), center + vec2(6.0, 6.0)], stroke);
+        }
         Icon::Dots => {
             for dx in [-5.0, 0.0, 5.0] {
                 painter.circle_filled(center + vec2(dx, 0.0), 1.6, ink);
             }
+        }
+        Icon::Devices => {
+            // Monitor (left, with its stand) and a phone beside it.
+            let screen = Rect::from_min_max(center + vec2(-7.5, -6.0), center + vec2(1.0, 2.5));
+            painter.rect_stroke(screen, 1.0, stroke, egui::StrokeKind::Middle);
+            painter.line_segment([center + vec2(-5.5, 5.5), center + vec2(-1.0, 5.5)], stroke);
+            let phone = Rect::from_min_max(center + vec2(2.5, -2.5), center + vec2(7.5, 6.5));
+            painter.rect_stroke(phone, 1.5, stroke, egui::StrokeKind::Middle);
+        }
+        Icon::Linked | Icon::Unlinked => {
+            let gap = if icon == Icon::Linked { 0.0 } else { 2.0 };
+            for side in [-1.0_f32, 1.0] {
+                let link =
+                    Rect::from_center_size(center + vec2(side * (3.0 + gap), 0.0), vec2(8.0, 5.0));
+                painter.rect_stroke(link, 2.5, stroke, egui::StrokeKind::Middle);
+            }
+            if icon == Icon::Unlinked {
+                painter.line_segment([center + vec2(-1.5, -6.5), center + vec2(1.5, 6.5)], stroke);
+            }
+        }
+        Icon::Report => {
+            let page = Rect::from_center_size(center, vec2(11.0, 14.0));
+            painter.rect_stroke(page, 1.5, stroke, egui::StrokeKind::Middle);
+            for (dy, width) in [(-3.0, 5.0), (0.0, 5.0), (3.0, 3.0)] {
+                let y = center.y + dy;
+                painter.line_segment(
+                    [
+                        pos2(page.left() + 3.0, y),
+                        pos2(page.left() + 3.0 + width, y),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Lock => {
+            let body = Rect::from_min_max(center + vec2(-5.0, -1.0), center + vec2(5.0, 6.5));
+            painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Middle);
+            let shackle = vec![
+                center + vec2(-3.0, -1.0),
+                center + vec2(-3.0, -4.0),
+                center + vec2(-1.5, -6.0),
+                center + vec2(1.5, -6.0),
+                center + vec2(3.0, -4.0),
+                center + vec2(3.0, -1.0),
+            ];
+            painter.add(egui::Shape::line(shackle, stroke));
+        }
+        Icon::Eyedropper => {
+            // Bulb at the top right, glass tube down to the tip at the bottom left.
+            painter.circle_filled(center + vec2(4.5, -4.5), 2.6, ink);
+            painter.line_segment([center + vec2(2.0, -6.0), center + vec2(6.0, -2.0)], stroke);
+            let tube = vec![
+                center + vec2(3.0, -1.0),
+                center + vec2(-4.0, 6.0),
+                center + vec2(-6.0, 6.0),
+                center + vec2(-6.0, 4.0),
+                center + vec2(1.0, -3.0),
+            ];
+            painter.add(egui::Shape::line(tube, stroke));
+        }
+        Icon::Warning => {
+            let shape = vec![
+                center + vec2(0.0, -6.5),
+                center + vec2(7.0, 6.0),
+                center + vec2(-7.0, 6.0),
+            ];
+            painter.add(egui::Shape::closed_line(shape, stroke));
+            painter.line_segment([center + vec2(0.0, -2.0), center + vec2(0.0, 2.0)], stroke);
+            painter.circle_filled(center + vec2(0.0, 4.0), 0.9, ink);
         }
     }
 }
@@ -518,7 +718,7 @@ impl Viewer {
                         .truncate(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.settings_button(ctx, ui, locale);
+                        self.settings_button(ui, locale);
                         ui.add_space(4.0);
                         vertical_divider(ui, fill(bar.text_muted), 20.0);
                         let (label, tooltip) = control.keys();
@@ -1097,6 +1297,9 @@ impl Viewer {
                     self.view.zoom = zoom;
                 }
             }
+            // Spec 043-A: one click opens a mobile/tablet/desktop review group.
+            vertical_divider(ui, fill(palette.border), 20.0);
+            self.group_create_button(ui, locale, palette, spaces.len());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let open = self.view.inspector.open;
                 if tool_button(

@@ -527,6 +527,42 @@ def synthetic(session, r):
     finally:
         d.shutdown()
 
+    # Spec 042-C: Windows/macOS offer import only once verified (or as an opt-in preview).
+    # A debug build simulates their availability; the readers stay Linux's.
+    d = daemon(session, "unverified", env={"NAUTAZ_TEST_COOKIE_PLATFORM": "windows"})
+    assert d.ready(), d.stderr_path.read_text()
+    try:
+        cc = d.call("capabilities").get("cookies", {})
+        r.check("042-C unverified platform: capabilities say import off, why, and the alternative",
+                cc.get("import") is False and cc.get("importVerified") is False
+                and cc["importAvailability"]["reason"] == "unverified-platform"
+                and cc["importAvailability"]["alternative"] == "qa-profile"
+                and cc.get("previewPlatforms") == ["windows", "macos"]
+                and cc.get("unsupportedEncryption") == {"v20": "appBound"}, cc)
+        sources = d.call("cookies", {"action": "sources"})
+        r.check("042-C sources still answers and carries the import availability",
+                sources["import"]["available"] is False and sources["import"]["reason"] == "unverified-platform", sources.get("import"))
+        space = d.create_space(800, 600)
+        e = d.call("cookies", {"action": "import", "space": space, "from": from_a, "domains": ["app.localhost"]}, ok=False)
+        r.check("042-C import -> COOKIE_UNSUPPORTED_PLATFORM with reason and alternative, nothing read",
+                e["code"] == "COOKIE_UNSUPPORTED_PLATFORM" and e.get("reason") == "unverified-platform"
+                and e.get("alternative") == "qa-profile" and "QA profile" in e["message"], e)
+        listed = d.call("cookies", {"action": "list", "space": space})
+        r.check("042-C list of a space's cookies still runs", listed.get("total") == 0 and listed.get("values") == "never-returned", listed)
+    finally:
+        d.shutdown()
+    d = daemon(session, "preview", env={"NAUTAZ_TEST_COOKIE_PLATFORM": "windows", "NAUTAZ_COOKIE_IMPORT_PREVIEW": "1"})
+    assert d.ready(), d.stderr_path.read_text()
+    try:
+        cc = d.call("capabilities").get("cookies", {})
+        space = d.create_space(800, 600)
+        imp = d.call("cookies", {"action": "import", "space": space, "from": from_a, "domains": ["app.localhost"]})
+        r.check("042-C preview: import runs and capabilities say it is not verified",
+                cc.get("import") is True and cc.get("importVerified") is False
+                and cc["importAvailability"]["reason"] == "preview" and imp["imported"] >= 1, (cc.get("importAvailability"), imp.get("imported")))
+    finally:
+        d.shutdown()
+
     bad = subprocess.run([str(session.binary), "serve", "--socket", str(session.root / "sockets" / "bad.sock"),
                           "--cookie-source", "firefox"], capture_output=True, text=True, timeout=60, env=session.env(display=False))
     r.check("an invalid --cookie-source fails at startup", bad.returncode != 0 and "INVALID_ARGUMENT" in bad.stderr, bad.stderr[-300:])

@@ -9,12 +9,13 @@
 
 use super::{CancelContext, CommandError, Engine, unix_time_ms};
 use cef::{
-    Basetime, CefString, Cookie, CookieManager, CookiePriority, CookieSameSite, CookieVisitor,
-    ImplCookieManager, ImplCookieVisitor, ImplRequestContext, ImplSetCookieCallback,
-    SetCookieCallback, WrapCookieVisitor, WrapSetCookieCallback, rc::Rc as _, wrap_cookie_visitor,
-    wrap_set_cookie_callback,
+    Basetime, CefString, CompletionCallback, Cookie, CookieManager, CookiePriority, CookieSameSite,
+    CookieVisitor, ImplCompletionCallback, ImplCookieManager, ImplCookieVisitor,
+    ImplRequestContext, ImplSetCookieCallback, SetCookieCallback, WrapCompletionCallback,
+    WrapCookieVisitor, WrapSetCookieCallback, rc::Rc as _, wrap_completion_callback,
+    wrap_cookie_visitor, wrap_set_cookie_callback,
 };
-use nautaz_import::{ImportedCookie, Priority, SameSite, SecretService, SystemCatalog};
+use nautaz_import::{ImportedCookie, Priority, SameSite, SystemCatalog, SystemKeyring};
 use nautaz_protocol::{
     BrowserKind, COOKIE_COMMAND_TIMEOUT_MS, CookieKey, CookieSession, CookiesAction, CookiesQuery,
     ImportSource, MAX_COOKIE_DOMAINS, MAX_COOKIE_SESSIONS, MAX_IMPORT_COOKIES, MAX_IMPORTED_NAMES,
@@ -299,8 +300,16 @@ impl Engine {
             Ok(None) => json!({"source": null, "via": "auto"}),
             Err(error) => json!({"source": null, "via": null, "error": error.code}),
         };
+        // Spec 042-C: import runs where it is verified (Linux) or as an opt-in preview;
+        // `list`/`clear` of a space's sessions run everywhere.
+        let availability = nautaz_import::availability();
+        let platform = nautaz_import::platform::Platform::current();
         capabilities["cookies"] = json!({
-            "import": nautaz_import::supported(),
+            "import": availability.import,
+            "importVerified": availability.verified,
+            "importAvailability": availability.to_json(),
+            "previewPlatforms": nautaz_import::PREVIEW_PLATFORMS,
+            "previewEnv": nautaz_import::platform::ENV_IMPORT_PREVIEW,
             "actions": ["sources", "default", "setDefault", "import", "list", "clear"],
             "platforms": nautaz_import::PLATFORMS,
             "browsers": BrowserKind::ALL,
@@ -330,8 +339,10 @@ impl Engine {
             "maxImportCookies": MAX_IMPORT_COOKIES,
             "partitioned": "skipped",
             "sensitive": policy_capabilities(),
-            "keyring": "secret-service",
-            "encryption": ["v10", "v11"],
+            "keyring": platform.map(|p| p.keyring()),
+            "encryption": platform.map(|p| p.encryption()),
+            // Windows app-bound cookies (`v20`) only open inside the browser: skipped.
+            "unsupportedEncryption": {"v20": "appBound"},
             "sessions": {"status": "cookieSessions", "max": MAX_COOKIE_SESSIONS, "clearBySession": true, "replaceSameSource": true},
             "defaultSource": {
                 "precedence": ["explicit", "flag", "env", "config", "auto"],
@@ -345,7 +356,15 @@ impl Engine {
     }
 
     pub(super) fn execute_cookies(&mut self, query: CookiesQuery) -> Result<Value, CommandError> {
-        nautaz_import::require_supported()?;
+        // Spec 042-C: discovery where the layout is known, import only where available,
+        // a space's sessions (list/clear) everywhere.
+        match query.action {
+            CookiesAction::Import => nautaz_import::require_supported()?,
+            CookiesAction::Sources | CookiesAction::Default | CookiesAction::SetDefault => {
+                nautaz_import::require_discovery()?
+            }
+            CookiesAction::List | CookiesAction::Clear => {}
+        }
         let flag = self.cookie_flag.clone();
         let inputs = move || nautaz_import::inputs(flag.as_ref(), &env);
         match query.action {
@@ -369,7 +388,7 @@ impl Engine {
                         &query,
                         &inputs(),
                         &SystemCatalog::process(),
-                        &SecretService,
+                        &SystemKeyring,
                     )
                 })?;
                 self.cookies_import(&space, &query, prepared)
@@ -1010,5 +1029,65 @@ impl Engine {
             }
         }
         Ok((keys, failed))
+    }
+}
+
+/// How long a session cookie of a QA profile is kept after its space closes.
+const PROFILE_SESSION_COOKIE_DAYS: f64 = 30.0;
+
+wrap_completion_callback! {
+    struct FlushDone {
+        done: Arc<AtomicBool>,
+    }
+    impl CompletionCallback {
+        fn on_complete(&self) {
+            self.done.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Engine {
+    /// Spec 042-B: writes the cookies of a QA profile space to its folder before the space
+    /// closes (Chromium batches cookie writes), so the host can save the profile. Bounded:
+    /// a manager that never answers costs at most two seconds.
+    ///
+    /// Chromium drops session cookies (no expiry) when it loads a cookie store outside a
+    /// session restore, even with `persist_session_cookies`, so the sign-in of a site that
+    /// uses them would be lost at the next opening. They are kept as cookies that expire
+    /// [`PROFILE_SESSION_COOKIE_DAYS`] after the space closes (values stay in memory).
+    pub(super) fn flush_profile_cookies(&self, space: &str) {
+        let Some(page) = self.pages.get(space) else {
+            return;
+        };
+        if page.shared.lock().unwrap().state.profile.is_none() {
+            return;
+        }
+        if let Ok(jar) = self.state_read_jar(space) {
+            let until = unix_time_ms() as f64 / 1000.0 + PROFILE_SESSION_COOKIE_DAYS * 86_400.0;
+            let session: Vec<_> = jar
+                .into_iter()
+                .filter(|cookie| cookie.expires.is_none())
+                .map(|mut cookie| {
+                    cookie.expires = Some(until);
+                    cookie
+                })
+                .collect();
+            if !session.is_empty() {
+                let _ = self.state_set_cookies(space, &session);
+            }
+        }
+        let Some(manager) = page.context.cookie_manager(None) else {
+            return;
+        };
+        let done = Arc::new(AtomicBool::new(false));
+        let mut callback = FlushDone::new(done.clone());
+        if manager.flush_store(Some(&mut callback)) == 0 {
+            return;
+        }
+        let started = Instant::now();
+        while !done.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(2) {
+            crate::pump::wait_pump();
+            crate::pump::pause(Duration::from_millis(2));
+        }
     }
 }

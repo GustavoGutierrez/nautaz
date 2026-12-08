@@ -24,13 +24,14 @@ use nautaz_cef::cooperative::{Poll, Task};
 use nautaz_cef::scheduler::{Admission, Planner, Scope, Slice, Start};
 use nautaz_cef::{BrowserEngine, Engine, HostEngine, InputLane, Shared};
 use nautaz_protocol::{
-    ActivitySource, AppMemory, CanopyTool, Command, CommandError, Request, Response, respond,
+    ActivitySource, AppMemory, CanopyTool, Command, CommandError, ConnectionRegistry, Request,
+    Response, SpaceActor, respond,
 };
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// UI-thread time per frame for command work (the rest of a 60 Hz frame paints).
@@ -68,6 +69,34 @@ pub(crate) enum UiJob {
         request: crate::artifacts_ui::ArtifactsRequest,
         reply: Option<String>,
     },
+    /// Spec 043-A: a `group` action of the group bar, the toolbar or «Viewports»;
+    /// `reply` = id of the `ui.group` hook line to answer when it finishes.
+    Group {
+        query: Box<nautaz_protocol::GroupQuery>,
+        reply: Option<String>,
+    },
+    /// Spec 044-A: an `artifacts` brand action of the «Informes» section; `reply` = id of
+    /// the `ui.reportBrands` hook line to answer when it finishes.
+    Brands {
+        query: Box<nautaz_protocol::ArtifactsQuery>,
+        reply: Option<String>,
+    },
+    /// Spec 042-B: a command of the person (QA profiles, opening/closing a space, the
+    /// manual control's input), through the host like an agent's (`source:"ui"`, leases
+    /// honoured, provenance «user»).
+    Supervision {
+        command: Command,
+        purpose: crate::supervision_ui::Purpose,
+    },
+    /// Spec 043: an action of the «Accesibilidad»/«Comparar» tabs (`audit`, Canopy
+    /// highlight, a proposed check, `evidence export`, a simulation, `canopy compare`),
+    /// the agent's path with `source:"ui"`; `reply` = id of the `ui.review` hook line.
+    Review {
+        space: String,
+        command: Box<Command>,
+        purpose: crate::review_ui::Purpose,
+        reply: Option<String>,
+    },
     /// A read-only inspector read (`meta` for SEO, `metrics` for Rendimiento).
     Observe {
         seo: bool,
@@ -78,12 +107,16 @@ pub(crate) enum UiJob {
 }
 
 /// What a finished task hands back to the frame.
+#[allow(clippy::large_enum_variant)] // one per finished task; short-lived
 pub(crate) enum Done {
     /// A side-lane input job: its activity entry and, for stdin, the reply to print.
     Side {
         space: String,
         method: String,
         source: ActivitySource,
+        /// Spec 042-B: the command and its client tag, for the provenance of the entry.
+        command: Box<Command>,
+        client: Option<nautaz_protocol::ClientTag>,
         result: Result<Value, CommandError>,
         duration_ms: f64,
         stdin_reply: Option<Response>,
@@ -103,11 +136,13 @@ struct Active {
     method: String,
 }
 
-/// A side-lane activity entry: space, method, source, result and duration (ms).
+/// A side-lane activity entry: space, method, source, command + client tag (spec 042-B),
+/// result and duration (ms).
 type PendingActivity = (
     String,
     String,
     ActivitySource,
+    Option<(Box<Command>, nautaz_protocol::ClientTag)>,
     Result<Value, CommandError>,
     f64,
 );
@@ -155,6 +190,23 @@ impl Runner {
     }
 }
 
+/// A `ui.supervision` line that only reports or presses a connection button.
+fn immediate_supervision(line: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        return false;
+    };
+    if value["method"] != "ui.supervision" {
+        return false;
+    }
+    match value.get("params") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(params)) => {
+            params.is_empty() || (params.len() == 1 && params.contains_key("connection"))
+        }
+        Some(_) => false,
+    }
+}
+
 /// For a protocol request job (socket or a parsable stdin line): its space and whether the
 /// side lane accepts its command.
 fn request_target(job: &Job) -> Option<(Option<String>, bool)> {
@@ -178,12 +230,26 @@ fn request_target(job: &Job) -> Option<(Option<String>, bool)> {
 /// space-less commands and window layout actions are global.
 fn job_scope(job: &Job) -> (Scope, bool) {
     match job {
-        Job::Ui(UiJob::Layout { .. }) | Job::Ui(UiJob::Artifacts { .. }) => (Scope::Global, false),
+        Job::Ui(UiJob::Layout { .. })
+        | Job::Ui(UiJob::Artifacts { .. })
+        | Job::Ui(UiJob::Group { .. })
+        | Job::Ui(UiJob::Brands { .. }) => (Scope::Global, false),
         Job::Ui(UiJob::Canopy { space, .. }) | Job::Ui(UiJob::Observe { space, .. }) => {
             (Scope::Space(space.clone()), false)
         }
+        Job::Ui(UiJob::Review { space, purpose, .. }) => {
+            if purpose.global() {
+                (Scope::Global, false)
+            } else {
+                (Scope::Space(space.clone()), false)
+            }
+        }
         Job::Ui(UiJob::Session { query, .. }) => match &query.space {
             Some(space) => (Scope::Space(space.clone()), false),
+            None => (Scope::Global, false),
+        },
+        Job::Ui(UiJob::Supervision { purpose, .. }) => match purpose.space() {
+            Some(space) => (Scope::Space(space.to_owned()), false),
             None => (Scope::Global, false),
         },
         _ => match request_target(job) {
@@ -201,10 +267,21 @@ pub(crate) struct EngineView {
     pub canopy: HashMap<String, Vec<CanopyTool>>,
     /// Spec 016 D1b: side lanes of the spaces that may use one (no evidence).
     pub lanes: HashMap<String, InputLane>,
+    /// Spec 043-A: the host's review groups (`ReviewGroup::view`) and presets.
+    pub groups: Vec<Value>,
+    pub presets: Value,
+    /// Spec 042-B: the host's connection registry (pause/revoke checked in the side
+    /// lane too; read by the space chips and the «Agentes» section).
+    pub connections: Option<Arc<Mutex<ConnectionRegistry>>>,
+    /// Spec 042-B: who last changed each space and the QA profile it runs on.
+    pub actors: HashMap<String, SpaceActor>,
+    pub profiles: HashMap<String, String>,
 }
 
 impl EngineView {
     pub(crate) fn refresh(&mut self, engine: &HostEngine<Engine>) {
+        self.groups = engine.groups().groups().iter().map(|g| g.view()).collect();
+        self.presets = engine.presets().view();
         let inner = engine.inner();
         self.surfaces = inner.surfaces();
         self.app_memory = Some(inner.app_memory().clone());
@@ -222,6 +299,17 @@ impl EngineView {
             .keys()
             .filter_map(|id| Some((id.clone(), inner.input_lane(id)?)))
             .collect();
+        self.connections = Some(engine.connections_handle());
+        self.actors = self
+            .canopy
+            .keys()
+            .filter_map(|id| Some((id.clone(), engine.space_actor(id)?)))
+            .collect();
+        self.profiles = self
+            .canopy
+            .keys()
+            .filter_map(|id| Some((id.clone(), engine.space_profile(id)?.to_owned())))
+            .collect();
     }
 
     pub(crate) fn canopy_active(&self, space: &str) -> Vec<CanopyTool> {
@@ -230,7 +318,11 @@ impl EngineView {
 }
 
 /// The work of a side-lane input job: cloned page handles only, never the engine.
-fn side_work(lane: InputLane, job: Job) -> Box<dyn FnOnce() -> Done> {
+fn side_work(
+    lane: InputLane,
+    job: Job,
+    connections: Option<Arc<Mutex<ConnectionRegistry>>>,
+) -> Box<dyn FnOnce() -> Done> {
     Box::new(move || {
         let started = Instant::now();
         let (request, reply, source) = match job {
@@ -249,7 +341,21 @@ fn side_work(lane: InputLane, job: Job) -> Box<dyn FnOnce() -> Done> {
             .as_str()
             .unwrap_or("unknown")
             .to_owned();
-        let result = lane.execute(request.command);
+        // Spec 042-B: the same admission as the host (a paused or revoked connection runs
+        // nothing here either).
+        let client = request.client.clone();
+        let admitted = match (client.as_ref(), connections) {
+            (Some(tag), Some(connections)) => tag.sanitize().and_then(|client| {
+                let mut registry = connections.lock().unwrap_or_else(|e| e.into_inner());
+                registry.admit(&client, &request.command, nautaz_protocol::unix_time_ms())
+            }),
+            _ => Ok(()),
+        };
+        let command = Box::new(request.command.clone());
+        let result = match admitted {
+            Ok(()) => lane.execute(request.command),
+            Err(error) => Err(error),
+        };
         let response = respond(request.id, started, result.clone());
         let stdin_reply = match reply {
             Some(reply) => {
@@ -262,6 +368,8 @@ fn side_work(lane: InputLane, job: Job) -> Box<dyn FnOnce() -> Done> {
             space: lane.space().to_owned(),
             method,
             source,
+            command,
+            client,
             result,
             duration_ms: started.elapsed().as_secs_f64() * 1000.0,
             stdin_reply,
@@ -327,6 +435,20 @@ fn job_work(engine: SharedEngine, job: Job) -> Box<dyn FnOnce() -> Done> {
                             engine.execute_from(Command::Capabilities, ActivitySource::Ui)
                         }
                     },
+                    // Spec 043-A: host-level, same path as an agent's `group`.
+                    UiJob::Group { query, .. } => {
+                        engine.execute_from(Command::Group(query.clone()), ActivitySource::Ui)
+                    }
+                    // Spec 044-A: host-level, same path as an agent's `artifacts`.
+                    UiJob::Brands { query, .. } => {
+                        engine.execute_from(Command::Artifacts(query.clone()), ActivitySource::Ui)
+                    }
+                    UiJob::Supervision { command, .. } => {
+                        engine.execute_from(command.clone(), ActivitySource::Ui)
+                    }
+                    UiJob::Review { command, .. } => {
+                        engine.execute_from((**command).clone(), ActivitySource::Ui)
+                    }
                     // The inspector reads are not recorded (Actividad, evidence).
                     UiJob::Observe { command, .. } => {
                         engine.inner_mut().execute_observe(command.clone())
@@ -360,9 +482,15 @@ fn job_method(job: &Job) -> String {
                 crate::artifacts_ui::ArtifactsRequest::Capabilities => "ui.capabilities".into(),
             };
         }
+        Job::Ui(UiJob::Group { query, .. }) => return format!("ui.group.{}", query.action),
+        Job::Ui(UiJob::Brands { query, .. }) => {
+            return format!("ui.artifacts.{}", query.action.as_str());
+        }
         Job::Ui(UiJob::Observe { seo, .. }) => {
             return if *seo { "ui.meta" } else { "ui.metrics" }.into();
         }
+        Job::Ui(UiJob::Supervision { purpose, .. }) => return purpose.method().into(),
+        Job::Ui(UiJob::Review { purpose, .. }) => return purpose.method().into(),
     };
     let value = match (command, job) {
         (Some(command), _) => serde_json::to_value(command).unwrap_or_default(),
@@ -396,6 +524,16 @@ impl Viewer {
                 Ok(line) => {
                     if let Some(request) = stdin_cancel(&line) {
                         self.answer_stdin_cancel(request);
+                        continue;
+                    }
+                    // Spec 042-B: the «Agentes» buttons change the connection registry
+                    // right away, even while a task holds the engine; so do their hook and
+                    // its report (neither touches the engine).
+                    if immediate_supervision(&line)
+                        && let Some(crate::supervision_ui::SupervisionHook::Reply(reply)) =
+                            self.ui_supervision_command(&line, Instant::now())
+                    {
+                        print_reply(&reply);
                         continue;
                     }
                     if let Some(Job::Stdin(line)) = self.runner.submit(Job::Stdin(line)) {
@@ -557,7 +695,9 @@ impl Viewer {
                     };
                     let lane = self.engine_view.lanes[&space].clone();
                     let method = job_method(&job);
-                    let task = Task::spawn(side_work(lane, job)).expect("allocate a task stack");
+                    let task =
+                        Task::spawn(side_work(lane, job, self.engine_view.connections.clone()))
+                            .expect("allocate a task stack");
                     self.runner.side.push((
                         space,
                         Active {
@@ -605,6 +745,87 @@ impl Viewer {
                             None => {}
                         }
                     }
+                    // Spec 043-A: `ui.group` presses run as a task like the buttons do.
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_group_command(line, Instant::now()) {
+                            Some(crate::group_ui::GroupHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::group_ui::GroupHook::Run(query, id)) => {
+                                job = Job::Ui(UiJob::Group {
+                                    query,
+                                    reply: Some(id),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
+                    // Spec 043: `ui.review` presses run as a task like the buttons do.
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_review_command(line, Instant::now()) {
+                            Some(crate::review_ui::ReviewHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::review_ui::ReviewHook::Run(
+                                space,
+                                command,
+                                purpose,
+                                id,
+                            )) => {
+                                job = Job::Ui(UiJob::Review {
+                                    space,
+                                    command,
+                                    purpose,
+                                    reply: Some(id),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
+                    // Spec 044-A: `ui.reportBrands` presses run as a task like the buttons do.
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_report_brands_command(ctx, line, Instant::now()) {
+                            Some(crate::report_brands_ui::BrandsHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::report_brands_ui::BrandsHook::Run(query, id)) => {
+                                job = Job::Ui(UiJob::Brands {
+                                    query,
+                                    reply: Some(id),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
+                    // Spec 042-B: `ui.supervision` presses run as tasks like the buttons do.
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_supervision_command(line, Instant::now()) {
+                            Some(crate::supervision_ui::SupervisionHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::supervision_ui::SupervisionHook::Run(
+                                command,
+                                purpose,
+                                reply,
+                            )) => {
+                                print_reply(&reply);
+                                job = Job::Ui(UiJob::Supervision { command, purpose });
+                            }
+                            None => {}
+                        }
+                    }
                     if let Job::Stdin(line) = &job {
                         // Desktop `ui.*` hooks run here, in order, with the engine free.
                         if let Some(reply) = self.stdin_hook(ctx, line) {
@@ -637,9 +858,27 @@ impl Viewer {
     /// (and the side lanes) so the next start decision sees the current state.
     pub(crate) fn flush_free(&mut self) {
         if let Ok(mut engine) = self.engine.try_borrow_mut() {
-            for (space, method, source, result, duration) in self.runner.activity.drain(..) {
-                engine.record_external(&space, &method, source, &result, duration);
+            for (space, method, source, tagged, result, duration) in self.runner.activity.drain(..)
+            {
+                match tagged {
+                    Some((command, client)) => engine.record_external_tagged(
+                        &space,
+                        &command,
+                        Some(&client),
+                        &result,
+                        duration,
+                    ),
+                    None => engine.record_external(&space, &method, source, &result, duration),
+                }
             }
+            // Spec 043-A: spaces the window closed on the engine leave their group.
+            let live: Vec<String> = engine
+                .inner()
+                .surfaces()
+                .iter()
+                .map(|shared| shared.lock().unwrap().state.id.clone())
+                .collect();
+            engine.retain_group_spaces(&live);
             self.engine_view.refresh(&engine);
         }
     }
@@ -651,6 +890,7 @@ impl Viewer {
             .or_else(|| self.ui_canopy_command(line, start))
             .or_else(|| self.ui_view_command(line, start))
             .or_else(|| self.ui_command(ctx, line, start))
+            .or_else(|| self.ui_connect_command(ctx, line, start))
     }
 
     fn finish_job(&mut self, ctx: &egui::Context, done: Done) {
@@ -665,6 +905,8 @@ impl Viewer {
                 space,
                 method,
                 source,
+                command,
+                client,
                 result,
                 duration_ms,
                 stdin_reply,
@@ -672,9 +914,10 @@ impl Viewer {
                 if let Some(reply) = stdin_reply {
                     print_reply(&reply);
                 }
+                let tagged = client.map(|client| (command, client));
                 self.runner
                     .activity
-                    .push((space, method, source, result, duration_ms));
+                    .push((space, method, source, tagged, result, duration_ms));
             }
             Done::Ui(job, result, took_ms) => self.finish_ui_job(*job, result, took_ms),
         }
@@ -695,9 +938,18 @@ impl Viewer {
                 }
             }
             UiJob::Session { query, reply } => self.finish_session(query, reply, result, took_ms),
+            UiJob::Supervision { purpose, .. } => self.finish_supervision(purpose, result),
             UiJob::Artifacts { request, reply } => {
                 self.finish_artifacts(request, reply, result, took_ms)
             }
+            UiJob::Group { query, reply } => self.finish_group(query, reply, result, took_ms),
+            UiJob::Brands { query, reply } => self.finish_brands(query, reply, result, took_ms),
+            UiJob::Review {
+                space,
+                purpose,
+                reply,
+                ..
+            } => self.finish_review(space, purpose, reply, result, took_ms),
             UiJob::Observe {
                 seo, space, stamp, ..
             } => self.finish_observe(seo, &space, stamp, took_ms, result),

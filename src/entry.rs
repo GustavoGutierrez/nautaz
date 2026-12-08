@@ -41,14 +41,25 @@ fn fail(message: impl std::fmt::Display, code: i32) -> i32 {
 /// CEF and some modes still end the process themselves (`std::process::exit`).
 pub fn run() -> i32 {
     crate::init_logging();
+    // Spec 044-A: report brand palettes come from the theme, the version from this crate.
+    nautaz_runtime::report_brands::set_default_palettes(
+        nautaz_theme::report_palette(&nautaz_theme::LIGHT),
+        nautaz_theme::report_palette(&nautaz_theme::DARK),
+    );
+    #[cfg(feature = "cef-engine")]
+    nautaz_cef::set_product_version(env!("CARGO_PKG_VERSION"));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // F46: offline update verification/apply/rollback; never starts CEF.
     if args.first().map(String::as_str) == Some("update") {
         return nautaz_update::cli::run(&args[1..]);
     }
-    let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-    let user = crate::transport::current_user_hint();
-    let invocation = match parse_invocation(&args, xdg.as_deref(), user.as_deref()) {
+    // Spec 042: XDG_RUNTIME_DIR, else /run/user/<uid> on Linux; the account name, not $USER.
+    let endpoint_env = crate::transport::EndpointEnv::current();
+    let invocation = match parse_invocation(
+        &args,
+        endpoint_env.xdg_runtime.as_deref(),
+        endpoint_env.user.as_deref(),
+    ) {
         Ok(invocation) => invocation,
         Err(error) => return fail(error, 2),
     };
@@ -71,6 +82,8 @@ pub fn run() -> i32 {
             Err(error) => fail(error, 2),
         },
         Invocation::Artifacts(options) => crate::artifacts::run(&options),
+        Invocation::Connect(options) => crate::connect::run(&options),
+        Invocation::Doctor(options) => crate::doctor::run(&options),
         Invocation::Gherkin(options) => crate::gherkin_runner::run(&options),
         Invocation::Mcp(options) => {
             crate::mcp::set_version(env!("CARGO_PKG_VERSION"));
@@ -96,7 +109,11 @@ pub fn run() -> i32 {
                 )
             }
         }
-        Invocation::Native => run_native(&args, xdg.as_deref(), user.as_deref()),
+        Invocation::Native => run_native(
+            &args,
+            endpoint_env.xdg_runtime.as_deref(),
+            endpoint_env.user.as_deref(),
+        ),
     }
 }
 
@@ -124,6 +141,16 @@ fn run_native(args: &[String], xdg: Option<&std::path::Path>, user: Option<&str>
         }
     }
     nautaz_desktop::set_version(env!("CARGO_PKG_VERSION"));
+    // Spec 042-A: «Conectar mi agente» writes entries that point to this window's socket
+    // (or the default endpoint when the window serves none) and checks against it.
+    if let Some(endpoint) = socket
+        .clone()
+        .or_else(|| nautaz_interfaces::client::default_socket_path().ok())
+    {
+        nautaz_desktop::connect_port::install(Box::new(crate::agent_connect::InterfacesConnect {
+            socket: endpoint,
+        }));
+    }
     match nautaz_cef::run_with_desktop(nautaz_desktop::run, socket) {
         Ok(()) => 0,
         Err(e) => fail(e, 1),

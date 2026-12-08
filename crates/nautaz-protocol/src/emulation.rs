@@ -1,6 +1,7 @@
 use super::*;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub const EMULATION_FIELDS: [&str; 7] = [
@@ -30,6 +31,31 @@ pub struct EmulationState {
     pub reduced_motion: Option<String>,
     #[serde(default)]
     pub touch: Option<bool>,
+    /// Spec 043 R05: `forced-colors` media feature (`active`|`none`).
+    #[serde(
+        rename = "forcedColors",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub forced_colors: Option<String>,
+    /// Spec 043 R05: `prefers-contrast` media feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<String>,
+    /// Spec 043 R05: `prefers-reduced-transparency` media feature.
+    #[serde(
+        rename = "reducedTransparency",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reduced_transparency: Option<String>,
+    /// Spec 043 R05: a rendering filter (`Emulation.setEmulatedVisionDeficiency`), not a
+    /// site preference: it changes how the whole page is painted.
+    #[serde(
+        rename = "visionDeficiency",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vision_deficiency: Option<String>,
     /// Spec 026: network conditions (`null` = real network).
     #[serde(default)]
     pub network: Option<NetworkEmulation>,
@@ -69,6 +95,18 @@ impl EmulationState {
         }
         if self.touch.is_some() {
             fields.push("touch");
+        }
+        if self.forced_colors.is_some() {
+            fields.push("forcedColors");
+        }
+        if self.contrast.is_some() {
+            fields.push("contrast");
+        }
+        if self.reduced_transparency.is_some() {
+            fields.push("reducedTransparency");
+        }
+        if self.vision_deficiency.is_some() {
+            fields.push("visionDeficiency");
         }
         if self.network.is_some() {
             fields.push("network");
@@ -147,7 +185,186 @@ pub fn validate_emulation_patch(patch: &EmulationState, reset: bool) -> Result<(
             "reducedMotion must be reduce or no-preference",
         ));
     }
+    for simulation in SIMULATIONS.iter().skip(2) {
+        if let Some(value) = simulation_value(patch, simulation.field)
+            && !simulation.values.contains(&value)
+        {
+            return Err(CommandError::invalid_emulation(format!(
+                "{} must be one of {}",
+                simulation.field,
+                simulation.values.join(", ")
+            )));
+        }
+    }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Spec 043 R05: review simulations (media features and a vision filter).
+// ---------------------------------------------------------------------------------------
+
+/// What a simulation changes: only what the site declares for a user preference
+/// (`@media`/`matchMedia`), or also how Chromium paints the page (forced colors, the
+/// vision filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SimulationKind {
+    SitePreference,
+    Rendering,
+}
+
+/// One review simulation: its `emulation` field, the CSS media feature it sets (none for
+/// the rendering filter) and the accepted values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Simulation {
+    pub field: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_feature: Option<&'static str>,
+    pub values: &'static [&'static str],
+    pub kind: SimulationKind,
+}
+
+/// Review simulations, in the order their media features are sent. Every one is per
+/// space, in memory, and removable with `clear` (the space profile is never touched).
+pub const SIMULATIONS: [Simulation; 6] = [
+    Simulation {
+        field: "colorScheme",
+        media_feature: Some("prefers-color-scheme"),
+        values: &["light", "dark"],
+        kind: SimulationKind::SitePreference,
+    },
+    Simulation {
+        field: "reducedMotion",
+        media_feature: Some("prefers-reduced-motion"),
+        values: &["reduce", "no-preference"],
+        kind: SimulationKind::SitePreference,
+    },
+    Simulation {
+        field: "forcedColors",
+        media_feature: Some("forced-colors"),
+        values: &["active", "none"],
+        // Measured with CEF 154: Chromium also repaints with the forced-colors palette
+        // (author backgrounds become the system Canvas color), not only the media query.
+        kind: SimulationKind::Rendering,
+    },
+    Simulation {
+        field: "contrast",
+        media_feature: Some("prefers-contrast"),
+        values: &["more", "less", "custom", "no-preference"],
+        kind: SimulationKind::SitePreference,
+    },
+    Simulation {
+        field: "reducedTransparency",
+        media_feature: Some("prefers-reduced-transparency"),
+        values: &["reduce", "no-preference"],
+        kind: SimulationKind::SitePreference,
+    },
+    Simulation {
+        field: "visionDeficiency",
+        media_feature: None,
+        values: &[
+            "blurredVision",
+            "reducedContrast",
+            "achromatopsia",
+            "deuteranopia",
+            "protanopia",
+            "tritanopia",
+        ],
+        kind: SimulationKind::Rendering,
+    },
+];
+
+pub fn simulation(field: &str) -> Option<&'static Simulation> {
+    SIMULATIONS
+        .iter()
+        .find(|simulation| simulation.field == field)
+}
+
+/// The value a state holds for one simulation field.
+pub fn simulation_value<'a>(state: &'a EmulationState, field: &str) -> Option<&'a str> {
+    match field {
+        "colorScheme" => state.color_scheme.as_deref(),
+        "reducedMotion" => state.reduced_motion.as_deref(),
+        "forcedColors" => state.forced_colors.as_deref(),
+        "contrast" => state.contrast.as_deref(),
+        "reducedTransparency" => state.reduced_transparency.as_deref(),
+        "visionDeficiency" => state.vision_deficiency.as_deref(),
+        _ => None,
+    }
+}
+
+/// Every media feature of the state, in [`SIMULATIONS`] order. `Emulation.setEmulatedMedia`
+/// replaces the whole list, so it is always sent complete: a later patch never drops an
+/// earlier simulation.
+pub fn emulated_media_features(state: &EmulationState) -> Vec<(&'static str, String)> {
+    SIMULATIONS
+        .iter()
+        .filter_map(|simulation| {
+            let feature = simulation.media_feature?;
+            simulation_value(state, simulation.field).map(|value| (feature, value.to_string()))
+        })
+        .collect()
+}
+
+/// `emulation {clear:[...]}`: simulation fields only, never one set in the same request,
+/// never with `reset`.
+pub fn validate_emulation_clear(
+    patch: &EmulationState,
+    clear: &[String],
+    reset: bool,
+) -> Result<(), CommandError> {
+    if clear.is_empty() {
+        return Ok(());
+    }
+    if reset {
+        return Err(CommandError::invalid_emulation(
+            "reset cannot be combined with clear",
+        ));
+    }
+    for field in clear {
+        if simulation(field).is_none() {
+            return Err(CommandError::invalid_emulation(format!(
+                "clear accepts simulation fields only ({}), got {field:?}",
+                SIMULATIONS
+                    .iter()
+                    .map(|s| s.field)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        if simulation_value(patch, field).is_some() {
+            return Err(CommandError::invalid_emulation(format!(
+                "{field} cannot be set and cleared in the same request"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Remove simulations from the space state (the rest of the emulation stays).
+pub fn clear_simulations(state: &mut EmulationState, clear: &[String]) {
+    for field in clear {
+        match field.as_str() {
+            "colorScheme" => state.color_scheme = None,
+            "reducedMotion" => state.reduced_motion = None,
+            "forcedColors" => state.forced_colors = None,
+            "contrast" => state.contrast = None,
+            "reducedTransparency" => state.reduced_transparency = None,
+            "visionDeficiency" => state.vision_deficiency = None,
+            _ => {}
+        }
+    }
+}
+
+/// `capabilities.emulation.simulations`.
+pub fn simulations_capability() -> Value {
+    json!({
+        "fields": SIMULATIONS,
+        "clear": "emulation {clear:[field…]} removes one simulation; the space profile is never touched",
+        "sitePreference": "only changes what the page declares with @media / matchMedia",
+        "rendering": "also changes how Chromium paints the page: forced-colors applies the system palette, visionDeficiency is a paint filter",
+    })
 }
 
 pub fn merge_emulation(state: &mut EmulationState, patch: &EmulationState) {
@@ -171,6 +388,18 @@ pub fn merge_emulation(state: &mut EmulationState, patch: &EmulationState) {
     }
     if patch.touch.is_some() {
         state.touch = patch.touch;
+    }
+    if patch.forced_colors.is_some() {
+        state.forced_colors = patch.forced_colors.clone();
+    }
+    if patch.contrast.is_some() {
+        state.contrast = patch.contrast.clone();
+    }
+    if patch.reduced_transparency.is_some() {
+        state.reduced_transparency = patch.reduced_transparency.clone();
+    }
+    if patch.vision_deficiency.is_some() {
+        state.vision_deficiency = patch.vision_deficiency.clone();
     }
 }
 
@@ -517,6 +746,99 @@ mod tests {
     }
     fn validate(value: serde_json::Value) -> Result<ResolvedEnvironment, CommandError> {
         validate_emulation_request(&EmulationState::default(), &env(value), false)
+    }
+
+    fn sims(value: serde_json::Value) -> EmulationState {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn spec043_r05_simulation_values_are_validated() {
+        for ok in [
+            json!({"forcedColors":"active"}),
+            json!({"contrast":"more"}),
+            json!({"contrast":"no-preference"}),
+            json!({"reducedTransparency":"reduce"}),
+            json!({"visionDeficiency":"deuteranopia"}),
+        ] {
+            validate_emulation_patch(&sims(ok.clone()), false)
+                .unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+        }
+        for bad in [
+            json!({"forcedColors":"on"}),
+            json!({"contrast":"high"}),
+            json!({"reducedTransparency":"yes"}),
+            json!({"visionDeficiency":"none"}),
+        ] {
+            let error = validate_emulation_patch(&sims(bad.clone()), false).unwrap_err();
+            assert_eq!(error.code, "INVALID_EMULATION", "{bad}");
+        }
+        assert_eq!(
+            sims(json!({"forcedColors":"active","visionDeficiency":"protanopia"})).present_fields(),
+            vec!["forcedColors", "visionDeficiency"]
+        );
+    }
+
+    #[test]
+    fn spec043_r05_media_features_are_always_sent_complete() {
+        let mut state = sims(json!({"colorScheme":"dark"}));
+        merge_emulation(&mut state, &sims(json!({"contrast":"more"})));
+        merge_emulation(
+            &mut state,
+            &sims(json!({"visionDeficiency":"achromatopsia"})),
+        );
+        // The vision filter is not a media feature; the earlier colorScheme is kept.
+        assert_eq!(
+            emulated_media_features(&state),
+            vec![
+                ("prefers-color-scheme", "dark".to_string()),
+                ("prefers-contrast", "more".to_string()),
+            ]
+        );
+        assert!(emulated_media_features(&EmulationState::default()).is_empty());
+    }
+
+    #[test]
+    fn spec043_r05_clear_removes_one_simulation_only() {
+        let mut state = sims(json!({"colorScheme":"dark","forcedColors":"active","dpr":2.0}));
+        let clear = vec!["forcedColors".to_string()];
+        validate_emulation_clear(&EmulationState::default(), &clear, false).unwrap();
+        clear_simulations(&mut state, &clear);
+        assert_eq!(state.forced_colors, None);
+        assert_eq!(state.color_scheme.as_deref(), Some("dark"));
+        assert_eq!(state.dpr, Some(2.0));
+        // Simulation fields only; never set and cleared together; never with reset.
+        let none = EmulationState::default();
+        assert!(validate_emulation_clear(&none, &["dpr".into()], false).is_err());
+        let set = sims(json!({"contrast":"more"}));
+        assert!(validate_emulation_clear(&set, &["contrast".into()], false).is_err());
+        assert!(validate_emulation_clear(&none, &clear, true).is_err());
+    }
+
+    #[test]
+    fn spec043_r05_kinds_say_what_a_simulation_changes() {
+        let rendering = SIMULATIONS
+            .iter()
+            .filter(|s| s.kind == SimulationKind::Rendering)
+            .count();
+        assert_eq!(rendering, 2);
+        assert_eq!(
+            simulation("forcedColors").unwrap().kind,
+            SimulationKind::Rendering
+        );
+        assert_eq!(
+            simulation("visionDeficiency").unwrap().kind,
+            SimulationKind::Rendering
+        );
+        assert_eq!(
+            simulation("contrast").unwrap().kind,
+            SimulationKind::SitePreference
+        );
+        assert_eq!(
+            simulations_capability()["fields"][2]["mediaFeature"],
+            "forced-colors"
+        );
+        assert_eq!(simulations_capability()["fields"][5]["kind"], "rendering");
     }
 
     #[test]

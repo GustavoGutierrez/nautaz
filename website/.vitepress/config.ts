@@ -69,27 +69,78 @@ if(o&&h&&h.getHighEntropyValues)h.getHighEntropyValues(["platform","architecture
 var a=(v.architecture||"").toLowerCase();if(a==="arm"||a==="x86")d.dataset.arch=a;}).catch(function(){});
 }catch(e){}})()`.replace(/\n/g, "");
 
-/** Documentation pages in sidebar order: file name under docs/ and its label per locale. */
-const DOC_PAGES: { page: string; en: string; es: string }[] = [
-  { page: "", en: "Introduction", es: "Introducción" },
-  { page: "installation", en: "Installation", es: "Instalación" },
-  { page: "quick-start", en: "Quick start", es: "Primeros pasos" },
-  { page: "agents", en: "Agents: MCP and skill", es: "Agentes: MCP y skill" },
-  { page: "gherkin", en: "Gherkin tests", es: "Pruebas Gherkin" },
-  { page: "safety", en: "Safety and limits", es: "Seguridad y límites" },
+/** A documentation page: file name under docs/ (and es/docs/) and its sidebar label per locale. */
+type DocPage = { page: string; en: string; es: string };
+
+/** Documentation sidebar: groups in reading order, from the first run to the reference. */
+const DOC_GROUPS: { en: string; es: string; pages: DocPage[] }[] = [
+  {
+    en: "Getting started",
+    es: "Primeros pasos",
+    pages: [
+      { page: "", en: "Introduction", es: "Introducción" },
+      { page: "installation", en: "Installation", es: "Instalación" },
+      { page: "quick-start", en: "Quick start", es: "Guía rápida" },
+      { page: "window", en: "The window", es: "La ventana" },
+    ],
+  },
+  {
+    en: "Agents",
+    es: "Agentes",
+    pages: [
+      { page: "connect", en: "Connect your agent", es: "Conectar tu agente" },
+      { page: "agents", en: "MCP tools and skill", es: "Herramientas MCP y skill" },
+      { page: "supervision", en: "Supervision and QA profiles", es: "Supervisión y perfiles de QA" },
+    ],
+  },
+  {
+    en: "Driving pages",
+    es: "Manejar páginas",
+    pages: [
+      { page: "cli", en: "CLI, daemon and spaces", es: "CLI, daemon y espacios" },
+      { page: "pages", en: "Read and act on a page", es: "Leer y actuar en una página" },
+      { page: "sessions", en: "Sessions and sign-in", es: "Sesiones e inicio de sesión" },
+      { page: "network", en: "Network, storage and scripts", es: "Red, almacenamiento y scripts" },
+    ],
+  },
+  {
+    en: "Testing",
+    es: "Pruebas",
+    pages: [
+      { page: "assertions", en: "Assertions and visual checks", es: "Aserciones y comparación visual" },
+      { page: "gherkin", en: "Gherkin tests", es: "Pruebas Gherkin" },
+      { page: "ci", en: "CI and QA projects", es: "CI y proyectos de QA" },
+    ],
+  },
+  {
+    en: "Review and evidence",
+    es: "Revisión y evidencia",
+    pages: [
+      { page: "review", en: "Responsive review and audits", es: "Revisión responsive y auditorías" },
+      { page: "canopy", en: "Canopy design tools", es: "Herramientas de diseño Canopy" },
+      { page: "evidence", en: "Evidence and QA reports", es: "Evidencia e informes de QA" },
+      { page: "captures", en: "Screenshots, PDF and video", es: "Capturas, PDF y vídeo" },
+    ],
+  },
+  {
+    en: "Reference",
+    es: "Referencia",
+    pages: [
+      { page: "safety", en: "Privacy and security", es: "Privacidad y seguridad" },
+      { page: "troubleshooting", en: "Troubleshooting", es: "Solución de problemas" },
+    ],
+  },
 ];
 
 function sidebar(locale: Locale): DefaultTheme.SidebarItem[] {
   const root = locale === "en" ? "/docs" : "/es/docs";
-  return [
-    {
-      text: locale === "en" ? "Getting started" : "Primeros pasos",
-      items: DOC_PAGES.map((doc) => ({
-        text: doc[locale],
-        link: doc.page ? `${root}/${doc.page}` : `${root}/`,
-      })),
-    },
-  ];
+  return DOC_GROUPS.map((group) => ({
+    text: group[locale],
+    items: group.pages.map((doc) => ({
+      text: doc[locale],
+      link: doc.page ? `${root}/${doc.page}` : `${root}/`,
+    })),
+  }));
 }
 
 function docsThemeConfig(locale: Locale): DefaultTheme.Config {

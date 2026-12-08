@@ -4,7 +4,7 @@
 
 ## Origen
 
-Separada de la [spec 004](../004-plataformas-rendimiento-release.md) el 2026-12-06 (regla 6 de [`nautaz-specs`](../../.agents/skills/nautaz-specs/SKILL.md)). La versión anterior de esta spec pedía ejecución real, firma, notarización y actualización en máquinas Windows/macOS. El 2026-12-06 el usuario decidió partirla:
+Separada de la [spec 004](004-plataformas-rendimiento-release.md) el 2026-12-06 (regla 6 de [`nautaz-specs`](../../.agents/skills/nautaz-specs/SKILL.md)). La versión anterior de esta spec pedía ejecución real, firma, notarización y actualización en máquinas Windows/macOS. El 2026-12-06 el usuario decidió partirla:
 
 - **028 (esta):** builds y paquetes de Windows y macOS en el CI de release, sin firma ni prueba en máquina real.
 - **[034](../backlog/034-windows-y-macos-ejecucion-y-firma.md):** ejecución real (F40/F41: quitar los gates de `bootstrap.rs` con evidencia), firma, notarización, actualización F46 sin symlinks, workflow `platforms` y render por plataforma.

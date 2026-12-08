@@ -152,8 +152,35 @@ pub enum ArtifactsAction {
     UploadLimits,
     /// Save the upload size limits (`maxFileBytes`/`maxTotalBytes`, or `reset:true`).
     SetUploadLimits,
+    /// Spec 044-A: saved report brands (the built-in `nautaz` first) and the default.
+    ReportBrands,
+    /// Spec 044-A: one brand resolved (`id`), with field sources, contrast and warnings.
+    ReportBrand,
+    /// Spec 044-A: validate a brand without saving (`brand`, optionally over `id`).
+    PreviewReportBrand,
+    /// Spec 044-A: create or update a saved brand (`id` + partial `brand`).
+    SetReportBrand,
+    /// Spec 044-A: delete a saved brand (if it was the default, the default is `nautaz`).
+    DeleteReportBrand,
+    /// Spec 044-A: choose the default brand (`id`; absent, `null` or `nautaz` = built-in).
+    SetDefaultReportBrand,
+    /// Spec 044-A: reset a saved brand (`id`, `fields` or everything but its name).
+    ResetReportBrand,
 }
 impl ArtifactsAction {
+    /// Spec 044-A: the report brand actions (served by `nautaz_runtime::report_brands`).
+    pub fn is_report_brand(self) -> bool {
+        matches!(
+            self,
+            Self::ReportBrands
+                | Self::ReportBrand
+                | Self::PreviewReportBrand
+                | Self::SetReportBrand
+                | Self::DeleteReportBrand
+                | Self::SetDefaultReportBrand
+                | Self::ResetReportBrand
+        )
+    }
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dirs => "dirs",
@@ -162,6 +189,13 @@ impl ArtifactsAction {
             Self::SetDefaults => "setDefaults",
             Self::UploadLimits => "uploadLimits",
             Self::SetUploadLimits => "setUploadLimits",
+            Self::ReportBrands => "reportBrands",
+            Self::ReportBrand => "reportBrand",
+            Self::PreviewReportBrand => "previewReportBrand",
+            Self::SetReportBrand => "setReportBrand",
+            Self::DeleteReportBrand => "deleteReportBrand",
+            Self::SetDefaultReportBrand => "setDefaultReportBrand",
+            Self::ResetReportBrand => "resetReportBrand",
         }
     }
 }
@@ -210,6 +244,19 @@ pub struct ArtifactsQuery {
     /// `setUploadLimits`: per-upload-set limit in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_total_bytes: Option<u64>,
+    /// Spec 044-A: report brand id (`[a-z0-9-]{1,40}`; `nautaz` = built-in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Spec 044-A: brand body or partial patch (`null` removes a field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<serde_json::Value>,
+    /// Spec 044-A: `resetReportBrand` fields (default: everything but the name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<String>>,
+    /// Spec 044-A: `uploads` = logo paths are names under the uploads folder (MCP always
+    /// sets it); absent = absolute paths (CLI, socket).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_root: Option<String>,
 }
 
 impl ArtifactsQuery {
@@ -230,6 +277,10 @@ impl ArtifactsQuery {
             reset: None,
             max_file_bytes: None,
             max_total_bytes: None,
+            id: None,
+            brand: None,
+            fields: None,
+            logo_root: None,
         }
     }
 
@@ -314,8 +365,16 @@ impl ArtifactsQuery {
         {
             return refuse("reset");
         }
+        self.validate_brand_fields()?;
         match self.action {
             ArtifactsAction::Dirs | ArtifactsAction::UploadLimits => Ok(()),
+            ArtifactsAction::ReportBrands
+            | ArtifactsAction::ReportBrand
+            | ArtifactsAction::PreviewReportBrand
+            | ArtifactsAction::SetReportBrand
+            | ArtifactsAction::DeleteReportBrand
+            | ArtifactsAction::SetDefaultReportBrand
+            | ArtifactsAction::ResetReportBrand => Ok(()),
             ArtifactsAction::SetDirs => {
                 if !has_dirs {
                     return Err(CommandError::invalid_argument(
@@ -374,6 +433,70 @@ impl ArtifactsQuery {
     }
 }
 
+impl ArtifactsQuery {
+    /// Spec 044-A: which brand fields each brand action takes.
+    fn validate_brand_fields(&self) -> Result<(), CommandError> {
+        use ArtifactsAction as A;
+        let action = self.action.as_str();
+        let refuse = |field: &str| {
+            Err(CommandError::invalid_argument(format!(
+                "artifacts {action} does not take {field}"
+            )))
+        };
+        let need = |field: &str| {
+            Err(CommandError::invalid_argument(format!(
+                "artifacts {action} needs {field}"
+            )))
+        };
+        let takes_id = matches!(
+            self.action,
+            A::ReportBrand
+                | A::PreviewReportBrand
+                | A::SetReportBrand
+                | A::DeleteReportBrand
+                | A::SetDefaultReportBrand
+                | A::ResetReportBrand
+        );
+        let takes_brand = matches!(self.action, A::PreviewReportBrand | A::SetReportBrand);
+        if self.id.is_some() && !takes_id {
+            return refuse("id");
+        }
+        if self.brand.is_some() && !takes_brand {
+            return refuse("brand");
+        }
+        if self.fields.is_some() && self.action != A::ResetReportBrand {
+            return refuse("fields");
+        }
+        if self.logo_root.is_some() && !takes_brand {
+            return refuse("logoRoot");
+        }
+        if let Some(root) = &self.logo_root
+            && root != "uploads"
+        {
+            return Err(CommandError::invalid_argument(
+                "logoRoot must be \"uploads\"",
+            ));
+        }
+        if let Some(id) = &self.id {
+            crate::validate_brand_id(id)?;
+        }
+        match self.action {
+            A::ReportBrand | A::SetReportBrand | A::DeleteReportBrand | A::ResetReportBrand
+                if self.id.is_none() =>
+            {
+                need("id")
+            }
+            A::PreviewReportBrand | A::SetReportBrand if self.brand.is_none() => need("brand"),
+            A::ResetReportBrand if self.fields.as_ref().is_some_and(Vec::is_empty) => {
+                Err(CommandError::invalid_argument(
+                    "artifacts resetReportBrand fields must not be empty (omit it to reset all)",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Syntactic folder checks shared by the protocol, the flags and the saved file: an
 /// absolute path without `..`, NUL or control characters, at most
 /// [`MAX_ARTIFACT_DIR_LEN`] bytes.
@@ -415,6 +538,40 @@ mod tests {
             .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
         query.validate()?;
         Ok(query)
+    }
+
+    #[test]
+    fn s044_brand_actions_take_only_their_fields() {
+        for good in [
+            json!({"action": "reportBrands"}),
+            json!({"action": "reportBrand", "id": "nautaz"}),
+            json!({"action": "previewReportBrand", "brand": {}}),
+            json!({"action": "previewReportBrand", "id": "acme", "brand": {}, "logoRoot": "uploads"}),
+            json!({"action": "setReportBrand", "id": "acme", "brand": {"name": "Acme"}}),
+            json!({"action": "deleteReportBrand", "id": "acme"}),
+            json!({"action": "setDefaultReportBrand", "id": "acme"}),
+            json!({"action": "setDefaultReportBrand"}),
+            json!({"action": "resetReportBrand", "id": "acme", "fields": ["footer"]}),
+        ] {
+            query(good.clone()).unwrap_or_else(|e| panic!("{good}: {e:?}"));
+        }
+        for bad in [
+            json!({"action": "reportBrands", "id": "acme"}),
+            json!({"action": "reportBrand"}),
+            json!({"action": "setReportBrand", "id": "acme"}),
+            json!({"action": "setReportBrand", "brand": {}}),
+            json!({"action": "setReportBrand", "id": "Acme!", "brand": {}}),
+            json!({"action": "deleteReportBrand", "id": "acme", "brand": {}}),
+            json!({"action": "resetReportBrand", "id": "acme", "fields": []}),
+            json!({"action": "setReportBrand", "id": "a", "brand": {}, "logoRoot": "/tmp"}),
+            json!({"action": "dirs", "fields": ["x"]}),
+        ] {
+            assert_eq!(
+                query(bad.clone()).unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
     }
 
     // Unix paths and sockets; on Windows they are not absolute (spec 034).

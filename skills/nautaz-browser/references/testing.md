@@ -58,7 +58,7 @@ Never sleep blindly. Each check is a `wait` that either matches or fails with `W
 A plan is a compact, deterministic test body. Example: assert an error path and the success path.
 
 ```json
-{"method":"plan","params":{"space":"SP","deadlineMs":15000,"stopOnError":true,"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","limit":20},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"text","text":"Missing credentials"}},{"op":"fill","ref":"r3","text":"qa@example.test"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}}],"variables":{"password":"demo-pass-123"}}}
+{"method":"plan","params":{"space":"SP","deadlineMs":15000,"stopOnError":true,"steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"snapshot","limit":20},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"text","text":"Missing credentials"}},{"op":"fill","ref":"r3","text":"qa@example.test"},{"op":"fill","ref":"r5","text":"${password}"},{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/welcome"}}],"variables":{"password":"<value the user gave you>"}}}
 ```
 
 Refs `r3`/`r5`/`r6` are those the in-plan `snapshot` issues for the demo login page in a fresh
@@ -108,12 +108,37 @@ For a reviewable record of a test run:
 1. `evidence` `start` (optionally `captureFrames:true`) before the steps.
 2. Run the test.
 3. `evidence` `export` → `<artifacts>/evidence/<session>/timeline.json` (`nautaz.evidence/v1`),
-   `index.html` (static viewer, open it in any browser) and `frames/`.
+   `index.html` (static viewer, open it in any browser) and `frames/`, plus the portable
+   report `report.html` (or `report.zip`) and `ctrf-report.json` (CTRF 0.3.0). To share it,
+   `exportPreview` first, review the listed frames, then `export` with `expect` (the
+   preview's `manifestHash`) and `exclude` for frames whose pixels show private data (recipe 27).
 4. Attach the directory to the report. `timeline.json#/reexecution/plan` can re-run the
    session after you add a `snapshot` step and supply `${secret_N}` values (recipe 10).
 
 Evidence never stores typed text, `promptText`, plan variables, lease tokens or sensitive
 query values. With `recording` builds, `record` adds a WebM video (recipe 11).
+
+The report has a **replay** (every step, page event and console error in order with the last
+frame up to it; previous/next, play by time, a scrubber) that only shows the evidence, and a
+**repeatable case** (Gherkin + plan, up to the first failure). Write the case files with
+`nautaz gherkin promote` (recipe 28) and run them yourself: replaying and executing are
+different actions.
+
+## Tests in CI
+
+`examples/ci/` is a copyable example (recipe 29): a fixture app with `/healthz`, a green suite
+and a suite that fails on purpose, `run-qa.sh` (readiness wait, `nautaz serve --headless`,
+`nautaz gherkin` with `--junit`, `--ctrf`, `--json-report`, `--evidence`, daemon always shut
+down) and `.github/workflows/qa-example.yml` (uploads the reports with `if: always()`). Exit
+codes tell an assertion (1) from infrastructure (3), a timeout (4) and a cancel (5);
+`--retries N` marks a scenario that passes later as flaky (Surefire `flakyFailure`).
+
+Since 0.7.0 a **project profile** (`nautaz.project/v1`, recipe 31) keeps those settings in the
+repository: suites, tags, viewports, base URL, step timeout, concurrency, retries and evidence
+policy. `nautaz gherkin --project FILE` validates it before touching the daemon (exit 2,
+`PROJECT_INVALID` naming the field), runs suites × viewports in parallel cells and writes one
+run folder with `summary.json`, a CTRF file for the whole run and a suite `report.html` that
+links each scenario's evidence report, failed attempts of retries included.
 
 ## Cancellation in tests
 
@@ -146,6 +171,7 @@ env -u WAYLAND_DISPLAY NAUTAZ_HEADLESS=1 DISPLAY=:97 python3 examples/e2e_s2_pla
 | `e2e_s2_emulation.py`, `e2e_s2_consent.py`, `e2e_s2_touch.py`, `e2e_s2_frames.py` | emulation, consent, touch, cross-origin frames |
 | `e2e_s2_dialogs.py`, `e2e_s2_files.py`, `e2e_s2_cancel.py`, `e2e_s2_profiles.py` | dialogs/popups, downloads/uploads, cancellation, profiles |
 | `e2e_s2_evidence.py`, `e2e_s2_recording.py` | evidence replay, WebM recording (needs `recording` build, ffprobe) |
+| `e2e_s3_report044.py` | portable report: preview/export/`EXPORT_CHANGED`, redaction, CSP, CTRF, ZIP, saved brands, MCP (`--shots DIR`) |
 | `e2e_s2_gaps005.py`, `e2e_s2_refs007.py` | networkQuiet, scroll-into-view, truncation marks, stable refs |
 | `e2e_s3_linux.py`, `e2e_s3_update.py` | headless/service/quotas (spec 004), signed updates on a bundle |
 | `gate_s2_all.py` | the S2 gates (keyboard, parallel spaces, search, DOM changes, SPA/WebSocket, secrets, cancel/lease, crash, CLI vs MCP parity); results in `docs/gates-s2.md` |

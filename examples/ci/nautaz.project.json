@@ -1,0 +1,16 @@
+{
+  "schema": "nautaz.project/v1",
+  "name": "shop",
+  "baseUrl": "http://127.0.0.1:8765",
+  "suites": [
+    {"id": "smoke", "features": ["features/smoke.feature"]},
+    {"id": "release", "features": ["features/flaky.feature"]}
+  ],
+  "viewports": ["mobile", "desktop"],
+  "artifactsDir": "qa-out",
+  "stepTimeoutMs": 5000,
+  "concurrency": 2,
+  "retries": 1,
+  "evidence": "onFailure",
+  "reportLocale": "en"
+}

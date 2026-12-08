@@ -11,6 +11,211 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
+Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups, accessibility and layout audits per viewport with their inspector tabs, review simulations and findings turned into checks (spec 043), a portable QA report to share with a replay, sessions promoted to repeatable tests a CI example, QA project profiles run as parallel viewport matrices and diagnostics with a network waterfall and run comparison (spec 044) and a new Settings window.
+
+### Added
+
+- `nautaz connect` configures an MCP client to launch `nautaz mcp`: `list`, preview (plan and
+  fingerprint, writes nothing), `--apply [--expect FINGERPRINT]`, `--revert`, `--manual` and
+  `--json`. Clients: Claude Code (project `.mcp.json`, or user scope through `claude mcp
+  add-json`), Codex (user scope through `codex mcp add`), Cursor (`~/.cursor/mcp.json` or the
+  project's `.cursor/mcp.json`) and a generic manual option. Only the `nautaz` entry is
+  touched: the rest of the file stays byte for byte, a second apply is `unchanged`, an entry
+  Nautaz did not write is a `CONFLICT` left untouched, invalid JSON and a file changed since
+  the preview are refused, and `--revert` removes only the entry Nautaz wrote. Writes are
+  atomic. Checked with Claude Code 2.1.339 and Codex 0.174.0.
+- `nautaz doctor [--json]` checks the executable, the endpoint (window or `serve`), the MCP
+  handshake and, in an isolated temporary space, a local fixture with a marker (the space is
+  always closed). Per client it reports `configured`, `serverVerified` and `agentConnected`;
+  the last one needs a real call from the host. Each failed stage says what to do.
+- `nautaz mcp` records the host's `clientInfo` (name and version only) so `doctor` can tell
+  that the agent really connected.
+- «Connect my agent» in the window: a three-step assistant (choose agent, configure, verify)
+  from the empty workspace and Settings › Agents, which also summarises each client. It runs
+  the same `nautaz connect`/`nautaz doctor` code off the UI thread, shows the exact change as
+  a diff of the `nautaz` entry only (other servers are just counted, never shown), applies
+  with the preview's fingerprint, offers the manual alternative to copy and a revert of its
+  own change, picks the project folder with the system chooser, runs the doctor stages with
+  progress and marks «agent connected» only after the host's first call. Closing writes
+  nothing.
+- `audit` (spec 043, slice B): per-viewport accessibility and layout findings for
+  missing accessible names, image `alt`, form labels, horizontal overflow and computable text
+  contrast, each `pass`/`fail`/`review`/`unsupported` with rule, stable locator, reason,
+  coverage and a fingerprint that is the same across runs. `canopy compare` reads one component
+  in two to four spaces side by side, and `canopy align` with a tolerance turns a misalignment
+  into a finding and a repeatable `assert` check. Also in MCP (`observe audit`, `canopy
+  compare`). Partial automated checks, not WCAG conformance.
+- Inspector tabs «Accessibility» and «Compare» (spec 043): run the audit of the selected space,
+  filter by status, rule and text, see the coverage and the WCAG-EM notice, highlight a row's
+  element with Canopy, «Propose a check» (copy or run it) and «Open evidence»; compare one
+  component across the review group with each space's value and the not-found/ambiguous
+  states. Settings › «Viewports» shows a proportional preview of each preset.
+- Review simulations (spec 043): `emulation` `forcedColors`, `contrast`, `reducedTransparency`
+  and `visionDeficiency`, `clear` to remove one and keep the rest, and
+  `capabilities.emulation.simulations` saying whether each one only changes a site preference
+  or also how Chromium paints; the Accessibility tab lists them with «Remove».
+- Findings as checks (spec 043): every finding with a persistent location carries `check`, a
+  typed `audit` plan step with `assert:true` that fails with `EXPECT_FAILED` while the defect
+  is there; `canopy style` proposes a check and accepts `expect`. Group scroll sync also follows
+  the main scroll container of SPA shells.
+- Portable QA report (spec 044, slice A): `evidence export` also writes `report.html`, one
+  self-contained page that opens offline (summary, conditions, steps, assertions with their
+  visual diffs, findings, console, network, frames, charts with a table view, filters by space,
+  severity and type), plus `ctrf-report.json` (CTRF 0.3.0). Above `maxHtmlBytes` (20 MiB by
+  default) it becomes `report.zip`. `exportPreview` lists what will be exported without writing
+  anything, and `export` with `expect` refuses with `EXPORT_CHANGED` when the result would
+  differ from the preview. The `share` profile (default) redacts known secrets (typed values,
+  sensitive plan variables, URL tokens, route headers, raw, URL-encoded and base64), file
+  names and local paths; frames can be left out with `exclude`, because pixels are never
+  redacted. English or Spanish (`locale`), Nautaz brand in light and dark, strict CSP, no
+  network.
+- Report brands: saved named brands with issuer and recipient logos, colors, footer and
+  language (`artifacts` `reportBrands`, `setReportBrand`, `setDefaultReportBrand`,
+  `deleteReportBrand`, `resetReportBrand`, `previewReportBrand`). Export with `brand` (an id or
+  an inline brand), else the saved default, else the built-in Nautaz brand. Colors without
+  enough contrast are adjusted and reported. MCP reads brands and exports by brand id. In the
+  window, Settings has a new «Reports» section: the brand list (add, duplicate, delete with a
+  confirmation, use as default, back to Nautaz), an editor with logos by path and a thumbnail
+  («Browse…» opens the system file chooser filtered to images: the desktop portal, else zenity
+  or kdialog), an opaque color picker with an eyedropper that takes a color from a page in the mosaic, the
+  live contrast check («Will look like #…» for adjusted colors) and a preview card.
+- Review groups (spec 043, slice A): `group` opens 2–4 spaces at once with saved viewport
+  presets (mobile 390×844 DPR 3 touch, tablet 820×1180 DPR 2 touch, desktop 1440×900 DPR 1;
+  editable, kept in `viewports.json`), with a leader and opt-in scroll sync (same section and
+  offset by element `id`, else the same fraction) and URL sync, without bounces. Over the
+  space limit the error says how many fit and nothing is created; leases are respected per
+  member and results are per member. In the window: «Responsive group» opens the three
+  presets in one click, the members sit together in the mosaic with a badge and a leader
+  marker, a bar toggles scroll, URL and independent/synced mode, and Settings has a new
+  «Viewports» section. Over MCP: `workspace` `group` (create, list, status, dissolve,
+  presets) and `act` `group` (navigate with one lease per member, sync, update); the saved
+  presets stay with the user.
+- Supervision (spec 042, slice B): `nautaz mcp`, `nautaz cli` and `nautaz gherkin` tag each
+  request with their client (the MCP host's `clientInfo` name, one session per `nautaz mcp`
+  process; the CLI can name itself with `NAUTAZ_CLIENT_NAME`). `activity` entries say who
+  (`client`, `via`, `connection`) and filter by it (`from`); the window shows a chip naming the
+  last client that changed each space («Cliente local» without identity, «Tú (ventana)» for
+  you) and the inspector's Activity tab filters by it. `connections` lists the clients and
+  pauses (`CONNECTION_PAUSED`, nothing applied; reads still work), resumes or revokes
+  (`CONNECTION_REVOKED` until it reconnects) one, also from the new Settings section
+  «Agents». The name is self-reported and spoofable: it grants nothing, leases stay the only
+  authority. Over MCP, `inspect connections` only lists: an agent never pauses or revokes
+  another agent.
+- The window shows each agent by its mark and product name instead of the raw `clientInfo`
+  id: «Claude Code» with the Claude mark, «Codex» with the OpenAI mark, «Cursor», the MCP mark
+  for other hosts, a terminal for the CLI and Gherkin and the Nautaz mark for you and group
+  sync. It is used in the «who acts» chip, Settings › Agents, the Activity filter and the
+  «Connect my agent» cards and summary; the name always goes with the mark and the tooltip
+  keeps the raw `clientInfo` and version. Marks are the vendors' official files, used only to
+  identify the client (sources in `crates/nautaz-desktop/assets/agents/NOTICE.md`).
+- Named QA profiles (spec 042, slice B): `profiles` creates, lists and deletes (with
+  `confirm`) profiles with their own cookies and storage that survive restarts, and
+  `space.create {profile}` opens a space on one. Sign in once from the window (Settings «QA
+  profiles» → Open space, then «Manual control» in the space menu to click and type in the
+  page), close the space and the session is saved. One profile is open in one space at a time,
+  also across Nautaz processes (`PROFILE_BUSY`); spaces without a profile never see its data.
+  Session cookies are kept for 30 days after the space closes. Over MCP, `workspace profiles`
+  lists them and `workspace create {profile}` opens a space on one; creating and deleting
+  stay with the user.
+- Popups opened by a space on a QA profile share its profile (cookies and storage, no second
+  claim) and close with it; a space whose renderer crashed keeps its profile and recovers with
+  the sign-in on the next `navigate` (spec 042, slice B).
+- When a client is paused or revoked while one of its commands runs, the command still finishes
+  and `connections list` reports what it applied (`afterPause`: `full`/`partial`/`none`, and the
+  steps done for a plan); Settings › Agents says, for example, «plan running at pause time ·
+  partly applied · steps: 3 of 5».
+- Browser profiles on Windows and macOS (spec 042, slice C): the importer knows their folders
+  (`%LOCALAPPDATA%`, `~/Library/Application Support`) and keys (DPAPI over `Local State` with
+  AES-256-GCM; the Keychain «Safe Storage» item). Windows app-bound cookies (`v20`) are never
+  opened and are counted as `skipped.appBound`. Until a manual test on real systems passes,
+  `cookies import` there answers `COOKIE_UNSUPPORTED_PLATFORM` with the reason and the
+  alternative (a QA profile); `NAUTAZ_COOKIE_IMPORT_PREVIEW=1` enables it as a preview.
+  `capabilities.cookies` says whether import runs and whether it is verified. The window's
+  session section explains it and offers «Open QA profiles», and «Disconnect» says it never
+  touches the source browser or profile. QA profiles live in `%LOCALAPPDATA%\nautaz\qa-profiles`
+  on Windows.
+- Replay and repeatable case in the portable report (spec 044, slice B): the report steps
+  through the recorded steps, page events and console errors at their recorded times with the
+  frame of each moment (previous/next, play at 1–8×, a time scrubber); it only shows the
+  evidence, never touches the tested site and never runs anything. A «Repeatable case» section
+  turns the session into Gherkin (in the report's language) and a typed plan up to the first
+  failure, with what needs a review, what has no step and what was left out; typed text is
+  always a `${secret_…}` placeholder. `nautaz gherkin promote <timeline|evidence folder>`
+  writes `case.feature` and `case.plan.json` (`--until`, `--finding`, `--locale`,
+  `--base-url`) and validates both, offline; it never runs them.
+- Review tools over MCP (specs 043 and 044, slice B), no new tool: the simulations and
+  `clear` through `act` `emulation` and as `run` steps, `observe` `audit` with `assert:true`,
+  `audit` steps in `run` (a finding's `check` runs as returned), `canopy style` with `expect`
+  through `inspect` and as a `run` step, and the report `sections` `replay` and `case`, now
+  checked before the daemon. `nautaz gherkin promote` stays in the CLI: it is not a daemon
+  command, it reads and writes files by path, and the case already reaches the agent inside
+  the exported report.
+- Gherkin runner for CI (spec 044, slice B): every failed scenario is classified as an
+  assertion, a timeout, a cancellation or an infrastructure failure, in the exit code (1, 4, 5,
+  3), in JUnit (`<failure type>`, `<error type>`, `<skipped>`) and in the new CTRF output
+  (`--ctrf FILE`). `--retries N` (up to 3) re-runs a scenario that failed an assertion or timed
+  out and marks a later pass as flaky with Maven Surefire `flakyFailure`/`rerunFailure`;
+  `--evidence [--report-locale]` exports a portable report per scenario. SIGINT/SIGTERM cancels
+  the running space and still writes every report. `examples/ci/` has a fixture app, a green
+  and a deliberately red suite, `run-qa.sh` (staging URL, readiness wait, headless daemon,
+  reports always kept) and a manual GitHub Actions workflow (`qa-example.yml`).
+- QA project profile (spec 044, slice C): a `nautaz.project/v1` file versioned with the
+  features (base URL, suites with tags, viewports, artifact folder, step timeout, concurrency,
+  bounded retries, evidence policy `always`/`onFailure`/`never`, report language).
+  `nautaz gherkin --project FILE` checks it before touching the daemon (exit 2,
+  `PROJECT_INVALID` naming the field; `--dry-run` resolves every suite), runs suites ×
+  viewports in up to four parallel cells, each feature in its own clean spaces, and gives
+  every run its own folder with `summary.json`, one CTRF file and a suite `report.html` that
+  links each scenario's evidence report. A retried scenario keeps its failed attempt's report
+  in JSON, CTRF and the report. `--artifacts-dir` points the output at a CI folder;
+  `run-qa.sh --project FILE` and `qa-example.yml` have a project job.
+- «Diagnostics» in the portable report (spec 044, slice C): a network waterfall on one time
+  axis with connection, waiting and download phases from Resource Timing (a start→end bar and
+  the reason when the browser hides them, e.g. cross-origin without `Timing-Allow-Origin`),
+  each request and console error linked to the step that was running, a steps ↔ requests ↔
+  console table, the run's lab metrics (median, range and samples of every `metrics` and
+  `trace` call) and, with `evidence export {compare}`, the difference against an earlier run
+  with partial metrics marked and their reason. A free-text filter joins the space, severity
+  and type filters. `metrics` now returns the Resource Timing phases and `timeOrigin`.
+- SARIF 2.1.0 (spec 044, slice C): an export with `audit` findings also writes `report.sarif`
+  (rules with their WCAG references, `kind`/`level`, logical location and the stable
+  fingerprint), also inside the ZIP.
+
+### Changed
+
+- `nautaz gherkin` exit codes (spec 044, slice B): a daemon that cannot be reached is now 3
+  (infrastructure) instead of 2, a timeout is 4 instead of 1 and a cancellation 5 instead of
+  1. 0, 1 (assertion) and 2 (usage, files, parse) keep their meaning; the summary line adds
+  `skipped`.
+- MCP tool catalog compacted from 14 739 to 13 750 bytes before adding the review groups, QA
+  profiles, connections and the review tools (14 705 bytes now, same 14 750 cap): tighter descriptions, the
+  Canopy action list split between `inspect` (reads) and `act` (overlay changes), and default
+  hints left out. `workspace` is marked open world (`group create` loads pages). Same tools,
+  same arguments; the old `inspect` `profile` alias still works but is no longer listed.
+- Preferences is now the **Settings** modal: a searchable navigation on the left with grouped
+  sections (Appearance, Window, Viewports, Sessions, Recordings and screenshots, Data and files, Keyboard
+  shortcuts, About Nautaz) and the settings on the right. Esc or a click outside closes it.
+- Skill `nautaz-browser` (security review findings W007, W011, W013): the examples no longer
+  carry literal passwords or PINs; a hard rule says agents never write credentials into a tool
+  call themselves and prefer the user's session or Gherkin secrets set by the user; the
+  untrusted-page-content rule is stronger; `state keyDelete` is described but has no runnable
+  example, and agents never run or suggest it.
+
+### Fixed
+
+- `nautaz mcp` found no Nautaz when an agent host started it with a scrubbed environment:
+  Codex launches MCP servers without `XDG_RUNTIME_DIR` or `USER`, so the default socket became
+  `/tmp/nautaz-user/nautaz.sock` instead of the window's `/run/user/<uid>/nautaz/nautaz.sock`.
+  On Linux the default endpoint now falls back to `/run/user/<uid>` (owned by you, mode 0700)
+  and names the `/tmp` fallback after your account instead of `$USER`. `nautaz doctor` and the
+  assistant's Verify step report the endpoint such a host would use and warn when it differs,
+  and `nautaz connect` pins `--socket` in that case.
+- The portable report's network section and the new waterfall are filled again: since 044-A the
+  export filtered resource records by the session's wall-clock start while the records use the
+  process's monotonic clock, so most requests were left out.
+
 ## [0.6.1] - 2026-12-07
 
 Two fixes to the design QA tools of 0.6.0, found in a real QA of an Angular Material app

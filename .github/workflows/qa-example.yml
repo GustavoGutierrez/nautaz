@@ -1,0 +1,122 @@
+name: QA example (Nautaz Gherkin, headless)
+
+# Spec 044-B E05: a copyable example of browser QA in CI with Nautaz. Manual only (it never runs
+# on push or PR in this repository): it installs the released .deb, starts the local fixture app
+# (or uses the staging URL you pass), waits until it is ready, runs a Gherkin suite headless and
+# uploads JUnit, CTRF, JSON and the HTML evidence reports, also when the suite fails.
+# `known-failure` fails on purpose and the job checks it exits 1 (assertion).
+on:
+  workflow_dispatch:
+    inputs:
+      staging_url:
+        description: "Site under test (empty = the local fixture app)"
+        required: false
+        default: ""
+      retries:
+        description: "Re-runs of a scenario that failed an assertion or timed out (0-3)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: smoke
+            expect: 0
+          - suite: known-failure
+            expect: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nautaz (latest release .deb)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "${{ github.repository }}" --pattern 'nautaz_*_amd64.deb' --dir /tmp/nautaz
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends /tmp/nautaz/nautaz_*_amd64.deb
+          nautaz --version || true
+
+      - name: Run the ${{ matrix.suite }} suite
+        env:
+          NAUTAZ_BIN: nautaz
+          STAGING_URL: ${{ inputs.staging_url }}
+          QA_RETRIES: ${{ inputs.retries }}
+          QA_OUT: qa-out/${{ matrix.suite }}
+          # Real suites read secrets from the repository: ${{ secrets.QA_PASSWORD }}.
+          NAUTAZ_SECRET_PASSWORD: fixture-password
+        run: examples/ci/run-qa.sh "${{ matrix.suite }}" --expect-exit "${{ matrix.expect }}"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-${{ matrix.suite }}
+          path: |
+            qa-out/${{ matrix.suite }}/*.xml
+            qa-out/${{ matrix.suite }}/*.json
+            qa-out/${{ matrix.suite }}/*.txt
+            qa-out/${{ matrix.suite }}/*.log
+            qa-out/${{ matrix.suite }}/artifacts/evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish JUnit summary
+        if: always()
+        run: |
+          python3 - "qa-out/${{ matrix.suite }}/junit.xml" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          try:
+              suite = ET.parse(sys.argv[1]).getroot()
+          except Exception as error:
+              print(f"no JUnit report: {error}"); sys.exit(0)
+          print(f"### {suite.get('name')}\n")
+          print(f"tests {suite.get('tests')} · failures {suite.get('failures')} · errors {suite.get('errors')} · skipped {suite.get('skipped')}\n")
+          for case in suite.iter('testcase'):
+              bad = next((c for c in case if c.tag in ('failure', 'error', 'skipped')), None)
+              flaky = any(c.tag.startswith('flaky') for c in case)
+              state = bad.tag + f" ({bad.get('type', '')})" if bad is not None else ('flaky' if flaky else 'passed')
+              print(f"- {case.get('name')}: {state}")
+          PY
+
+  # Spec 044-C E04: the versioned project profile (suites x viewports in parallel cells, one
+  # retry, evidence on failure). Needs a release with `nautaz gherkin --project` (0.7.0+).
+  project:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nautaz (latest release .deb)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "${{ github.repository }}" --pattern 'nautaz_*_amd64.deb' --dir /tmp/nautaz
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends /tmp/nautaz/nautaz_*_amd64.deb
+
+      - name: Run the project profile
+        env:
+          NAUTAZ_BIN: nautaz
+          STAGING_URL: ${{ inputs.staging_url }}
+          QA_OUT: qa-out/project
+          NAUTAZ_SECRET_PASSWORD: fixture-password
+        run: examples/ci/run-qa.sh --project examples/ci/nautaz.project.json
+
+      - name: Upload the run folder (summary, CTRF, suite report, cells)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-project
+          path: |
+            qa-out/project/shop/
+            qa-out/project/*.log
+          if-no-files-found: warn
+          retention-days: 14

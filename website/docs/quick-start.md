@@ -114,3 +114,9 @@ nautaz cli shutdown              # stops the daemon (or closes the window)
 
 The full list of commands, with every parameter and limit, is in
 [`references/commands.md`](https://github.com/GustavoGutierrez/nautaz/blob/main/skills/nautaz-browser/references/commands.md).
+
+## Next steps
+
+- [Connect your agent](/docs/connect) so it drives Nautaz over MCP.
+- [Read and act on a page](/docs/pages): snapshots, locators, waits and plans in depth.
+- [Assertions and visual checks](/docs/assertions) and [Gherkin tests](/docs/gherkin).
