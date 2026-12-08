@@ -132,8 +132,11 @@ def main():
             app.call("wait", {"space": space, "condition": {"kind": "load"}, "timeoutMs": 30000}, timeout=40)
         panels = wait_for(lambda: (lambda v: v if len(v) == 4 else None)(
             [p["id"] for p in app.stdin("ui.view")["result"].get("panels", [])]), 10) or []
-        r.check("U2 the mosaic keeps the group together (loose space first, then the members)",
-                panels == [loose] + members, {"panels": panels, "members": members})
+        # The base order is the engine's (by id); the members must be contiguous, in order.
+        start = panels.index(members[0]) if members and members[0] in panels else -1
+        r.check("U2 the mosaic keeps the group together, in member order, with the loose space outside",
+                start >= 0 and panels[start:start + 3] == members and loose in panels,
+                {"panels": panels, "members": members})
         capture("groups-mosaic-light-es.png")
 
         reply = hook({"sync": {"group": group["id"], "scroll": True}})
