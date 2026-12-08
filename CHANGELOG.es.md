@@ -17,7 +17,7 @@ Conexión guiada de agentes desde la línea de órdenes y la ventana (spec 042, 
 actúa y perfiles de QA con nombre (spec 042, corte B), perfiles de navegador de Windows y macOS
 solo donde están verificados (spec 042, corte C), grupos de revisión
 responsive, auditorías de accesibilidad y maquetación por viewport con sus pestañas del inspector, simulaciones de revisión y hallazgos convertidos en comprobaciones (spec 043), un informe de QA portátil para
-compartir con reproducción, sesiones convertidas en pruebas repetibles y un ejemplo de CI (spec 044, cortes A y B) y una ventana de Ajustes nueva.
+compartir con reproducción, sesiones convertidas en pruebas repetibles un ejemplo de CI, perfiles de proyecto de QA ejecutados como matrices de viewports en paralelo y diagnóstico con cascada de red y comparación de ejecuciones (spec 044) y una ventana de Ajustes nueva.
 
 ### Añadido
 
@@ -164,6 +164,29 @@ compartir con reproducción, sesiones convertidas en pruebas repetibles y un eje
   app de fixture, una suite verde y otra roja a propósito, `run-qa.sh` (URL de staging, espera
   de disponibilidad, daemon headless, informes conservados siempre) y un workflow manual de
   GitHub Actions (`qa-example.yml`).
+- Perfil de proyecto de QA (spec 044, corte C): un archivo `nautaz.project/v1` versionado con
+  las features (URL base, suites con etiquetas, viewports, carpeta de artefactos, tiempo por
+  paso, concurrencia, reintentos acotados, política de evidencia `always`/`onFailure`/`never` e
+  idioma del informe). `nautaz gherkin --project FILE` lo comprueba antes de tocar el daemon
+  (salida 2, `PROJECT_INVALID` con el campo; `--dry-run` resuelve todas las suites), ejecuta
+  suites × viewports en hasta cuatro celdas en paralelo, cada feature en sus propios espacios
+  limpios, y da a cada ejecución su propia carpeta con `summary.json`, un único CTRF y un
+  `report.html` de la suite que enlaza el informe de evidencia de cada escenario. Un escenario
+  repetido conserva el informe de su intento fallido en el JSON, el CTRF y el informe.
+  `--artifacts-dir` lleva la salida a la carpeta de un CI; `run-qa.sh --project FILE` y
+  `qa-example.yml` tienen un job de proyecto.
+- «Diagnóstico» en el informe portátil (spec 044, corte C): cascada de red sobre un eje de
+  tiempo común con las fases de conexión, espera y descarga de Resource Timing (una barra de
+  inicio a fin y el motivo cuando el navegador las oculta, p. ej. otro origen sin
+  `Timing-Allow-Origin`), cada petición y error de consola ligado al paso que estaba en curso,
+  una tabla pasos ↔ peticiones ↔ consola, las métricas de laboratorio de la ejecución (mediana,
+  rango y muestras de cada llamada a `metrics` y `trace`) y, con `evidence export {compare}`, la
+  diferencia frente a otra ejecución con las métricas parciales marcadas y su motivo. Un filtro
+  de texto libre se suma a los de espacio, gravedad y tipo. `metrics` devuelve ahora las fases de
+  Resource Timing y `timeOrigin`.
+- SARIF 2.1.0 (spec 044, corte C): una exportación con hallazgos de `audit` escribe también
+  `report.sarif` (reglas con sus referencias WCAG, `kind`/`level`, ubicación lógica y la huella
+  estable), también dentro del ZIP.
 
 ### Cambiado
 
@@ -187,6 +210,13 @@ compartir con reproducción, sesiones convertidas en pruebas repetibles y un eje
   en una llamada y que prefiere la sesión del usuario o los secretos de Gherkin que define el
   usuario; la regla sobre el contenido no confiable de las páginas es más fuerte; `state
   keyDelete` se describe sin ejemplo ejecutable y el agente nunca lo ejecuta ni lo propone.
+
+### Corregido
+
+- La sección de red del informe portátil y la nueva cascada vuelven a llenarse: desde 044-A la
+  exportación filtraba los registros de recursos por el inicio de la sesión en reloj de pared,
+  pero esos registros usan el reloj monotónico del proceso, así que faltaban casi todas las
+  peticiones.
 
 ## [0.6.1] - 2026-12-07
 

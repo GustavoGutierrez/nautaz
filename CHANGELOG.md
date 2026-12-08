@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups, accessibility and layout audits per viewport with their inspector tabs, review simulations and findings turned into checks (spec 043), a portable QA report to share with a replay, sessions promoted to repeatable tests and a CI example (spec 044, slices A and B) and a new Settings window.
+Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups, accessibility and layout audits per viewport with their inspector tabs, review simulations and findings turned into checks (spec 043), a portable QA report to share with a replay, sessions promoted to repeatable tests a CI example, QA project profiles run as parallel viewport matrices and diagnostics with a network waterfall and run comparison (spec 044) and a new Settings window.
 
 ### Added
 
@@ -154,6 +154,27 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   the running space and still writes every report. `examples/ci/` has a fixture app, a green
   and a deliberately red suite, `run-qa.sh` (staging URL, readiness wait, headless daemon,
   reports always kept) and a manual GitHub Actions workflow (`qa-example.yml`).
+- QA project profile (spec 044, slice C): a `nautaz.project/v1` file versioned with the
+  features (base URL, suites with tags, viewports, artifact folder, step timeout, concurrency,
+  bounded retries, evidence policy `always`/`onFailure`/`never`, report language).
+  `nautaz gherkin --project FILE` checks it before touching the daemon (exit 2,
+  `PROJECT_INVALID` naming the field; `--dry-run` resolves every suite), runs suites ×
+  viewports in up to four parallel cells, each feature in its own clean spaces, and gives
+  every run its own folder with `summary.json`, one CTRF file and a suite `report.html` that
+  links each scenario's evidence report. A retried scenario keeps its failed attempt's report
+  in JSON, CTRF and the report. `--artifacts-dir` points the output at a CI folder;
+  `run-qa.sh --project FILE` and `qa-example.yml` have a project job.
+- «Diagnostics» in the portable report (spec 044, slice C): a network waterfall on one time
+  axis with connection, waiting and download phases from Resource Timing (a start→end bar and
+  the reason when the browser hides them, e.g. cross-origin without `Timing-Allow-Origin`),
+  each request and console error linked to the step that was running, a steps ↔ requests ↔
+  console table, the run's lab metrics (median, range and samples of every `metrics` and
+  `trace` call) and, with `evidence export {compare}`, the difference against an earlier run
+  with partial metrics marked and their reason. A free-text filter joins the space, severity
+  and type filters. `metrics` now returns the Resource Timing phases and `timeOrigin`.
+- SARIF 2.1.0 (spec 044, slice C): an export with `audit` findings also writes `report.sarif`
+  (rules with their WCAG references, `kind`/`level`, logical location and the stable
+  fingerprint), also inside the ZIP.
 
 ### Changed
 
@@ -174,6 +195,12 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   call themselves and prefer the user's session or Gherkin secrets set by the user; the
   untrusted-page-content rule is stronger; `state keyDelete` is described but has no runnable
   example, and agents never run or suggest it.
+
+### Fixed
+
+- The portable report's network section and the new waterfall are filled again: since 044-A the
+  export filtered resource records by the session's wall-clock start while the records use the
+  process's monotonic clock, so most requests were left out.
 
 ## [0.6.1] - 2026-12-07
 
