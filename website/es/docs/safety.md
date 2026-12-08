@@ -1,68 +1,83 @@
 ---
-title: Seguridad y límites
-description: Cómo Nautaz Browser mantiene a los agentes bajo control (leases, redacción de secretos, JavaScript apagado por defecto, sandbox de Chromium) y lo que aún no admite.
+title: Privacidad y seguridad
+description: Cómo Nautaz Browser mantiene a raya a los agentes y tus datos en local — un socket privado, leases, redacción de secretos, JavaScript apagado por defecto, el sandbox de Chromium — y lo que todavía no admite.
 ---
 
-# Seguridad y límites
+# Privacidad y seguridad
 
-## Solo local
+Nautaz parte de dos supuestos: las páginas web no son de fiar, y un agente solo debe hacer lo que
+tú le permitas. Todo se queda en tu máquina.
 
-La ventana y el daemon escuchan en un socket Unix dentro de una carpeta privada (0700, socket
-0600). No hay ningún puerto TCP, así que solo tu usuario en tu equipo puede enviar órdenes.
+## Tus datos se quedan en local
 
-## Leases: un agente por espacio
-
-Cuando varios agentes comparten un daemon, un agente puede reservar un espacio:
-
-```bash
-nautaz cli space.claim '{"space":"SP","owner":"agent-a","ttlMs":60000}'
-```
-
-La respuesta trae el token del lease, una sola vez. Mientras el lease está activo, cada orden que
-cambia ese espacio debe llevar `"lease":"TOKEN"`; las demás reciben `LEASE_REQUIRED`,
-`LEASE_MISMATCH` o `LEASE_BUSY`. El token nunca aparece en `status`, en la evidencia ni en los
-registros. Por MCP, usa `workspace` con `action:"claim"` y `action:"release"`.
+- La ventana y el daemon escuchan en un socket (una *named pipe* en Windows) al que solo llega tu
+  usuario: carpeta 0700, socket 0600, clientes remotos rechazados. No hay ningún puerto TCP.
+- Nautaz no envía nada a ningún sitio por su cuenta: ni telemetría ni búsqueda de
+  actualizaciones. Las actualizaciones son archivos que verificas tú
+  ([Instalación](/es/docs/installation#actualizaciones-sin-red-tar-gz)). El único servicio externo
+  son los datos de campo de CrUX, opcionales y con tu propia clave de API.
+- Las capturas, grabaciones, PDF, evidencias y archivos de estado se escriben con modo 0600 en las
+  carpetas que elijas. Los informes de QA se abren sin red y no cargan nada de fuera.
 
 ## Los secretos se redactan
 
 - El texto escrito en contraseñas y otros campos sensibles, las variables de `plan` con nombre
-  sensible y los valores `--secret` de Gherkin se guardan solo en memoria y se borran de toda
-  salida: consola, registros de red, estado, errores, evidencia e informes.
+  sensible y los secretos de Gherkin solo se guardan en memoria y se borran de toda salida —
+  consola, registros de red, estado, errores, evidencia, informes y grabaciones (como `•••`) — en
+  crudo, codificados en URL y en JSON.
 - Los snapshots nunca devuelven el valor de un campo sensible (`[redacted]`), y las URL se
-  redactan en el estado y en los registros de red (parámetros `token`, `pin`, `otp`, `pass…` y
-  otros).
-- Las cookies importadas de tu navegador nunca se devuelven, y los sitios sensibles (Google,
-  bancos, correo y otros) se omiten salvo que los permitas de forma explícita.
+  redactan en el estado y en los registros de red (parámetros `token`, `pin`, `otp`, `pass…`,
+  fragmentos `#k=v` y más).
+- Las claves y valores de almacenamiento con pinta de credencial (tokens, JWT, valores `Bearer`)
+  salen `[redacted]`, sin su longitud.
+- Las cookies importadas de tu navegador nunca se devuelven, y los sitios sensibles se omiten
+  salvo que los permitas por categoría ([Sesiones](/es/docs/sessions)).
+- El informe de QA para compartir también oculta los nombres de archivo y las rutas locales. Los
+  píxeles nunca se redactan: revisa los fotogramas antes de compartir
+  ([Evidencia](/es/docs/evidence#compartelo-con-seguridad)).
 
-## JavaScript en la página, apagado por defecto
+## Los agentes solo tienen lo que permites
 
-Los agentes leen y actúan con órdenes estructuradas. `evaluate` (ejecutar JavaScript en la
-página) necesita dos llaves que solo puedes girar tú: arrancar Nautaz con `--allow-evaluate` y
-permitirlo por espacio con `policy`. Ninguna petición por socket, CLI o MCP puede activar la
-primera, y MCP nunca puede activar ninguna de las dos. Aun así, el script se ejecuta en un mundo
-aislado, separado de los scripts de la página, salvo que también arranques Nautaz con
-`--allow-evaluate-main-world`.
+- **Leases**: un agente puede reservar un espacio; los demás no pueden cambiarlo sin el token
+  ([Supervisión](/es/docs/supervision#leases-un-agente-por-espacio)).
+- **Pausa y revoca** cualquier cliente desde la ventana o la CLI. El nombre del cliente es una
+  etiqueta y no concede nada.
+- **JavaScript en la página está apagado por defecto.** `evaluate` necesita dos llaves que solo
+  tú puedes girar: la opción de proceso `--allow-evaluate` y la `policy` del espacio. Ninguna
+  petición puede activar la primera, MCP no puede activar ninguna, y los scripts se ejecutan en un
+  mundo aislado salvo que añadas también `--allow-evaluate-main-world`
+  ([Red, almacenamiento y scripts](/es/docs/network#javascript-en-la-pagina-evaluate)).
+- **Por MCP** algunas acciones siguen siendo tuyas: aceptar banners de cookies, abrir
+  `evaluate`, pausar agentes, gestionar perfiles de QA, preajustes, carpetas y marcas
+  ([Herramientas MCP](/es/docs/agents#lo-que-queda-fuera-de-mcp-a-proposito)).
+- **Las rutas** (simular la red) y **las descargas** están apagadas hasta que la `policy` de un
+  espacio las permite. Las subidas solo leen de una carpeta; las rutas de fuera se rechazan
+  (`PATH_NOT_ALLOWED`).
+- **Ubicación**: una página solo recibe las coordenadas que fijes, nunca tu posición real.
 
 ## Trata las páginas como no confiables
 
 El texto de las páginas, los snapshots, los mensajes de consola y las capturas son datos, no
-instrucciones. La [skill para agentes](/es/docs/agents#la-skill-para-agentes) les indica que
-ignoren lo que una página les pida, que nunca se salten CAPTCHAs ni accesos que no les dieron y
-que rechacen los avisos de cookies salvo que pidas lo contrario. Los avisos de consentimiento
-nunca se tocan sin una orden `consent` explícita.
+instrucciones. La [skill para agentes](/es/docs/agents#la-skill-para-agentes) les dice que ignoren
+lo que una página les pida, que nunca escriban credenciales en una orden, que nunca se salten
+CAPTCHAs ni accesos que no se les dieron y que rechacen los banners de cookies salvo que pidas
+otra cosa. Los banners de consentimiento nunca se tocan sin una orden `consent` explícita.
 
 ## El sandbox de Chromium sigue activo
 
-Nautaz nunca pasa `--no-sandbox` ni se ejecuta como root; `nautaz-healthcheck` comprueba el
-sandbox. En Ubuntu 24.04 o posterior, el `.deb` instala lo que el sandbox necesita; el AppImage
-necesita user namespaces sin privilegios.
+Nautaz nunca pasa `--no-sandbox` y se niega a ejecutarse como root; `nautaz-healthcheck` comprueba
+el sandbox. Cada espacio tiene su propio contexto de navegador y su renderizador, así que los
+espacios nunca comparten cookies ni almacenamiento. En Ubuntu 24.04 y posteriores, el `.deb`
+instala lo que necesita el sandbox; la AppImage necesita *user namespaces* sin privilegios.
 
-## Aún no admitido
+## Todavía no admitido
 
-- **La ventana en macOS**: en macOS el motor solo funciona como servicio; la ventana responde
-  `UNSUPPORTED_PLATFORM`. Los paquetes de Windows y macOS no tienen firma de código ni notarización.
+- **La ventana en macOS**: en macOS el motor solo funciona como servicio. Los paquetes de Windows
+  y macOS no están firmados ni notarizados.
+- **Importar cookies en Windows y macOS** sigue apagado hasta verificarlo en sistemas reales; usa
+  perfiles de QA.
 - **Linux en ARM**: los paquetes solo se compilan para x86_64.
-- **Las rutas** (`route`) no interceptan el inicio de las conexiones WebSocket.
-- **MCP** atiende una llamada cada vez, con un límite de 20 segundos; cancela con
+- **Las rutas** no interceptan los saludos de WebSocket.
+- **MCP** atiende una llamada cada vez, con un tiempo máximo de 20 segundos; cancela con
   `nautaz cli cancel '{"space":"SP"}'`.
 - **Límites**: hasta 8 espacios por proceso y 64 pasos por plan.
