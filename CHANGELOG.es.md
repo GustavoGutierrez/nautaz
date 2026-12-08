@@ -14,8 +14,8 @@ los cambios visibles suben el número del medio y las correcciones el último
 ## [0.7.0] - 2026-12-08
 
 Conexión guiada de agentes desde la línea de órdenes (spec 042, corte A), supervisión de quién
-actúa y perfiles de QA con nombre (spec 042, corte B), auditorías de
-accesibilidad y maquetación por viewport (spec 043, corte B), un informe de QA portátil para
+actúa y perfiles de QA con nombre (spec 042, corte B), grupos de revisión
+responsive y auditorías de accesibilidad y maquetación por viewport (spec 043, cortes A y B), un informe de QA portátil para
 compartir (spec 044, corte A) y una ventana de Ajustes nueva.
 
 ### Añadido
@@ -71,7 +71,6 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   con una etiqueta y la marca del conductor, una barra activa scroll, URL y el modo
   independiente/sincronizado, y Ajustes tiene la sección «Viewports». Solo CLI y socket (aún
   sin MCP).
-
 - Supervisión (spec 042, corte B): `nautaz mcp`, `nautaz cli` y `nautaz gherkin` marcan cada
   petición con su cliente (el nombre `clientInfo` del host MCP, una sesión por proceso de
   `nautaz mcp`; la CLI puede nombrarse con `NAUTAZ_CLIENT_NAME`). Las entradas de `activity`

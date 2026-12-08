@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), accessibility and layout audits per viewport (spec 043, slice B), a portable QA report to share (spec 044, slice A) and a new Settings window.
+Guided agent connection from the command line (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), responsive review groups and accessibility and layout audits per viewport (spec 043, slices A and B), a portable QA report to share (spec 044, slice A) and a new Settings window.
 
 ### Added
 

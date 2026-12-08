@@ -124,8 +124,9 @@ busy; in `--service` stdin mode it is best-effort.
 
 - `client` is the label shown everywhere: the MCP host's `clientInfo` name, `local` for a client
   without identity («Cliente local» in the window) and `user` for the person at the window. Those
-  two labels are reserved (`user`, `local`, `ui`, `stdin`, `window`, `nautaz` map to `local`).
-  `via` = `mcp`/`cli`/`gherkin`/`socket`/`stdin`/`ui`. At most 64 connections are remembered.
+  two labels are reserved (`user`, `local`, `ui`, `stdin`, `window`, `nautaz`, `group` map to
+  `local`). `via` = `mcp`/`cli`/`gherkin`/`socket`/`stdin`/`ui`/`group`. At most 64 connections
+  are remembered.
 - **Pause**: new mutations of that connection get `CONNECTION_PAUSED` before reaching the engine
   (nothing happens); reads, `wait`, `cancel`, `space.release` and `connections` still run. Resume is
   explicit. **Revoke**: every new request of that connection gets `CONNECTION_REVOKED` until the
@@ -1636,6 +1637,11 @@ off by default and opt-in. CLI and socket only: **no MCP tool yet**
   generation, so nothing bounces.
 - Closing the leader promotes the next member; with fewer than 2 members left the group
   dissolves. `status` of a member space carries `group:{id, leader}`.
+- Every member command keeps the client of the `group` request in `activity` (`client`, `via`,
+  `connection`); member navigations are `source:"group"`. What the group's own sync does has
+  `client:"group"`, `via:"group"` (`activity` `from:["group"]`). A paused connection gets
+  `CONNECTION_PAUSED` for every `group` action but `list`/`status`/`presets`; closing a member
+  that runs on a QA profile (`dissolve close:true`) saves and frees the profile.
 - The desktop window has the same through «Grupo responsive», the group bar and Settings
   «Viewports»; both edit the same saved presets.
 
