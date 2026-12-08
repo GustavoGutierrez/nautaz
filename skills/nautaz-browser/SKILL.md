@@ -79,6 +79,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | The site needs the user's login (already signed in in their browser) | `cookies` `import` with explicit `domains` (omit `from` = the user's default browser/profile; `from:{browser,profile}` to pick another); `cookies sources` lists profiles. SPA that keeps the session in `localStorage`/`sessionStorage` (lands on login with cookies only): add `include:["cookies","localStorage"]` (+`"sessionStorage"`) and `origins:["http://localhost:4200"]`, in a **new** space before navigating (recipe 24). Values are never returned; `clear` `session:ID` undoes one import. Ask before `allDomains:true` |
 | Video of what the agent did | `record` (MCP `inspect` `action:"record"`, `record:{action,…}`). Defaults: up to 30 min (`maxDurationMs` ≤ 2 h, wall clock), 1 GiB; cursor and action marks on; idle pauses while you think are cut (`idle:"skip"`, `idleThresholdMs` 1500; `idle:"keep"` to keep them); `stop` records `tailMs` 2000 more so the last action is visible. `format:"mp4"` = VP9, `codec:"h264"` needs the user's ffmpeg; typed secrets show as `•••` |
 | Design QA against a spec or Figma (radius, borders, colors, hover/focus, fonts, alignment) | `canopy` reads, no lease: `style` (computed CSS of every match from an allowlist, `state:"hover"`/`"focus"` forced only for the read, `pseudo:"::before"`), `font` `matching` (which `@font-face` is used, `mismatch`/`note`, synthesized bold/italic; `rendered` is the file's name, not the weight), `align` (one header vs every cell, or pairs by index: `delta`, `summary`), `measure`, `color`. Never `evaluate` for this (recipe "Design QA") |
+| Accessibility / responsive check of a page (names, alt, labels, overflow, contrast) | `audit` (no lease; MCP `observe` `action:"audit"`): per-viewport findings `pass`/`fail`/`review`/`unsupported` with rule, stable locator, reason, observed/expected and a `fingerprint` that is identical across runs; `coverage` lists what was not audited (cross-origin iframes unless `crossOriginFrames:true`). One space per viewport. Partial automated checks: never claim WCAG conformance from it |
 | Check that something is true (UI test, after an action) | `expect` (`text`/`url`/`title`/`count`/`state`/`value`/`attribute`, `not`, retries until `timeoutMs`); in `plan`/`run` as `{"op":"expect","assert":…}`; visual regression with `kind:"screenshot"` + `baseline` (first run `updateBaseline:true`, needs the lease; `mask` clocks/animations; baselines folder via `artifacts setDirs` `baselines`); inside cross-origin iframes add `crossOriginFrames:true` |
 | Where screenshots/videos go | `artifacts` `dirs` (read); `setDirs`/`setDefaults` only when the user asks |
 | A file is too big to `upload` (`UPLOAD_TOO_LARGE`) | `artifacts` `uploadLimits` (read; default 4 GiB per file, 8 GiB per upload); `setUploadLimits` only when the user asks |
@@ -224,6 +225,14 @@ never block a click. Full reference: `references/commands.md` § Canopy.
   `"state":"hover"` reads the hover style without moving the mouse; `font` → `matching.note`
   when the declared weight has no face; `align` `{"from":{"selector":"th span"},"to":{"selector":"td"},"axis":"x"}`
   → `delta` per cell (a constant offset often is a scrollbar gutter). Recipe 25.
+- **Same component in several viewports**: one space per viewport (`space.create` +
+  `emulation` `dpr`/`touch`), then
+  `{"space":MOBILE,"action":"compare","spaces":[DESKTOP],"read":"style","selector":".cta","properties":["font-size"]}`
+  (or `read:"align"`) → value per space, `differences`, `notFound`/`ambiguous` (with the matches)
+  per space.
+- **Alignment as a repeatable check**: `align` with `tolerance` (CSS px) → `finding` and
+  `proposedCheck` (`"assert":true`, selectors only); put the check in a `plan`: it fails with
+  `EXPECT_FAILED` on the defect and passes once fixed (a missing element stays `NO_MATCH`).
 - Clean up with `{"action":"reset"}`; `{"action":"status"}` lists what is active.
 
 ## Output Contract
@@ -233,7 +242,7 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 
 ## References
 
-- `references/commands.md` — all 60 methods: params, defaults, limits, examples, results
+- `references/commands.md` — all 61 methods: params, defaults, limits, examples, results
 - `references/mcp.md` — MCP tools, mapping, client config (Claude Code and generic)
 - `references/cli-and-daemon.md` — serve/cli, sockets, headless, env vars, profiles, artifacts, update
 - `references/gherkin.md` — typed ES/EN step vocabulary (Cucumber Expressions), aliases (`--steps`), `@shared-space`, `--step-timeout`, DataTables/DocStrings, `--dry-run`/`--list-steps`/`suggest`, tags, secrets, JSON/JUnit/NDJSON reports, worked features

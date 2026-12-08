@@ -239,6 +239,68 @@ again with `"exact":false`:
 {"method":"find","params":{"space":"SP","locator":{"role":"button","name":"Create new universe","exact":false}}}
 ```
 
+### `audit` (no lease) — accessibility, overflow and contrast findings (spec 043)
+
+| Param | Default | Notes |
+| --- | --- | --- |
+| `space` | required | |
+| `rules` | all | subset of the inventory below |
+| `scope` | document | a locator (`{ref}`, `{selector}`, `{role, name?}`, `{text}`) resolved to one visible element; `overflow.document` is then skipped |
+| `limit` | 50 | 1–200 findings listed (the summary counts every result) |
+| `includePasses` | false | also list `pass` results |
+| `crossOriginFrames` | false | also audit inside cross-origin iframes; otherwise they are listed in `coverage.frames.uncovered` |
+
+Local rules (`capabilities.audit.rules`):
+
+| Rule | WCAG | Checks |
+| --- | --- | --- |
+| `name.interactive` | 4.1.2 | buttons, links and ARIA widgets (not form fields) have an accessible name |
+| `img.alt` | 1.1.1 | informative `<img>` has `alt` (or `aria-label`/`labelledby`); `alt=""`, `role=presentation`/`none`, `aria-hidden` = decorative, pass |
+| `form.label` | 1.3.1, 3.3.2, 4.1.2 | fields have a label (`<label>`, `aria-label`, `aria-labelledby`, `title`); placeholder-only, broken `aria-labelledby` and `<label for>` without its field fail |
+| `overflow.document` | 1.4.10 | the document is not wider than the viewport (1 px tolerance) |
+| `overflow.element` | 1.4.10 | the outermost elements past the viewport edges: `fail` when the page scrolls sideways, `review` when the overflow is clipped |
+| `contrast.text` | 1.4.3 | text over resolved solid colors: `(L1+0.05)/(L2+0.05)` ≥ 4.5:1, or 3:1 for large text (≥ 24 px, or ≥ 18.66 px at weight ≥ 700) |
+
+Statuses: `pass`, `fail`, `review` (applies but cannot be decided: gradients, background images,
+ancestor opacity, blend modes, filters, unresolved transparency, clipped overflow) and
+`unsupported` (a computed color that is not sRGB). `review` and `unsupported` never count as
+pass or fail. The background comes from the DOM ancestry; text positioned over another element
+is not detected. This is a partial automated check, not WCAG conformance.
+
+```json
+{"method":"audit","params":{"space":"SP"}}
+{"method":"audit","params":{"space":"SP","rules":["contrast.text","img.alt"],"includePasses":true,"limit":100}}
+{"method":"audit","params":{"space":"SP","scope":{"selector":"form#checkout"},"crossOriginFrames":true}}
+```
+
+```jsonc
+{"space":"SP","viewport":{"width":390,"height":844,"dpr":3.0,"touch":true},
+ "rules":["name.interactive","img.alt","form.label","overflow.document","overflow.element","contrast.text"],
+ "summary":{"pass":13,"fail":9,"review":1,"unsupported":0,"total":23},
+ "byRule":{"contrast.text":{"pass":5,"fail":1,"review":1,"unsupported":0}},
+ "findings":[{"findingId":"contrast.text:2f1c0e9a7b41","fingerprint":"2f1c…(32 hex)","ruleId":"contrast.text",
+   "spaceId":"SP","viewport":{"width":390,"height":844,"dpr":3.0,"touch":true},"status":"fail",
+   "severity":"serious","locator":{"selector":"p.low","verified":true,"ref":"r12"},
+   "summary":"text contrast 2.85:1 (16 px, weight 400)","reason":"contrast 2.85:1 is below 4.5:1",
+   "observed":{"ratio":2.85,"text":"#999999","background":"#ffffff","fontPx":16,"fontWeight":400,"large":false,"sample":"Texto gris claro"},
+   "expected":{"minRatio":4.5},"units":"ratio","coverage":"full"}],
+ "listed":9,"eligible":10,"truncated":false,
+ "coverage":{"partial":true,"scope":"document","scanned":61,"scanTruncated":false,
+   "frames":{"sameOrigin":0,"crossOriginAudited":0,"uncovered":[{"selector":"iframe","origin":"http://127.0.0.1:9","reason":"cross-origin"}]},
+   "openShadowRoots":0,"notes":["1 cross-origin frame(s) not audited; pass crossOriginFrames:true", "…"]},
+ "navigationId":1,"url":"http://127.0.0.1:8080/"}
+```
+
+**Finding model.** `locator` is the persistent way back: `role`+`name` when that pair is unique
+(widgets, fields, images), otherwise a selector checked to match one element (`verified`), plus
+`frame` (same-origin iframe chain, or `cross-origin:<origin>`) and `shadowHost`. The current
+`ref` only accompanies it. `fingerprint` hashes `ruleId` + that locator + the viewport profile
+(width, height, DPR, touch): the same defect gives the same fingerprint on every run, and another
+viewport is another finding. `findingId` is `ruleId:` + 12 hex of the fingerprint (`#2`, `#3`…
+when two elements share a locator). Findings are listed `fail` first, then `review`,
+`unsupported` (and `pass` with `includePasses`). Audit each viewport in its own space
+(`space.create` + `emulation` `dpr`/`touch`), then compare fingerprints.
+
 ### `text` (no lease) — full visible text, paged
 
 Reads the whole visible text of a scope (no 200-char name cut). One structural walk with
@@ -1444,7 +1506,8 @@ with `pointer-events:none`.
 | `highlight` | `ref` or `selector` (or `x`,`y`,`width`,`height`), `label?`, `step?` (1–999), `color?`, `persist?` | `{shape}` (kind `highlight`, follows its element) |
 | `laser` | `x`, `y`, `durationMs?` (1500, 100–10000) | transient pointer, not kept in state |
 | `style` | one of `ref`/`selector`/`text`/`role` (+`name`); `properties?` (allowlist, ≤40; default set below); `pseudo?` (`::before`, `::after`, `::marker`, `::placeholder`, `::first-line`, `::first-letter`); `state?` (`hover`, `focus`, `active`, `focus-visible`, `focus-within`, `visited`); `limit?` (20, ≤100) | `{matches:[{index,ref,tag,selector,name,rect,visible,values}],total,truncated,limit,properties,pseudo,state?:{forced,nodes,restored,via,transitions,transitionsFinished,transitionsFinishedAfter,runningAnimations}}` |
-| `align` | `from`, `to` (each one of `ref`/`selector`/`text`/`role`+`name?`), `axis` (`x`\|`y`, required), `mode?` (`center` default, `start`, `end`), `tolerance?` (px, 0–1000), `limit?` (50, ≤200 pairs) | `{align:{axis,mode,pairing,pairs:[{from:{ref,coordinate},to:{ref,coordinate},delta}],total,truncated,summary:{pairs,maxAbsDelta,minDelta,maxDelta,meanDelta,tolerance?,withinTolerance?,allWithinTolerance?}}}` |
+| `align` | `from`, `to` (each one of `ref`/`selector`/`text`/`role`+`name?`), `axis` (`x`\|`y`, required), `mode?` (`center` default, `start`, `end`), `tolerance?` (px, 0–1000), `limit?` (50, ≤200 pairs), `assert?` (needs `tolerance`) | `{align:{axis,mode,pairing,pairs:[{from:{ref,coordinate},to:{ref,coordinate},delta}],total,truncated,summary:{pairs,maxAbsDelta,minDelta,maxDelta,meanDelta,tolerance?,withinTolerance?,allWithinTolerance?}},finding?,proposedCheck?}` |
+| `compare` | `spaces` (1–3 other spaces), `read` (`style`\|`align`) + that read's fields (no `ref`) | `{read,base,spaces:[{space,status,viewport,…}],comparable,differences:[{field,values:{space:value}}],same}` |
 
 Shapes for `draw add`: `rect`/`ellipse`/`highlight` take `x,y,width,height` or `ref`/`selector`;
 `line`/`arrow` take `from`/`to` points; `text` takes `x,y,text` (≤500 chars, `\n` for lines);
@@ -1472,6 +1535,9 @@ lines/markers), `opacity` (0.05–1), `label`, `step`; `anchor` `document` (foll
 {"method":"canopy","params":{"space":"SP","action":"style","selector":".chip","pseudo":"::before","properties":["border-radius","width"]}}
 {"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":"th.mat-column-name span"},"to":{"selector":"td.mat-column-name"},"axis":"x","tolerance":1}}
 {"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":".label"},"to":{"selector":".value"},"axis":"y","mode":"start"}}
+{"method":"canopy","params":{"space":"SP","action":"align","from":{"selector":"h2.title"},"to":{"selector":"#city"},"axis":"x","mode":"start","tolerance":0.5,"assert":true}}
+{"method":"canopy","params":{"space":"MOBILE","action":"compare","spaces":["DESKTOP"],"read":"style","selector":".cta","properties":["font-size","padding-top"]}}
+{"method":"canopy","params":{"space":"MOBILE","action":"compare","spaces":["TABLET","DESKTOP"],"read":"align","from":{"selector":"h2.title"},"to":{"selector":"#city"},"axis":"x","mode":"start","tolerance":0.5}}
 ```
 
 **`style` (spec 041).** Read-only computed CSS (`getComputedStyle`, resolved values) of each
@@ -1504,6 +1570,25 @@ with every `to` element (`pairing:"oneToMany"`, e.g. a header label against ever
 column); equal counts pair by index (`byIndex`); anything else → `INVALID_ARGUMENT` with both
 counts. Only visible matches count; an empty side → `NO_MATCH`. `delta = to − from` in document
 CSS px; the summary covers every pair even past `limit`.
+
+**`align` as a finding and a check (spec 043 R06).** With `tolerance` the result adds `finding`
+(the audit finding model: rule `align.<axis>.<mode>`, `pass`/`fail`, worst `|Δ|` in CSS px,
+`tolerance`, `locator` = the `to` side, `related` = the `from` side, stable `fingerprint`) and,
+when both sides use `selector`/`text`/`role`+`name` (not refs), `proposedCheck`: the same
+`canopy align` with `"assert":true` as a plan step (`{"op":"canopy",…}`). `assert:true` fails
+with `EXPECT_FAILED` (`reason:"misaligned"`, `expected`, `actual`, `outOfTolerance` pairs,
+`finding`) when a pair is out of tolerance; a missing element is still `NO_MATCH`, never a
+measurement failure. Keep the check in a plan: it fails on the defect and passes once fixed.
+
+**`compare` (spec 043 R03).** Runs one `style` or `align` read in `space` and in each of
+`spaces` (2–4 in total, e.g. the mobile, tablet and desktop spaces of the same page) and diffs
+them. Each space answers on its own with its `viewport` profile: `ok` (style: `ref`, `selector`,
+`rect`, `values`; align: `summary`, `pairs`, `finding`), `notFound`, `ambiguous` (style: `total`
+and up to 5 `matches` with `ref`/`selector`/`rect` to narrow the locator; align: the pairing
+error) or `error`. `differences` lists the fields whose values differ between the `ok` spaces
+(style: `box.width`, `box.height` and each property; align: the `summary.*` fields) with the
+value of each space; `same` lists the equal ones. Read-only, no lease; refs are refused (they
+belong to one space).
 
 **`font` matching (spec 041).** `rendered` is the platform font name stored in the font file
 (`renderedNote`): for a variable font it is the name of its default instance (a variable

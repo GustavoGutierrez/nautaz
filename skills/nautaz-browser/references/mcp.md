@@ -178,6 +178,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `meta` | `space`, `sections`, `limit`, `maxChars` | `meta` |
 | `pdf` | `space`, `media`, `paper`, `paperWidth`, `paperHeight`, `landscape`, `preferCssPageSize`, `margins`, `scale`, `printBackground`, `pageRanges`, `headerFooter`, `tagged`, `outline`, `lease` | `pdf` |
 | `expect` | `space`, `assert` (required object, see `commands.md` § expect), `not`, `timeoutMs`, `pollMs`, `crossOriginFrames`, `lease` (only `updateBaseline`) | `expect` |
+| `audit` | `space`, `rules`, `limit`, `includePasses`, `crossOriginFrames`, scope as one of `scopeRef`, `selector`, `role`+`name`, `text` (they become `scope`) | `audit` (no lease) |
 
 ### `act` (direct commands, not the F54 `act` command)
 
@@ -238,7 +239,7 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `memory` | `space?` | `memory` (app total + per-space process RAM) |
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
 | `evidence` | `space`, `evidenceAction` (sent as `action`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `lease` | `evidence` |
-| `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `ruler list`, `draw list`) | `canopy` (no lease) |
+| `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `style`, `align` (also with `assert`), `compare`, `ruler list`, `draw list`) | `canopy` (no lease) |
 | `cookies` | `space?`, `cookies` (object: cookies `action` + parameters) — only reads (`sources`, `default`, `list`) | `cookies` (no lease) |
 | `route` | `space`, `route` (object: `{"action":"list"}`) | `route` (no lease) |
 | `record` | `space`, `lease`, `record` (object: `action` `start`/`stop`/`status` + options) | `record` (like `evidence`: an artifact, the page is untouched) |
@@ -279,6 +280,8 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","role":"link","limit":5}}}
 {"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"observe","arguments":{"action":"snapshot","space":"SP","mode":"ax","interactiveOnly":true}}}
 {"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"observe","arguments":{"action":"find","space":"SP","role":"button","name":"Search"}}}
+{"jsonrpc":"2.0","id":39,"method":"tools/call","params":{"name":"observe","arguments":{"action":"audit","space":"SP","rules":["contrast.text","form.label"]}}}
+{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"canopy","space":"SP","canopy":{"action":"compare","spaces":["SP2"],"read":"style","selector":".cta","properties":["font-size"]}}}}
 {"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","deadlineMs":10000,"steps":[{"op":"click","ref":"r6"},{"op":"wait","condition":{"kind":"url","url":"/login"}},{"op":"snapshot","role":"textbox","as":"fields"}]}}}
 {"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"act","arguments":{"action":"dialog","space":"SP","dialogAction":"accept","promptText":"Ada"}}}
 {"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"act","arguments":{"action":"touch","space":"SP","gesture":{"kind":"tap","x":100,"y":150}}}}
