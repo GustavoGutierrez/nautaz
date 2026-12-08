@@ -1,2 +1,5 @@
 # LevelDB fixtures (spec 040) are byte-exact: no CRLF conversion on Windows checkouts.
 crates/nautaz-import/tests/fixtures/** binary
+# The portable report is byte-deterministic (goldens, CSP script hash): its templates and
+# goldens keep LF on Windows checkouts.
+crates/nautaz-protocol/src/report/** text eol=lf
