@@ -225,8 +225,10 @@ def main():
         r.check("A1 capabilities.commands lists activity", "activity" in caps.get("commands", []))
         r.check("A1 capabilities.activity kinds/sources/limits",
                 cap.get("kinds") == ["command", "navigation", "dialog", "popup", "download", "fileChooser", "consent"]
-                and cap.get("sources") == ["socket", "stdin", "ui"] and cap.get("maxLimit") == 500
-                and cap.get("parameters") is False, cap)
+                and cap.get("sources") == ["socket", "stdin", "ui", "group"] and cap.get("maxLimit") == 500
+                and cap.get("parameters") is False
+                and cap.get("provenance") == ["client", "via", "connection"]
+                and "group" in cap.get("via", []), cap)
 
         started = int(time.time() * 1000)
         space = app.call("space.create", {"viewport": {"width": 900, "height": 600}})["space"]
