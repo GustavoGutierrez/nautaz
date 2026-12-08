@@ -2162,6 +2162,47 @@ mod tests {
         assert!(ops.iter().any(|op| op == "canopy"));
     }
 
+    #[test]
+    fn canopy_action_enums_are_split_by_tool_and_cover_every_action() {
+        use catalog::{CANOPY_CHANGES, CANOPY_READS};
+        for action in nautaz_protocol::CANOPY_ACTIONS {
+            assert!(
+                CANOPY_READS.contains(&action) || CANOPY_CHANGES.contains(&action),
+                "{action} is in neither canopy enum"
+            );
+        }
+        // Actions that only read never appear in act, and pure overlay changes never in inspect.
+        for read in [
+            "status", "color", "font", "cssGrid", "viewport", "page", "style", "align", "compare",
+        ] {
+            assert!(!CANOPY_CHANGES.contains(&read), "{read}");
+        }
+        for change in [
+            "enable",
+            "disable",
+            "reset",
+            "pageRulers",
+            "xray",
+            "grid",
+            "highlight",
+            "laser",
+        ] {
+            assert!(!CANOPY_READS.contains(&change), "{change}");
+        }
+        let tools = tool_definitions();
+        let canopy_enum = |tool: &str| {
+            tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == tool)
+                .unwrap()["inputSchema"]["properties"]["canopy"]["properties"]["action"]["enum"]
+                .clone()
+        };
+        assert_eq!(canopy_enum("inspect"), json!(CANOPY_READS));
+        assert_eq!(canopy_enum("act"), json!(CANOPY_CHANGES));
+    }
+
     fn modern(method: &str, id: Value, params: Option<Value>) -> Value {
         let mut params = params.unwrap_or_else(|| json!({}));
         params["_meta"] = json!({
@@ -2346,7 +2387,8 @@ mod tests {
             let annotations = by_name(name);
             assert_eq!(annotations["readOnlyHint"], false, "{name}");
             assert_eq!(annotations["destructiveHint"], true, "{name}");
-            assert_eq!(annotations["idempotentHint"], false, "{name}");
+            // idempotentHint is left at its default (false), as for every writing tool.
+            assert!(annotations.get("idempotentHint").is_none(), "{name}");
             assert_eq!(annotations["openWorldHint"], true, "{name}");
         }
         // workspace closes spaces; inspect can clear the console buffer and drive evidence.
@@ -2816,7 +2858,17 @@ mod tests {
         // action enums, one clause in the observe description) adds 157: 14 703 bytes, so
         // the cap rises to 14 750. Spec 044-A (evidence `exportPreview`, `report` options,
         // `brand` for the report brand reads) fits by tightening the inspect description:
-        // 14 739 bytes (14 747 in the E2E framing).
+        // 14 739 bytes (14 747 in the E2E framing). Compaction (tighter descriptions, the
+        // Canopy action enum split between inspect reads and act changes, default-valued
+        // annotations and `additionalProperties:true` left out): 13 750 bytes, 989 freed.
+        for tool in tool_definitions().as_array().unwrap() {
+            println!(
+                "{} {}",
+                tool["name"],
+                serde_json::to_string(tool).unwrap().len()
+            );
+        }
+        println!("tools/list {legacy}");
         assert!(legacy <= 14_750, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
