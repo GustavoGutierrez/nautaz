@@ -204,7 +204,8 @@ pub fn validate_emulation_patch(patch: &EmulationState, reset: bool) -> Result<(
 // ---------------------------------------------------------------------------------------
 
 /// What a simulation changes: only what the site declares for a user preference
-/// (`@media`/`matchMedia`), or how Chromium paints the whole page.
+/// (`@media`/`matchMedia`), or also how Chromium paints the page (forced colors, the
+/// vision filter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SimulationKind {
@@ -243,7 +244,9 @@ pub const SIMULATIONS: [Simulation; 6] = [
         field: "forcedColors",
         media_feature: Some("forced-colors"),
         values: &["active", "none"],
-        kind: SimulationKind::SitePreference,
+        // Measured with CEF 154: Chromium also repaints with the forced-colors palette
+        // (author backgrounds become the system Canvas color), not only the media query.
+        kind: SimulationKind::Rendering,
     },
     Simulation {
         field: "contrast",
@@ -360,7 +363,7 @@ pub fn simulations_capability() -> Value {
         "fields": SIMULATIONS,
         "clear": "emulation {clear:[field…]} removes one simulation; the space profile is never touched",
         "sitePreference": "only changes what the page declares with @media / matchMedia",
-        "rendering": "a paint filter on the whole page (Emulation.setEmulatedVisionDeficiency)",
+        "rendering": "also changes how Chromium paints the page: forced-colors applies the system palette, visionDeficiency is a paint filter",
     })
 }
 
@@ -818,7 +821,11 @@ mod tests {
             .iter()
             .filter(|s| s.kind == SimulationKind::Rendering)
             .count();
-        assert_eq!(rendering, 1);
+        assert_eq!(rendering, 2);
+        assert_eq!(
+            simulation("forcedColors").unwrap().kind,
+            SimulationKind::Rendering
+        );
         assert_eq!(
             simulation("visionDeficiency").unwrap().kind,
             SimulationKind::Rendering
