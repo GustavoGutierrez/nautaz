@@ -1,6 +1,6 @@
 ---
 title: Instalación
-description: Instala Nautaz Browser en Linux con el paquete .deb, tar.gz o AppImage, comprueba su suma SHA-256 y arranca la ventana o el daemon sin pantalla.
+description: Instala Nautaz Browser en Linux (.deb, tar.gz, AppImage), Windows (instalador o zip) o macOS (.dmg, solo servicio), comprueba la suma y arranca la ventana o el daemon sin pantalla.
 ---
 
 # Instalación
@@ -22,8 +22,8 @@ contenedor Ubuntu 20.04 (glibc 2.31), así que funcionan en Ubuntu 20.04 o poste
 Cada paquete tiene al lado un archivo `.sha256`. Descarga los dos en la misma carpeta y comprueba:
 
 ```bash
-sha256sum -c nautaz_0.3.0_amd64.deb.sha256
-# nautaz_0.3.0_amd64.deb: OK
+sha256sum -c nautaz_0.7.0_amd64.deb.sha256
+# nautaz_0.7.0_amd64.deb: OK
 ```
 
 La sección de descarga también muestra cada suma, lista para copiar.
@@ -33,24 +33,24 @@ La sección de descarga también muestra cada suma, lista para copiar.
 ::: code-group
 
 ```bash [.deb]
-sudo apt install ./nautaz_0.3.0_amd64.deb
+sudo apt install ./nautaz_0.7.0_amd64.deb
 nautaz-healthcheck            # arranque sin pantalla, sandbox y una captura
 ```
 
 ```bash [tar.gz]
-tar -xzf nautaz-0.3.0-linux-x86_64.tar.gz
-cd nautaz-0.3.0-linux-x86_64
+tar -xzf nautaz-0.7.0-linux-x86_64.tar.gz
+cd nautaz-0.7.0-linux-x86_64
 bin/nautaz-healthcheck
 ```
 
 ```bash [AppImage]
-chmod +x nautaz-0.3.0-x86_64.AppImage
-./nautaz-0.3.0-x86_64.AppImage healthcheck
+chmod +x nautaz-0.7.0-x86_64.AppImage
+./nautaz-0.7.0-x86_64.AppImage healthcheck
 ```
 
 :::
 
-Cambia `0.3.0` por la versión que descargaste. La comprobación se niega a ejecutarse como root,
+Cambia `0.7.0` por la versión que descargaste. La comprobación se niega a ejecutarse como root,
 igual que Nautaz: nunca desactiva el sandbox de Chromium.
 
 ## Primer arranque: la ventana
@@ -62,7 +62,8 @@ nautaz
 ```
 
 La ventana se abre lista para los agentes. También sirve el socket local, así que cualquier
-`nautaz cli` o `nautaz mcp` que lances después maneja la ventana que estás mirando.
+`nautaz cli` o `nautaz mcp` que lances después maneja la ventana que estás mirando. El recorrido
+por la ventana está en [La ventana](/es/docs/window).
 
 ## Sin ventana: el daemon
 
@@ -91,9 +92,9 @@ Las capturas, los PDF y las grabaciones van a `~/.local/share/nautaz/artifacts` 
 `NAUTAZ_ARTIFACTS` diga otra cosa; `nautaz cli capabilities` muestra la carpeta en
 `artifacts.dir`.
 
-## Windows y macOS
+## Windows
 
-**Windows x86_64.** Ejecuta `Nautaz-<versión>-Setup-x64.exe`. No está firmado, así que
+Ejecuta `Nautaz-<versión>-Setup-x64.exe`. No está firmado, así que
 SmartScreen avisa: elige «Más información» y luego «Ejecutar de todas formas». Se instala para el
 usuario actual, sin permisos de administrador, en `%LOCALAPPDATA%\Programs\Nautaz`, con
 «Nautaz Browser» en el menú Inicio (la ventana). El zip portátil es la misma carpeta. Desde una
@@ -107,8 +108,12 @@ $nz = "$env:LOCALAPPDATA\Programs\Nautaz\nautaz-cli.exe"
 ```
 
 Las preferencias van a `%APPDATA%\nautaz` y los artefactos a `%LOCALAPPDATA%\nautaz\artifacts`.
+La ruta por defecto es la tubería con nombre `\\.\pipe\nautaz-<usuario>`, accesible solo para tu
+usuario.
 
-**macOS Apple Silicon (vista previa).** Arrastra `Nautaz.app` del `.dmg` a Aplicaciones. Tiene
+## macOS (vista previa)
+
+En Apple Silicon, arrastra `Nautaz.app` del `.dmg` a Aplicaciones. Tiene
 firma ad hoc y no está notarizado, así que quita la cuarentena una vez:
 `xattr -dr com.apple.quarantine /Applications/Nautaz.app`. El motor funciona como servicio; la
 ventana todavía no está activada:
@@ -119,3 +124,25 @@ NZ=/Applications/Nautaz.app/Contents/MacOS/Nautaz
 "$NZ" cli capabilities   # en otra terminal
 "$NZ" mcp                # servidor MCP para un agente
 ```
+
+De momento la ventana de escritorio responde `UNSUPPORTED_PLATFORM` en macOS.
+
+## Actualizaciones sin red (tar.gz)
+
+Nautaz nunca descarga nada por su cuenta. Con el paquete `tar.gz`, `nautaz update` verifica un
+manifiesto firmado con ed25519 que tú dejas en el disco, instala la versión nueva al lado de la
+anterior y vuelve atrás si falla la comprobación de salud:
+
+```bash
+nautaz update verify nautaz-0.7.0.signed.json nautaz-0.7.0-linux-x86_64.tar.gz --pubkey release.pub.json
+nautaz update apply nautaz-0.7.0.signed.json nautaz-0.7.0-linux-x86_64.tar.gz --pubkey release.pub.json --root /opt/nautaz-root
+nautaz update status --root /opt/nautaz-root
+nautaz update rollback --root /opt/nautaz-root
+```
+
+Con el `.deb`, instala el paquete nuevo con `apt` como arriba.
+
+## Siguientes pasos
+
+- [Guía rápida](/es/docs/quick-start): maneja una página desde la CLI.
+- [Conectar tu agente](/es/docs/connect): configura Claude Code, Codex o Cursor con una orden.
