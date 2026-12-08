@@ -578,6 +578,15 @@ pub fn parse_window_socket(
 }
 
 pub fn run_client(options: &CliOptions) -> Result<i32, String> {
+    // Spec 042-B: who is calling (shown in the window and the activity log; no authority).
+    let tag = crate::client::cli_client_tag(
+        std::env::var(crate::client::ENV_CLIENT_ID).ok().as_deref(),
+        std::env::var(crate::client::ENV_CLIENT_NAME)
+            .ok()
+            .as_deref(),
+    )
+    .map_err(|error| error.to_string())?;
+    crate::client::set_client_tag(Some(tag));
     let id = format!("cli-{}", std::process::id());
     let request = build_request(&options.method, options.params.as_deref(), &id)
         .map_err(|error| error.to_string())?;

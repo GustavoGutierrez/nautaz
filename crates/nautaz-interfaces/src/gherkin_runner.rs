@@ -1706,6 +1706,13 @@ fn print_json(value: &Value) {
 }
 
 pub fn run(options: &GherkinOptions) -> i32 {
+    // Spec 042-B: one session per run, shown as «nautaz-gherkin» in the window.
+    crate::client::set_client_tag(Some(nautaz_protocol::ClientTag {
+        id: crate::client::session_id("gherkin"),
+        kind: "gherkin".into(),
+        name: Some("nautaz-gherkin".into()),
+        version: Some(env!("CARGO_PKG_VERSION").into()),
+    }));
     match &options.mode {
         GherkinMode::ListSteps => match registry_for(options.steps.as_deref()) {
             Ok(registry) => {

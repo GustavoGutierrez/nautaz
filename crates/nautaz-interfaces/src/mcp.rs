@@ -150,6 +150,8 @@ pub struct Server {
     next_id: u64,
     /// Spec 042 C03: where observed hosts are recorded (`<config>`), and the state.
     observer: Option<(PathBuf, crate::connect::observed::Observer)>,
+    /// Spec 042-B: this session's client tag (fresh id; name/version from `clientInfo`).
+    client: nautaz_protocol::ClientTag,
 }
 
 impl Server {
@@ -158,7 +160,18 @@ impl Server {
             socket,
             next_id: 0,
             observer: None,
+            client: nautaz_protocol::ClientTag {
+                id: crate::client::session_id("mcp"),
+                kind: "mcp".into(),
+                name: None,
+                version: None,
+            },
         }
+    }
+
+    /// Spec 042-B: the tag this session sends.
+    pub fn client_tag(&self) -> &nautaz_protocol::ClientTag {
+        &self.client
     }
 
     /// Record the calling host (`clientInfo`) under `config_dir/mcp-clients/`.
@@ -215,6 +228,13 @@ impl Server {
             }
         };
 
+        // Spec 042-B: the latest `clientInfo` names this session's requests.
+        if let Some(info) =
+            crate::connect::observed::client_info(method, params.as_ref(), era == Era::Modern)
+        {
+            self.client.name = Some(info.name);
+            self.client.version = info.version;
+        }
         if let Some((dir, observer)) = self.observer.as_mut() {
             let now = crate::connect::now_ms();
             if let Some(touch) = observer.note(method, params.as_ref(), era == Era::Modern, now) {
@@ -304,6 +324,7 @@ impl Server {
     fn forward(&mut self, call: DaemonCall) -> Result<Value, ToolError> {
         self.next_id += 1;
         let id = format!("mcp-{}-{}", std::process::id(), self.next_id);
+        crate::client::set_client_tag(Some(self.client.clone()));
         daemon_call(&self.socket, call.method, call.params.as_ref(), &id)
     }
 }
