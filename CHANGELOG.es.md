@@ -16,7 +16,7 @@ los cambios visibles suben el número del medio y las correcciones el último
 Conexión guiada de agentes desde la línea de órdenes y la ventana (spec 042, corte A), supervisión de quién
 actúa y perfiles de QA con nombre (spec 042, corte B), perfiles de navegador de Windows y macOS
 solo donde están verificados (spec 042, corte C), grupos de revisión
-responsive y auditorías de accesibilidad y maquetación por viewport (spec 043, cortes A y B), un informe de QA portátil para
+responsive, auditorías de accesibilidad y maquetación por viewport con sus pestañas del inspector, simulaciones de revisión y hallazgos convertidos en comprobaciones (spec 043), un informe de QA portátil para
 compartir con reproducción, sesiones convertidas en pruebas repetibles y un ejemplo de CI (spec 044, cortes A y B) y una ventana de Ajustes nueva.
 
 ### Añadido
@@ -45,7 +45,7 @@ compartir con reproducción, sesiones convertidas en pruebas repetibles y un eje
   copiar y revertir su propio cambio, elige la carpeta del proyecto con el selector del
   sistema, ejecuta las etapas del doctor con progreso y marca «agente conectado» solo tras la
   primera llamada del host. Cerrar no escribe nada.
-- `audit` (spec 043, corte B, aún sin UI): hallazgos de accesibilidad y maquetación por
+- `audit` (spec 043, corte B): hallazgos de accesibilidad y maquetación por
   viewport para nombre accesible ausente, `alt` de imágenes, labels de formulario, overflow
   horizontal y contraste de texto calculable, cada uno `pass`/`fail`/`review`/`unsupported` con
   regla, localizador estable, motivo, cobertura y una huella que no cambia entre corridas.
@@ -53,6 +53,20 @@ compartir con reproducción, sesiones convertidas en pruebas repetibles y un eje
   tolerancia convierte un desalineado en un hallazgo y una comprobación `assert` repetible.
   También por MCP (`observe audit`, `canopy compare`). Comprobaciones automáticas parciales, no
   conformidad WCAG.
+- Pestañas «Accesibilidad» y «Comparar» del inspector (spec 043): auditan el espacio
+  seleccionado, filtran por estado, regla y texto, muestran la cobertura y el aviso WCAG-EM,
+  resaltan con Canopy el elemento de una fila, «Proponer comprobación» (copiarla o ejecutarla) y
+  «Abrir evidencia»; comparan un componente en el grupo de revisión con el valor de cada espacio
+  y los estados no encontrado/ambiguo. Ajustes › «Viewports» muestra una vista previa
+  proporcional de cada preajuste.
+- Simulaciones de revisión (spec 043): `emulation` `forcedColors`, `contrast`,
+  `reducedTransparency` y `visionDeficiency`, `clear` para quitar una y conservar las demás, y
+  `capabilities.emulation.simulations` dice si cada una solo cambia una preferencia del sitio o
+  también cómo pinta Chromium; la pestaña Accesibilidad las lista con «Quitar».
+- Hallazgos como comprobaciones (spec 043): cada hallazgo con ubicación persistente lleva
+  `check`, un paso de plan `audit` tipado con `assert:true` que falla con `EXPECT_FAILED`
+  mientras el defecto siga; `canopy style` propone una comprobación y acepta `expect`. La
+  sincronización del scroll del grupo sigue también el contenedor principal de las SPA.
 - Informe de QA portátil (spec 044, corte A): `evidence export` también escribe `report.html`,
   una página autocontenida que se abre sin conexión (resumen, condiciones, pasos, aserciones
   con sus diferencias visuales, hallazgos, consola, red, capturas, gráficos con vista de tabla

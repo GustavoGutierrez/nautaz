@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups and accessibility and layout audits per viewport (spec 043, slices A and B), a portable QA report to share with a replay, sessions promoted to repeatable tests and a CI example (spec 044, slices A and B) and a new Settings window.
+Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups, accessibility and layout audits per viewport with their inspector tabs, review simulations and findings turned into checks (spec 043), a portable QA report to share with a replay, sessions promoted to repeatable tests and a CI example (spec 044, slices A and B) and a new Settings window.
 
 ### Added
 
@@ -40,13 +40,26 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   own change, picks the project folder with the system chooser, runs the doctor stages with
   progress and marks «agent connected» only after the host's first call. Closing writes
   nothing.
-- `audit` (spec 043, slice B, no UI yet): per-viewport accessibility and layout findings for
+- `audit` (spec 043, slice B): per-viewport accessibility and layout findings for
   missing accessible names, image `alt`, form labels, horizontal overflow and computable text
   contrast, each `pass`/`fail`/`review`/`unsupported` with rule, stable locator, reason,
   coverage and a fingerprint that is the same across runs. `canopy compare` reads one component
   in two to four spaces side by side, and `canopy align` with a tolerance turns a misalignment
   into a finding and a repeatable `assert` check. Also in MCP (`observe audit`, `canopy
   compare`). Partial automated checks, not WCAG conformance.
+- Inspector tabs «Accessibility» and «Compare» (spec 043): run the audit of the selected space,
+  filter by status, rule and text, see the coverage and the WCAG-EM notice, highlight a row's
+  element with Canopy, «Propose a check» (copy or run it) and «Open evidence»; compare one
+  component across the review group with each space's value and the not-found/ambiguous
+  states. Settings › «Viewports» shows a proportional preview of each preset.
+- Review simulations (spec 043): `emulation` `forcedColors`, `contrast`, `reducedTransparency`
+  and `visionDeficiency`, `clear` to remove one and keep the rest, and
+  `capabilities.emulation.simulations` saying whether each one only changes a site preference
+  or also how Chromium paints; the Accessibility tab lists them with «Remove».
+- Findings as checks (spec 043): every finding with a persistent location carries `check`, a
+  typed `audit` plan step with `assert:true` that fails with `EXPECT_FAILED` while the defect
+  is there; `canopy style` proposes a check and accepts `expect`. Group scroll sync also follows
+  the main scroll container of SPA shells.
 - Portable QA report (spec 044, slice A): `evidence export` also writes `report.html`, one
   self-contained page that opens offline (summary, conditions, steps, assertions with their
   visual diffs, findings, console, network, frames, charts with a table view, filters by space,
