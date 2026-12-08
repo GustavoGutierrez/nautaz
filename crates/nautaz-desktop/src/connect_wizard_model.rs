@@ -765,14 +765,14 @@ pub fn levels(
         .is_some_and(|at| at > since);
     Levels {
         configured: if configured { Level::Yes } else { Level::No },
-        server: match (configured, mcp_passed) {
-            (false, _) => Level::No,
-            (true, None) => Level::NotChecked,
-            (true, Some(true)) => Level::Yes,
-            (true, Some(false)) => Level::No,
+        // The doctor checks Nautaz itself, whatever the client: its result stands.
+        server: match mcp_passed {
+            None => Level::NotChecked,
+            Some(true) => Level::Yes,
+            Some(false) => Level::No,
         },
         agent: match (configured, seen) {
-            (false, _) => Level::No,
+            (false, _) => Level::NotApplicable,
             (true, true) => Level::Yes,
             (true, false) => Level::Waiting,
         },
@@ -1687,11 +1687,21 @@ mod tests {
             written_at: written,
         };
         // Not configured: nothing else counts.
+        // Not configured: the server level is the doctor's (it checks Nautaz, not the
+        // client), and «agente conectado» does not apply yet — never a red «No» for a
+        // server that passed.
         let l = levels(host, false, Some(true), Some(&seen(10, None)), None);
         assert_eq!(
             (l.configured, l.server, l.agent),
-            (Level::No, Level::No, Level::No)
+            (Level::No, Level::Yes, Level::NotApplicable)
         );
+        let l = levels(host, false, None, None, None);
+        assert_eq!(
+            (l.server, l.agent),
+            (Level::NotChecked, Level::NotApplicable)
+        );
+        let l = levels(host, false, Some(false), None, None);
+        assert_eq!(l.server, Level::No);
         // Configured, doctor not run, no observation yet.
         let l = levels(host, true, None, None, Some(100));
         assert_eq!(
@@ -1753,7 +1763,12 @@ mod tests {
         );
         assert_eq!(rows[0].seen.as_deref(), Some("claude-code 2.1"));
         assert_eq!(rows[1].levels.configured, Level::No);
-        assert_eq!(rows[2].levels.agent, Level::No);
+        assert_eq!(rows[2].levels.agent, Level::NotApplicable);
+        assert_eq!(
+            rows[2].levels.server,
+            Level::Yes,
+            "the doctor result stands"
+        );
         assert_eq!(rows[3].levels.configured, Level::NotApplicable);
         let rows = summary(&clients, None, &observed);
         assert_eq!(rows[0].levels.server, Level::NotChecked);
