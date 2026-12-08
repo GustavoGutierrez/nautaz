@@ -97,6 +97,23 @@ pub fn evidence_result_data(op: &str, result: &Value) -> Option<Value> {
             data["findings"] = json!(findings);
             Some(data)
         }
+        // Spec 044-B: the element an action reached (role, accessible name, tag; never its
+        // value or ref), so a promoted case can name it with a persistent locator.
+        "click" | "hover" | "fill" | "type" | "clear" | "select" | "drag" | "scrollTo" => {
+            let node = [&result["target"], &result["focus"]]
+                .into_iter()
+                .find(|node| node.is_object())?;
+            let mut target = Map::new();
+            for key in ["role", "name", "tag"] {
+                if let Some(text) = node[key].as_str() {
+                    target.insert(
+                        key.into(),
+                        json!(text.chars().take(200).collect::<String>()),
+                    );
+                }
+            }
+            (!target.is_empty()).then(|| json!({"target": target}))
+        }
         _ => None,
     }
 }
