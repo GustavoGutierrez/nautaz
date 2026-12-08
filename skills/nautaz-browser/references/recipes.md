@@ -590,3 +590,37 @@ names and local paths); **pixels are not**, so look at the frames before sharing
    `ctrf-report.json` for CI dashboards. `report.brand` says which brand was used; a company
    brand is the user's choice (`artifacts` `setReportBrand`/`setDefaultReportBrand`, or the
    `brand` export option).
+
+## 28. Turn a recorded session into a repeatable test
+
+After a session was recorded and exported (`evidence` `start` … `export`), write the case and
+let the user review it. Promoting never runs anything.
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --until 12 --out-dir case
+nautaz gherkin case/case.feature --dry-run
+nautaz gherkin case/case.feature --base-url http://127.0.0.1:8765 --secret EMAIL="$EMAIL" --secret PASSWORD="$PASSWORD"
+```
+
+1. Read the JSON summary: `review`, `unsupported` and `omitted` say what to check; `secrets`
+   lists the `--secret` names the case needs (typed values were never stored).
+2. Without `--until` the case ends at the first failure, so it reproduces the bug (exit 1 until
+   it is fixed). `--until` the last passing step gives a regression test that passes now.
+3. Run it only when the user asks, against a test environment (`# REVIEW … changes data`).
+
+## 29. Browser QA in CI (GitHub Actions)
+
+Copy `examples/ci/`: `run-qa.sh SUITE` starts the fixture (or uses `STAGING_URL`), waits for
+`READY_PATH` (2xx, `READY_TIMEOUT` s), runs `nautaz serve --headless` from a private socket
+folder and `nautaz gherkin` with JUnit, CTRF, JSON and a `report.html` per scenario under
+`QA_OUT`, and always shuts the daemon down. `.github/workflows/qa-example.yml` installs the
+released `.deb` and uploads `QA_OUT` with `if: always()`.
+
+```bash
+NAUTAZ_BIN=nautaz STAGING_URL=https://staging.example.com NAUTAZ_SECRET_PASSWORD="$PASSWORD" \
+  QA_RETRIES=1 examples/ci/run-qa.sh smoke
+```
+
+Exit codes: 0 pass (flaky included), 1 assertion, 2 usage, 3 infrastructure (also staging not
+ready), 4 timeout, 5 cancelled. Secrets come from the CI secret store as
+`NAUTAZ_SECRET_<NAME>`; never print them.

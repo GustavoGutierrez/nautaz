@@ -1363,7 +1363,9 @@ F19 plan that never runs automatically: secrets appear as `${secret_N}` with an 
 
 Every `export` also writes a self-contained QA report for people who do not have Nautaz:
 `report.html` (opens offline with a double click: summary, conditions, steps, assertions with
-visual diffs, findings, console, network, frames, charts with a table view, filters) and
+visual diffs, findings, console, network, frames, charts with a table view, filters; since 0.7.0
+a replay of the session and the session as a repeatable Gherkin case + plan, see
+`references/gherkin.md` «Promote») and
 `ctrf-report.json` (CTRF 0.3.0), in the same session folder. `exportPreview` (no lease, writes
 nothing) returns the manifest of what the export would contain, so you or the user can check it
 first. Options (only with `export`/`exportPreview`):
@@ -1374,7 +1376,7 @@ first. Options (only with `export`/`exportPreview`):
 - `locale` `en`/`es` (parameter > brand > `en`).
 - `exclude`: manifest item ids to leave out (a frame whose pixels show something private:
   **text is redacted, pixels are not**). `sections`: `{"frames":false,…}` hides `conditions`,
-  `charts`, `steps`, `assertions`, `findings`, `console`, `network` or `frames`.
+  `charts`, `steps`, `replay`, `assertions`, `findings`, `case`, `console`, `network` or `frames`.
 - `expect`: the preview's `manifestHash`; if anything changed (new evidence, files or options)
   the export fails with `EXPORT_CHANGED` instead of writing something else. Preview with the
   **same options** you will export with (they are part of the hash).

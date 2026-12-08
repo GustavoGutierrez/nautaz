@@ -26,6 +26,10 @@ nautaz gherkin suggest 'I clik the buton "Entrar"'   # closest steps for a text
 nautaz gherkin features/login.feature --steps steps.nautaz.json --step-timeout 9000
 nautaz gherkin --list-steps --steps steps.nautaz.json
 nautaz gherkin suggest --steps steps.nautaz.json 'I sign in as "ana"'
+# spec 044-B: CI outputs, bounded retries, a report per scenario; promote a recorded session
+nautaz gherkin features/login.feature --base-url http://127.0.0.1:8765 \
+  --junit junit.xml --ctrf ctrf-report.json --retries 1 --evidence --report-locale es
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --out-dir case
 ```
 
 | Option | Meaning |
@@ -40,23 +44,36 @@ nautaz gherkin suggest --steps steps.nautaz.json 'I sign in as "ana"'
 | `--messages FILE` | Cucumber Messages NDJSON of the run (see Reports) |
 | `--steps FILE` | declarative aliases (`nautaz.steps/v1`, see Aliases); also for `--dry-run`, `--list-steps` and `suggest` |
 | `--step-timeout MS` | per-step timeout for element lookup, assertions and load waits; 1000–60000, default 5000. Not `I wait {duration}` |
+| `--ctrf FILE` | CTRF 0.3.0 results (one test per scenario; written even when scenarios fail) |
+| `--retries N` | 0–3: re-run a scenario that failed an assertion or timed out (never after a cancel or an infrastructure failure, never a `@shared-space` scenario). Passing later = flaky (still exit 0); the failed attempts stay in JUnit/CTRF/JSON |
+| `--evidence` | record each scenario's space and export its portable `report.html` (and `timeline.json`) into the daemon's evidence folder; paths in the JSON (`evidence`) and as CTRF attachments. `--report-locale en\|es` (needs `--evidence`) |
 | `--dry-run` | parse, expand Outlines and resolve every step against the registry; JSON to stdout; no daemon, no browser |
 | `--list-steps` | print `{steps, parameterTypes, roles}` as JSON; takes no FEATURE |
 | `suggest TEXT` | print `{text, matches, suggestions}`: up to 3 closest definitions by edit distance |
 
 All options also accept `--opt=value`. `--dry-run` and `--list-steps` exclude each other and
-reject `--messages`/`--json-report`/`--junit` (those need a real run).
+reject `--messages`/`--json-report`/`--junit`/`--ctrf`/`--retries`/`--evidence` (those need a
+real run).
 
 ### Exit codes
 
 | Code | When |
 | --- | --- |
-| 0 | every selected scenario passed (`--dry-run`: every step resolved) |
-| 1 | at least one step or scenario failed (`UNKNOWN_STEP`, `AMBIGUOUS_STEP`, argument/parameter errors, element not found, `EXPECT_FAILED`, `PLAN_FAILED`, `MISSING_BASE_URL`, `SECRET_NOT_FOUND`, …); `--dry-run` with an unresolved step |
-| 2 | could not run: `GHERKIN_IO` (file), `GHERKIN_PARSE`, `INVALID_FEATURE` (bad Examples, `@shared-space` outside a `Rule`), `INVALID_TAG`, `INVALID_SECRET`, `INVALID_STEPS_FILE` (`--steps`), invalid `--base-url` or `--step-timeout` (`INVALID_ARGUMENT`), unknown option, daemon unreachable (`SOCKET_CONNECT`), report write failure (`GHERKIN_REPORT`) |
+| 0 | every selected scenario passed, flaky ones included (`--dry-run`: every step resolved) |
+| 1 | assertion: at least one scenario failed on the page (`UNKNOWN_STEP`, `AMBIGUOUS_STEP`, argument/parameter errors, element not found, `EXPECT_FAILED`, a `PLAN_FAILED` stopped by an assertion, `MISSING_BASE_URL`, `SECRET_NOT_FOUND`, …); `--dry-run` with an unresolved step |
+| 2 | could not run: `GHERKIN_IO` (file), `GHERKIN_PARSE`, `INVALID_FEATURE` (bad Examples, `@shared-space` outside a `Rule`), `INVALID_TAG`, `INVALID_SECRET`, `INVALID_STEPS_FILE` (`--steps`), invalid `--base-url` or `--step-timeout` (`INVALID_ARGUMENT`), unknown option, report write failure (`GHERKIN_REPORT`) |
+| 3 | infrastructure: the daemon, socket or engine failed (`SOCKET_CONNECT`, `GHERKIN_DAEMON`, `CLI_INVALID_RESPONSE`, `ENGINE_UNAVAILABLE`, `RENDERER_CRASHED`, `SPACE_LIMIT`, a failed `space.close`) |
+| 4 | timeout: `WAIT_TIMEOUT`, `ACT_TIMEOUT`, `PLAN_TIMEOUT`, `EVALUATE_TIMEOUT` (also inside a plan) |
+| 5 | cancelled: `CANCELLED`/`PLAN_CANCELLED`, or the runner got SIGINT/SIGTERM (it sends `cancel` for the running space) |
 
-The human summary (PASS/FAIL per scenario and step, then `Summary: N scenarios, P passed, F
-failed, T ms`) goes to stdout; errors to stderr.
+With several classes in one run the exit code is the first of cancelled > infrastructure >
+timeout > assertion. A cancel or an infrastructure failure stops the run: the remaining
+scenarios are reported as skipped («not run») and every report is still written. Since 0.7.0
+(spec 044-B) a daemon that cannot be reached is 3, not 2. Waiting for an element that never
+appears (`I wait for the button "X"`, `I see "X"`) is an assertion, not a timeout.
+
+The human summary (PASS/FAIL (class)/FLAKY/SKIP per scenario and step, then `Summary: N
+scenarios, P passed, F failed, S skipped, T ms`) goes to stdout; errors to stderr.
 
 ## Execution model
 
@@ -272,8 +289,45 @@ JSON (`--json-report`): each executed step has `definition` (`id/lang`) and, on 
              "error":null,"definition":"space.clean/en"}]}]}
 ```
 
-JUnit (`--junit`): one `<testsuite>` per feature, one `<testcase>` per scenario with tags and
-steps as `<property>`, step log in `<system-out>` and a `<failure>` for the first error.
+Spec 044-B adds per scenario `failure` (`assertion`/`timeout`/`cancelled`/`infrastructure`),
+`flaky`, `attempts[]`, `notRun` and `evidence` (`dir`, `timeline`, `report`, `ctrf`), and
+`skipped`/`flaky` to the summary.
+
+JUnit (`--junit`): one `<testsuite>` per feature (`failures`, `errors`, `skipped`), one
+`<testcase>` per scenario with tags and steps as `<property>`, step log in `<system-out>`, then
+`<failure type="assertion|timeout">`, `<error type="cancelled|infrastructure">` or `<skipped>`.
+With `--retries`, the Maven Surefire format: passed later → `<flakyFailure>` per failed
+attempt; failed again → the first attempt as `<failure>` and the next ones as `<rerunFailure>`.
+
+CTRF (`--ctrf`): CTRF 0.3.0, one test per scenario: `passed`, `failed` (assertion, timeout),
+`other` (cancelled, infrastructure) or `skipped`, with `rawStatus` = the class (`flaky` for a
+pass after retries), `retries`, `flaky`, `message`, the steps and the `--evidence` report as
+attachments; `extra["nautaz.exitCode"]`.
+
+## Promote a recorded session (`gherkin promote`)
+
+`nautaz gherkin promote <timeline.json|evidence folder> [--until SEQ | --finding ID]
+[--locale en|es] [--name TEXT] [--base-url URL] [--out-dir DIR]` turns an exported evidence
+session into a repeatable case: `case.feature` (this vocabulary, in that language) and
+`case.plan.json` (a typed plan). Offline: no daemon, no browser, it never runs the case.
+
+- By default the case ends at the first failed command or assertion (kept, so the case
+  reproduces the failure). `--until SEQ` picks the last step (e.g. the last passing one);
+  `--finding ID` ends at the `audit` that reported that finding.
+- Locators: the recorded `locator` > the element the action reached (role + accessible name) >
+  selector > ref (review) > coordinates (unsupported).
+- Typed text is always a secret: `I fill "Email" with secret EMAIL` and `${secret_EMAIL}` in
+  the plan; pass it with `--secret EMAIL=…` when you run it. Redacted URLs become
+  `${secret_URL_N}` in the plan.
+- `--base-url` makes same-origin URLs relative (`I navigate to "/login"`, `${baseUrl}/login`).
+- Nothing is dropped silently: steps needing a look are `# REVIEW`, steps without a phrase
+  `# UNSUPPORTED` (the plan keeps them) and read-only or implicit ones `# OMITTED` (Spanish:
+  `# REVISAR`, `# SIN PASO`, `# OMITIDO`), also listed in the JSON summary.
+- It validates both files: the feature resolves on the registry (`--dry-run`) and the plan is a
+  valid `plan`. Exit 0 = both valid, 1 = not, 2 = input error (`CASE_SOURCE_INVALID`,
+  `CASE_SOURCE_NOT_FOUND`, `CASE_EMPTY`).
+
+The portable report shows the same case («Repeatable case»), next to the replay.
 
 Cucumber Messages (`--messages FILE`): one JSON envelope per line, validated in tests against
 the official JSON Schemas of `cucumber/messages` **35.0.0** (`meta.protocolVersion`): `meta`,

@@ -118,6 +118,21 @@ For a reviewable record of a test run:
 Evidence never stores typed text, `promptText`, plan variables, lease tokens or sensitive
 query values. With `recording` builds, `record` adds a WebM video (recipe 11).
 
+The report has a **replay** (every step, page event and console error in order with the last
+frame up to it; previous/next, play by time, a scrubber) that only shows the evidence, and a
+**repeatable case** (Gherkin + plan, up to the first failure). Write the case files with
+`nautaz gherkin promote` (recipe 28) and run them yourself: replaying and executing are
+different actions.
+
+## Tests in CI
+
+`examples/ci/` is a copyable example (recipe 29): a fixture app with `/healthz`, a green suite
+and a suite that fails on purpose, `run-qa.sh` (readiness wait, `nautaz serve --headless`,
+`nautaz gherkin` with `--junit`, `--ctrf`, `--json-report`, `--evidence`, daemon always shut
+down) and `.github/workflows/qa-example.yml` (uploads the reports with `if: always()`). Exit
+codes tell an assertion (1) from infrastructure (3), a timeout (4) and a cancel (5);
+`--retries N` marks a scenario that passes later as flaky (Surefire `flakyFailure`).
+
 ## Cancellation in tests
 
 From another process: `nautaz cli cancel '{"space":"SP","reason":"test timeout"}'`. The running
