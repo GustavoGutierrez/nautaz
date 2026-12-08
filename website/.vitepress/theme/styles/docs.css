@@ -123,28 +123,6 @@
   outline-offset: -2px;
 }
 
-.nz-docs-notice {
-  margin: 0 0 1.5rem;
-  padding: 0.625rem 0.875rem;
-  border: 1px solid var(--nz-border);
-  border-left: 3px solid var(--nz-accent);
-  border-radius: var(--nz-radius-control);
-  background: var(--nz-surface);
-  color: var(--nz-text-muted);
-  font-size: 0.875rem;
-  line-height: 1.5;
-}
-
-.nz-docs-notice strong {
-  color: var(--nz-text);
-}
-
-.nz-docs-notice a {
-  color: var(--nz-action);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .VPDoc *,
   .VPSidebar *,
