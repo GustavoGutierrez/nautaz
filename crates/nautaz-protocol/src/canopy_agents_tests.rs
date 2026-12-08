@@ -947,7 +947,7 @@ fn s049_r08_diff_regions_are_connected_tight_and_ordered() {
     );
     let (limited, total) = diff_regions(&mask, width, height, 8, 1);
     assert_eq!((limited.len(), total), (1, 3));
-    assert_eq!(diff_regions(&vec![false; 64], 8, 8, 8, 4), (Vec::new(), 0));
+    assert_eq!(diff_regions(&[false; 64], 8, 8, 8, 4), (Vec::new(), 0));
 }
 
 #[test]

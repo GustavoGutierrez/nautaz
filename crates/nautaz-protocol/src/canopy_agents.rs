@@ -1338,7 +1338,8 @@ struct Lookup<'a> {
 fn lookup<'a>(input: &CascadeInput<'a>, name: &str) -> Option<Lookup<'a>> {
     let rank = |list: Vec<Declaration<'a>>| -> Vec<Declaration<'a>> {
         let mut indexed: Vec<(usize, Declaration<'a>)> = list.into_iter().enumerate().collect();
-        indexed.sort_by(|(ia, a), (ib, b)| (b.important, *ib).cmp(&(a.important, *ia)));
+        indexed
+            .sort_by_key(|(index, declaration)| std::cmp::Reverse((declaration.important, *index)));
         indexed
             .into_iter()
             .map(|(_, declaration)| declaration)
@@ -1651,14 +1652,14 @@ pub fn downscale_image(image: &CaptureImage, factor: u32) -> Result<CaptureImage
     if factor <= 1 {
         return Ok(image.clone());
     }
-    if image.width % factor != 0 || image.height % factor != 0 {
+    if !image.width.is_multiple_of(factor) || !image.height.is_multiple_of(factor) {
         return Err(CommandError::invalid_capture_image(format!(
             "{}x{} is not a multiple of {factor}",
             image.width, image.height
         )));
     }
     let (width, height) = (image.width / factor, image.height / factor);
-    let samples = (factor * factor) as u32;
+    let samples = factor * factor;
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {

@@ -584,12 +584,13 @@ impl Engine {
                 _ => {
                     let measure = nautaz_theme::CANOPY_OVERLAY.measure;
                     let ink = [measure.r, measure.g, measure.b];
-                    let mut rgba = vec![0u8; mask.len() * 4];
-                    for (pixel, different) in rgba.chunks_exact_mut(4).zip(&mask) {
-                        if *different {
-                            pixel.copy_from_slice(&[ink[0], ink[1], ink[2], 255]);
-                        }
-                    }
+                    let rgba: Vec<u8> = mask
+                        .iter()
+                        .flat_map(|different| match different {
+                            true => [ink[0], ink[1], ink[2], 255],
+                            false => [0; 4],
+                        })
+                        .collect();
                     CaptureImage::new(fit.width, fit.height, rgba)?
                 }
             };
