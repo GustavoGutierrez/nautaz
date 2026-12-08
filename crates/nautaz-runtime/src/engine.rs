@@ -86,13 +86,17 @@ pub struct FakeEngine {
     pub close_all_called: bool,
     pub handler: Handler,
     /// Spec 043-A: answers `sync_sample` (absent = unsupported).
-    pub sampler: Option<Box<dyn FnMut(&str, bool) -> Result<SyncSample, CommandError> + Send>>,
+    pub sampler: Option<Sampler>,
     /// Spec 043-A: answers `scroll_follow` (absent = unsupported).
-    pub follower: Option<Box<dyn FnMut(&ScrollApply) -> Result<ScrollFollow, CommandError> + Send>>,
+    pub follower: Option<Follower>,
 }
 
 #[cfg(test)]
 type Handler = Box<dyn FnMut(&Command) -> Result<Value, CommandError> + Send>;
+#[cfg(test)]
+type Sampler = Box<dyn FnMut(&str, bool) -> Result<SyncSample, CommandError> + Send>;
+#[cfg(test)]
+type Follower = Box<dyn FnMut(&ScrollApply) -> Result<ScrollFollow, CommandError> + Send>;
 
 #[cfg(test)]
 impl FakeEngine {

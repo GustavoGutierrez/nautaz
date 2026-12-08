@@ -1176,7 +1176,7 @@ mod tests {
             Ok(SyncSample {
                 navigation_id: entry.navigation_id,
                 url: entry.url.clone(),
-                scroll: scroll.then(|| nautaz_protocol::ScrollSample {
+                scroll: scroll.then_some(nautaz_protocol::ScrollSample {
                     navigation_id: entry.navigation_id,
                     top: entry.top,
                     scroll_height: entry.height,
