@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line (spec 042, slice A), accessibility and layout audits per viewport (spec 043, slice B), a portable QA report to share (spec 044, slice A) and a new Settings window.
+Guided agent connection from the command line (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), accessibility and layout audits per viewport (spec 043, slice B), a portable QA report to share (spec 044, slice A) and a new Settings window.
 
 ### Added
 
@@ -64,6 +64,23 @@ Guided agent connection from the command line (spec 042, slice A), accessibility
   presets in one click, the members sit together in the mosaic with a badge and a leader
   marker, a bar toggles scroll, URL and independent/synced mode, and Settings has a new
   «Viewports» section. CLI and socket only (no MCP yet).
+- Supervision (spec 042, slice B): `nautaz mcp`, `nautaz cli` and `nautaz gherkin` tag each
+  request with their client (the MCP host's `clientInfo` name, one session per `nautaz mcp`
+  process; the CLI can name itself with `NAUTAZ_CLIENT_NAME`). `activity` entries say who
+  (`client`, `via`, `connection`) and filter by it (`from`); the window shows a chip naming the
+  last client that changed each space («Cliente local» without identity, «Tú (ventana)» for
+  you) and the inspector's Activity tab filters by it. `connections` lists the clients and
+  pauses (`CONNECTION_PAUSED`, nothing applied; reads still work), resumes or revokes
+  (`CONNECTION_REVOKED` until it reconnects) one, also from the new Settings section
+  «Agents». The name is self-reported and spoofable: it grants nothing, leases stay the only
+  authority. Not in MCP yet.
+- Named QA profiles (spec 042, slice B): `profiles` creates, lists and deletes (with
+  `confirm`) profiles with their own cookies and storage that survive restarts, and
+  `space.create {profile}` opens a space on one. Sign in once from the window (Settings «QA
+  profiles» → Open space, then «Manual control» in the space menu to click and type in the
+  page), close the space and the session is saved. One profile is open in one space at a time,
+  also across Nautaz processes (`PROFILE_BUSY`); spaces without a profile never see its data.
+  Session cookies are kept for 30 days after the space closes. Not in MCP yet.
 
 ### Changed
 

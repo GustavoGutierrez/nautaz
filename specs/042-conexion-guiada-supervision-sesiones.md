@@ -1,6 +1,6 @@
 # 042 — Conexión guiada de agentes, supervisión y sesiones
 
-> **Estado:** in-progress — 2026-12-08 — corte 042-A en ejecución (CLI `nautaz connect`/`nautaz doctor` y asistente «Conectar mi agente»); 042-B y 042-C sin empezar.
+> **Estado:** in-progress — 2026-12-08 — 042-A: CLI `nautaz connect`/`nautaz doctor` hecha, falta el asistente «Conectar mi agente»; 042-B hecho en Linux (supervisión C04 y perfiles de QA C05 por protocolo, CLI y ventana; falta el alcance MCP); 042-C sin empezar.
 
 ## Objetivo y alcance
 
@@ -50,6 +50,33 @@ La conexión se apoya en el MCP stdio existente. Quedan fuera de P0 el servicio 
 - Paquete 0.7.0: `doctor` pasa las cuatro etapas (marcador leído en 339 ms, espacio de prueba cerrado) con el lanzador del bundle.
 - Desviaciones: la huella de los destinos por CLI (Claude Code usuario, Codex) es la de la entrada `nautaz`, no la del archivo, porque el cliente reescribe su archivo; `agentConnected` cuenta cualquier petición del host (también `initialize`); Cursor real sin verificar (no instalado en esta máquina; la tabla de nombres admite `cursor*`).
 - Pendiente de 042-A: asistente «Conectar mi agente» en la ventana (sección «Agentes» del modal «Ajustes»), umbral de usabilidad con personas.
+
+## Diseño de 042-B (decisiones, 2026-12-08)
+
+- **Etiqueta de cliente.** El sobre admite `client {id, kind: mcp|cli|gherkin, name?, version?}` (miembros desconocidos = `COMMAND_ERROR`). `nautaz mcp` usa un id por proceso (`mcp-<aleatorio>`, una sesión MCP) con el `clientInfo` del host; `nautaz cli` el id `cli` (o `NAUTAZ_CLIENT_ID`) y `NAUTAZ_CLIENT_NAME`; `nautaz gherkin` su propio id y `nautaz-gherkin`. El host sanea la etiqueta y deriva la **procedencia** `{client, via, connection}`: `client` = nombre del host, `local` sin identidad (o con un nombre reservado: `user`, `local`, `ui`, `stdin`, `window`, `nautaz`) y `user` para la ventana; `via` = `mcp`/`cli`/`gherkin`/`socket`/`stdin`/`ui`. Lógica pura en `nautaz-protocol/src/connections.rs` (TDD `s042b_c04_*`).
+- **Atribución, nunca autoridad.** La etiqueta la declara el cliente y se puede falsear: sirve para mostrar quién actuó y para pausar o revocar esa sesión. Ningún nombre salta un lease (probado con un nombre falsificado contra un espacio reclamado). Los leases siguen siendo la única autorización.
+- **Pausa y revocación.** Registro en el host (`ConnectionRegistry`, máx. 64 conexiones, la activa menos reciente sale primero). Pausa: las mutaciones nuevas de esa conexión reciben `CONNECTION_PAUSED` antes del motor, sin efecto; lecturas, `wait`, `cancel`, `space.release` y `connections` siguen. Reanudar es explícito. Revocar: toda petición nueva recibe `CONNECTION_REVOKED` hasta que el cliente se reconecte (otra sesión MCP = otra conexión). Un comando en curso nunca se interrumpe: termina, o `cancel` lo para (misma semántica de cancelación de siempre). El carril lateral de la ventana admite también contra el registro.
+- **Actividad.** Cada entrada `command` lleva `client`/`via`/`connection`; `activity {from:[…]}` filtra por etiqueta. `connections` (`list`/`pause`/`resume`/`revoke`) sin espacio ni lease.
+- **Perfiles de QA.** Comando `profiles` (`list`/`create`/`delete` con `confirm:true`; nombres `[a-z0-9][a-z0-9_-]{0,39}`, máx. 32) y `space.create {profile}`; almacén `NAUTAZ_QA_PROFILES_DIR` > `$XDG_DATA_HOME/nautaz/qa-profiles` > `~/.local/share/nautaz/qa-profiles` (0700). Un perfil se abre en un solo espacio: reclamo en el proceso y `flock` entre procesos (`PROFILE_BUSY`). CEF solo acepta contextos en disco que sean hijos directos de `root_cache_path` y no sigue enlaces, así que el espacio trabaja sobre una **copia** `<root>/qa-profile-<nombre>` (sin cachés) que se guarda de vuelta de forma atómica al cerrar (también en `shutdown`); el contexto se crea con `persist_session_cookies` y se espera `on_request_context_initialized` (10 s, `PROFILE_UNAVAILABLE`); antes de cerrar se vuelcan las cookies (`flush_store`, ≤ 2 s). Chromium borra las cookies de sesión al cargar el almacén fuera de una restauración de sesión, así que se guardan con caducidad a 30 días del cierre.
+- **Ventana.** Distintivo «quién actúa» en la cabecera de cada panel (con aviso «no da permisos» y estado en pausa/revocada) y del perfil de QA; filtro por procedencia en la pestaña Actividad; secciones «Agentes» (Pausar/Reanudar/Revocar con confirmación en línea) y «Perfiles de QA» (crear, abrir espacio, borrar con confirmación) en «Ajustes»; «Control manual» y «Cerrar espacio» en el menú «…» del panel: clic, texto, teclas de edición y rueda van a la página como tareas con `source:"ui"` (actividad «user»), Esc sale. Hook stdin `ui.supervision` y `ui.view` (`actors`, `profiles`, `supervision`, `inspector.activityFrom`/`activitySources`) para el E2E.
+- **MCP.** El catálogo está en 14 739 de 14 750 B: `connections`, `profiles` y `profile` en `workspace create` quedan pendientes (abajo).
+
+## Evidencia de 042-B (2026-12-08)
+
+- `cargo test --locked` 913 (TDD `s042b_*`: etiqueta saneada y nombres reservados, colisión de nombres, límites del registro, pausa/revocación sin efecto, la etiqueta nunca concede un lease, nombres de perfil, reclamos, copia y guardado de vuelta, `flock`), `-p nautaz-desktop` 162 (modelo puro de distintivos, filas, edades, filtro de actividad, teclas y coordenadas del control manual); clippy y fmt como en el CI.
+- `examples/e2e_s3_supervision042b.py` 53/0 headless (dos sesiones MCP reales con `clientInfo` distinto + CLI: procedencias distintas en `activity`, filtro `from`, pausa sin efecto, reanudar, revocar y reconectar, nombre falsificado bloqueado por el lease, `NAUTAZ_CLIENT_NAME`; perfiles: carpeta 0700, `PROFILE_EXISTS`, `PROFILE_BUSY` en el mismo y en otro proceso, borrado protegido, cookie persistente y de sesión tras reiniciar el daemon, espacio temporal sin las cookies del perfil).
+- `examples/e2e_s3_supervision_ui.py` 28/0 en la ventana (`DISPLAY=:1`): distintivos «claude-code»/«Cliente local»/«codex-mcp-client · en pausa»/«Tú (ventana)», filtro de Actividad, «Agentes» con pausa, reanudar y revocar confirmado, «Perfiles de QA» con crear, abrir espacio (distintivo), ocupado para un segundo espacio, control manual (clic, texto, Enter registrados como «user»), cierre que libera el perfil y borrado confirmado. Capturas en oscuro/claro y ES/EN revisadas.
+- Regresiones: `e2e_s2_mcp.py --headless` 73/73, `e2e_s3_activity.py` 29/0, `e2e_s3_connect042.py` 53/0/0, `e2e_s2_profiles.py` 21/21, `e2e_s3_artifacts_ui.py` 45/0, `e2e_s2.py --headless` 171/171; `check_examples.py` 518/0.
+- Defecto encontrado y corregido: las cookies de sesión se perdían en la segunda apertura del perfil (Chromium las borra al cargar el almacén); ahora se conservan 30 días.
+
+**Pendiente de 042-B.**
+
+- Alcance MCP: `connections`, `profiles` y `profile` en `workspace create` (el catálogo no tiene margen; necesita recortar texto o subir el tope).
+- La identidad se puede falsear: cualquier proceso local con acceso al socket puede declarar el nombre de otro cliente. Es atribución, no autenticación.
+- Un proceso que muere con un espacio de perfil abierto deja el perfil como estaba al abrirlo (la copia de trabajo se descarta en el siguiente arranque).
+- Los espacios hijos de popups y la recuperación tras un fallo del renderer no heredan el perfil.
+- La UI no indica todavía si un plan ya emitido quedó aplicado en parte al pausar (el plan en curso termina).
+- Prueba con dos hosts reales a la vez (Claude Code y Codex) sobre la ventana; el E2E usa sesiones MCP reales de `nautaz mcp` con `clientInfo` simulado.
 
 **Dependencias y decisiones abiertas.** Validar los mecanismos de instalación en las versiones soportadas de cada host. La cobertura de clientes adicionales se amplía con el mismo adaptador tras completar P0. La puerta de entrada en macOS sin ventana se ofrece vía CLI y documentación del paquete; la 045 habilita paridad visual al completar el escritorio.
 

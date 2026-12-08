@@ -13,7 +13,8 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [0.7.0] - 2026-12-08
 
-Conexión guiada de agentes desde la línea de órdenes (spec 042, corte A), auditorías de
+Conexión guiada de agentes desde la línea de órdenes (spec 042, corte A), supervisión de quién
+actúa y perfiles de QA con nombre (spec 042, corte B), auditorías de
 accesibilidad y maquetación por viewport (spec 043, corte B), un informe de QA portátil para
 compartir (spec 044, corte A) y una ventana de Ajustes nueva.
 
@@ -70,6 +71,25 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   con una etiqueta y la marca del conductor, una barra activa scroll, URL y el modo
   independiente/sincronizado, y Ajustes tiene la sección «Viewports». Solo CLI y socket (aún
   sin MCP).
+
+- Supervisión (spec 042, corte B): `nautaz mcp`, `nautaz cli` y `nautaz gherkin` marcan cada
+  petición con su cliente (el nombre `clientInfo` del host MCP, una sesión por proceso de
+  `nautaz mcp`; la CLI puede nombrarse con `NAUTAZ_CLIENT_NAME`). Las entradas de `activity`
+  dicen quién (`client`, `via`, `connection`) y se filtran por ello (`from`); la ventana muestra
+  un distintivo con el último cliente que cambió cada espacio («Cliente local» sin identidad,
+  «Tú (ventana)» para ti) y la pestaña Actividad del inspector filtra por procedencia.
+  `connections` lista los clientes y pausa (`CONNECTION_PAUSED`, sin aplicar nada; las
+  lecturas siguen), reanuda o revoca (`CONNECTION_REVOKED` hasta que se reconecte) uno, también
+  desde la nueva sección «Agentes» de Ajustes. El nombre lo declara el cliente y se puede
+  falsear: no da permisos; los leases siguen siendo la única autoridad. Aún no está en MCP.
+- Perfiles de QA con nombre (spec 042, corte B): `profiles` crea, lista y borra (con `confirm`)
+  perfiles con sus propias cookies y almacenamiento que sobreviven a los reinicios, y
+  `space.create {profile}` abre un espacio sobre uno. Se inicia sesión una vez desde la ventana
+  (Ajustes «Perfiles de QA» → Abrir espacio, y «Control manual» en el menú del espacio para
+  hacer clic y escribir en la página), se cierra el espacio y la sesión queda guardada. Un
+  perfil se abre en un solo espacio a la vez, también entre procesos de Nautaz
+  (`PROFILE_BUSY`); los espacios sin perfil nunca ven sus datos. Las cookies de sesión se
+  conservan 30 días tras cerrar el espacio. Aún no está en MCP.
 
 ### Cambiado
 
