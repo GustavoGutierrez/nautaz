@@ -49,7 +49,13 @@ document.getElementById('reject').onclick = () => { banner.hidden = true; docume
 document.getElementById('accept').onclick = () => { banner.hidden = true; document.title = 'accepted'; };
 </script>"""
 
-PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED, "/consent": CONSENT}
+# Spec 043 over MCP: an image without alt (img.alt fails) and a button with a known style.
+REVIEW = """<!doctype html><meta charset="utf-8"><title>review</title>
+<style>.cta{color:rgb(255, 255, 255);background:rgb(0, 64, 128);padding:8px}</style>
+<main><img class="hero" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40">
+<button class="cta">Buy</button></main>"""
+
+PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED, "/consent": CONSENT, "/review": REVIEW}
 reports = {}
 report_lock = threading.Lock()
 
@@ -303,7 +309,7 @@ def main():
             legacy_hints,
         )
         list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
-        check("021/026/027/032/041/043 tools/list under 14 750 bytes", list_bytes <= 14750, list_bytes)
+        check("021/026/027/032/041/043/044 tools/list under 14 750 bytes", list_bytes <= 14750, list_bytes)
         by_tool = {tool["name"]: tool for tool in listed["result"]["tools"]}
         def enum_of(name, *path):
             node = by_tool[name]["inputSchema"]["properties"]
@@ -320,6 +326,14 @@ def main():
             and not any(word in json.dumps(listed["result"]) for word in ('"pause"', '"revoke"', '"resume"', '"setPreset"', '"resetPresets"', '"delete"')),
             {name: enum_of(name, "action") for name in by_tool if name != "run"},
         )
+        run_step = by_tool["run"]["inputSchema"]["properties"]["steps"]["items"]["properties"]
+        check("043 catalog: run audit steps, simulations, style expect; observe audit assert is a boolean",
+              "audit" in run_step["op"]["enum"]
+              and {"forcedColors", "contrast", "reducedTransparency", "visionDeficiency", "clear", "rules",
+                   "properties", "expect", "pseudo", "state"} <= set(run_step)
+              and "boolean" in by_tool["observe"]["inputSchema"]["properties"]["assert"]["type"]
+              and "promote" not in json.dumps(listed["result"]),
+              sorted(run_step))
         check("043-A workspace annotations: open world (group create loads pages)",
               legacy_hints["workspace"].get("openWorldHint") is True
               and legacy_hints["inspect"].get("openWorldHint") is False, legacy_hints)
@@ -478,6 +492,91 @@ def main():
         check("026 inspect trace status", trace_status.get("active") is False, trace_status)
         tool("act", {"action": "route", "space": space, "route": {"action": "clear"}})
         tool("act", {"action": "emulation", "space": space, "emulation": {"reset": True}})
+
+        # Spec 043 over MCP: review simulations (act emulation), audit assert and its checks
+        # (observe + run), canopy style expect (inspect), report sections replay/case.
+        tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "start"})
+        tool("act", {"action": "navigate", "space": space, "url": base + "/review"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "review", 10)
+        _, simulated = tool("act", {"action": "emulation", "space": space, "emulation": {
+            "forcedColors": "active", "contrast": "more", "reducedTransparency": "reduce",
+            "visionDeficiency": "deuteranopia"}})
+        state = simulated.get("emulation", {})
+        check("043 act emulation simulations",
+              state.get("forcedColors") == "active" and state.get("visionDeficiency") == "deuteranopia"
+              and state.get("contrast") == "more" and state.get("reducedTransparency") == "reduce", simulated)
+        _, cleared = tool("act", {"action": "emulation", "space": space, "emulation": {"clear": ["forcedColors", "contrast"]}})
+        state = cleared.get("emulation", {})
+        check("043 act emulation clear keeps the other simulations",
+              "forcedColors" not in state and "contrast" not in state
+              and state.get("visionDeficiency") == "deuteranopia", cleared)
+        bad_sim = rpc("tools/call", {"name": "act", "arguments": {"action": "emulation", "space": space,
+                                                                   "emulation": {"visionDeficiency": "sepia"}}})
+        check("043 unknown simulation value -> invalid params (-32602)", bad_sim.get("error", {}).get("code") == -32602, bad_sim)
+        _, sim_plan = tool("run", {"space": space, "steps": [
+            {"op": "emulation", "forcedColors": "active"}, {"op": "emulation", "clear": ["forcedColors", "visionDeficiency",
+                                                                                      "reducedTransparency"]}]})
+        check("043 run emulation steps with a simulation and clear", sim_plan.get("completed") is True, sim_plan)
+        _, audited = tool("observe", {"action": "audit", "space": space, "rules": ["img.alt"]})
+        failing = [f for f in audited.get("findings", []) if f.get("status") == "fail"]
+        finding_check = (failing[0] if failing else {}).get("check") or {}
+        check("043 observe audit finds the image without alt with its re-runnable check",
+              len(failing) == 1 and finding_check.get("op") == "audit" and finding_check.get("assert") is True, audited)
+        asserted, asserted_body = tool("observe", {"action": "audit", "space": space, "rules": ["img.alt"],
+                                                  "selector": "img.hero", "assert": True})
+        check("043 observe audit assert -> isError EXPECT_FAILED auditFailed",
+              asserted.get("isError") is True and asserted_body.get("error", {}).get("code") == "EXPECT_FAILED"
+              and asserted_body["error"].get("details", {}).get("reason") == "auditFailed", asserted_body)
+        _, passing = tool("observe", {"action": "audit", "space": space, "rules": ["name.interactive"], "assert": True})
+        check("043 observe audit assert passes when no rule fails", passing.get("summary", {}).get("fail") == 0, passing)
+        wrong_assert = rpc("tools/call", {"name": "observe", "arguments": {"action": "audit", "space": space,
+                                                                          "assert": {"kind": "text"}}})
+        check("043 audit assert must be a boolean (-32602)", wrong_assert.get("error", {}).get("code") == -32602, wrong_assert)
+        _, styled = tool("inspect", {"action": "canopy", "space": space, "canopy": {
+            "action": "style", "selector": ".cta", "properties": ["color"], "expect": {"color": "rgb(255, 255, 255)"}}})
+        check("043 inspect canopy style expect passes", styled.get("total") == 1, styled)
+        mismatch, mismatch_body = tool("inspect", {"action": "canopy", "space": space, "canopy": {
+            "action": "style", "selector": ".cta", "expect": {"color": "rgb(1, 2, 3)"}}})
+        check("043 inspect canopy style expect mismatch -> EXPECT_FAILED styleMismatch",
+              mismatch.get("isError") is True and mismatch_body.get("error", {}).get("code") == "EXPECT_FAILED"
+              and mismatch_body["error"].get("details", {}).get("reason") == "styleMismatch", mismatch_body)
+        style_through_act = rpc("tools/call", {"name": "act", "arguments": {"action": "canopy", "space": space, "canopy": {
+            "action": "style", "selector": ".cta", "expect": {"color": "red"}}}})
+        check("043 canopy style expect through act -> invalid params (-32602)",
+              style_through_act.get("error", {}).get("code") == -32602, style_through_act)
+        checks_plan, checks_body = tool("run", {"space": space, "stopOnError": False, "steps": [
+            {"op": "canopy", "action": "style", "selector": ".cta", "properties": ["color"],
+             "expect": {"color": "rgb(255, 255, 255)"}},
+            {"op": "audit", "rules": ["name.interactive"], "assert": True},
+            finding_check or {"op": "audit", "rules": ["img.alt"], "assert": True}]})
+        plan_text = json.dumps(checks_body)
+        plan_steps = checks_body.get("steps") or checks_body.get("error", {}).get("details", {}).get("steps") or []
+        check("043 run: style expect and audit assert steps pass, the finding's check fails while the defect is there",
+              len(plan_steps) == 3 and plan_steps[0].get("ok") is True and plan_steps[1].get("ok") is True
+              and plan_steps[2].get("ok") is False and "auditFailed" in plan_text, (checks_plan.get("isError"), checks_body))
+        tool("act", {"action": "emulation", "space": space, "emulation": {"reset": True}})
+        tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "stop"})
+        _, preview = tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "exportPreview",
+                                      "report": {"format": "html", "sections": {"replay": False, "case": False}}})
+        _, exported = tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "export",
+                                       "report": {"format": "html", "expect": preview.get("manifestHash", ""),
+                                                  "sections": {"replay": False, "case": False}}})
+        hidden_path = pathlib.Path(exported.get("report", {}).get("path", "/nonexistent"))
+        # The export of a session rewrites the same report.html: read it before the next one.
+        hidden_text = hidden_path.read_text() if hidden_path.exists() else ""
+        _, full_export = tool("inspect", {"action": "evidence", "space": space, "evidenceAction": "export",
+                                          "report": {"format": "html"}})
+        full_html = pathlib.Path(full_export.get("report", {}).get("path", "/nonexistent"))
+        check("044-B report sections: replay and case hidden on request, present by default",
+              hidden_text and full_html.exists()
+              and 'id="replay"' not in hidden_text and 'id="case"' not in hidden_text
+              and 'id="replay"' in full_html.read_text() and 'id="case"' in full_html.read_text(),
+              (exported, full_export))
+        bad_section = rpc("tools/call", {"name": "inspect", "arguments": {"action": "evidence", "space": space,
+                                                                         "evidenceAction": "export",
+                                                                         "report": {"sections": {"summary": False}}}})
+        check("044-B a section that cannot be hidden -> invalid params (-32602)",
+              bad_section.get("error", {}).get("code") == -32602, bad_section)
 
         # Spec 032 R2: claim/release through workspace; the token is returned once.
         _, claimed = tool("workspace", {"action": "claim", "space": space, "owner": "mcp-e2e", "ttlMs": 60000})
@@ -772,6 +871,24 @@ def main():
             {"op": "expect", "assert": {"kind": "title", "title": "Submitted"}}]})
         check("029 modern run with an expect step",
               mplan.get("isError") is False and mplan.get("structuredContent", {}).get("completed") is True, mplan)
+        tool("act", {"action": "navigate", "space": space, "url": base + "/review"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "review", 10)
+        msim = mtool("act", {"action": "emulation", "space": space, "emulation": {"visionDeficiency": "protanopia"}})
+        check("043 modern act emulation simulation in structuredContent",
+              msim.get("isError") is False
+              and msim.get("structuredContent", {}).get("emulation", {}).get("visionDeficiency") == "protanopia", msim)
+        mclear = mtool("act", {"action": "emulation", "space": space, "emulation": {"clear": ["visionDeficiency"]}})
+        check("043 modern act emulation clear",
+              "visionDeficiency" not in mclear.get("structuredContent", {}).get("emulation", {}), mclear)
+        maudit = mtool("observe", {"action": "audit", "space": space, "rules": ["img.alt"], "assert": True})
+        check("043 modern observe audit assert -> isError EXPECT_FAILED, no structuredContent",
+              maudit.get("isError") is True and "structuredContent" not in maudit
+              and "auditFailed" in maudit["content"][0]["text"], maudit)
+        msection = mtool("inspect", {"action": "evidence", "space": space, "evidenceAction": "exportPreview",
+                                     "report": {"sections": {"summary": False}}})
+        check("044-B modern era: a section that cannot be hidden is an INVALID_ARGUMENT tool error",
+              msection.get("isError") is True and "INVALID_ARGUMENT" in msection["content"][0]["text"], msection)
+        tool("act", {"action": "navigate", "space": space, "url": base + "/submitted"})
         mworkspace = next((t for t in mtools if t["name"] == "workspace"), {})
         mprofiles = mtool("workspace", {"action": "profiles"})
         check("042-B/043-A modern era: same new actions, profiles list in structuredContent",
