@@ -256,14 +256,12 @@ pub fn highlight_command(space: &str, row: &AuditRow) -> Option<Command> {
     let mut params = json!({"space": space, "action": "highlight", "label": row.rule_id});
     if let Some(reference) = &row.reference {
         params["ref"] = json!(reference);
-    } else if let Some(selector) = row
-        .selector
-        .as_ref()
-        .filter(|_| !row.locator.contains("››"))
-    {
-        params["selector"] = json!(selector);
     } else {
-        return None;
+        let selector = row
+            .selector
+            .as_ref()
+            .filter(|_| !row.locator.contains("››"))?;
+        params["selector"] = json!(selector);
     }
     command("canopy", params).ok()
 }
