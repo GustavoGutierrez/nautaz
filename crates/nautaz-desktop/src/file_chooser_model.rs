@@ -237,6 +237,9 @@ pub struct Request {
     pub start: Option<PathBuf>,
     /// X11 window id of the Nautaz window (the portal's `parent_window`).
     pub parent_xid: Option<u32>,
+    /// Spec 042-A: pick a folder (the project of «Conectar mi agente») instead of a file;
+    /// no file filters then.
+    pub directory: bool,
 }
 
 /// `parent_window` of the portal: `x11:<hex id>`, or empty when unknown (Wayland).
@@ -259,14 +262,20 @@ pub fn zenity_args(request: &Request) -> Vec<OsString> {
         "--file-selection".into(),
         "--modal".into(),
         format!("--title={}", request.title).into(),
-        format!(
-            "--file-filter={} | {}",
-            clean(&request.images),
-            image_globs().join(" ")
-        )
-        .into(),
-        format!("--file-filter={} | *", clean(&request.all)).into(),
     ];
+    if request.directory {
+        args.push("--directory".into());
+    } else {
+        args.push(
+            format!(
+                "--file-filter={} | {}",
+                clean(&request.images),
+                image_globs().join(" ")
+            )
+            .into(),
+        );
+        args.push(format!("--file-filter={} | *", clean(&request.all)).into());
+    }
     if let Some(start) = &request.start {
         // A trailing slash opens the folder itself.
         let mut arg = OsString::from("--filename=");
@@ -285,7 +294,11 @@ pub fn kdialog_args(request: &Request) -> Vec<OsString> {
         args.push("--attach".into());
         args.push(xid.to_string().into());
     }
-    args.push("--getopenfilename".into());
+    args.push(if request.directory {
+        "--getexistingdirectory".into()
+    } else {
+        "--getopenfilename".into()
+    });
     args.push(
         request
             .start
@@ -293,6 +306,9 @@ pub fn kdialog_args(request: &Request) -> Vec<OsString> {
             .map(|p| p.as_os_str().to_owned())
             .unwrap_or_else(|| ".".into()),
     );
+    if request.directory {
+        return args;
+    }
     args.push(
         format!(
             "{}|{}\n*|{}",
@@ -353,6 +369,26 @@ pub fn start_folder(
         return Some(parent.to_path_buf());
     }
     pictures.filter(|p| is_dir(p))
+}
+
+/// Spec 042-A: where a folder chooser starts: the folder already in the field, else its
+/// parent, else the home folder. Only existing folders.
+pub fn folder_start(
+    current: &str,
+    home: Option<PathBuf>,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let current = current.trim();
+    if current.starts_with('/') {
+        let path = Path::new(current);
+        if is_dir(path) {
+            return Some(path.to_path_buf());
+        }
+        if let Some(parent) = path.parent().filter(|p| *p != Path::new("/") && is_dir(p)) {
+            return Some(parent.to_path_buf());
+        }
+    }
+    home.filter(|h| is_dir(h))
 }
 
 /// Whether a chooser answer still belongs to the editor: the same brand is selected and
@@ -558,7 +594,50 @@ mod tests {
             all: "Todos los archivos".into(),
             start: Some(PathBuf::from("/home/ana/Imágenes")),
             parent_xid: Some(0x3a0_0007),
+            directory: false,
         }
+    }
+
+    #[test]
+    fn s042_folder_chooser_starts_in_the_typed_folder() {
+        let dirs = [
+            "/home/ana",
+            "/home/ana/Mis proyectos",
+            "/home/ana/Mis proyectos/web",
+        ];
+        let is_dir = |p: &Path| dirs.iter().any(|d| Path::new(d) == p);
+        let home = Some(PathBuf::from("/home/ana"));
+        assert_eq!(
+            folder_start("/home/ana/Mis proyectos/web", home.clone(), is_dir),
+            Some(PathBuf::from("/home/ana/Mis proyectos/web"))
+        );
+        assert_eq!(
+            folder_start(" /home/ana/Mis proyectos/nuevo ", home.clone(), is_dir),
+            Some(PathBuf::from("/home/ana/Mis proyectos"))
+        );
+        assert_eq!(folder_start("relativa", home.clone(), is_dir), home);
+        assert_eq!(folder_start("", None, is_dir), None);
+    }
+
+    #[test]
+    fn s042_folder_choosers_have_no_file_filters() {
+        let mut folder = request();
+        folder.directory = true;
+        folder.start = Some(PathBuf::from("/home/ana/Mis proyectos"));
+        let args: Vec<String> = zenity_args(&folder)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        assert!(args.contains(&"--directory".to_owned()));
+        assert!(!args.iter().any(|a| a.starts_with("--file-filter")));
+        assert!(args.contains(&"--filename=/home/ana/Mis proyectos/".to_owned()));
+        let args: Vec<String> = kdialog_args(&folder)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        assert_eq!(args[4], "--getexistingdirectory");
+        assert_eq!(args[5], "/home/ana/Mis proyectos");
+        assert_eq!(args.len(), 6);
     }
 
     #[test]

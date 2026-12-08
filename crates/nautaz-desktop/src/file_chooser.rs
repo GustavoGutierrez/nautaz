@@ -405,8 +405,13 @@ mod portal {
         options.insert("accept_label", Variant::from(request.accept.as_str()));
         options.insert("modal", Variant::from(true));
         options.insert("multiple", Variant::from(false));
-        options.insert("current_filter", Variant::from(filters[0].clone()));
-        options.insert("filters", Variant::from(filters));
+        if request.directory {
+            // FileChooser v3+: a folder instead of a file (older portals ignore it).
+            options.insert("directory", Variant::from(true));
+        } else {
+            options.insert("current_filter", Variant::from(filters[0].clone()));
+            options.insert("filters", Variant::from(filters));
+        }
         if let Some(start) = &request.start {
             options.insert("current_folder", Variant::from(model::portal_folder(start)));
         }

@@ -901,6 +901,7 @@ impl Viewer {
             all: tr_brand(locale, BrandKey::BrowseFilterAll).to_owned(),
             start: file_chooser::start_folder(&current),
             parent_xid: data.parent_xid,
+            directory: false,
         };
         let brand = data.selected.clone();
         let opened = data.chooser.open(ctx, field, brand, request);
