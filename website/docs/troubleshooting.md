@@ -21,7 +21,8 @@ NAUTAZ_LOG=info nautaz serve --headless  # logs to stderr; stdout stays JSON
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `SOCKET_CONNECT` | No window or daemon at that socket after 10 s. | Open the window or run `nautaz serve`; check `--socket`; raise `--connect-timeout`. |
+| `SOCKET_CONNECT` | No window or daemon at that socket after 10 s. | Open the window or run `nautaz serve`; check `--socket`; raise `--connect-timeout`. If only your agent fails, run `nautaz doctor`: `ENDPOINT_ENV_DEPENDENT` means the host starts MCP servers with a scrubbed environment; run `nautaz connect` again, which then writes `--socket`. |
+| Codex asks to approve every tool | `codex exec` needs approval for MCP tool calls. | Approve them, or set `default_tools_approval_mode` for the `nautaz` server in your Codex configuration. |
 | `SOCKET_IO` | The call took more than the 20-second client timeout. | Split the work; the daemon may still be running it. |
 | `SOCKET_BUSY` | Another live process owns the socket. | Use that process, or pick another `--socket`. |
 | `SOCKET_STALE` | A socket file without a listener (a killed process). | Remove the file yourself, then start again. |

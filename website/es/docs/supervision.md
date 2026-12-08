@@ -21,7 +21,7 @@ NAUTAZ_CLIENT_NAME=revision-nocturna nautaz cli navigate '{"space":"SP","url":"h
 
 Dónde se ve:
 
-- **Cabecera del panel**: un distintivo con el cliente que cambió el espacio por última vez.
+- **Cabecera del panel**: un distintivo con el cliente que cambió el espacio por última vez, con su marca y un nombre corto (Claude Code, Codex, Cursor); el tooltip lleva el `clientInfo` exacto y su versión.
   «Cliente local» es un cliente sin identidad; «Tú (ventana)» eres tú, con el Control manual.
 - Pestaña **Actividad** del inspector, filtrada por cliente.
 - `activity` desde la CLI, con `client`, `via` y `connection` en cada entrada y un filtro `from`.

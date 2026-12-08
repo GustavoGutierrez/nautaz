@@ -85,7 +85,7 @@ página antes de seguir. Cancelar no libera un *lease*.
 
 | Plataforma | Ruta por defecto |
 | --- | --- |
-| Linux | `$XDG_RUNTIME_DIR/nautaz/nautaz.sock` (carpeta 0700, socket 0600) |
+| Linux | `$XDG_RUNTIME_DIR/nautaz/nautaz.sock` (carpeta 0700, socket 0600); sin `XDG_RUNTIME_DIR`, `/run/user/<uid>/nautaz/nautaz.sock` si esa carpeta es tuya y 0700 |
 | macOS | `$TMPDIR/nautaz-<usuario>/nautaz.sock` |
 | Windows | `\\.\pipe\nautaz-<usuario>`, solo tu usuario, clientes remotos rechazados |
 

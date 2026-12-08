@@ -84,7 +84,7 @@ look at the page before going on. Cancelling does not release a lease.
 
 | Platform | Default endpoint |
 | --- | --- |
-| Linux | `$XDG_RUNTIME_DIR/nautaz/nautaz.sock` (directory 0700, socket 0600) |
+| Linux | `$XDG_RUNTIME_DIR/nautaz/nautaz.sock` (directory 0700, socket 0600); without `XDG_RUNTIME_DIR`, `/run/user/<uid>/nautaz/nautaz.sock` when that folder is yours and 0700 |
 | macOS | `$TMPDIR/nautaz-<user>/nautaz.sock` |
 | Windows | `\\.\pipe\nautaz-<user>`, only your user, remote clients rejected |
 

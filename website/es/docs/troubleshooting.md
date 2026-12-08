@@ -21,7 +21,8 @@ NAUTAZ_LOG=info nautaz serve --headless  # registros por stderr; stdout sigue si
 
 | Código | Significa | Qué hacer |
 | --- | --- | --- |
-| `SOCKET_CONNECT` | No hay ventana ni daemon en ese socket tras 10 s. | Abre la ventana o ejecuta `nautaz serve`; revisa `--socket`; sube `--connect-timeout`. |
+| `SOCKET_CONNECT` | No hay ventana ni daemon en ese socket tras 10 s. | Abre la ventana o ejecuta `nautaz serve`; revisa `--socket`; sube `--connect-timeout`. Si solo falla tu agente, ejecuta `nautaz doctor`: `ENDPOINT_ENV_DEPENDENT` significa que el host arranca los servidores MCP con el entorno vacío; vuelve a ejecutar `nautaz connect`, que entonces escribe `--socket`. |
+| Codex pide aprobar cada herramienta | `codex exec` pide aprobación para las llamadas a herramientas MCP. | Apruébalas, o configura `default_tools_approval_mode` para el servidor `nautaz` en tu configuración de Codex. |
 | `SOCKET_IO` | La llamada superó los 20 segundos del cliente. | Divide el trabajo; puede que el daemon aún lo esté haciendo. |
 | `SOCKET_BUSY` | Otro proceso vivo tiene el socket. | Usa ese proceso o elige otro `--socket`. |
 | `SOCKET_STALE` | Un archivo de socket sin nadie escuchando (un proceso terminado a la fuerza). | Borra el archivo tú y vuelve a arrancar. |

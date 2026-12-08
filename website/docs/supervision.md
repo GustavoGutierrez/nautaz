@@ -21,7 +21,7 @@ NAUTAZ_CLIENT_NAME=nightly-check nautaz cli navigate '{"space":"SP","url":"https
 
 Where you see it:
 
-- **Panel header**: a chip with the client that last changed the space. «Local client» means a
+- **Panel header**: a chip with the client that last changed the space, shown with its mark and a short name (Claude Code, Codex, Cursor); the tooltip has the exact `clientInfo` and version. «Local client» means a
   client without identity; «You (window)» means you, through Manual control.
 - **Activity** tab of the inspector, filtered by client.
 - `activity` from the CLI, with `client`, `via` and `connection` on each entry and a `from`
