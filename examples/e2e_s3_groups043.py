@@ -21,6 +21,7 @@ headless, local fixtures only, no network).
   G11 SPA shell (the document does not scroll, a `main` with overflow:auto does): the
       dominant container is synced by anchor (same section, same offset from the
       container's top) and by fraction without ids; the documents never move; no bounce.
+  G12 measured limit: a scroller inside an iframe (same-origin app shell) is not synced.
   G10 closing the leader promotes the next member; closing down to one dissolves the group
       and leaves the last space open. `dissolve` keeps or closes the spaces.
 
@@ -120,6 +121,23 @@ show(); main.addEventListener('scroll', show);
 </script>"""
 
 
+# Spec 043-A limit (measured): an app shell whose scroller is a same-origin iframe. The
+# inner document reports its scroll in the top title (same origin, so it may).
+SPAFRAME = """<!doctype html><html lang=es><meta charset=utf-8><title>y=0</title>
+<style>html,body{margin:0;height:100%;overflow:hidden}
+iframe{display:block;width:100%;height:100vh;border:0}</style>
+<iframe src="/inner" title="app"></iframe>"""
+
+INNER = """<!doctype html><html lang=es><meta charset=utf-8>
+<style>body{margin:0;font:16px sans-serif}section{height:600px;border-bottom:1px solid #ccc}</style>
+__SECTIONS__
+<script>
+const show = () => { parent.document.title = 'y=' + Math.round(scrollY) +
+  ';max=' + (document.documentElement.scrollHeight - innerHeight); };
+show(); addEventListener('scroll', show);
+</script>"""
+
+
 def serve():
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -133,6 +151,11 @@ def serve():
                 body = ANCHORS.replace("__SECTIONS__", sections)
             elif path == "/plain":
                 body = PLAIN
+            elif path == "/spaframe":
+                body = SPAFRAME
+            elif path == "/inner":
+                body = INNER.replace("__SECTIONS__", "\n".join(
+                    f"<section id=s{i}><h2>Sección {i}</h2></section>" for i in range(1, 21)))
             elif path == "/spa":
                 if params.get("ids") == "0":
                     sections = "<div class=plain></div>"
@@ -440,6 +463,23 @@ def run(app, base, r, work):
                             and abs(int(t["y"]) - fraction * int(t["max"])) <= 3, 5) for s in spaces[1:]]
     r.check("G11 SPA without ids: followers land on the same fraction of their container",
             all(f[0] for f in followers), {"leader": lead, "followers": [f[1] for f in followers]})
+    group(app, action="sync", group=view["id"], scroll=False)
+
+    # G12 (documented limit): a scroller inside an iframe is not synced; measured here.
+    for space in spaces:
+        app.call("navigate", {"space": space, "url": f"{base}/spaframe"})
+        load(app, space)
+    time.sleep(0.8)
+    group(app, action="sync", group=view["id"], scroll=True)
+    time.sleep(0.4)
+    for _ in range(6):
+        app.raw("wheel", {"space": spaces[0], "x": 120, "y": 200, "deltaY": -400})  # wheel: positive = up
+        time.sleep(0.15)
+    moved, lead = wait_title(app, spaces[0], lambda t: int(t.get("y", 0)) > 0, 3)
+    time.sleep(1.5)
+    still = [title_of(app, s).get("y") for s in spaces[1:]]
+    r.check("G12 iframe shell (measured limit): the leader's iframe scrolls, followers stay at 0",
+            moved and all(y == "0" for y in still), {"leader": lead, "followers": still})
     group(app, action="sync", group=view["id"], scroll=False)
 
     # G10: leader removal and dissolution.
