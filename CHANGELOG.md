@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), responsive review groups and accessibility and layout audits per viewport (spec 043, slices A and B), a portable QA report to share (spec 044, slice A) and a new Settings window.
+Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups and accessibility and layout audits per viewport (spec 043, slices A and B), a portable QA report to share (spec 044, slice A) and a new Settings window.
 
 ### Added
 
@@ -99,6 +99,23 @@ Guided agent connection from the command line and the window (spec 042, slice A)
   Session cookies are kept for 30 days after the space closes. Over MCP, `workspace profiles`
   lists them and `workspace create {profile}` opens a space on one; creating and deleting
   stay with the user.
+- Popups opened by a space on a QA profile share its profile (cookies and storage, no second
+  claim) and close with it; a space whose renderer crashed keeps its profile and recovers with
+  the sign-in on the next `navigate` (spec 042, slice B).
+- When a client is paused or revoked while one of its commands runs, the command still finishes
+  and `connections list` reports what it applied (`afterPause`: `full`/`partial`/`none`, and the
+  steps done for a plan); Settings › Agents says, for example, «plan running at pause time ·
+  partly applied · steps: 3 of 5».
+- Browser profiles on Windows and macOS (spec 042, slice C): the importer knows their folders
+  (`%LOCALAPPDATA%`, `~/Library/Application Support`) and keys (DPAPI over `Local State` with
+  AES-256-GCM; the Keychain «Safe Storage» item). Windows app-bound cookies (`v20`) are never
+  opened and are counted as `skipped.appBound`. Until a manual test on real systems passes,
+  `cookies import` there answers `COOKIE_UNSUPPORTED_PLATFORM` with the reason and the
+  alternative (a QA profile); `NAUTAZ_COOKIE_IMPORT_PREVIEW=1` enables it as a preview.
+  `capabilities.cookies` says whether import runs and whether it is verified. The window's
+  session section explains it and offers «Open QA profiles», and «Disconnect» says it never
+  touches the source browser or profile. QA profiles live in `%LOCALAPPDATA%\nautaz\qa-profiles`
+  on Windows.
 
 ### Changed
 

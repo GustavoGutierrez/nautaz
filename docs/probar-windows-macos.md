@@ -90,6 +90,99 @@ Ajustes en `%APPDATA%\nautaz`; artefactos en `%LOCALAPPDATA%\nautaz\artifacts`; 
    termina con `UNSUPPORTED_PLATFORM` (pendiente en la spec 034: winit y CEF deben compartir la
    `NSApplication`).
 
+## Spec 042-C: importar una sesión y perfiles de QA
+
+Importar desde un navegador instalado está verificado solo en Linux. En Windows y macOS los
+lectores existen pero `cookies import` responde `COOKIE_UNSUPPORTED_PLATFORM`
+(`reason:"unverified-platform"`, `alternative:"qa-profile"`) hasta que esta prueba pase. Para
+hacerla, arrancar Nautaz con `NAUTAZ_COOKIE_IMPORT_PREVIEW=1` (vista previa, `importVerified:false`).
+Usar **siempre un perfil desechable** del navegador, nunca el habitual.
+
+### Preparar una SPA ficticia y un perfil desechable
+
+1. Guardar como `spa.html` en una carpeta vacía:
+
+   ```html
+   <!doctype html><title>SPA ficticia</title>
+   <p id="who"></p><button id="in">Entrar</button><button id="out">Salir</button>
+   <script>
+   const show = () => who.textContent = document.cookie.includes("demo_session=")
+     ? "Sesión de " + localStorage.getItem("demo_user") : "Sin sesión";
+   document.getElementById("in").onclick = () => {
+     document.cookie = "demo_session=ficticia; Max-Age=2592000; Path=/";
+     localStorage.setItem("demo_user", "ana"); show(); };
+   document.getElementById("out").onclick = () => {
+     document.cookie = "demo_session=; Max-Age=0; Path=/"; localStorage.clear(); show(); };
+   show();
+   </script>
+   ```
+
+2. Servirla: `python -m http.server 8765` (Windows) o `python3 -m http.server 8765` (macOS) en esa
+   carpeta.
+3. Abrir el navegador con un perfil nuevo y entrar en la SPA (`*.localhost` va a 127.0.0.1):
+
+   ```powershell
+   # Windows (Chrome; Edge: "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+   & "C:\Program Files\Google\Chrome\Application\chrome.exe" --user-data-dir="$env:TEMP\nz-042c" http://app.localhost:8765/spa.html
+   ```
+
+   ```bash
+   # macOS (Edge: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
+   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir=/tmp/nz-042c http://app.localhost:8765/spa.html
+   ```
+
+   Pulsar «Entrar»: la página dice «Sesión de ana». **Cerrar el navegador** (en Windows Chrome
+   bloquea el archivo de cookies mientras está abierto).
+
+### Importar
+
+1. Sin la variable, comprobar que no se ofrece: `cli capabilities` → `cookies.import:false` y
+   `cookies.importAvailability.reason:"unverified-platform"`. En Windows, la sección «Sesión del
+   navegador» del menú «…» de un panel explica el motivo y ofrece «Abrir Perfiles de QA».
+2. Arrancar con la vista previa (`$env:NAUTAZ_COOKIE_IMPORT_PREVIEW="1"` en PowerShell,
+   `NAUTAZ_COOKIE_IMPORT_PREVIEW=1 "$NZ" serve` en macOS). `capabilities` → `cookies.import:true`,
+   `importVerified:false`.
+3. `cli cookies '{"action":"sources"}'` (escapar comillas en PowerShell como arriba): lista los
+   navegadores instalados con sus perfiles.
+4. Importar en un espacio nuevo:
+
+   ```text
+   cli space.create '{"viewport":{"width":1024,"height":700}}'
+   cli cookies '{"action":"import","space":"<ID>","from":{"userDataDir":"<carpeta del perfil desechable>","profile":"Default"},"domains":["app.localhost"],"include":["cookies","localStorage"]}'
+   cli navigate '{"space":"<ID>","url":"http://app.localhost:8765/spa.html"}'
+   cli text '{"space":"<ID>"}'
+   ```
+
+   En macOS aparece el diálogo del Llavero («… quiere usar … Chrome Safe Storage»): «Permitir».
+5. **Esperado:** `imported` ≥ 1 y `skipped` sin `decryptFailed`; la página dice «Sesión de ana».
+   Chrome en Windows puede guardar las cookies como `v20` (cifrado ligado a la app): Nautaz no las
+   abre, las cuenta en `skipped.appBound` y no importa nada. Es lo esperado; probar entonces con
+   Edge.
+6. **Quitar la sesión:** `cli cookies '{"action":"clear","space":"<ID>","session":"<status.cookieSessions[].id>"}'`
+   y recargar: «Sin sesión». Abrir el navegador con el mismo `--user-data-dir`: sigue «Sesión de
+   ana» (el origen no cambia).
+
+### Perfil de QA (inicio manual y reapertura)
+
+1. `cli profiles '{"action":"create","name":"qa-demo"}'` y
+   `cli space.create '{"profile":"qa-demo"}'`; navegar a la SPA y pulsar «Entrar» (en Windows con
+   «Control manual» del menú «…»; en macOS `cli click` sobre el botón).
+2. `cli space.close '{"space":"<ID>"}'`, `cli shutdown` y volver a arrancar.
+3. `cli space.create '{"profile":"qa-demo"}'` y navegar: **esperado** «Sesión de ana». La carpeta
+   está en `%LOCALAPPDATA%\nautaz\qa-profiles\qa-demo` (Windows) o
+   `~/.local/share/nautaz/qa-profiles/qa-demo` (macOS).
+4. `cli profiles '{"action":"delete","name":"qa-demo","confirm":true}'`.
+
+### Qué registrar
+
+- Sistema y versión, versión de Nautaz, navegador y versión (`chrome://version`, `edge://version`).
+- Alcance efectivo de cada importación: `imported`, `skipped` (sobre todo `appBound` y
+  `decryptFailed`), `schemes`, `resolvedFrom`, `localStorage` y si apareció el diálogo del Llavero.
+- Si la SPA mostró la sesión tras importar, tras `clear` y en el navegador de origen; y la
+  reapertura del perfil de QA.
+- Con el resultado, la plataforma pasa a verificada en `crates/nautaz-import/src/lib.rs`
+  (`PLATFORMS`) o se abre un defecto.
+
 ## Qué reportar
 
 - Sistema y versión (`winver` / `sw_vers`), versión de Nautaz (`cli capabilities`).

@@ -14,7 +14,8 @@ los cambios visibles suben el número del medio y las correcciones el último
 ## [0.7.0] - 2026-12-08
 
 Conexión guiada de agentes desde la línea de órdenes y la ventana (spec 042, corte A), supervisión de quién
-actúa y perfiles de QA con nombre (spec 042, corte B), grupos de revisión
+actúa y perfiles de QA con nombre (spec 042, corte B), perfiles de navegador de Windows y macOS
+solo donde están verificados (spec 042, corte C), grupos de revisión
 responsive y auditorías de accesibilidad y maquetación por viewport (spec 043, cortes A y B), un informe de QA portátil para
 compartir (spec 044, corte A) y una ventana de Ajustes nueva.
 
@@ -106,6 +107,23 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   conservan 30 días tras cerrar el espacio. Por MCP, `workspace profiles` los lista y
   `workspace create {profile}` abre un espacio sobre uno; crearlos y borrarlos sigue siendo
   del usuario.
+- Los popups que abre un espacio con perfil de QA comparten su perfil (cookies y almacenamiento,
+  sin un segundo reclamo) y se cierran con él; un espacio cuyo renderer falló conserva su perfil
+  y se recupera con la sesión iniciada en el siguiente `navigate` (spec 042, corte B).
+- Si se pausa o se revoca un cliente mientras corre una de sus órdenes, la orden termina y
+  `connections list` dice qué aplicó (`afterPause`: `full`/`partial`/`none`, y los pasos hechos
+  de un plan); Ajustes › Agentes lo muestra, por ejemplo «plan en curso al pausar · aplicado en
+  parte · pasos: 3 de 5».
+- Perfiles de navegador en Windows y macOS (spec 042, corte C): el importador conoce sus carpetas
+  (`%LOCALAPPDATA%`, `~/Library/Application Support`) y sus claves (DPAPI sobre `Local State` con
+  AES-256-GCM; el ítem «Safe Storage» del Llavero). Las cookies ligadas a la app de Windows
+  (`v20`) nunca se abren y se cuentan en `skipped.appBound`. Hasta que pase la prueba manual en
+  equipos reales, `cookies import` responde allí `COOKIE_UNSUPPORTED_PLATFORM` con el motivo y la
+  alternativa (un perfil de QA); `NAUTAZ_COOKIE_IMPORT_PREVIEW=1` lo activa como vista previa.
+  `capabilities.cookies` dice si se importa y si está verificado. La sección de sesión de la
+  ventana lo explica y ofrece «Abrir Perfiles de QA», y «Desconectar» aclara que nunca toca el
+  navegador ni el perfil de origen. En Windows los perfiles de QA viven en
+  `%LOCALAPPDATA%\nautaz\qa-profiles`.
 
 ### Cambiado
 

@@ -1,6 +1,6 @@
 # 042 — Conexión guiada de agentes, supervisión y sesiones
 
-> **Estado:** in-progress — 2026-12-08 — 042-A: CLI `nautaz connect`/`nautaz doctor` y asistente «Conectar mi agente» de la ventana hechos en Linux (falta el umbral de usabilidad con personas y Cursor real); 042-B hecho en Linux (supervisión C04 y perfiles de QA C05 por protocolo, CLI, ventana y MCP con mínimo privilegio); 042-C sin empezar.
+> **Estado:** in-progress — 2026-12-08 — 042-A: CLI `nautaz connect`/`nautaz doctor` y asistente «Conectar mi agente» de la ventana hechos en Linux; 042-B hecho en Linux (supervisión C04 y perfiles de QA C05 por protocolo, CLI, ventana y MCP con mínimo privilegio; popups y recuperación tras fallo del renderer con el perfil; aviso «aplicado en parte» al pausar); 042-C hecho en Linux y compilado para Windows/macOS (lectores, claves y almacén por plataforma; importar solo donde está verificado). Queda solo lo que necesita personas o plataformas reales: ver «Pendiente».
 
 ## Objetivo y alcance
 
@@ -80,13 +80,62 @@ La conexión se apoya en el MCP stdio existente. Quedan fuera de P0 el servicio 
 - Defecto encontrado y corregido: las cookies de sesión se perdían en la segunda apertura del perfil (Chromium las borra al cargar el almacén); ahora se conservan 30 días.
 - Defecto encontrado tras instalar la 0.7.0 y corregido: «Abrir espacio» de un perfil de QA en Ajustes cerraba la app de forma intermitente (SIGSEGV). Volcado de apport: `CefRequestContext::CreateContext` → `ProfileManager::CreateProfileAsync` → `SetCrashKeysForAsyncProfileCreation` → `base::debug::StackTrace`, que recorre punteros de marco hasta los límites de la pila del hilo; la orden corría en la pila propia de una tarea cooperativa (spec 016) y el recorrido leía fuera de ella. Ahora la creación del contexto y del navegador corre en la pila del hilo (`cooperative::on_thread_stack`, TDD `s042b_on_thread_stack_*`). Comprobación: 12 aperturas en 3 arranques sin cierre con el arreglo; el binario anterior se cerró en 1 de 2 arranques con la misma prueba.
 
-**Pendiente de 042-B.**
+**Cierre de 042-B (2026-12-08).**
 
-- La identidad se puede falsear: cualquier proceso local con acceso al socket puede declarar el nombre de otro cliente. Es atribución, no autenticación.
-- Un proceso que muere con un espacio de perfil abierto deja el perfil como estaba al abrirlo (la copia de trabajo se descarta en el siguiente arranque).
-- Los espacios hijos de popups y la recuperación tras un fallo del renderer no heredan el perfil.
-- La UI no indica todavía si un plan ya emitido quedó aplicado en parte al pausar (el plan en curso termina).
-- Prueba con dos hosts reales a la vez (Claude Code y Codex) sobre la ventana; el E2E usa sesiones MCP reales de `nautaz mcp` con `clientInfo` simulado.
+- **Popups.** Decisión: el popup de un espacio con perfil de QA comparte el contexto del que lo abre (mismas cookies y almacenamiento, sin un segundo reclamo) y se cierra con él; el perfil queda libre al cerrar el que lo abrió (`create_popup_space` en `crates/nautaz-cef/src/engine.rs`).
+- **Fallo del renderer.** El espacio conserva su perfil y su reclamo; `navigate` lo recupera con la sesión iniciada.
+- **Aplicado en parte.** El host registra las mutaciones en curso por conexión (`InFlight`); si la conexión se pausa o se revoca mientras corren, al terminar se guarda `afterPause` con `applied` `full`/`partial`/`none` y, para un plan, `completedSteps`/`totalSteps` (TDD `s042b_c04_applied_outcome_*`, `s042b_c04_a_command_in_flight_*`, `s042b_c04_host_reports_a_plan_running_*`). `connections list` lo devuelve (`inFlight`, `afterPause`) y «Agentes» lo muestra: «plan en curso al pausar · aplicado en parte · pasos: 3 de 5 · espacio s1» (`s042b_c04_rows_say_*`). Reanudar lo borra.
+- Evidencia: `e2e_s3_supervision042b.py` 64/0 headless (popup con las cookies del perfil, `openerSpace`, sin segundo reclamo, `PROFILE_BUSY` intacto; renderer matado con SIGKILL, reclamo conservado, recuperado con la sesión; cerrar el que abre cierra el popup y libera el perfil). `e2e_s3_supervision_ui.py` 32/0 en la ventana (plan de 3 pasos pausado en el segundo: aviso «pausar no la interrumpe» mientras corre y «aplicado en parte · pasos: 1 de 3» al terminar).
+- **Límite aceptado:** la identidad se puede falsear (cualquier proceso local con acceso al socket puede declarar el nombre de otro cliente). Es atribución, no autenticación; los leases siguen siendo la única autorización.
+- **Límite aceptado:** un proceso que muere con un espacio de perfil abierto deja el perfil como estaba al abrirlo (la copia de trabajo se descarta en el siguiente arranque).
+
+## Diseño de 042-C (decisiones, 2026-12-08)
+
+- **Lectores por plataforma** (`crates/nautaz-import/src/platform.rs`, TDD `s042c_c06_*`). Carpetas de datos: Linux `$XDG_CONFIG_HOME`/`~/.config` (sin cambios), macOS `~/Library/Application Support/{Google/Chrome, BraveSoftware/Brave-Browser, Chromium, Microsoft Edge, Vivaldi}`, Windows `%LOCALAPPDATA%\{Google\Chrome, BraveSoftware\Brave-Browser, Chromium, Microsoft\Edge, Vivaldi}\User Data`. El navegador se deduce de cualquier ruta (`\` o `/`). `cookies.json` cae en `%APPDATA%\nautaz` en Windows.
+- **Claves.** Linux: `v10` fija y `v11` del Secret Service (sin cambios). macOS: `v10` con la contraseña del Llavero «<Navegador> Safe Storage» (cuenta = nombre del navegador) por `/usr/bin/security find-generic-password -w` (60 s; salida 44 = no existe), PBKDF2-SHA1 con 1003 iteraciones, AES-128-CBC. Windows: `v10`/`v11` AES-256-GCM con la clave de `Local State` `os_crypt.encrypted_key` (base64, prefijo `DPAPI`) abierta con `CryptUnprotectData` para el usuario actual (`windows-sys` 0.61, ya en el árbol). **`v20` (app-bound) nunca se intenta**: solo el navegador puede abrirlas; se cuentan como `skipped.appBound` y `capabilities.cookies.unsupportedEncryption` lo dice. `app_bound_encrypted_key` no se lee.
+- **Solo acciones verificadas.** Importar está verificado en Linux. En Windows/macOS los lectores existen y compilan, pero `cookies import` responde `COOKIE_UNSUPPORTED_PLATFORM` con `reason:"unverified-platform"` y `alternative:"qa-profile"` hasta la prueba manual; `NAUTAZ_COOKIE_IMPORT_PREVIEW=1` lo activa como vista previa (`reason:"preview"`, `importVerified:false`) solo para esa prueba. Sistema desconocido: `unsupported-platform`. `sources`/`default`/`setDefault` (solo descubrimiento) corren donde se conoce la disposición; `list`/`clear` de las sesiones de un espacio, siempre. `capabilities.cookies`: `import`, `importVerified`, `importAvailability`, `previewPlatforms`, `previewEnv`, `keyring`/`encryption` de la plataforma. Las compilaciones de depuración aceptan `NAUTAZ_TEST_COOKIE_PLATFORM=windows|macos|none` para que el E2E vea la disponibilidad de otra plataforma (los lectores siguen siendo los de Linux; release lo ignora).
+- **Ventana.** Donde no se puede importar, la sección «Sesión del navegador» explica por qué y ofrece «Abrir Perfiles de QA» (iniciar sesión a mano en un perfil persistente) en lugar del formulario; en vista previa avisa de que no está verificado. «Desconectar» explica su alcance: borra las cookies y el almacenamiento de esa importación en el espacio y no toca el navegador ni el perfil de origen (TDD `s042c_c06_connect_is_offered_only_where_import_is_available`).
+- **Perfiles de QA.** Misma lógica de almacén en todas las plataformas; en Windows, sin `HOME` ni XDG, `%LOCALAPPDATA%\nautaz\qa-profiles` (`store_dir_for`, TDD `s042c_qa_profile_store_per_platform`). macOS usa la misma regla que Linux, junto a los artefactos.
+- Chrome en Windows bloquea el archivo de cookies mientras está abierto; si la copia privada falla, el error pide cerrar el navegador.
+
+## Evidencia de 042-C (2026-12-08)
+
+- TDD: `-p nautaz-import` 49 (rutas por plataforma, navegador por ruta, ítems del Llavero, blob DPAPI sin la clave app-bound, disponibilidad y simulación; `v10` de macOS con 1003 iteraciones; `v10` de Windows AES-256-GCM y `v20` nunca intentada; perfil Windows sintético con `v10` abierta y `v20` contada, perfil macOS sintético; lector del Llavero con un `security` falso que comprueba el argv exacto y las salidas 0/44/otra), `-p nautaz-runtime` (almacén de perfiles por plataforma), `-p nautaz-desktop` 215.
+- `cargo test --locked` 967; clippy de los dos comandos del CI; `scripts/audit.sh` limpio.
+- Compilación cruzada: Windows x86_64 MSVC por `cargo xwin` — clippy `-D warnings` de `nautaz-import`/`-runtime`/`-interfaces`/`-protocol` con pruebas y `check` de la biblioteca completa con `desktop` (CEF de Windows): sin errores. macOS x86_64: clippy `-D warnings` de los mismos crates con pruebas, con el C sustituido por un *stub* (no hay SDK de macOS aquí; solo comprueba el Rust); el paquete real se construye en el CI de release (macos-15).
+- E2E headless: `e2e_s3_cookies.py` 70/0/0 (plataforma no verificada simulada: capacidades, `sources` con `import`, `COOKIE_UNSUPPORTED_PLATFORM` con motivo y alternativa sin leer nada, `list` sigue; vista previa: importa y dice que no está verificado). Ventana (`DISPLAY=:1`): `e2e_s3_session_ui.py` 33/0 (sección con el motivo, «Abrir Perfiles de QA», `CONNECT_DISABLED` sin importar nada). Capturas revisadas.
+
+**Pendiente (solo lo que necesita personas o plataformas reales).**
+
+- 042-A: umbral de usabilidad con 5 personas y prueba con Cursor real (protocolo más abajo, «Pruebas con personas y hosts reales»).
+- 042-B: prueba con dos hosts reales a la vez (Claude Code y Codex) sobre la ventana (mismo apartado).
+- 042-C: importar desde Chrome/Edge en Windows y macOS reales con un perfil desechable, y reabrir un perfil de QA (pasos en `docs/probar-windows-macos.md`, «Spec 042-C»). Con el resultado se pasa la plataforma a verificada (`PLATFORMS` en `crates/nautaz-import/src/lib.rs`) o se corrige.
+
+## Pruebas con personas y hosts reales (protocolo)
+
+**Usabilidad de 042-A.** Cinco participantes que usen un agente de código y no conozcan Nautaz,
+cada uno en su equipo con Nautaz instalado y sin configuración previa (`nautaz connect --revert`
+si hiciera falta). Consigna única: «Conecta tu agente a Nautaz y pídele que abra una página». Sin
+ayuda salvo bloqueo total (que cuenta como fallo). **Éxito:** 4 de 5 lo logran en menos de 5
+minutos sin editar JSON a mano. Registrar por participante: sistema y host (nombre y versión),
+camino elegido (ventana «Conectar mi agente» o `nautaz connect`), tiempo hasta el primer
+`initialize` observado (`doctor` → `agentConnected`), pasos donde dudó o se equivocó, si abrió un
+archivo de configuración y lo que dijo al terminar. Si no se alcanza el umbral, el defecto va al
+paso donde se atascaron más personas.
+
+**Dos hosts reales a la vez (042-B).** Con la ventana abierta, conectar Claude Code y Codex
+(`nautaz connect`) y pedir a cada uno que cree un espacio y navegue. Comprobar: dos distintivos
+distintos («claude-code», «codex-mcp-client»), la pestaña Actividad filtra por cada uno, «Pausar»
+a uno en Ajustes › Agentes hace que su siguiente acción reciba `CONNECTION_PAUSED` mientras el otro
+sigue, y pausar mientras uno ejecuta un plan largo muestra «aplicado en parte» con los pasos al
+terminar. Registrar versiones de los dos hosts, los `clientInfo` mostrados y cualquier acción
+atribuida al host equivocado.
+
+**Cursor real (042-A).** Con Cursor instalado: `nautaz connect cursor --apply` (y la variante de
+proyecto), reiniciar Cursor, comprobar que lista el servidor `nautaz` y pedirle que abra una
+página; `nautaz doctor` debe dar `agentConnected:true` con el nombre que declare Cursor (la tabla
+admite `cursor*`). Registrar versión de Cursor, el `clientInfo` observado
+(`<config>/mcp-clients/`) y que `--revert` deja `~/.cursor/mcp.json` como estaba.
 
 **Dependencias y decisiones abiertas.** Validar los mecanismos de instalación en las versiones soportadas de cada host. La cobertura de clientes adicionales se amplía con el mismo adaptador tras completar P0. La puerta de entrada en macOS sin ventana se ofrece vía CLI y documentación del paquete; la 045 habilita paridad visual al completar el escritorio.
 
