@@ -274,11 +274,31 @@ impl QaStore {
         if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) || read_meta(&dir).is_none() {
             return Err(not_found(name));
         }
-        // Held while deleting, so no process opens it half-way.
-        let Some(_lock) = try_lock(&dir)? else {
+        // Held while emptying the folder, so no process opens it half-way.
+        let Some(lock) = try_lock(&dir)? else {
             return Err(profile_busy(name, "another space or Nautaz process"));
         };
-        std::fs::remove_dir_all(&dir).map_err(|error| io_error("delete", error))
+        // Windows cannot remove a file that is still open, and the lock file is: empty the
+        // folder first (the metadata before anything, so the profile stops existing for
+        // `open`/`list`), then release the lock and remove the rest.
+        let emptied = std::fs::remove_file(dir.join(META_FILE)).and_then(|_| {
+            for entry in std::fs::read_dir(&dir)? {
+                let entry = entry?;
+                if entry.file_name() == LOCK_FILE {
+                    continue;
+                }
+                if entry.file_type()?.is_dir() {
+                    std::fs::remove_dir_all(entry.path())?;
+                } else {
+                    std::fs::remove_file(entry.path())?;
+                }
+            }
+            Ok(())
+        });
+        drop(lock);
+        emptied
+            .and_then(|_| std::fs::remove_dir_all(&dir))
+            .map_err(|error| io_error("delete", error))
     }
 
     /// Locks the profile for one space and links it under `root`; `PROFILE_BUSY` if any
@@ -417,32 +437,53 @@ mod tests {
         dir
     }
 
+    /// `path` made absolute on the host: a drive in front on Windows, as is elsewhere.
+    fn abs(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.to_string()
+        }
+    }
+
     #[test]
     fn s042b_c05_store_folder_precedence() {
-        let home = Path::new("/home/u");
+        let home = PathBuf::from(abs("/home/u"));
+        let home = Some(home.as_path());
+        let data = PathBuf::from(abs("/d"));
         assert_eq!(
-            store_dir(Some(OsStr::new("/x/qa")), Some(Path::new("/d")), Some(home)),
-            Some(PathBuf::from("/x/qa"))
+            store_dir(Some(OsStr::new(&abs("/x/qa"))), Some(&data), home),
+            Some(PathBuf::from(abs("/x/qa")))
         );
         assert_eq!(
-            store_dir(None, Some(Path::new("/d")), Some(home)),
-            Some(PathBuf::from("/d/nautaz/qa-profiles"))
+            store_dir(None, Some(&data), home),
+            Some(PathBuf::from(abs("/d/nautaz/qa-profiles")))
         );
         assert_eq!(
-            store_dir(None, None, Some(home)),
-            Some(PathBuf::from("/home/u/.local/share/nautaz/qa-profiles"))
+            store_dir(None, None, home),
+            Some(PathBuf::from(abs(
+                "/home/u/.local/share/nautaz/qa-profiles"
+            )))
         );
         // Relative or empty values are ignored, like the XDG spec says.
         assert_eq!(
-            store_dir(Some(OsStr::new("rel")), Some(Path::new("d")), Some(home)),
-            Some(PathBuf::from("/home/u/.local/share/nautaz/qa-profiles"))
+            store_dir(Some(OsStr::new("rel")), Some(Path::new("d")), home),
+            Some(PathBuf::from(abs(
+                "/home/u/.local/share/nautaz/qa-profiles"
+            )))
         );
         assert_eq!(store_dir(Some(OsStr::new("")), None, None), None);
+        if cfg!(windows) {
+            // A root without a drive is relative to the current drive: ignored too.
+            assert_eq!(store_dir(Some(OsStr::new("/x/qa")), None, None), None);
+        }
     }
 
     #[test]
     fn s042c_qa_profile_store_per_platform() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
+        let env = |pairs: &[(&'static str, &str)]| {
+            let pairs: Vec<(&'static str, String)> =
+                pairs.iter().map(|(k, v)| (*k, abs(v))).collect();
             move |name: &str| {
                 pairs
                     .iter()
@@ -453,7 +494,7 @@ mod tests {
         // Windows: %LOCALAPPDATA%\nautaz\qa-profiles (no HOME there).
         assert_eq!(
             store_dir_for(&env(&[("LOCALAPPDATA", "/lad")]), true),
-            Some(PathBuf::from("/lad/nautaz/qa-profiles"))
+            Some(PathBuf::from(abs("/lad/nautaz/qa-profiles")))
         );
         // The override and XDG still win on Windows; LOCALAPPDATA means nothing elsewhere.
         assert_eq!(
@@ -461,14 +502,14 @@ mod tests {
                 &env(&[("LOCALAPPDATA", "/lad"), (ENV_QA_PROFILES_DIR, "/o")]),
                 true
             ),
-            Some(PathBuf::from("/o"))
+            Some(PathBuf::from(abs("/o")))
         );
         assert_eq!(
             store_dir_for(
                 &env(&[("LOCALAPPDATA", "/lad"), ("XDG_DATA_HOME", "/d")]),
                 true
             ),
-            Some(PathBuf::from("/d/nautaz/qa-profiles"))
+            Some(PathBuf::from(abs("/d/nautaz/qa-profiles")))
         );
         assert_eq!(
             store_dir_for(&env(&[("LOCALAPPDATA", "/lad")]), false),
@@ -477,7 +518,9 @@ mod tests {
         // macOS and Linux: the same rule (next to the artifacts in ~/.local/share).
         assert_eq!(
             store_dir_for(&env(&[("HOME", "/Users/u")]), false),
-            Some(PathBuf::from("/Users/u/.local/share/nautaz/qa-profiles"))
+            Some(PathBuf::from(abs(
+                "/Users/u/.local/share/nautaz/qa-profiles"
+            )))
         );
     }
 
