@@ -53,9 +53,13 @@ pub fn run() -> i32 {
     if args.first().map(String::as_str) == Some("update") {
         return nautaz_update::cli::run(&args[1..]);
     }
-    let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-    let user = crate::transport::current_user_hint();
-    let invocation = match parse_invocation(&args, xdg.as_deref(), user.as_deref()) {
+    // Spec 042: XDG_RUNTIME_DIR, else /run/user/<uid> on Linux; the account name, not $USER.
+    let endpoint_env = crate::transport::EndpointEnv::current();
+    let invocation = match parse_invocation(
+        &args,
+        endpoint_env.xdg_runtime.as_deref(),
+        endpoint_env.user.as_deref(),
+    ) {
         Ok(invocation) => invocation,
         Err(error) => return fail(error, 2),
     };
@@ -105,7 +109,11 @@ pub fn run() -> i32 {
                 )
             }
         }
-        Invocation::Native => run_native(&args, xdg.as_deref(), user.as_deref()),
+        Invocation::Native => run_native(
+            &args,
+            endpoint_env.xdg_runtime.as_deref(),
+            endpoint_env.user.as_deref(),
+        ),
     }
 }
 

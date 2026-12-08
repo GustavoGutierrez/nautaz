@@ -188,7 +188,12 @@ impl Context {
                 "Run nautaz from its installed location (package, AppImage or build folder).",
             )
         })?;
-        let default = crate::client::default_socket_path().ok();
+        // Spec 042: a host may start `nautaz mcp` with a scrubbed environment (Codex), so the
+        // entry omits --socket only when that environment resolves the same endpoint.
+        let scrubbed = crate::client::scrubbed_default_socket_path().ok();
+        let default = crate::client::default_socket_path()
+            .ok()
+            .filter(|live| scrubbed.as_ref() == Some(live));
         let socket_arg = exec::socket_arg(socket, default.as_deref()).map(Path::to_path_buf);
         let (project, project_given) = match project {
             Some(dir) => {

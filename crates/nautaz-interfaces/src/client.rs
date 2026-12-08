@@ -84,9 +84,17 @@ pub fn resolve_socket_path(
 }
 
 fn default_socket() -> Result<PathBuf, CommandError> {
-    let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    let user = transport::current_user_hint();
-    resolve_socket_path(None, xdg.as_deref(), user.as_deref())
+    transport::EndpointEnv::current()
+        .resolve()
+        .map_err(|error| CommandError::new(error.code, error.message))
+}
+
+/// The default endpoint a host would make `nautaz mcp` resolve with a scrubbed
+/// environment (no `XDG_RUNTIME_DIR`/`USER`/`TMPDIR`, as Codex starts MCP servers).
+pub fn scrubbed_default_socket_path() -> Result<PathBuf, CommandError> {
+    transport::EndpointEnv::scrubbed()
+        .resolve()
+        .map_err(|error| CommandError::new(error.code, error.message))
 }
 
 static CONNECT_TIMEOUT: OnceLock<Duration> = OnceLock::new();

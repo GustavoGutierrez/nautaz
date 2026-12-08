@@ -175,7 +175,20 @@ pub fn diagnose_with(
     };
     let executable = executable_stage(&ctx);
     progress("executable", &executable);
-    let endpoint = endpoint_stage(options);
+    let mut endpoint = endpoint_stage(options);
+    // Spec 042: hosts like Codex start `nautaz mcp` without XDG_RUNTIME_DIR/USER.
+    let scrubbed = crate::client::scrubbed_default_socket_path().ok();
+    merge(
+        &mut endpoint,
+        json!({"scrubbedSocket": scrubbed.as_ref().map(|path| path.display().to_string())}),
+    );
+    if let Some(warning) = endpoint_env_warning(
+        &options.socket,
+        scrubbed.as_deref(),
+        ctx.socket_arg.is_some(),
+    ) {
+        merge(&mut endpoint, json!({"warning": warning}));
+    }
     progress("endpoint", &endpoint);
     let browser = endpoint["browserAvailable"] == json!(true);
     let mut child = None;
@@ -282,6 +295,34 @@ fn endpoint_stage(options: &DoctorOptions) -> Value {
         "socket": socket,
         "browserAvailable": browser_available(result),
         "window": result["window"]["present"] == json!(true),
+    }))
+}
+
+/// A warning when a host that starts `nautaz mcp` with a scrubbed environment (no
+/// `XDG_RUNTIME_DIR`, `USER`, `TMPDIR`) would look for another endpoint than `live`, and
+/// the configured entry does not name it with `--socket`.
+fn endpoint_env_warning(
+    live: &Path,
+    scrubbed: Option<&Path>,
+    entry_names_socket: bool,
+) -> Option<Value> {
+    if entry_names_socket || scrubbed == Some(live) {
+        return None;
+    }
+    let elsewhere = scrubbed.map_or_else(
+        || "cannot resolve any endpoint".to_string(),
+        |path| format!("would look for {}", path.display()),
+    );
+    Some(json!({
+        "code": "ENDPOINT_ENV_DEPENDENT",
+        "message": format!(
+            "Nautaz listens on {}, but an agent host that starts `nautaz mcp` without XDG_RUNTIME_DIR {elsewhere}.",
+            live.display()
+        ),
+        "action": format!(
+            "Run `nautaz connect` again so the entry passes --socket {}, or forward XDG_RUNTIME_DIR to the MCP server.",
+            live.display()
+        ),
     }))
 }
 
@@ -738,6 +779,10 @@ fn human(report: &Value) -> String {
             ),
         };
         lines.push(format!("[{status}] {name:<11} {summary}"));
+        if let Some(warning) = stage.get("warning") {
+            lines.push(format!("       Warning: {}", text(&warning["message"])));
+            lines.push(format!("       What to do: {}", text(&warning["action"])));
+        }
         if status == "fail" {
             lines.push(format!("       What to do: {}", text(&stage["action"])));
         }
@@ -809,6 +854,32 @@ mod tests {
         ));
         assert!(!browser_available(&json!({"browserAvailable": false})));
         assert!(!browser_available(&json!({})));
+    }
+
+    #[test]
+    fn s042_scrubbed_environment_mismatch_is_reported() {
+        let live = Path::new("/custom/rt/nautaz/nautaz.sock");
+        let warning = endpoint_env_warning(
+            live,
+            Some(Path::new("/run/user/1000/nautaz/nautaz.sock")),
+            false,
+        )
+        .unwrap();
+        assert_eq!(warning["code"], "ENDPOINT_ENV_DEPENDENT");
+        assert!(
+            warning["message"]
+                .as_str()
+                .unwrap()
+                .contains("/run/user/1000")
+        );
+        assert!(warning["action"].as_str().unwrap().contains("--socket"));
+        // Same endpoint either way, or the entry already names it with --socket.
+        assert_eq!(endpoint_env_warning(live, Some(live), false), None);
+        assert_eq!(
+            endpoint_env_warning(live, Some(Path::new("/tmp/nautaz-alice/nautaz.sock")), true),
+            None
+        );
+        assert!(endpoint_env_warning(live, None, false).is_some());
     }
 
     #[test]
