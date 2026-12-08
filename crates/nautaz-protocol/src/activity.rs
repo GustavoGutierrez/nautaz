@@ -44,6 +44,8 @@ pub enum ActivitySource {
     Stdin,
     /// The person at the desktop window (focus/overview run through `layout`).
     Ui,
+    /// Spec 043-A: a review group repeated a navigation or a scroll in this member.
+    Group,
 }
 
 impl ActivitySource {
@@ -52,6 +54,7 @@ impl ActivitySource {
             Self::Socket => "socket",
             Self::Stdin => "stdin",
             Self::Ui => "ui",
+            Self::Group => "group",
         }
     }
 }

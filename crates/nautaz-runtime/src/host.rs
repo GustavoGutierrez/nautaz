@@ -5,14 +5,19 @@
 //! socket, desktop) gets the same checks and the CEF adapter stays unchanged.
 
 use crate::BrowserEngine;
+use crate::engine::{ScrollFollow, SyncSample};
+use crate::groups::GroupHost;
 use crate::retention::{
     Category, Layout, QuotaPolicy, Usage, check_quota, record_budget, scan_layout,
 };
 use nautaz_protocol::{
     ActivityLog, ActivityQuery, ActivitySource, Assertion, Command, CommandError,
-    DEFAULT_RECORD_MAX_BYTES, MAX_ACTIVITY_LIMIT, PlanStep,
+    DEFAULT_RECORD_MAX_BYTES, GroupMember, GroupRegistry, GroupRequest, MAX_ACTIVITY_LIMIT,
+    MAX_SPACES, PlanStep, PresetSet, ScrollApply, ScrollDiscard, check_group_capacity,
+    group_capability, monotonic_ms, resolve_members,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The artifact category a command may write to disk, and the bytes it reserves.
@@ -70,6 +75,8 @@ pub struct HostEngine<E> {
     /// Spec 019: measure and answer `artifacts` with the process folders
     /// (`artifact_dirs`) instead of the preconfigured layout under `artifacts`.
     live_dirs: bool,
+    /// Spec 043-A: review groups, viewport presets and the sync clock.
+    groups: GroupHost,
 }
 
 /// Wire method and target space of a command (`navigate` + `params.space`).
@@ -89,6 +96,50 @@ impl<E: BrowserEngine> HostEngine<E> {
             facts: serde_json::Map::new(),
             activity: ActivityLog::default(),
             live_dirs: false,
+            groups: GroupHost::default(),
+        }
+    }
+
+    /// Spec 043-A: load the user's saved viewport presets and persist edits next to
+    /// `artifacts.json`. Without it the presets are the defaults, kept in memory.
+    pub fn with_saved_presets(mut self) -> Self {
+        let registry = std::mem::take(&mut self.groups.registry);
+        self.groups = GroupHost::with_saved_presets();
+        self.groups.registry = registry;
+        self
+    }
+
+    /// Spec 043-A: persist preset edits to `path` (tests and custom setups).
+    pub fn with_presets_file(mut self, path: PathBuf) -> Self {
+        let (presets, _) = crate::groups::load_presets(&path);
+        self.groups.presets = presets;
+        self.groups.presets_path = Some(path);
+        self
+    }
+
+    /// Spec 043-A: the review groups (the desktop draws them).
+    pub fn groups(&self) -> &GroupRegistry {
+        &self.groups.registry
+    }
+
+    /// Spec 043-A: the effective viewport presets.
+    pub fn presets(&self) -> &PresetSet {
+        &self.groups.presets
+    }
+
+    /// Spec 043-A: drop group members that are no longer open (the desktop closes spaces
+    /// on the engine directly).
+    pub fn retain_group_spaces(&mut self, live: &[String]) {
+        let gone: Vec<String> = self
+            .groups
+            .registry
+            .groups()
+            .iter()
+            .flat_map(|group| group.spaces())
+            .filter(|space| !live.contains(space))
+            .collect();
+        for space in gone {
+            self.groups.registry.remove_space(&space);
         }
     }
 
@@ -270,8 +321,10 @@ impl<E: BrowserEngine> HostEngine<E> {
             if let Some(commands) = object.get_mut("commands").and_then(Value::as_array_mut) {
                 commands.push(json!("activity"));
                 commands.push(json!("artifacts"));
+                commands.push(json!("group"));
             }
             object.insert("activity".into(), activity_capability());
+            object.insert("group".into(), group_capability());
         }
         Ok(result)
     }
@@ -281,7 +334,7 @@ impl<E: BrowserEngine> HostEngine<E> {
 pub fn activity_capability() -> Value {
     json!({
         "kinds": nautaz_protocol::ACTIVITY_KINDS,
-        "sources": ["socket", "stdin", "ui"],
+        "sources": ["socket", "stdin", "ui", "group"],
         "maxCommands": nautaz_protocol::MAX_ACTIVITY_COMMANDS,
         "maxEvents": nautaz_protocol::MAX_ACTIVITY_EVENTS,
         "defaultLimit": nautaz_protocol::DEFAULT_ACTIVITY_LIMIT,
@@ -292,36 +345,377 @@ pub fn activity_capability() -> Value {
     })
 }
 
-impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
-    fn tick(&mut self) {
-        self.inner.tick();
+/// A command built from its wire shape (the host only builds valid ones).
+fn wire(value: Value) -> Command {
+    serde_json::from_value(value).expect("host-built command")
+}
+
+fn member_outcome(space: &str, result: &Result<Value, CommandError>) -> Value {
+    match result {
+        Ok(value) => json!({
+            "space": space,
+            "ok": true,
+            "navigationId": value.get("navigationId").cloned().unwrap_or(Value::Null),
+        }),
+        Err(error) => json!({
+            "space": space,
+            "ok": false,
+            "error": {"code": error.code, "message": error.message},
+        }),
+    }
+}
+
+fn is_unknown_space(error: &CommandError) -> bool {
+    error.code == "UNKNOWN_SPACE" || error.message.contains("Unknown space")
+}
+
+impl<E: BrowserEngine> HostEngine<E> {
+    /// Spec 043-A: `group`. Every member command goes through [`Self::execute_plain`], so it
+    /// is checked and recorded like any other command but never re-propagated.
+    fn execute_group(
+        &mut self,
+        request: GroupRequest,
+        source: ActivitySource,
+    ) -> Result<Value, CommandError> {
+        match request {
+            GroupRequest::Create {
+                presets,
+                url,
+                name,
+                sync,
+            } => {
+                let specs = resolve_members(&presets, &self.groups.presets)?;
+                // R01: refuse what does not fit before creating any space.
+                let open = self
+                    .inner
+                    .execute(Command::List)?
+                    .as_array()
+                    .map_or(0, Vec::len);
+                check_group_capacity(open, specs.len(), MAX_SPACES)?;
+                let mut members: Vec<GroupMember> = Vec::with_capacity(specs.len());
+                for spec in specs {
+                    let created = self.execute_plain(
+                        wire(json!({"method": "space.create", "params": {"viewport": {
+                            "width": spec.values.width, "height": spec.values.height}}})),
+                        source,
+                    );
+                    let space = match created {
+                        Ok(value) => value
+                            .get("space")
+                            .or_else(|| value.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        Err(error) => return Err(self.rollback(members, error, source)),
+                    };
+                    let emulated = self.execute_plain(
+                        wire(json!({"method": "emulation", "params": {
+                            "space": space, "dpr": spec.values.dpr, "touch": spec.values.touch}})),
+                        source,
+                    );
+                    members.push(GroupMember { space, spec });
+                    if let Err(error) = emulated {
+                        return Err(self.rollback(members, error, source));
+                    }
+                }
+                let id = self.groups.registry.create(members, name, sync)?.id.clone();
+                let mut result = json!({});
+                if let Some(url) = url {
+                    result["navigation"] =
+                        json!(self.navigate_members(&id, &url, &BTreeMap::new(), None, source));
+                }
+                result["group"] = self.group_view(&id)?;
+                Ok(result)
+            }
+            GroupRequest::List => Ok(json!({
+                "groups": self.groups.registry.groups().iter().map(|g| g.view()).collect::<Vec<_>>(),
+                "presets": self.groups.presets.view(),
+            })),
+            GroupRequest::Status { group } => {
+                let view = self.group_view(&group)?;
+                let spaces = self
+                    .groups
+                    .registry
+                    .get(&group)
+                    .map(|g| g.spaces())
+                    .unwrap_or_default();
+                let mut members = Vec::new();
+                for space in spaces {
+                    let status = self.inner.observe_status(&space);
+                    members.push(match status {
+                        Ok(status) => json!({
+                            "space": space,
+                            "url": status["url"],
+                            "title": status["title"],
+                            "phase": status["phase"],
+                            "navigationId": status["navigationId"],
+                            "viewport": status["viewport"],
+                            "dpr": status["emulation"]["dpr"],
+                            "touch": status["emulation"]["touch"],
+                            "leaseOwner": status["leaseOwner"],
+                        }),
+                        Err(error) => json!({"space": space, "error": {"code": error.code, "message": error.message}}),
+                    });
+                }
+                Ok(json!({"group": view, "members": members}))
+            }
+            GroupRequest::Update {
+                group,
+                leader,
+                name,
+            } => {
+                if let Some(leader) = leader {
+                    self.groups.registry.set_leader(&group, &leader)?;
+                }
+                if let Some(name) = name {
+                    self.groups.registry.set_name(&group, &name)?;
+                }
+                Ok(json!({"group": self.group_view(&group)?}))
+            }
+            GroupRequest::Sync {
+                group,
+                scroll,
+                navigation,
+            } => {
+                self.groups.registry.set_sync(&group, scroll, navigation)?;
+                Ok(json!({"group": self.group_view(&group)?}))
+            }
+            GroupRequest::Navigate { group, url, leases } => {
+                self.group_view(&group)?;
+                let members = self.navigate_members(&group, &url, &leases, None, source);
+                let failed = members.iter().filter(|m| m["ok"] == false).count();
+                Ok(json!({
+                    "group": self.group_view(&group)?,
+                    "members": members,
+                    "succeeded": members.len() - failed,
+                    "failed": failed,
+                }))
+            }
+            GroupRequest::Dissolve { group, close } => {
+                let dissolved = self.groups.registry.dissolve(&group)?;
+                let mut result = json!({"dissolved": dissolved.id, "spaces": dissolved.spaces()});
+                if close {
+                    let closed: Vec<Value> = dissolved
+                        .spaces()
+                        .iter()
+                        .map(|space| {
+                            let outcome = self.execute_plain(
+                                wire(json!({"method": "space.close", "params": {"space": space}})),
+                                source,
+                            );
+                            member_outcome(space, &outcome)
+                        })
+                        .collect();
+                    result["closed"] = json!(closed);
+                }
+                Ok(result)
+            }
+            GroupRequest::Presets => Ok(json!({"presets": self.groups.presets.view()})),
+            GroupRequest::SetPreset { id, preset } => {
+                let previous = self.groups.presets.clone();
+                self.groups.presets.set(&id, preset)?;
+                if let Err(error) = self.groups.persist() {
+                    self.groups.presets = previous;
+                    return Err(error);
+                }
+                Ok(json!({"presets": self.groups.presets.view(), "changed": [id]}))
+            }
+            GroupRequest::ResetPresets { ids } => {
+                let previous = self.groups.presets.clone();
+                self.groups.presets.reset(&ids)?;
+                if let Err(error) = self.groups.persist() {
+                    self.groups.presets = previous;
+                    return Err(error);
+                }
+                Ok(json!({"presets": self.groups.presets.view()}))
+            }
+        }
     }
 
-    /// Without a source the command is taken as stdin (the JSONL transports).
-    fn execute(&mut self, command: Command) -> Result<Value, CommandError> {
-        self.execute_from(command, ActivitySource::Stdin)
+    fn group_view(&self, group: &str) -> Result<Value, CommandError> {
+        self.groups
+            .registry
+            .get(group)
+            .map(|g| g.view())
+            .ok_or_else(|| CommandError::new("UNKNOWN_GROUP", format!("unknown group {group:?}")))
     }
 
-    fn execute_from(
+    /// Close what a failed `group create` already opened and return the original error.
+    fn rollback(
+        &mut self,
+        members: Vec<GroupMember>,
+        error: CommandError,
+        source: ActivitySource,
+    ) -> CommandError {
+        let closed = members.len();
+        for member in members {
+            let _ = self.execute_plain(
+                wire(json!({"method": "space.close", "params": {"space": member.space}})),
+                source,
+            );
+        }
+        let mut details = error.details.clone().unwrap_or_else(|| json!({}));
+        if details.is_object() {
+            details["groupRolledBack"] = json!(closed);
+        }
+        error.with_details(details)
+    }
+
+    /// Navigate the members of `group` (but `skip`), each with its own lease, and report
+    /// every outcome. Navigated members stay quiet for the navigation synchronizer.
+    fn navigate_members(
+        &mut self,
+        group: &str,
+        url: &str,
+        leases: &BTreeMap<String, String>,
+        skip: Option<&str>,
+        source: ActivitySource,
+    ) -> Vec<Value> {
+        let spaces = self
+            .groups
+            .registry
+            .get(group)
+            .map(|g| g.spaces())
+            .unwrap_or_default();
+        let mut outcomes = Vec::new();
+        for space in spaces {
+            if Some(space.as_str()) == skip {
+                continue;
+            }
+            let mut params = json!({"space": space, "url": url});
+            if let Some(lease) = leases.get(&space) {
+                params["lease"] = json!(lease);
+            }
+            let result = self.execute_plain(
+                wire(json!({"method": "navigate", "params": params})),
+                source,
+            );
+            if let Some(entry) = self.groups.registry.get_mut(group) {
+                entry.note_navigated(&space, monotonic_ms());
+                if result.is_ok() {
+                    entry.navigation_stats.succeeded += 1;
+                } else {
+                    entry.navigation_stats.failed += 1;
+                    entry.release_quiet(&space);
+                }
+            }
+            outcomes.push(member_outcome(&space, &result));
+        }
+        outcomes
+    }
+
+    /// Spec 043-A: one poll of every synced group (navigation first, then scroll).
+    fn sync_groups(&mut self) {
+        if !self.groups.poll_due(std::time::Instant::now()) {
+            return;
+        }
+        let ids: Vec<String> = self
+            .groups
+            .registry
+            .groups()
+            .iter()
+            .filter(|g| g.sync.scroll || g.sync.navigation)
+            .map(|g| g.id.clone())
+            .collect();
+        for id in ids {
+            let Some(group) = self.groups.registry.get(&id) else {
+                continue;
+            };
+            let (spaces, scroll, navigation) =
+                (group.spaces(), group.sync.scroll, group.sync.navigation);
+            let mut samples: Vec<(String, SyncSample)> = Vec::new();
+            for space in spaces {
+                match self.inner.sync_sample(&space, scroll) {
+                    Ok(sample) => samples.push((space, sample)),
+                    Err(error) if is_unknown_space(&error) => {
+                        self.groups.registry.remove_space(&space);
+                    }
+                    Err(_) => {}
+                }
+            }
+            if navigation {
+                let urls: Vec<(String, u64, String)> = samples
+                    .iter()
+                    .map(|(space, s)| (space.clone(), s.navigation_id, s.url.clone()))
+                    .collect();
+                let propagation = self
+                    .groups
+                    .registry
+                    .get_mut(&id)
+                    .and_then(|g| g.observe_navigation(&urls, monotonic_ms()));
+                if let Some(propagation) = propagation {
+                    for target in &propagation.targets {
+                        let result = self.execute_plain(
+                            wire(json!({"method": "navigate", "params": {"space": target, "url": propagation.url}})),
+                            ActivitySource::Group,
+                        );
+                        if let Some(entry) = self.groups.registry.get_mut(&id) {
+                            entry.note_navigated(target, monotonic_ms());
+                            if result.is_ok() {
+                                entry.navigation_stats.succeeded += 1;
+                            } else {
+                                entry.navigation_stats.failed += 1;
+                                entry.release_quiet(target);
+                            }
+                        }
+                    }
+                    // A navigation resets the scroll: the next poll takes new baselines.
+                    continue;
+                }
+            }
+            if scroll {
+                let scrolls: Vec<(String, nautaz_protocol::ScrollSample)> = samples
+                    .into_iter()
+                    .filter_map(|(space, s)| s.scroll.map(|scroll| (space, scroll)))
+                    .collect();
+                let Some(decision) = self
+                    .groups
+                    .registry
+                    .get_mut(&id)
+                    .map(|g| g.observe_scroll(&scrolls))
+                else {
+                    continue;
+                };
+                for apply in decision.applies {
+                    self.follow(&id, &apply);
+                }
+            }
+        }
+    }
+
+    fn follow(&mut self, group: &str, apply: &ScrollApply) {
+        let current = self.groups.registry.get(group).map(|g| g.generation);
+        if current != Some(apply.group_generation) {
+            if let Some(entry) = self.groups.registry.get_mut(group) {
+                entry.scroll_stats.discarded_group += 1;
+            }
+            return;
+        }
+        let outcome = self.inner.scroll_follow(apply);
+        let Some(entry) = self.groups.registry.get_mut(group) else {
+            return;
+        };
+        match outcome {
+            Ok(ScrollFollow::Applied { top, method }) => entry.record_applied(apply, top, method),
+            Ok(ScrollFollow::Discarded(ScrollDiscard::NavigationChanged)) => {
+                entry.scroll_stats.discarded_navigation += 1
+            }
+            Ok(ScrollFollow::Discarded(ScrollDiscard::GroupChanged)) => {
+                entry.scroll_stats.discarded_group += 1
+            }
+            Err(error) if error.code.starts_with("LEASE_") => {
+                entry.scroll_stats.skipped_leased += 1
+            }
+            Err(_) => entry.scroll_stats.failed += 1,
+        }
+    }
+
+    /// The command path without group hooks (quota, engine, activity).
+    fn execute_plain(
         &mut self,
         command: Command,
         source: ActivitySource,
     ) -> Result<Value, CommandError> {
-        if let Command::Activity {
-            space,
-            limit,
-            since,
-            kinds,
-        } = &command
-        {
-            command.validate()?;
-            let query = ActivityQuery::new(*limit, *since, kinds.clone())?;
-            return self.activity(space, &query);
-        }
-        // Spec 019: output folders are host state, never the engine's.
-        if let Command::Artifacts(query) = &command {
-            return crate::artifact_dirs::execute(query);
-        }
         let (method, space) = method_and_space(&command);
         let started = std::time::Instant::now();
         let mut command = command;
@@ -350,9 +744,101 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
         }
         result
     }
+}
+
+impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
+    fn tick(&mut self) {
+        self.inner.tick();
+        self.sync_groups();
+    }
+
+    /// Without a source the command is taken as stdin (the JSONL transports).
+    fn execute(&mut self, command: Command) -> Result<Value, CommandError> {
+        self.execute_from(command, ActivitySource::Stdin)
+    }
+
+    fn execute_from(
+        &mut self,
+        command: Command,
+        source: ActivitySource,
+    ) -> Result<Value, CommandError> {
+        if let Command::Activity {
+            space,
+            limit,
+            since,
+            kinds,
+        } = &command
+        {
+            command.validate()?;
+            let query = ActivityQuery::new(*limit, *since, kinds.clone())?;
+            return self.activity(space, &query);
+        }
+        // Spec 019: output folders are host state, never the engine's.
+        if let Command::Artifacts(query) = &command {
+            return crate::artifact_dirs::execute(query);
+        }
+        // Spec 043-A: review groups are host state too.
+        if let Command::Group(query) = &command {
+            command.validate()?;
+            return self.execute_group(query.parse()?, source);
+        }
+        let closed = match &command {
+            Command::Close { space, .. } => Some(space.clone()),
+            _ => None,
+        };
+        let status_of = match &command {
+            Command::Status { space } => Some(space.clone()),
+            _ => None,
+        };
+        let navigated = match &command {
+            Command::Navigate { space, url, .. } => Some((space.clone(), url.clone())),
+            _ => None,
+        };
+        let mut result = self.execute_plain(command, source);
+        if let (Some(space), Ok(_)) = (&closed, &result) {
+            // R02: a closed leader promotes the next member; one member left dissolves.
+            self.groups.registry.remove_space(space);
+        }
+        if let (Some(space), Ok(value)) = (&status_of, &mut result)
+            && let Some(group) = self.groups.registry.group_of(space)
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert(
+                "group".into(),
+                json!({"id": group.id, "leader": group.leader == *space}),
+            );
+        }
+        if let (Some((space, url)), Ok(value)) = (&navigated, &mut result)
+            && let Some(group) = self.groups.registry.group_of(space)
+            && group.sync.navigation
+        {
+            // R02: a URL navigation of a synced member is repeated in the others, each
+            // with its own lease check; page input never is.
+            let id = group.id.clone();
+            if let Some(entry) = self.groups.registry.get_mut(&id) {
+                entry.note_navigated(space, monotonic_ms());
+            }
+            let members = self.navigate_members(&id, url, &BTreeMap::new(), Some(space), source);
+            if let Some(object) = value.as_object_mut() {
+                object.insert("group".into(), json!({"id": id, "members": members}));
+            }
+        }
+        result
+    }
 
     fn observe_status(&mut self, space: &str) -> Result<Value, CommandError> {
         self.inner.observe_status(space)
+    }
+
+    fn sync_sample(&mut self, space: &str, scroll: bool) -> Result<SyncSample, CommandError> {
+        self.inner.sync_sample(space, scroll)
+    }
+
+    fn scroll_follow(
+        &mut self,
+        apply: &ScrollApply,
+    ) -> Result<crate::engine::ScrollFollow, CommandError> {
+        self.inner.scroll_follow(apply)
     }
 
     fn close_all(&mut self) {
@@ -598,5 +1084,436 @@ mod tests {
                 .contains(&json!("activity"))
         );
         assert_eq!(caps["activity"]["maxLimit"], MAX_ACTIVITY_LIMIT);
+    }
+
+    // --- Spec 043-A: review groups ------------------------------------------------------
+
+    #[derive(Default)]
+    struct FakeSpace {
+        navigation_id: u64,
+        url: String,
+        top: f64,
+        height: f64,
+        lease: Option<String>,
+    }
+
+    #[derive(Default)]
+    struct World {
+        spaces: BTreeMap<String, FakeSpace>,
+        next: u64,
+        log: Vec<Value>,
+        fail_emulation_after: Option<usize>,
+        emulations: usize,
+    }
+
+    type Shared = std::sync::Arc<std::sync::Mutex<World>>;
+
+    fn group_host(world: Shared) -> HostEngine<FakeEngine> {
+        let handler_world = world.clone();
+        let mut fake = FakeEngine::new(move |command| {
+            let mut w = handler_world.lock().unwrap();
+            let value = serde_json::to_value(command).unwrap();
+            w.log.push(value.clone());
+            let params = &value["params"];
+            let space = params["space"].as_str().unwrap_or_default().to_string();
+            match command {
+                Command::List => Ok(json!(w.spaces.keys().collect::<Vec<_>>())),
+                Command::Create { .. } => {
+                    w.next += 1;
+                    let id = format!("s{}", w.next);
+                    w.spaces.insert(
+                        id.clone(),
+                        FakeSpace {
+                            height: 3000.0,
+                            ..Default::default()
+                        },
+                    );
+                    Ok(json!({"space": id}))
+                }
+                Command::Emulation { .. } => {
+                    w.emulations += 1;
+                    if w.fail_emulation_after.is_some_and(|n| w.emulations > n) {
+                        Err(CommandError::new("UNSUPPORTED_EMULATION", "boom"))
+                    } else {
+                        Ok(json!({}))
+                    }
+                }
+                Command::Close { .. } => {
+                    w.spaces.remove(&space);
+                    Ok(json!({"closed": true}))
+                }
+                Command::Navigate { url, lease, .. } => {
+                    let entry = w
+                        .spaces
+                        .get_mut(&space)
+                        .ok_or_else(|| CommandError::new("UNKNOWN_SPACE", "Unknown space"))?;
+                    if entry.lease.is_some() && entry.lease != *lease {
+                        return Err(CommandError::lease_required());
+                    }
+                    entry.navigation_id += 1;
+                    entry.url = url.clone();
+                    entry.top = 0.0;
+                    Ok(json!({"navigationId": entry.navigation_id}))
+                }
+                Command::Status { .. } => {
+                    if w.spaces.contains_key(&space) {
+                        Ok(json!({"url": "x", "viewport": {"width": 1, "height": 1}}))
+                    } else {
+                        Err(CommandError::new("UNKNOWN_SPACE", "Unknown space"))
+                    }
+                }
+                Command::Capabilities => Ok(json!({"commands": ["status"]})),
+                _ => Ok(json!({})),
+            }
+        });
+        let sample_world = world.clone();
+        fake.sampler = Some(Box::new(move |space, scroll| {
+            let w = sample_world.lock().unwrap();
+            let entry = w
+                .spaces
+                .get(space)
+                .ok_or_else(|| CommandError::new("UNKNOWN_SPACE", "Unknown space"))?;
+            Ok(SyncSample {
+                navigation_id: entry.navigation_id,
+                url: entry.url.clone(),
+                scroll: scroll.then(|| nautaz_protocol::ScrollSample {
+                    navigation_id: entry.navigation_id,
+                    top: entry.top,
+                    scroll_height: entry.height,
+                    client_height: 800.0,
+                    anchor: None,
+                }),
+            })
+        }));
+        let follow_world = world;
+        fake.follower = Some(Box::new(move |apply| {
+            let mut w = follow_world.lock().unwrap();
+            let entry = w.spaces.get_mut(&apply.target).unwrap();
+            if entry.lease.is_some() {
+                return Err(CommandError::lease_required());
+            }
+            if let Err(reason) = apply.check(entry.navigation_id, apply.group_generation) {
+                return Ok(ScrollFollow::Discarded(reason));
+            }
+            let (top, method) =
+                nautaz_protocol::scroll_target_top(None, None, apply.fraction, entry.height, 800.0);
+            entry.top = top;
+            Ok(ScrollFollow::Applied { top, method })
+        }));
+        let root = std::env::temp_dir().join(format!("nautaz-host-{}", uuid::Uuid::new_v4()));
+        HostEngine::new(fake, QuotaPolicy::default(), root)
+    }
+
+    fn group(host: &mut HostEngine<FakeEngine>, params: Value) -> Result<Value, CommandError> {
+        let mut params = params;
+        if params.get("action").is_none() {
+            params["action"] = json!("create");
+        }
+        host.execute(command(json!({"method": "group", "params": params})))
+    }
+
+    /// Let the sync clock run one poll.
+    fn poll(host: &mut HostEngine<FakeEngine>) {
+        host.groups.last_poll = None;
+        host.tick();
+    }
+
+    #[test]
+    fn spec043_r01_create_opens_one_space_per_preset_with_its_emulation() {
+        let world = Shared::default();
+        let mut host = group_host(world.clone());
+        let result = group(
+            &mut host,
+            json!({"presets": ["mobile", "tablet", "desktop"], "url": "http://127.0.0.1:9/a"}),
+        )
+        .unwrap();
+        let view = &result["group"];
+        assert_eq!(view["leader"], "s1");
+        assert_eq!(view["members"].as_array().unwrap().len(), 3);
+        assert_eq!(result["navigation"].as_array().unwrap().len(), 3);
+        let log = world.lock().unwrap().log.clone();
+        let creates: Vec<&Value> = log
+            .iter()
+            .filter(|c| c["method"] == "space.create")
+            .collect();
+        assert_eq!(
+            creates[0]["params"]["viewport"],
+            json!({"width": 390, "height": 844})
+        );
+        assert_eq!(
+            creates[2]["params"]["viewport"],
+            json!({"width": 1440, "height": 900})
+        );
+        let emulations: Vec<&Value> = log.iter().filter(|c| c["method"] == "emulation").collect();
+        assert_eq!(emulations[0]["params"]["dpr"], 3.0);
+        assert_eq!(emulations[0]["params"]["touch"], true);
+        assert_eq!(emulations[2]["params"]["touch"], false);
+        // Every member is annotated in its own status.
+        let status = host
+            .execute(command(
+                json!({"method": "status", "params": {"space": "s2"}}),
+            ))
+            .unwrap();
+        assert_eq!(status["group"], json!({"id": "g1", "leader": false}));
+        let caps = host.execute(Command::Capabilities).unwrap();
+        assert!(
+            caps["commands"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("group"))
+        );
+        assert_eq!(caps["group"]["maxMembers"], 4);
+        // Edited presets are what the next group gets.
+        group(
+            &mut host,
+            json!({"action": "setPreset", "id": "mobile", "preset": {"width": 360, "height": 740, "dpr": 2.0, "touch": true}}),
+        )
+        .unwrap();
+        group(&mut host, json!({"presets": ["mobile", "desktop"]})).unwrap();
+        let log = world.lock().unwrap().log.clone();
+        let last_create = log
+            .iter()
+            .rev()
+            .filter(|c| c["method"] == "space.create")
+            .nth(1)
+            .unwrap();
+        assert_eq!(
+            last_create["params"]["viewport"],
+            json!({"width": 360, "height": 740})
+        );
+    }
+
+    #[test]
+    fn spec043_r01_over_the_space_limit_nothing_is_created() {
+        let world = Shared::default();
+        let mut host = group_host(world.clone());
+        for _ in 0..6 {
+            host.execute(command(json!({"method": "space.create", "params": {}})))
+                .unwrap();
+        }
+        world.lock().unwrap().log.clear();
+        let error = group(
+            &mut host,
+            json!({"presets": ["mobile", "tablet", "desktop"]}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "SPACE_LIMIT");
+        assert_eq!(error.details.unwrap()["fits"], 2);
+        let log = world.lock().unwrap().log.clone();
+        assert!(log.iter().all(|c| c["method"] != "space.create"), "{log:?}");
+        assert!(host.groups().groups().is_empty());
+        // A group of two fits.
+        group(&mut host, json!({"presets": ["mobile", "tablet"]})).unwrap();
+    }
+
+    #[test]
+    fn spec043_r01_a_failed_member_rolls_back_the_spaces_already_created() {
+        let world = Shared::default();
+        world.lock().unwrap().fail_emulation_after = Some(1);
+        let mut host = group_host(world.clone());
+        let error = group(
+            &mut host,
+            json!({"presets": ["mobile", "tablet", "desktop"]}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "UNSUPPORTED_EMULATION");
+        assert_eq!(error.details.unwrap()["groupRolledBack"], 2);
+        assert!(world.lock().unwrap().spaces.is_empty());
+        assert!(host.groups().groups().is_empty());
+    }
+
+    #[test]
+    fn spec043_r02_group_navigate_reports_each_member_and_respects_leases() {
+        let world = Shared::default();
+        let mut host = group_host(world.clone());
+        group(
+            &mut host,
+            json!({"presets": ["mobile", "tablet", "desktop"]}),
+        )
+        .unwrap();
+        world.lock().unwrap().spaces.get_mut("s2").unwrap().lease = Some("tok".into());
+        let result = group(
+            &mut host,
+            json!({"action": "navigate", "group": "g1", "url": "http://127.0.0.1:9/b"}),
+        )
+        .unwrap();
+        assert_eq!(result["succeeded"], 2);
+        assert_eq!(result["failed"], 1);
+        let s2 = &result["members"][1];
+        assert_eq!(s2["space"], "s2");
+        assert_eq!(s2["ok"], false);
+        assert_eq!(s2["error"]["code"], "LEASE_REQUIRED");
+        // With the member's lease it goes through.
+        let result = group(
+            &mut host,
+            json!({"action": "navigate", "group": "g1", "url": "http://127.0.0.1:9/c", "leases": {"s2": "tok"}}),
+        )
+        .unwrap();
+        assert_eq!(result["failed"], 0);
+    }
+
+    #[test]
+    fn spec043_r02_navigation_sync_repeats_a_navigate_and_turning_it_off_is_independent() {
+        let world = Shared::default();
+        let mut host = group_host(world.clone());
+        group(
+            &mut host,
+            json!({"presets": ["mobile", "desktop"], "navigation": true}),
+        )
+        .unwrap();
+        let result = host
+            .execute(command(json!({"method": "navigate", "params": {"space": "s1", "url": "http://127.0.0.1:9/n"}})))
+            .unwrap();
+        assert_eq!(result["group"]["members"][0]["space"], "s2");
+        assert_eq!(result["group"]["members"][0]["ok"], true);
+        assert_eq!(
+            world.lock().unwrap().spaces["s2"].url,
+            "http://127.0.0.1:9/n"
+        );
+        // A link followed in a member (seen by the poll) is repeated once, without echo.
+        poll(&mut host);
+        {
+            let mut w = world.lock().unwrap();
+            let s2 = w.spaces.get_mut("s2").unwrap();
+            s2.navigation_id += 1;
+            s2.url = "http://127.0.0.1:9/link".into();
+        }
+        // Outside the quiet window of our own navigation.
+        for group in host.groups.registry.groups_mut() {
+            group.release_quiet("s2");
+        }
+        poll(&mut host);
+        assert_eq!(
+            world.lock().unwrap().spaces["s1"].url,
+            "http://127.0.0.1:9/link"
+        );
+        let navigations = |w: &World| w.log.iter().filter(|c| c["method"] == "navigate").count();
+        let before = navigations(&world.lock().unwrap());
+        poll(&mut host);
+        poll(&mut host);
+        assert_eq!(navigations(&world.lock().unwrap()), before, "no ping-pong");
+        // Off: each member navigates alone.
+        group(
+            &mut host,
+            json!({"action": "sync", "group": "g1", "navigation": false}),
+        )
+        .unwrap();
+        let result = host
+            .execute(command(json!({"method": "navigate", "params": {"space": "s1", "url": "http://127.0.0.1:9/solo"}})))
+            .unwrap();
+        assert!(result.get("group").is_none());
+        assert_eq!(
+            world.lock().unwrap().spaces["s2"].url,
+            "http://127.0.0.1:9/link"
+        );
+        // Activity names the group as the source of the repeated navigation.
+        let activity = host
+            .execute(command(
+                json!({"method": "activity", "params": {"space": "s1", "kinds": ["command"]}}),
+            ))
+            .unwrap();
+        assert!(activity.to_string().contains("\"group\""), "{activity}");
+    }
+
+    #[test]
+    fn spec043_r02_scroll_sync_follows_without_bounce_and_skips_leased_members() {
+        let world = Shared::default();
+        let mut host = group_host(world.clone());
+        group(
+            &mut host,
+            json!({"presets": ["mobile", "tablet", "desktop"], "scroll": true}),
+        )
+        .unwrap();
+        {
+            let mut w = world.lock().unwrap();
+            w.spaces.get_mut("s2").unwrap().height = 5000.0;
+            w.spaces.get_mut("s3").unwrap().height = 1800.0;
+        }
+        poll(&mut host);
+        world.lock().unwrap().spaces.get_mut("s1").unwrap().top = 1100.0;
+        poll(&mut host);
+        {
+            let w = world.lock().unwrap();
+            // Fraction 0.5 of each target's own range.
+            assert_eq!(w.spaces["s2"].top, 2100.0);
+            assert_eq!(w.spaces["s3"].top, 500.0);
+        }
+        poll(&mut host);
+        poll(&mut host);
+        assert_eq!(world.lock().unwrap().spaces["s1"].top, 1100.0, "no bounce");
+        let stats = host.groups().get("g1").unwrap().scroll_stats.clone();
+        assert_eq!(stats.applied, 2);
+        assert_eq!(stats.echoes_suppressed, 2);
+        // A leased member is skipped, the others follow.
+        world.lock().unwrap().spaces.get_mut("s3").unwrap().lease = Some("t".into());
+        world.lock().unwrap().spaces.get_mut("s1").unwrap().top = 0.0;
+        poll(&mut host);
+        assert_eq!(world.lock().unwrap().spaces["s2"].top, 0.0);
+        assert_eq!(
+            host.groups().get("g1").unwrap().scroll_stats.skipped_leased,
+            1
+        );
+        // Sync off restores independent control.
+        group(
+            &mut host,
+            json!({"action": "sync", "group": "g1", "scroll": false}),
+        )
+        .unwrap();
+        world.lock().unwrap().spaces.get_mut("s1").unwrap().top = 900.0;
+        poll(&mut host);
+        assert_eq!(world.lock().unwrap().spaces["s2"].top, 0.0);
+    }
+
+    #[test]
+    fn spec043_r02_closing_the_leader_promotes_and_closing_down_to_one_dissolves() {
+        let world = Shared::default();
+        let mut host = group_host(world.clone());
+        group(
+            &mut host,
+            json!({"presets": ["mobile", "tablet", "desktop"]}),
+        )
+        .unwrap();
+        host.execute(command(
+            json!({"method": "space.close", "params": {"space": "s1"}}),
+        ))
+        .unwrap();
+        assert_eq!(host.groups().get("g1").unwrap().leader, "s2");
+        // A space that vanished without `space.close` (the window) is dropped too.
+        host.retain_group_spaces(&["s2".to_string()]);
+        assert!(host.groups().get("g1").is_none());
+        // Dissolve keeps the spaces open unless asked to close them.
+        group(&mut host, json!({"presets": ["mobile", "tablet"]})).unwrap();
+        let result = group(&mut host, json!({"action": "dissolve", "group": "g2"})).unwrap();
+        assert_eq!(result["spaces"], json!(["s4", "s5"]));
+        assert!(world.lock().unwrap().spaces.contains_key("s4"));
+        group(&mut host, json!({"presets": ["mobile", "tablet"]})).unwrap();
+        let result = group(
+            &mut host,
+            json!({"action": "dissolve", "group": "g3", "close": true}),
+        )
+        .unwrap();
+        assert_eq!(result["closed"].as_array().unwrap().len(), 2);
+        assert!(!world.lock().unwrap().spaces.contains_key("s6"));
+        let error = group(&mut host, json!({"action": "status", "group": "g3"})).unwrap_err();
+        assert_eq!(error.code, "UNKNOWN_GROUP");
+    }
+
+    #[test]
+    fn spec043_r01_preset_edits_persist_and_reload() {
+        let root = std::env::temp_dir().join(format!("nautaz-host-{}", uuid::Uuid::new_v4()));
+        let file = root.join(crate::groups::PRESETS_FILE);
+        let mut host = group_host(Shared::default()).with_presets_file(file.clone());
+        group(
+            &mut host,
+            json!({"action": "setPreset", "id": "tablet", "preset": {"width": 768, "height": 1024, "dpr": 2.0, "touch": true}}),
+        )
+        .unwrap();
+        let reloaded = group_host(Shared::default()).with_presets_file(file.clone());
+        assert_eq!(reloaded.presets().get("tablet").unwrap().width, 768);
+        let presets = group(&mut host, json!({"action": "presets"})).unwrap();
+        assert_eq!(presets["presets"][1]["saved"], true);
+        group(&mut host, json!({"action": "resetPresets"})).unwrap();
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

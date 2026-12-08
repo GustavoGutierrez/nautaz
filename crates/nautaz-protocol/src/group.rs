@@ -960,6 +960,12 @@ impl ReviewGroup {
         );
     }
 
+    /// End the quiet window of `space` early: the navigation it was waiting for did not
+    /// happen (a lease refused it, the URL failed validation…).
+    pub fn release_quiet(&mut self, space: &str) {
+        self.quiet_until.remove(space);
+    }
+
     fn bump(&mut self) {
         self.generation += 1;
         self.scroll.clear();

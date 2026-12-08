@@ -4,8 +4,25 @@
 //! The trait is synchronous on purpose: CEF owns its message loop, so an async
 //! facade would misrepresent the execution model.
 
-use nautaz_protocol::{ActivitySource, Command, CommandError};
+use nautaz_protocol::{
+    ActivitySource, Command, CommandError, ScrollApply, ScrollDiscard, ScrollMethod, ScrollSample,
+};
 use serde_json::Value;
+
+/// Spec 043-A: one poll of a review group member.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncSample {
+    pub navigation_id: u64,
+    pub url: String,
+    pub scroll: Option<ScrollSample>,
+}
+
+/// Spec 043-A: what following a scroll did on the target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScrollFollow {
+    Applied { top: f64, method: ScrollMethod },
+    Discarded(ScrollDiscard),
+}
 
 pub trait BrowserEngine {
     /// Pumps the engine message loop and processes pending callbacks.
@@ -33,6 +50,28 @@ pub trait BrowserEngine {
         })
     }
 
+    /// Spec 043-A: what a review group reads from a member on each poll: its navigation, its
+    /// committed URL (raw, never returned to a client) and, when `scroll`, the scroll state
+    /// of its top document. No activity or evidence entry.
+    fn sync_sample(&mut self, space: &str, scroll: bool) -> Result<SyncSample, CommandError> {
+        let _ = (space, scroll);
+        Err(CommandError::new(
+            "UNSUPPORTED_ACTION",
+            "this engine cannot sync review groups",
+        ))
+    }
+
+    /// Spec 043-A: scroll the top document of `apply.target` to follow the source (anchor
+    /// first, fraction otherwise). Respects the target's lease (`LEASE_REQUIRED`) and drops
+    /// the apply when the target navigated since the decision.
+    fn scroll_follow(&mut self, apply: &ScrollApply) -> Result<ScrollFollow, CommandError> {
+        let _ = apply;
+        Err(CommandError::new(
+            "UNSUPPORTED_ACTION",
+            "this engine cannot sync review groups",
+        ))
+    }
+
     /// Starts an orderly close of every open space.
     fn close_all(&mut self);
 
@@ -46,6 +85,10 @@ pub struct FakeEngine {
     pub closing: bool,
     pub close_all_called: bool,
     pub handler: Handler,
+    /// Spec 043-A: answers `sync_sample` (absent = unsupported).
+    pub sampler: Option<Box<dyn FnMut(&str, bool) -> Result<SyncSample, CommandError> + Send>>,
+    /// Spec 043-A: answers `scroll_follow` (absent = unsupported).
+    pub follower: Option<Box<dyn FnMut(&ScrollApply) -> Result<ScrollFollow, CommandError> + Send>>,
 }
 
 #[cfg(test)]
@@ -60,6 +103,8 @@ impl FakeEngine {
             closing: false,
             close_all_called: false,
             handler: Box::new(handler),
+            sampler: None,
+            follower: None,
         }
     }
 }
@@ -74,6 +119,20 @@ impl BrowserEngine for FakeEngine {
             self.closing = true;
         }
         result
+    }
+
+    fn sync_sample(&mut self, space: &str, scroll: bool) -> Result<SyncSample, CommandError> {
+        match &mut self.sampler {
+            Some(sampler) => sampler(space, scroll),
+            None => Err(CommandError::new("UNSUPPORTED_ACTION", "no sampler")),
+        }
+    }
+
+    fn scroll_follow(&mut self, apply: &ScrollApply) -> Result<ScrollFollow, CommandError> {
+        match &mut self.follower {
+            Some(follower) => follower(apply),
+            None => Err(CommandError::new("UNSUPPORTED_ACTION", "no follower")),
+        }
     }
 
     fn close_all(&mut self) {

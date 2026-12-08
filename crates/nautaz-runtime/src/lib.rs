@@ -12,6 +12,7 @@ pub mod diagnostic;
 pub mod display;
 pub mod engine;
 pub mod ffmpeg;
+pub mod groups;
 pub mod host;
 pub mod logging;
 pub mod memory;
@@ -32,7 +33,7 @@ pub use daemon::{
     ListenerHandle, SocketRequest, answer_socket_request, read_request, serve, service,
     spawn_listener,
 };
-pub use engine::BrowserEngine;
+pub use engine::{BrowserEngine, ScrollFollow, SyncSample};
 pub use logging::init_logging;
 pub use options::ServeOptions;
 pub use spaces::SpaceState;
