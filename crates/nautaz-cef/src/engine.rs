@@ -6435,6 +6435,7 @@ impl Engine {
         }
     }
     fn close_page(&mut self, space: &str) -> Result<Value, CommandError> {
+        self.flush_profile_cookies(space);
         self.trace_space_closed(space);
         self.sw_routes.remove(space);
         let p = self.pages.remove(space).ok_or("Unknown space")?;
@@ -6685,12 +6686,38 @@ impl Engine {
 
     /// Create one live space (shared by `space.create` and F36 child popups).
     fn create_space(&mut self, viewport: Viewport) -> Result<String, CommandError> {
+        self.create_space_on(viewport, None)
+    }
+
+    /// Spec 042-B: `profile` = a QA profile opened by the host (its lock is held there);
+    /// the request context runs on its working copy `<root>/qa-profile-<name>`.
+    fn create_space_on(
+        &mut self,
+        viewport: Viewport,
+        profile: Option<&str>,
+    ) -> Result<String, CommandError> {
         if self.pages.len() + self.closing.len() >= MAX_SPACES {
             return Err("Maximum 8 live/closing spaces".into());
         }
         let mut state = SpaceState::new(viewport);
         state.memory = self.memory.initial_space_memory();
+        state.profile = profile.map(str::to_owned);
         let id = state.id.clone();
+        let context_settings = match profile {
+            Some(name) => {
+                let root = nautaz_runtime::qa_profiles::browser_root().ok_or_else(|| {
+                    CommandError::new("PROFILE_UNAVAILABLE", "no browser root for QA profiles")
+                })?;
+                let path = nautaz_runtime::qa_profiles::working_dir(&root, name);
+                RequestContextSettings {
+                    cache_path: CefString::from(path.to_string_lossy().as_ref()),
+                    // Sign-in cookies are often session cookies: keep them too.
+                    persist_session_cookies: 1,
+                    ..Default::default()
+                }
+            }
+            None => RequestContextSettings::default(),
+        };
         let shared = Arc::new(Mutex::new(Surface {
             state,
             frame: SurfaceFrame::default(),
@@ -6715,9 +6742,26 @@ impl Engine {
             LifeHandler::new(shared.clone()),
             shared.clone(),
         );
-        let mut context =
-            request_context_create_context(Some(&RequestContextSettings::default()), None)
-                .ok_or("Request context creation failed")?;
+        let initialized = Arc::new(std::sync::atomic::AtomicBool::new(profile.is_none()));
+        let mut handler = ContextReady::new(initialized.clone());
+        let mut context = request_context_create_context(
+            Some(&context_settings),
+            profile.is_some().then_some(&mut handler),
+        )
+        .ok_or("Request context creation failed")?;
+        // Spec 042-B: a context on disk is a Chrome profile, created asynchronously; a
+        // browser on it before `on_request_context_initialized` fails.
+        let started = Instant::now();
+        while !initialized.load(std::sync::atomic::Ordering::SeqCst) {
+            if started.elapsed() > Duration::from_secs(10) {
+                return Err(CommandError::new(
+                    "PROFILE_UNAVAILABLE",
+                    "the QA profile did not open within 10 s",
+                ));
+            }
+            crate::pump::wait_pump();
+            crate::pump::pause(Duration::from_millis(2));
+        }
         let info = WindowInfo {
             windowless_rendering_enabled: 1,
             ..Default::default()
@@ -7159,8 +7203,8 @@ impl Engine {
                     })
                     .collect::<Vec<_>>()
             )),
-            Command::Create { viewport } => {
-                let id = self.create_space(viewport)?;
+            Command::Create { viewport, profile } => {
+                let id = self.create_space_on(viewport, profile.as_deref())?;
                 Ok(json!({"space":id}))
             }
             Command::Close { space, lease } => {
@@ -7858,5 +7902,17 @@ impl nautaz_runtime::BrowserEngine for Engine {
         apply: &nautaz_protocol::ScrollApply,
     ) -> Result<nautaz_runtime::ScrollFollow, CommandError> {
         self.group_scroll_follow(apply)
+    }
+}
+
+// Spec 042-B: signals that a QA profile's request context finished initializing.
+wrap_request_context_handler! {
+    struct ContextReady {
+        ready: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, _request_context: Option<&mut RequestContext>) {
+            self.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 }

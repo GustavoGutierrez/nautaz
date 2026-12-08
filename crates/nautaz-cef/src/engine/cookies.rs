@@ -9,10 +9,11 @@
 
 use super::{CancelContext, CommandError, Engine, unix_time_ms};
 use cef::{
-    Basetime, CefString, Cookie, CookieManager, CookiePriority, CookieSameSite, CookieVisitor,
-    ImplCookieManager, ImplCookieVisitor, ImplRequestContext, ImplSetCookieCallback,
-    SetCookieCallback, WrapCookieVisitor, WrapSetCookieCallback, rc::Rc as _, wrap_cookie_visitor,
-    wrap_set_cookie_callback,
+    Basetime, CefString, CompletionCallback, Cookie, CookieManager, CookiePriority, CookieSameSite,
+    CookieVisitor, ImplCompletionCallback, ImplCookieManager, ImplCookieVisitor,
+    ImplRequestContext, ImplSetCookieCallback, SetCookieCallback, WrapCompletionCallback,
+    WrapCookieVisitor, WrapSetCookieCallback, rc::Rc as _, wrap_completion_callback,
+    wrap_cookie_visitor, wrap_set_cookie_callback,
 };
 use nautaz_import::{ImportedCookie, Priority, SameSite, SecretService, SystemCatalog};
 use nautaz_protocol::{
@@ -1010,5 +1011,43 @@ impl Engine {
             }
         }
         Ok((keys, failed))
+    }
+}
+
+wrap_completion_callback! {
+    struct FlushDone {
+        done: Arc<AtomicBool>,
+    }
+    impl CompletionCallback {
+        fn on_complete(&self) {
+            self.done.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Engine {
+    /// Spec 042-B: writes the cookies of a QA profile space to its folder before the space
+    /// closes (Chromium batches cookie writes), so the host can save the profile. Bounded:
+    /// a manager that never answers costs at most two seconds.
+    pub(super) fn flush_profile_cookies(&self, space: &str) {
+        let Some(page) = self.pages.get(space) else {
+            return;
+        };
+        if page.shared.lock().unwrap().state.profile.is_none() {
+            return;
+        }
+        let Some(manager) = page.context.cookie_manager(None) else {
+            return;
+        };
+        let done = Arc::new(AtomicBool::new(false));
+        let mut callback = FlushDone::new(done.clone());
+        if manager.flush_store(Some(&mut callback)) == 0 {
+            return;
+        }
+        let started = Instant::now();
+        while !done.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(2) {
+            crate::pump::wait_pump();
+            crate::pump::pause(Duration::from_millis(2));
+        }
     }
 }

@@ -263,6 +263,9 @@ use `nautaz serve` or `--service`."
             Some((_, None)) if desktop_ui => Some(WindowSocketState::disabled()),
             _ => None,
         };
+        // Spec 042-B: QA profiles are linked under this root (Chromium only accepts a
+        // request-context folder inside it).
+        nautaz_runtime::qa_profiles::set_browser_root(profile.path());
         let root_cache_path =
             CefString::from(profile.path().to_string_lossy().to_string().as_str());
         let settings = Settings {
