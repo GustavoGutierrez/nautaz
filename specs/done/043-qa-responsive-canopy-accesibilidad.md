@@ -73,7 +73,7 @@ Núcleo del protocolo y, desde el cierre, la UI del inspector (más abajo).
 
 ## Evidencia de cierre (2026-12-08, Linux, CEF real)
 
-- TDD: `cargo test --locked` 966 (472 protocolo: `spec043_r05_*` 4, `spec043_r06_*` 6, `spec043_r02_spa_*`) y `cargo test --locked -p nautaz-desktop` 225 (`review_model.rs` 9, `review_i18n.rs` 1, `group_model.rs` vista previa 1). `cargo fmt --check` y los dos clippy del CI sin avisos.
+- TDD: `cargo test --locked` 978 (472 protocolo: `spec043_r05_*` 4, `spec043_r06_*` 6, `spec043_r02_spa_*`) y `cargo test --locked -p nautaz-desktop` 226 (`review_model.rs` 9, `review_i18n.rs` 1, `group_model.rs` vista previa 1). `cargo fmt --check` y los dos clippy del CI sin avisos.
 - Página defectuosa en tres viewports (grupo de revisión, `e2e_s3_review_ui.py` V1): móvil 390×844 DPR 3 táctil 9 fail/1 review/13 pass; tableta 820×1180 DPR 2 9/1/13; escritorio 1440×900 DPR 1 7/1/15 (el desbordamiento solo por debajo de 900 px); cada panel lista los mismos `findingId` que el `audit` del protocolo; cobertura parcial por el iframe cross-origin.
 - Segunda corrida estable (V2): mismos hallazgos y huellas en los tres paneles; también A4 en `e2e_s3_audit043.py`.
 - Falsos positivos (V10 y A7): fixture válida con 0 `fail` en los tres viewports (1 `review` esperado por el degradado).
