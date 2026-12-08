@@ -1402,7 +1402,7 @@ mod tests {
         let gray = contrast_ratio([119.0; 3], [255.0; 3]);
         assert!((gray - 4.478).abs() < 0.005, "{gray}");
         let aa = contrast_ratio([118.0; 3], [255.0; 3]);
-        assert!(aa >= 4.5 && aa < 4.6, "{aa}");
+        assert!((4.5..4.6).contains(&aa), "{aa}");
         // Linearization knee: 0.04045 → c/12.92.
         assert!((relative_luminance([10.0, 10.0, 10.0]) - (10.0 / 255.0 / 12.92)).abs() < 1e-12);
     }
