@@ -52,6 +52,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Sessions => Icon::Key,
         Section::Recordings => Icon::Camera,
         Section::Data => Icon::Folder,
+        Section::Reports => Icon::Report,
         Section::Shortcuts => Icon::Keyboard,
     }
 }
@@ -618,6 +619,7 @@ impl Viewer {
         // already dropped the focus when Esc arrived, so the field's focus is last frame's.
         let mut close = false;
         if !self.view.about_open
+            && !self.brands.captures_escape(ctx)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             if self.view.prefs_search_focused && !self.view.prefs_search.is_empty() {
@@ -942,6 +944,7 @@ impl Viewer {
                 subheading(ui, tr(locale, Key::UploadsSection), palette);
                 self.upload_limit_rows(ui, locale, palette);
             }
+            Section::Reports => self.reports_section(ui, locale, palette),
             Section::Shortcuts => shortcuts_section(ui, locale, palette),
         }
     }

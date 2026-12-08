@@ -34,12 +34,14 @@ pub enum Section {
     Sessions,
     Recordings,
     Data,
+    /// Spec 044-A: saved report brands.
+    Reports,
     Shortcuts,
 }
 
 impl Section {
     /// Navigation order (groups are contiguous).
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 10] = [
         Section::Appearance,
         Section::Window,
         Section::Viewports,
@@ -48,6 +50,7 @@ impl Section {
         Section::Sessions,
         Section::Recordings,
         Section::Data,
+        Section::Reports,
         Section::Shortcuts,
     ];
 
@@ -62,6 +65,7 @@ impl Section {
             Section::Sessions => "sessions",
             Section::Recordings => "recordings",
             Section::Data => "data",
+            Section::Reports => "reports",
             Section::Shortcuts => "shortcuts",
         }
     }
@@ -78,7 +82,8 @@ impl Section {
             | Section::Profiles
             | Section::Sessions
             | Section::Recordings
-            | Section::Data => 1,
+            | Section::Data
+            | Section::Reports => 1,
             Section::Shortcuts => 2,
         }
     }
@@ -93,6 +98,7 @@ impl Section {
             Section::Sessions => Key::SettingsNavSessions,
             Section::Recordings => Key::ArtifactsSection,
             Section::Data => Key::SettingsNavData,
+            Section::Reports => Key::SettingsNavReports,
             Section::Shortcuts => Key::ShortcutsHeading,
         }
     }
@@ -155,6 +161,11 @@ impl Section {
                 Key::UploadsSection,
                 Key::UploadsPerFile,
                 Key::UploadsTotal,
+            ],
+            Section::Reports => &[
+                Key::ReportsBrandsKeyword,
+                Key::ReportsLogoKeyword,
+                Key::ReportsLanguageKeyword,
             ],
             Section::Shortcuts => &[
                 Key::ShortcutInspector,
@@ -264,6 +275,7 @@ mod tests {
                 "sessions",
                 "recordings",
                 "data",
+                "reports",
                 "shortcuts"
             ]
         );
@@ -273,7 +285,7 @@ mod tests {
         assert_eq!(Section::parse("agents"), Some(Section::Agents));
         assert_eq!(Section::parse("connections"), None);
         let groups: Vec<u8> = Section::ALL.iter().map(|s| s.group()).collect();
-        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 1, 1, 2]);
+        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 1, 1, 1, 2]);
         // Groups are contiguous (one divider between consecutive groups).
         assert!(groups.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(Section::default(), Section::Appearance);
@@ -312,6 +324,10 @@ mod tests {
         assert_eq!(visible(Locale::En, "agents"), [Agents]);
         assert_eq!(visible(Locale::Es, "har"), [Data]);
         assert_eq!(visible(Locale::Es, "inspector"), [Shortcuts]);
+        // Spec 044-A: report brands.
+        assert_eq!(visible(Locale::Es, "marca logo color"), [Reports]);
+        assert_eq!(visible(Locale::Es, "informe"), [Reports]);
+        assert_eq!(visible(Locale::En, "report brand"), [Reports]);
         // Every word must match (in any label of the section).
         assert_eq!(visible(Locale::Es, "abrir carpeta capturas"), [Recordings]);
         assert!(visible(Locale::Es, "zzz").is_empty());

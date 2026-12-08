@@ -162,6 +162,12 @@ pub(crate) enum Icon {
     Devices,
     Linked,
     Unlinked,
+    /// Spec 044-A «Informes»: a report page, a lock (read-only brand), an eyedropper
+    /// (take a color from a space) and a warning triangle (an adjusted color).
+    Report,
+    Lock,
+    Eyedropper,
+    Warning,
 }
 
 /// Line icons in a 16 × 16 box centered at `center`.
@@ -454,6 +460,56 @@ pub(crate) fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon
             if icon == Icon::Unlinked {
                 painter.line_segment([center + vec2(-1.5, -6.5), center + vec2(1.5, 6.5)], stroke);
             }
+        }
+        Icon::Report => {
+            let page = Rect::from_center_size(center, vec2(11.0, 14.0));
+            painter.rect_stroke(page, 1.5, stroke, egui::StrokeKind::Middle);
+            for (dy, width) in [(-3.0, 5.0), (0.0, 5.0), (3.0, 3.0)] {
+                let y = center.y + dy;
+                painter.line_segment(
+                    [
+                        pos2(page.left() + 3.0, y),
+                        pos2(page.left() + 3.0 + width, y),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Lock => {
+            let body = Rect::from_min_max(center + vec2(-5.0, -1.0), center + vec2(5.0, 6.5));
+            painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Middle);
+            let shackle = vec![
+                center + vec2(-3.0, -1.0),
+                center + vec2(-3.0, -4.0),
+                center + vec2(-1.5, -6.0),
+                center + vec2(1.5, -6.0),
+                center + vec2(3.0, -4.0),
+                center + vec2(3.0, -1.0),
+            ];
+            painter.add(egui::Shape::line(shackle, stroke));
+        }
+        Icon::Eyedropper => {
+            // Bulb at the top right, glass tube down to the tip at the bottom left.
+            painter.circle_filled(center + vec2(4.5, -4.5), 2.6, ink);
+            painter.line_segment([center + vec2(2.0, -6.0), center + vec2(6.0, -2.0)], stroke);
+            let tube = vec![
+                center + vec2(3.0, -1.0),
+                center + vec2(-4.0, 6.0),
+                center + vec2(-6.0, 6.0),
+                center + vec2(-6.0, 4.0),
+                center + vec2(1.0, -3.0),
+            ];
+            painter.add(egui::Shape::line(tube, stroke));
+        }
+        Icon::Warning => {
+            let shape = vec![
+                center + vec2(0.0, -6.5),
+                center + vec2(7.0, 6.0),
+                center + vec2(-7.0, 6.0),
+            ];
+            painter.add(egui::Shape::closed_line(shape, stroke));
+            painter.line_segment([center + vec2(0.0, -2.0), center + vec2(0.0, 2.0)], stroke);
+            painter.circle_filled(center + vec2(0.0, 4.0), 0.9, ink);
         }
     }
 }

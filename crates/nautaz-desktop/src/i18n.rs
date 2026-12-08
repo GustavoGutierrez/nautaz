@@ -653,10 +653,15 @@ pub enum Key {
     MenuCloseSpace,
     ManualControlBanner,
     ConnectionsId,
+    // Spec 044-A: «Informes» settings section (title and search keywords).
+    SettingsNavReports,
+    ReportsBrandsKeyword,
+    ReportsLogoKeyword,
+    ReportsLanguageKeyword,
 }
 
 impl Key {
-    pub const ALL: [Key; 582] = [
+    pub const ALL: [Key; 586] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -1239,6 +1244,10 @@ impl Key {
         Key::MenuCloseSpace,
         Key::ManualControlBanner,
         Key::ConnectionsId,
+        Key::SettingsNavReports,
+        Key::ReportsBrandsKeyword,
+        Key::ReportsLogoKeyword,
+        Key::ReportsLanguageKeyword,
     ];
 }
 
@@ -2020,6 +2029,10 @@ fn es(key: Key) -> &'static str {
         Key::ViewportsApplyTooltip => "Guarda estas medidas para los grupos nuevos.",
         Key::ViewportsResetTooltip => "Vuelve a las medidas por defecto de los tres viewports.",
         Key::ViewportsResetNothing => "Ya son las medidas por defecto.",
+        Key::SettingsNavReports => "Informes",
+        Key::ReportsBrandsKeyword => "Marcas de informe",
+        Key::ReportsLogoKeyword => "Logotipo y colores",
+        Key::ReportsLanguageKeyword => "Idioma del informe",
     }
 }
 
@@ -2731,6 +2744,604 @@ fn en(key: Key) -> &'static str {
         Key::ViewportsApplyTooltip => "Saves these sizes for new groups.",
         Key::ViewportsResetTooltip => "Back to the default sizes of the three viewports.",
         Key::ViewportsResetNothing => "These are already the default sizes.",
+        Key::SettingsNavReports => "Reports",
+        Key::ReportsBrandsKeyword => "Report brands",
+        Key::ReportsLogoKeyword => "Logo and colors",
+        Key::ReportsLanguageKeyword => "Report language",
+    }
+}
+
+/// Spec 044-A: strings of the «Informes» / «Reports» settings section (report brands).
+/// Same rule as [`Key`]: an exhaustive `match` per locale, so a missing translation does
+/// not compile. Kept apart from `Key` so the section's many strings stay in one block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BrandKey {
+    NewBrandName,
+    CopySuffix,
+    ErrNameRequired,
+    ErrTooLong,
+    ErrIdFormat,
+    ErrIdTaken,
+    ErrPartyName,
+    ErrLogoPath,
+    ErrHex,
+    ErrNotFound,
+    ErrReadOnly,
+    ErrLimit,
+    ErrLogoNotFound,
+    ErrLogoInvalid,
+    ErrPathNotAllowed,
+    ErrStoreInvalid,
+    ErrInvalid,
+    ErrOther,
+    ColorPrimary,
+    ColorAccent,
+    ColorText,
+    ColorTextMuted,
+    ColorBackground,
+    ColorSurface,
+    ColorBorder,
+    ColorOnPrimary,
+    ColorDanger,
+    ColorWarning,
+    ColorInfo,
+    ColorPass,
+    PairOn,
+    Intro,
+    ListHeading,
+    Add,
+    AddTooltip,
+    Duplicate,
+    DuplicateTooltip,
+    Delete,
+    DeleteTooltip,
+    MakeDefault,
+    MakeDefaultTooltip,
+    UseNautaz,
+    UseNautazTooltip,
+    LimitReached,
+    NothingSelected,
+    DefaultChip,
+    ReadOnly,
+    BuiltinNote,
+    EmptyTitle,
+    EmptyBody,
+    Loading,
+    LoadError,
+    RowWarnings,
+    RowError,
+    EditorNew,
+    Unsaved,
+    SavedState,
+    Save,
+    SaveTooltip,
+    SaveNothing,
+    SaveInvalid,
+    Discard,
+    DiscardTooltip,
+    ResetField,
+    ResetFieldTooltip,
+    Working,
+    FieldName,
+    FieldId,
+    FieldIdHint,
+    IssuerHeading,
+    IssuerHint,
+    RecipientHeading,
+    RecipientHint,
+    PartyName,
+    PartyUrl,
+    PartyUrlHint,
+    PartyLogo,
+    LogoHint,
+    LogoRemove,
+    LogoStored,
+    LogoNoPreview,
+    LogoUnreadable,
+    FieldFooter,
+    FooterHint,
+    FieldLocale,
+    LocaleEn,
+    LocaleEs,
+    ColorsHeading,
+    ColorsHint,
+    ColorCustom,
+    ColorDefault,
+    SwatchTooltip,
+    Eyedropper,
+    EyedropperStatus,
+    EyedropperCancel,
+    EyedropperNoSpace,
+    EyedropperMissed,
+    Picked,
+    PickerHue,
+    PickerSv,
+    PickerHex,
+    PickerCurrent,
+    ContrastHeading,
+    ContrastHint,
+    ContrastPass,
+    ContrastFail,
+    ContrastPending,
+    AdjustedAs,
+    AdjustedNote,
+    PreviewHeading,
+    PreviewTitle,
+    PreviewFor,
+    PreviewCredit,
+    PreviewError,
+    DeleteTitle,
+    DeleteBody,
+    DeleteConfirm,
+    Cancel,
+    DeletedNote,
+    SavedNote,
+}
+
+impl BrandKey {
+    pub const ALL: [BrandKey; 120] = [
+        BrandKey::NewBrandName,
+        BrandKey::CopySuffix,
+        BrandKey::ErrNameRequired,
+        BrandKey::ErrTooLong,
+        BrandKey::ErrIdFormat,
+        BrandKey::ErrIdTaken,
+        BrandKey::ErrPartyName,
+        BrandKey::ErrLogoPath,
+        BrandKey::ErrHex,
+        BrandKey::ErrNotFound,
+        BrandKey::ErrReadOnly,
+        BrandKey::ErrLimit,
+        BrandKey::ErrLogoNotFound,
+        BrandKey::ErrLogoInvalid,
+        BrandKey::ErrPathNotAllowed,
+        BrandKey::ErrStoreInvalid,
+        BrandKey::ErrInvalid,
+        BrandKey::ErrOther,
+        BrandKey::ColorPrimary,
+        BrandKey::ColorAccent,
+        BrandKey::ColorText,
+        BrandKey::ColorTextMuted,
+        BrandKey::ColorBackground,
+        BrandKey::ColorSurface,
+        BrandKey::ColorBorder,
+        BrandKey::ColorOnPrimary,
+        BrandKey::ColorDanger,
+        BrandKey::ColorWarning,
+        BrandKey::ColorInfo,
+        BrandKey::ColorPass,
+        BrandKey::PairOn,
+        BrandKey::Intro,
+        BrandKey::ListHeading,
+        BrandKey::Add,
+        BrandKey::AddTooltip,
+        BrandKey::Duplicate,
+        BrandKey::DuplicateTooltip,
+        BrandKey::Delete,
+        BrandKey::DeleteTooltip,
+        BrandKey::MakeDefault,
+        BrandKey::MakeDefaultTooltip,
+        BrandKey::UseNautaz,
+        BrandKey::UseNautazTooltip,
+        BrandKey::LimitReached,
+        BrandKey::NothingSelected,
+        BrandKey::DefaultChip,
+        BrandKey::ReadOnly,
+        BrandKey::BuiltinNote,
+        BrandKey::EmptyTitle,
+        BrandKey::EmptyBody,
+        BrandKey::Loading,
+        BrandKey::LoadError,
+        BrandKey::RowWarnings,
+        BrandKey::RowError,
+        BrandKey::EditorNew,
+        BrandKey::Unsaved,
+        BrandKey::SavedState,
+        BrandKey::Save,
+        BrandKey::SaveTooltip,
+        BrandKey::SaveNothing,
+        BrandKey::SaveInvalid,
+        BrandKey::Discard,
+        BrandKey::DiscardTooltip,
+        BrandKey::ResetField,
+        BrandKey::ResetFieldTooltip,
+        BrandKey::Working,
+        BrandKey::FieldName,
+        BrandKey::FieldId,
+        BrandKey::FieldIdHint,
+        BrandKey::IssuerHeading,
+        BrandKey::IssuerHint,
+        BrandKey::RecipientHeading,
+        BrandKey::RecipientHint,
+        BrandKey::PartyName,
+        BrandKey::PartyUrl,
+        BrandKey::PartyUrlHint,
+        BrandKey::PartyLogo,
+        BrandKey::LogoHint,
+        BrandKey::LogoRemove,
+        BrandKey::LogoStored,
+        BrandKey::LogoNoPreview,
+        BrandKey::LogoUnreadable,
+        BrandKey::FieldFooter,
+        BrandKey::FooterHint,
+        BrandKey::FieldLocale,
+        BrandKey::LocaleEn,
+        BrandKey::LocaleEs,
+        BrandKey::ColorsHeading,
+        BrandKey::ColorsHint,
+        BrandKey::ColorCustom,
+        BrandKey::ColorDefault,
+        BrandKey::SwatchTooltip,
+        BrandKey::Eyedropper,
+        BrandKey::EyedropperStatus,
+        BrandKey::EyedropperCancel,
+        BrandKey::EyedropperNoSpace,
+        BrandKey::EyedropperMissed,
+        BrandKey::Picked,
+        BrandKey::PickerHue,
+        BrandKey::PickerSv,
+        BrandKey::PickerHex,
+        BrandKey::PickerCurrent,
+        BrandKey::ContrastHeading,
+        BrandKey::ContrastHint,
+        BrandKey::ContrastPass,
+        BrandKey::ContrastFail,
+        BrandKey::ContrastPending,
+        BrandKey::AdjustedAs,
+        BrandKey::AdjustedNote,
+        BrandKey::PreviewHeading,
+        BrandKey::PreviewTitle,
+        BrandKey::PreviewFor,
+        BrandKey::PreviewCredit,
+        BrandKey::PreviewError,
+        BrandKey::DeleteTitle,
+        BrandKey::DeleteBody,
+        BrandKey::DeleteConfirm,
+        BrandKey::Cancel,
+        BrandKey::DeletedNote,
+        BrandKey::SavedNote,
+    ];
+}
+
+pub fn tr_brand(locale: Locale, key: BrandKey) -> &'static str {
+    match locale {
+        Locale::Es => brand_es(key),
+        Locale::En => brand_en(key),
+    }
+}
+
+/// [`tr_brand`] with `{n}` substituted.
+pub fn tr_brand_n(locale: Locale, key: BrandKey, n: impl std::fmt::Display) -> String {
+    tr_brand(locale, key).replace("{n}", &n.to_string())
+}
+
+fn brand_es(key: BrandKey) -> &'static str {
+    match key {
+        BrandKey::NewBrandName => "Marca nueva",
+        BrandKey::CopySuffix => "(copia)",
+        BrandKey::ErrNameRequired => "Escribe un nombre para la marca.",
+        BrandKey::ErrTooLong => "Demasiado largo (máximo 200 caracteres; 300 en la web).",
+        BrandKey::ErrIdFormat => "Usa de 1 a 40 letras minúsculas, cifras o guiones (a-z, 0-9, -).",
+        BrandKey::ErrIdTaken => "Ese id ya existe. Elige otro.",
+        BrandKey::ErrPartyName => "Falta el nombre: es obligatorio si hay web o logotipo.",
+        BrandKey::ErrLogoPath => "Escribe una ruta absoluta (empieza por /) sin «..».",
+        BrandKey::ErrHex => "Escribe el color como #RRGGBB (por ejemplo #236F7A).",
+        BrandKey::ErrNotFound => "Esa marca ya no existe. Actualiza la lista.",
+        BrandKey::ErrReadOnly => {
+            "La marca Nautaz es de solo lectura. Duplícala para crear una propia."
+        }
+        BrandKey::ErrLimit => {
+            "Ya hay {n} marcas guardadas, el máximo. Elimina una para añadir otra."
+        }
+        BrandKey::ErrLogoNotFound => "No se encontró el archivo del logotipo. Revisa la ruta.",
+        BrandKey::ErrLogoInvalid => {
+            "El logotipo debe ser un PNG, JPEG, WebP o SVG de hasta 512 KB."
+        }
+        BrandKey::ErrPathNotAllowed => {
+            "Esa ruta no está permitida. Usa un archivo normal, sin enlaces."
+        }
+        BrandKey::ErrStoreInvalid => {
+            "El archivo de marcas está dañado. Revísalo o bórralo para empezar de cero."
+        }
+        BrandKey::ErrInvalid => "Valor no válido: {n}",
+        BrandKey::ErrOther => "No se pudo aplicar el cambio ({n}).",
+        BrandKey::ColorPrimary => "Primario",
+        BrandKey::ColorAccent => "Acento",
+        BrandKey::ColorText => "Texto",
+        BrandKey::ColorTextMuted => "Texto secundario",
+        BrandKey::ColorBackground => "Fondo",
+        BrandKey::ColorSurface => "Superficie",
+        BrandKey::ColorBorder => "Borde",
+        BrandKey::ColorOnPrimary => "Texto sobre el primario",
+        BrandKey::ColorDanger => "Error",
+        BrandKey::ColorWarning => "Aviso",
+        BrandKey::ColorInfo => "Información",
+        BrandKey::ColorPass => "Correcto",
+        BrandKey::PairOn => "{fg} sobre {bg}",
+        BrandKey::Intro => {
+            "La marca que llevan los informes que exportas: nombres, logotipos, colores y pie. La marca por defecto se usa cuando no eliges otra al exportar."
+        }
+        BrandKey::ListHeading => "Marcas",
+        BrandKey::Add => "Añadir marca",
+        BrandKey::AddTooltip => "Crea una marca nueva con los colores de Nautaz.",
+        BrandKey::Duplicate => "Duplicar",
+        BrandKey::DuplicateTooltip => "Crea una copia de la marca seleccionada.",
+        BrandKey::Delete => "Eliminar",
+        BrandKey::DeleteTooltip => "Elimina la marca seleccionada (pide confirmación).",
+        BrandKey::MakeDefault => "Usar por defecto",
+        BrandKey::MakeDefaultTooltip => "Los informes usarán esta marca cuando no elijas otra.",
+        BrandKey::UseNautaz => "Volver a Nautaz",
+        BrandKey::UseNautazTooltip => "Los informes vuelven a usar la marca Nautaz por defecto.",
+        BrandKey::LimitReached => "Máximo {n} marcas: elimina una para añadir otra.",
+        BrandKey::NothingSelected => "Selecciona una marca de la lista.",
+        BrandKey::DefaultChip => "Por defecto",
+        BrandKey::ReadOnly => "Solo lectura",
+        BrandKey::BuiltinNote => {
+            "La marca Nautaz viene integrada y no se puede cambiar. Duplícala para crear una propia con tus colores."
+        }
+        BrandKey::EmptyTitle => "Aún no tienes marcas propias.",
+        BrandKey::EmptyBody => {
+            "Crea una con el nombre, el logotipo y los colores de tu equipo o de tu cliente."
+        }
+        BrandKey::Loading => "Cargando marcas…",
+        BrandKey::LoadError => "No se pudieron leer las marcas: {n}",
+        BrandKey::RowWarnings => "Colores ajustados: {n}",
+        BrandKey::RowError => "No se puede usar: {n}",
+        BrandKey::EditorNew => "Marca nueva (sin guardar)",
+        BrandKey::Unsaved => "Cambios sin guardar",
+        BrandKey::SavedState => "Guardada",
+        BrandKey::Save => "Guardar",
+        BrandKey::SaveTooltip => "Guarda la marca para los próximos informes.",
+        BrandKey::SaveNothing => "No hay cambios que guardar.",
+        BrandKey::SaveInvalid => "Corrige los campos marcados para guardar.",
+        BrandKey::Discard => "Descartar",
+        BrandKey::DiscardTooltip => "Deshace los cambios sin guardar.",
+        BrandKey::ResetField => "Restablecer",
+        BrandKey::ResetFieldTooltip => "Vuelve al valor de Nautaz para este campo.",
+        BrandKey::Working => "Aplicando…",
+        BrandKey::FieldName => "Nombre visible",
+        BrandKey::FieldId => "Id",
+        BrandKey::FieldIdHint => {
+            "Se usa al exportar: brand «{n}». Solo se elige al crear la marca."
+        }
+        BrandKey::IssuerHeading => "Emisor",
+        BrandKey::IssuerHint => "Quien firma el informe (tu equipo o empresa).",
+        BrandKey::RecipientHeading => "Destinatario (opcional)",
+        BrandKey::RecipientHint => "Para quién es el informe. Déjalo vacío si no aplica.",
+        BrandKey::PartyName => "Nombre",
+        BrandKey::PartyUrl => "Web",
+        BrandKey::PartyUrlHint => "Se muestra como texto, nunca como enlace activo.",
+        BrandKey::PartyLogo => "Logotipo",
+        BrandKey::LogoHint => {
+            "Ruta absoluta a un PNG, JPEG, WebP o SVG de hasta 512 KB. Se guarda una copia."
+        }
+        BrandKey::LogoRemove => "Quitar logotipo",
+        BrandKey::LogoStored => "Guardado · {n}",
+        BrandKey::LogoNoPreview => "Sin vista previa en la ventana ({n})",
+        BrandKey::LogoUnreadable => "No se puede leer el archivo.",
+        BrandKey::FieldFooter => "Pie de página",
+        BrandKey::FooterHint => "Texto breve al final del informe, por ejemplo «Confidencial».",
+        BrandKey::FieldLocale => "Idioma del informe",
+        BrandKey::LocaleEn => "Inglés (por defecto)",
+        BrandKey::LocaleEs => "Español",
+        BrandKey::ColorsHeading => "Colores",
+        BrandKey::ColorsHint => {
+            "Sin color propio se usa el de Nautaz. Los colores son opacos (sin transparencia) para poder garantizar el contraste."
+        }
+        BrandKey::ColorCustom => "Color personalizado",
+        BrandKey::ColorDefault => "Color de Nautaz",
+        BrandKey::SwatchTooltip => "Elegir color",
+        BrandKey::Eyedropper => "Tomar color de un espacio",
+        BrandKey::EyedropperStatus => {
+            "Haz clic en un espacio para tomar su color para «{n}». Esc cancela."
+        }
+        BrandKey::EyedropperCancel => "Cancelar",
+        BrandKey::EyedropperNoSpace => "No hay espacios abiertos de los que tomar un color.",
+        BrandKey::EyedropperMissed => {
+            "Ese punto no es parte de una página. Haz clic dentro de la página."
+        }
+        BrandKey::Picked => "Color tomado: {n}",
+        BrandKey::PickerHue => "Tono",
+        BrandKey::PickerSv => "Saturación y brillo",
+        BrandKey::PickerHex => "Hex",
+        BrandKey::PickerCurrent => "Color actual",
+        BrandKey::ContrastHeading => "Contraste (WCAG)",
+        BrandKey::ContrastHint => {
+            "Cada pareja de texto debe llegar a 4,5:1. Si no llega, el informe usa el tono más cercano que cumple."
+        }
+        BrandKey::ContrastPass => "Cumple",
+        BrandKey::ContrastFail => "No cumple",
+        BrandKey::ContrastPending => "Comprobando…",
+        BrandKey::AdjustedAs => "Se verá como {n}",
+        BrandKey::AdjustedNote => {
+            "No llega al contraste mínimo ({n}); el informe usa el tono más cercano que cumple."
+        }
+        BrandKey::PreviewHeading => "Vista previa",
+        BrandKey::PreviewTitle => "Informe de QA",
+        BrandKey::PreviewFor => "Para {n}",
+        BrandKey::PreviewCredit => "Generado con Nautaz Browser",
+        BrandKey::PreviewError => "No se pudo comprobar: {n}",
+        BrandKey::DeleteTitle => "¿Eliminar la marca «{n}»?",
+        BrandKey::DeleteBody => {
+            "Los informes ya exportados no cambian. Si era la marca por defecto, los próximos usarán Nautaz."
+        }
+        BrandKey::DeleteConfirm => "Eliminar marca",
+        BrandKey::Cancel => "Cancelar",
+        BrandKey::DeletedNote => "Marca «{n}» eliminada.",
+        BrandKey::SavedNote => "Marca «{n}» guardada.",
+    }
+}
+
+fn brand_en(key: BrandKey) -> &'static str {
+    match key {
+        BrandKey::NewBrandName => "New brand",
+        BrandKey::CopySuffix => "(copy)",
+        BrandKey::ErrNameRequired => "Enter a name for the brand.",
+        BrandKey::ErrTooLong => "Too long (200 characters at most; 300 for the website).",
+        BrandKey::ErrIdFormat => "Use 1 to 40 lowercase letters, digits or hyphens (a-z, 0-9, -).",
+        BrandKey::ErrIdTaken => "That id is already used. Choose another.",
+        BrandKey::ErrPartyName => "Name missing: it is required when there is a website or logo.",
+        BrandKey::ErrLogoPath => "Enter an absolute path (starting with /) without \"..\".",
+        BrandKey::ErrHex => "Write the color as #RRGGBB (for example #236F7A).",
+        BrandKey::ErrNotFound => "That brand no longer exists. Refresh the list.",
+        BrandKey::ErrReadOnly => "The Nautaz brand is read-only. Duplicate it to make your own.",
+        BrandKey::ErrLimit => {
+            "There are already {n} saved brands, the maximum. Delete one to add another."
+        }
+        BrandKey::ErrLogoNotFound => "The logo file was not found. Check the path.",
+        BrandKey::ErrLogoInvalid => "The logo must be a PNG, JPEG, WebP or SVG of up to 512 KB.",
+        BrandKey::ErrPathNotAllowed => "That path is not allowed. Use a regular file, not a link.",
+        BrandKey::ErrStoreInvalid => {
+            "The brands file is damaged. Check it or delete it to start over."
+        }
+        BrandKey::ErrInvalid => "Invalid value: {n}",
+        BrandKey::ErrOther => "Could not apply the change ({n}).",
+        BrandKey::ColorPrimary => "Primary",
+        BrandKey::ColorAccent => "Accent",
+        BrandKey::ColorText => "Text",
+        BrandKey::ColorTextMuted => "Secondary text",
+        BrandKey::ColorBackground => "Background",
+        BrandKey::ColorSurface => "Surface",
+        BrandKey::ColorBorder => "Border",
+        BrandKey::ColorOnPrimary => "Text on primary",
+        BrandKey::ColorDanger => "Error",
+        BrandKey::ColorWarning => "Warning",
+        BrandKey::ColorInfo => "Info",
+        BrandKey::ColorPass => "Pass",
+        BrandKey::PairOn => "{fg} on {bg}",
+        BrandKey::Intro => {
+            "The brand your exported reports carry: names, logos, colors and footer. The default brand is used when you do not choose another one on export."
+        }
+        BrandKey::ListHeading => "Brands",
+        BrandKey::Add => "Add brand",
+        BrandKey::AddTooltip => "Creates a new brand with the Nautaz colors.",
+        BrandKey::Duplicate => "Duplicate",
+        BrandKey::DuplicateTooltip => "Creates a copy of the selected brand.",
+        BrandKey::Delete => "Delete",
+        BrandKey::DeleteTooltip => "Deletes the selected brand (asks first).",
+        BrandKey::MakeDefault => "Use as default",
+        BrandKey::MakeDefaultTooltip => "Reports use this brand when you do not choose another.",
+        BrandKey::UseNautaz => "Back to Nautaz",
+        BrandKey::UseNautazTooltip => "Reports go back to the Nautaz brand by default.",
+        BrandKey::LimitReached => "At most {n} brands: delete one to add another.",
+        BrandKey::NothingSelected => "Select a brand in the list.",
+        BrandKey::DefaultChip => "Default",
+        BrandKey::ReadOnly => "Read-only",
+        BrandKey::BuiltinNote => {
+            "The Nautaz brand is built in and cannot be changed. Duplicate it to make your own with your colors."
+        }
+        BrandKey::EmptyTitle => "You have no brands of your own yet.",
+        BrandKey::EmptyBody => {
+            "Create one with the name, logo and colors of your team or your client."
+        }
+        BrandKey::Loading => "Loading brands…",
+        BrandKey::LoadError => "Could not read the brands: {n}",
+        BrandKey::RowWarnings => "Adjusted colors: {n}",
+        BrandKey::RowError => "Cannot be used: {n}",
+        BrandKey::EditorNew => "New brand (not saved)",
+        BrandKey::Unsaved => "Unsaved changes",
+        BrandKey::SavedState => "Saved",
+        BrandKey::Save => "Save",
+        BrandKey::SaveTooltip => "Saves the brand for the next reports.",
+        BrandKey::SaveNothing => "There are no changes to save.",
+        BrandKey::SaveInvalid => "Fix the marked fields to save.",
+        BrandKey::Discard => "Discard",
+        BrandKey::DiscardTooltip => "Undoes the unsaved changes.",
+        BrandKey::ResetField => "Reset",
+        BrandKey::ResetFieldTooltip => "Goes back to the Nautaz value for this field.",
+        BrandKey::Working => "Applying…",
+        BrandKey::FieldName => "Display name",
+        BrandKey::FieldId => "Id",
+        BrandKey::FieldIdHint => {
+            "Used on export: brand \"{n}\". Chosen only when the brand is created."
+        }
+        BrandKey::IssuerHeading => "Issuer",
+        BrandKey::IssuerHint => "Who signs the report (your team or company).",
+        BrandKey::RecipientHeading => "Recipient (optional)",
+        BrandKey::RecipientHint => "Who the report is for. Leave it empty if it does not apply.",
+        BrandKey::PartyName => "Name",
+        BrandKey::PartyUrl => "Website",
+        BrandKey::PartyUrlHint => "Shown as text, never as an active link.",
+        BrandKey::PartyLogo => "Logo",
+        BrandKey::LogoHint => {
+            "Absolute path to a PNG, JPEG, WebP or SVG of up to 512 KB. A copy is stored."
+        }
+        BrandKey::LogoRemove => "Remove logo",
+        BrandKey::LogoStored => "Stored · {n}",
+        BrandKey::LogoNoPreview => "No preview in the window ({n})",
+        BrandKey::LogoUnreadable => "The file cannot be read.",
+        BrandKey::FieldFooter => "Footer",
+        BrandKey::FooterHint => {
+            "Short text at the end of the report, for example \"Confidential\"."
+        }
+        BrandKey::FieldLocale => "Report language",
+        BrandKey::LocaleEn => "English (default)",
+        BrandKey::LocaleEs => "Spanish",
+        BrandKey::ColorsHeading => "Colors",
+        BrandKey::ColorsHint => {
+            "Without a color of its own, the Nautaz color is used. Colors are opaque (no transparency) so contrast can be guaranteed."
+        }
+        BrandKey::ColorCustom => "Custom color",
+        BrandKey::ColorDefault => "Nautaz color",
+        BrandKey::SwatchTooltip => "Choose a color",
+        BrandKey::Eyedropper => "Pick a color from a space",
+        BrandKey::EyedropperStatus => "Click a space to take its color for \"{n}\". Esc cancels.",
+        BrandKey::EyedropperCancel => "Cancel",
+        BrandKey::EyedropperNoSpace => "There are no open spaces to take a color from.",
+        BrandKey::EyedropperMissed => "That point is not part of a page. Click inside the page.",
+        BrandKey::Picked => "Color taken: {n}",
+        BrandKey::PickerHue => "Hue",
+        BrandKey::PickerSv => "Saturation and brightness",
+        BrandKey::PickerHex => "Hex",
+        BrandKey::PickerCurrent => "Current color",
+        BrandKey::ContrastHeading => "Contrast (WCAG)",
+        BrandKey::ContrastHint => {
+            "Every text pair must reach 4.5:1. If it does not, the report uses the nearest shade that does."
+        }
+        BrandKey::ContrastPass => "Passes",
+        BrandKey::ContrastFail => "Fails",
+        BrandKey::ContrastPending => "Checking…",
+        BrandKey::AdjustedAs => "Will look like {n}",
+        BrandKey::AdjustedNote => {
+            "Below the minimum contrast ({n}); the report uses the nearest shade that passes."
+        }
+        BrandKey::PreviewHeading => "Preview",
+        BrandKey::PreviewTitle => "QA report",
+        BrandKey::PreviewFor => "For {n}",
+        BrandKey::PreviewCredit => "Generated with Nautaz Browser",
+        BrandKey::PreviewError => "Could not check: {n}",
+        BrandKey::DeleteTitle => "Delete the brand \"{n}\"?",
+        BrandKey::DeleteBody => {
+            "Reports already exported do not change. If it was the default brand, the next ones use Nautaz."
+        }
+        BrandKey::DeleteConfirm => "Delete brand",
+        BrandKey::Cancel => "Cancel",
+        BrandKey::DeletedNote => "Brand \"{n}\" deleted.",
+        BrandKey::SavedNote => "Brand \"{n}\" saved.",
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+
+    #[test]
+    fn every_brand_key_is_translated_with_the_same_placeholders() {
+        for key in BrandKey::ALL {
+            for locale in Locale::ALL {
+                assert!(
+                    !tr_brand(locale, key).trim().is_empty(),
+                    "{key:?} {locale:?}"
+                );
+            }
+            for placeholder in ["{n}", "{fg}", "{bg}"] {
+                assert_eq!(
+                    tr_brand(Locale::Es, key).contains(placeholder),
+                    tr_brand(Locale::En, key).contains(placeholder),
+                    "{key:?} {placeholder}"
+                );
+            }
+        }
     }
 }
 

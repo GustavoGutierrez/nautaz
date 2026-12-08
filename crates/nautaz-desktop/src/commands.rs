@@ -75,6 +75,12 @@ pub(crate) enum UiJob {
         query: Box<nautaz_protocol::GroupQuery>,
         reply: Option<String>,
     },
+    /// Spec 044-A: an `artifacts` brand action of the «Informes» section; `reply` = id of
+    /// the `ui.reportBrands` hook line to answer when it finishes.
+    Brands {
+        query: Box<nautaz_protocol::ArtifactsQuery>,
+        reply: Option<String>,
+    },
     /// Spec 042-B: a command of the person (QA profiles, opening/closing a space, the
     /// manual control's input), through the host like an agent's (`source:"ui"`, leases
     /// honoured, provenance «user»).
@@ -200,7 +206,8 @@ fn job_scope(job: &Job) -> (Scope, bool) {
     match job {
         Job::Ui(UiJob::Layout { .. })
         | Job::Ui(UiJob::Artifacts { .. })
-        | Job::Ui(UiJob::Group { .. }) => (Scope::Global, false),
+        | Job::Ui(UiJob::Group { .. })
+        | Job::Ui(UiJob::Brands { .. }) => (Scope::Global, false),
         Job::Ui(UiJob::Canopy { space, .. }) | Job::Ui(UiJob::Observe { space, .. }) => {
             (Scope::Space(space.clone()), false)
         }
@@ -399,6 +406,10 @@ fn job_work(engine: SharedEngine, job: Job) -> Box<dyn FnOnce() -> Done> {
                     UiJob::Group { query, .. } => {
                         engine.execute_from(Command::Group(query.clone()), ActivitySource::Ui)
                     }
+                    // Spec 044-A: host-level, same path as an agent's `artifacts`.
+                    UiJob::Brands { query, .. } => {
+                        engine.execute_from(Command::Artifacts(query.clone()), ActivitySource::Ui)
+                    }
                     UiJob::Supervision { command, .. } => {
                         engine.execute_from(command.clone(), ActivitySource::Ui)
                     }
@@ -436,6 +447,9 @@ fn job_method(job: &Job) -> String {
             };
         }
         Job::Ui(UiJob::Group { query, .. }) => return format!("ui.group.{}", query.action),
+        Job::Ui(UiJob::Brands { query, .. }) => {
+            return format!("ui.artifacts.{}", query.action.as_str());
+        }
         Job::Ui(UiJob::Observe { seo, .. }) => {
             return if *seo { "ui.meta" } else { "ui.metrics" }.into();
         }
@@ -702,6 +716,24 @@ impl Viewer {
                             None => {}
                         }
                     }
+                    // Spec 044-A: `ui.reportBrands` presses run as a task like the buttons do.
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_report_brands_command(line, Instant::now()) {
+                            Some(crate::report_brands_ui::BrandsHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::report_brands_ui::BrandsHook::Run(query, id)) => {
+                                job = Job::Ui(UiJob::Brands {
+                                    query,
+                                    reply: Some(id),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
                     // Spec 042-B: `ui.supervision` presses run as tasks like the buttons do.
                     if let Job::Stdin(line) = &job {
                         match self.ui_supervision_command(line, Instant::now()) {
@@ -838,6 +870,7 @@ impl Viewer {
                 self.finish_artifacts(request, reply, result, took_ms)
             }
             UiJob::Group { query, reply } => self.finish_group(query, reply, result, took_ms),
+            UiJob::Brands { query, reply } => self.finish_brands(query, reply, result, took_ms),
             UiJob::Observe {
                 seo, space, stamp, ..
             } => self.finish_observe(seo, &space, stamp, took_ms, result),

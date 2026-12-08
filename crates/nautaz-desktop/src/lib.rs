@@ -49,6 +49,8 @@ pub mod observe;
 mod panel;
 pub mod perf;
 mod prefs_ui;
+pub mod report_brands_model;
+mod report_brands_ui;
 pub mod session_model;
 mod session_ui;
 pub mod settings;
@@ -210,6 +212,8 @@ struct Viewer {
     groups: group_ui::GroupUi,
     /// Spec 042-B: «Agentes», «Perfiles de QA» and the manual control.
     supervision: supervision_ui::SupervisionUi,
+    /// Spec 044-A: the «Informes» section (saved report brands) and its eyedropper.
+    brands: report_brands_ui::BrandsUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -1129,7 +1133,7 @@ impl eframe::App for Viewer {
         }
         // Spec 015: while a modal (Settings or About) is open, Esc and the shortcuts
         // belong to it (the settings modal handles its own Esc, focus back to the gear).
-        let modal = self.view.about_open || self.view.prefs_open;
+        let modal = self.view.about_open || self.view.prefs_open || self.brands.armed();
         // Spec 042-B: the manual control loses its space when it closes; its keys go first
         // (Esc leaves the mode before it restores the grid).
         if self
@@ -1315,6 +1319,7 @@ impl eframe::App for Viewer {
             }
         }
         self.settings_modal(ctx, locale);
+        self.report_brands_overlays(ctx, locale);
         self.about_modal(ctx, locale);
         self.run_pending_layout();
         self.run_pending_canopy(locale);
@@ -1914,6 +1919,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 artifacts: artifacts_ui::ArtifactsUi::default(),
                 groups: group_ui::GroupUi::default(),
                 supervision: supervision_ui::SupervisionUi::default(),
+                brands: report_brands_ui::BrandsUi::default(),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,

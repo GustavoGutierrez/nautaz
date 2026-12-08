@@ -498,7 +498,8 @@ impl Viewer {
         body.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &name)
         });
-        if body.clicked() {
+        // Spec 044-A: an armed eyedropper takes the click (see `eyedropper_probe`).
+        if body.clicked() && !self.brands.armed() {
             actions.select = Some(space.id.clone());
         }
         self.view.placed.push((space.id.clone(), rect));
@@ -609,6 +610,7 @@ impl Viewer {
                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
+                    self.eyedropper_probe(ui, image.intersect(surface), image, shared);
                     if let Some(cursor) = space.cursor {
                         crate::paint_agent_cursor(
                             ui,
@@ -650,6 +652,7 @@ impl Viewer {
                                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                 Color32::WHITE,
                             );
+                            self.eyedropper_probe(ui, image, image, shared);
                             if let Some(cursor) = space.cursor {
                                 crate::paint_agent_cursor(
                                     ui,
