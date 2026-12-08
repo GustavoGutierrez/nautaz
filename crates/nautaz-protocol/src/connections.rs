@@ -517,6 +517,8 @@ pub fn connections_capability() -> Value {
         "paused": "CONNECTION_PAUSED on mutations; reads, wait, cancel, space.release and connections still run",
         "revoked": "CONNECTION_REVOKED on every request until the client reconnects",
         "authority": "attribution only; leases are the only authorization",
+        // Over MCP only the list: an agent never pauses or revokes another agent.
+        "mcp": ["list"],
     })
 }
 

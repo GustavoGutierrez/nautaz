@@ -40,6 +40,11 @@ pub const GROUP_ACTIONS: [&str; 10] = [
     "setPreset",
     "resetPresets",
 ];
+/// The `group` actions over MCP: the lifecycle and reads through `workspace`, the changes
+/// to a running group through `act`. `setPreset`/`resetPresets` edit the user's saved
+/// presets and stay with the CLI, the socket and the window.
+pub const GROUP_MCP_WORKSPACE: [&str; 5] = ["create", "list", "status", "dissolve", "presets"];
+pub const GROUP_MCP_ACT: [&str; 3] = ["navigate", "sync", "update"];
 pub const MAX_GROUP_NAME_CHARS: usize = 60;
 pub const MAX_PRESET_LABEL_CHARS: usize = 40;
 /// A sample that moved less than this (CSS px) is not a scroll.
@@ -1192,7 +1197,7 @@ pub fn group_capability() -> Value {
         "scroll": {"scope": "top-document", "axis": "vertical", "anchor": "unique id + offset from the viewport top", "fallback": "fraction", "pollMs": GROUP_SYNC_POLL_MS},
         "navigation": {"schemes": ["http", "https"], "quietMs": NAVIGATION_QUIET_MS, "leases": "per member"},
         "leader": "first member; promoted in order when it closes; fewer than 2 members dissolves",
-        "mcp": false,
+        "mcp": {"workspace": GROUP_MCP_WORKSPACE, "act": GROUP_MCP_ACT},
     })
 }
 
@@ -2119,6 +2124,20 @@ mod tests {
         assert_eq!(caps["minMembers"], 2);
         assert_eq!(caps["maxMembers"], 4);
         assert_eq!(caps["presets"], json!(["mobile", "tablet", "desktop"]));
-        assert_eq!(caps["mcp"], false);
+        assert_eq!(
+            caps["mcp"],
+            json!({"workspace": ["create", "list", "status", "dissolve", "presets"],
+                   "act": ["navigate", "sync", "update"]})
+        );
+        // Every MCP action is a group action, none twice, and the preset edits stay out.
+        for action in GROUP_MCP_WORKSPACE.iter().chain(GROUP_MCP_ACT.iter()) {
+            assert!(GROUP_ACTIONS.contains(action), "{action}");
+            assert!(!(GROUP_MCP_WORKSPACE.contains(action) && GROUP_MCP_ACT.contains(action)));
+        }
+        for user_only in ["setPreset", "resetPresets"] {
+            assert!(
+                !GROUP_MCP_WORKSPACE.contains(&user_only) && !GROUP_MCP_ACT.contains(&user_only)
+            );
+        }
     }
 }

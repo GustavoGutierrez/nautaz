@@ -481,6 +481,9 @@ impl<E: BrowserEngine> HostEngine<E> {
                     "command": "profiles",
                     "actions": nautaz_protocol::PROFILE_ACTIONS,
                     "assign": "space.create {profile}",
+                    // Over MCP: `workspace profiles` lists, `workspace create {profile}`
+                    // opens one; creating and deleting stay with the user.
+                    "mcp": ["list"],
                     "max": nautaz_protocol::MAX_QA_PROFILES,
                     "nameRule": "[a-z0-9][a-z0-9_-]{0,39}",
                     "oneSpaceAtATime": "PROFILE_BUSY",

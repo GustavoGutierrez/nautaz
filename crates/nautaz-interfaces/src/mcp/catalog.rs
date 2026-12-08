@@ -217,16 +217,9 @@ pub(super) const CANOPY_CHANGES: [&str; 14] = [
     "laser",
 ];
 
-fn canopy_schema(actions: &[&str]) -> Value {
-    json!({
-        "type": "object",
-        "description": "{action, ...its params}: commands.md § canopy",
-        "properties": {"action": strings(actions)},
-        "required": ["action"]
-    })
-}
-
-fn cookies_schema(description: &str, actions: &[&str]) -> Value {
+/// The parameters of one daemon command in an object named after it, with the actions this
+/// tool may send (`canopy`, `cookies`, `group`).
+fn command_schema(description: &str, actions: &[&str]) -> Value {
     json!({
         "type": "object",
         "description": description,
@@ -234,6 +227,8 @@ fn cookies_schema(description: &str, actions: &[&str]) -> Value {
         "required": ["action"]
     })
 }
+
+const CANOPY_PARAMS: &str = "{action, ...its params}: commands.md § canopy";
 
 /// Spec 026: the parameters of one daemon command in an object named after it (fields as
 /// in commands.md; the daemon validates them).
@@ -244,10 +239,15 @@ fn params_schema() -> Value {
 fn workspace() -> Value {
     tool(
         "workspace",
-        "Spaces: create (returns the id), list, close, status. claim returns a lease token (pass it as lease) when agents share the daemon; release frees it. maximize/restore/layout drive the desktop mosaic (no-op without a window; fitViewport resizes the page, needs the lease).",
+        "Spaces: create (returns the id; profile opens a QA profile the user signed in to, listed by profiles), list, close, status. claim returns a lease token (pass it as lease) when agents share the daemon; release frees it. maximize/restore/layout drive the desktop mosaic (no-op without a window; fitViewport resizes the page, needs the lease). group: 2-4 spaces with viewport presets.",
         json!({
-            "action": strings(&["create", "list", "close", "status", "claim", "release", "maximize", "restore", "layout"]),
+            "action": strings(&["create", "list", "close", "status", "claim", "release", "maximize", "restore", "layout", "profiles", "group"]),
             "space": string(),
+            "profile": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
+            "group": command_schema(
+                "{action, ...its params}: commands.md § group; navigate/sync/update via act",
+                &nautaz_protocol::GROUP_MCP_WORKSPACE,
+            ),
             "viewport": {
                 "type": "object",
                 "properties": {
@@ -267,7 +267,8 @@ fn workspace() -> Value {
         Hints {
             read_only: false,
             destructive: true,
-            open_world: false,
+            // Spec 043-A: `group create` with a url loads pages.
+            open_world: true,
         },
     )
 }
@@ -422,6 +423,7 @@ fn act() -> Value {
             "evaluate",
             "consent",
             "state",
+            "group",
         ]),
     );
     for key in [
@@ -461,12 +463,22 @@ fn act() -> Value {
         "files".into(),
         json!({"type": "array", "items": string(), "maxItems": 8}),
     );
-    properties.insert("canopy".into(), canopy_schema(&CANOPY_CHANGES));
+    properties.insert(
+        "canopy".into(),
+        command_schema(CANOPY_PARAMS, &CANOPY_CHANGES),
+    );
     properties.insert(
         "cookies".into(),
-        cookies_schema(
+        command_schema(
             "import {from?, domains|allDomains, include, origins, includeSession, allowSensitive only if the user asks}, clear {session|domains|allDomains}, setDefault {from|reset}. Values never returned.",
             &["import", "clear", "setDefault"],
+        ),
+    );
+    properties.insert(
+        "group".into(),
+        command_schema(
+            "{action, group, ...}: commands.md § group; navigate takes leases {space: token}",
+            &nautaz_protocol::GROUP_MCP_ACT,
         ),
     );
     for key in [
@@ -482,7 +494,7 @@ fn act() -> Value {
     }
     tool(
         "act",
-        "Change a space: input by ref (from snapshot), locator or x,y; navigate/back/forward/reload; dialog; arm an upload; canopy, cookies, emulation, policy, route, storage (set/remove/clear), evaluate, consent (reject only), state (save/load by name) with params in an object of that name. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space; never ask for it. Needs the lease when one is active. May submit forms or change remote state.",
+        "Change a space: input by ref (from snapshot), locator or x,y; navigate/back/forward/reload; dialog; arm an upload; canopy, cookies, emulation, policy, route, storage (set/remove/clear), evaluate, consent (reject only), state (save/load by name), group with params in an object of that name. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space; never ask for it. Needs the lease when one is active. May submit forms or change remote state.",
         Value::Object(properties),
         &["action"],
         Hints {
@@ -676,6 +688,7 @@ fn inspect() -> Value {
             "har",
             "trace",
             "storage",
+            "connections",
         ]),
     );
     for key in ["space", "lease", "type", "urlContains"] {
@@ -712,10 +725,13 @@ fn inspect() -> Value {
         properties.insert(key.into(), json!({"type": "integer", "minimum": 0}));
     }
     properties.insert("detail".into(), detail_schema());
-    properties.insert("canopy".into(), canopy_schema(&CANOPY_READS));
+    properties.insert(
+        "canopy".into(),
+        command_schema(CANOPY_PARAMS, &CANOPY_READS),
+    );
     properties.insert(
         "cookies".into(),
-        cookies_schema(
+        command_schema(
             "sources, default, list {domains, limit}. Values never returned.",
             &["sources", "default", "list"],
         ),
@@ -725,7 +741,7 @@ fn inspect() -> Value {
     }
     tool(
         "inspect",
-        "Diagnostics: capabilities, status, resources, console (clear:true empties it), assets, frames, lab metrics, memory, activity, evidence (evidenceAction), artifacts (folders; brand \"*\" or an id: report brands) and reads of canopy, cookies, route, record, har, trace, storage (object of that name; values redacted).",
+        "Diagnostics: capabilities, status, resources, console (clear:true empties it), assets, frames, lab metrics, memory, activity, connections (clients of the daemon), evidence (evidenceAction), artifacts (folders; brand \"*\" or an id: report brands) and reads of canopy, cookies, route, record, har, trace, storage (object of that name; values redacted).",
         Value::Object(properties),
         &["action"],
         Hints {
