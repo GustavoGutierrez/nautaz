@@ -42,7 +42,7 @@ pub(crate) enum GroupHook {
 }
 
 /// Cell of a «Viewports» preview (px): the largest preset fits in it.
-const PREVIEW_BOX: (f32, f32) = (132.0, 96.0);
+const PREVIEW_BOX: (f32, f32) = (100.0, 78.0);
 
 /// Spec 043-A: a proportional frame of a preset with its W×H, DPR and, for touch, a
 /// fingertip mark plus the word (never the mark alone).

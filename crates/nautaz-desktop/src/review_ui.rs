@@ -705,9 +705,11 @@ impl Viewer {
                 );
                 ui.add_space(6.0);
                 let counts = view.counts;
-                for filter in StatusFilter::ALL {
+                // Passes are counted, not listed: they get a count, not a filter chip.
+                for filter in &StatusFilter::ALL[..4] {
+                    let filter = *filter;
                     let count = match filter {
-                        StatusFilter::All => counts.iter().sum::<u64>(),
+                        StatusFilter::All => counts[0] + counts[1] + counts[2],
                         StatusFilter::Fail => counts[0],
                         StatusFilter::Review => counts[1],
                         StatusFilter::Unsupported => counts[2],
@@ -729,6 +731,11 @@ impl Viewer {
                         self.review.status = filter;
                     }
                 }
+                small(
+                    ui,
+                    &format!("{} · {}", tr_review(locale, R::StatusPass), counts[3]),
+                    fill(palette.text_muted),
+                );
                 ui.add_space(6.0);
                 let rules = view.rules.clone();
                 let current = self
@@ -753,7 +760,7 @@ impl Viewer {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.review.text)
                         .hint_text(tr_review(locale, R::FilterHint))
-                        .desired_width(170.0),
+                        .desired_width(220.0),
                 );
             }
         });
@@ -1070,7 +1077,7 @@ impl Viewer {
                 .color(fill(palette.text)),
         )
         .id_salt("review-sims")
-        .default_open(active > 0)
+        .default_open(true)
         .show(ui, |ui| {
             small(ui, tr_review(locale, R::SimIntro), fill(palette.text_muted));
             if let Some(error) = &self.review.sim_error {
@@ -1299,6 +1306,7 @@ impl Viewer {
                 egui::Grid::new("review-compare-grid")
                     .num_columns(view.columns.len() + 1)
                     .striped(true)
+                    .min_col_width(150.0)
                     .spacing(vec2(14.0, 4.0))
                     .show(ui, |ui| {
                         small(

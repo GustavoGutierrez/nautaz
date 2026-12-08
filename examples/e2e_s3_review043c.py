@@ -196,13 +196,6 @@ def read_png(path):
     return width, height, bpp, rows
 
 
-def pixel(path, x, y):
-    w, h, bpp, rows = read_png(path)
-    o = x * bpp
-    return tuple(rows[y][o:o + 3])
-
-
-
 
 def pixel(app, space):
     """The real painted pixel at the center of #red (viewport screenshot)."""
