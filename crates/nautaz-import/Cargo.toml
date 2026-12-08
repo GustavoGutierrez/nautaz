@@ -29,3 +29,8 @@ rusty-leveldb = "4.0.2"
 # Secret Service (gnome-keyring / KWallet bridge) over D-Bus, pure Rust and blocking.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+
+# Spec 042-C: the Windows cookie key is a DPAPI blob in `Local State` (CryptUnprotectData).
+# Already in the tree (0.61); only the two API families used here.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

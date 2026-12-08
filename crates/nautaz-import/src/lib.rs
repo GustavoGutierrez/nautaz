@@ -1,4 +1,6 @@
-//! Spec 017: read state from installed Chromium-based browser profiles (Linux).
+//! Spec 017: read state from installed Chromium-based browser profiles. Linux is verified;
+//! spec 042-C adds the Windows and macOS layouts and keys ([`platform`]), offered only as a
+//! preview until they are verified on real systems.
 //!
 //! Layers (designed so future stores plug in without touching the source layer):
 //! - [`source`]: browsers, user data dirs, profiles, system default, private copies.
@@ -14,13 +16,14 @@ pub mod cookies;
 pub mod crypto;
 pub mod defaults;
 pub mod keyring;
+pub mod platform;
 pub mod source;
 pub mod state_key;
 pub mod web_storage;
 
 pub use cookies::{ImportOptions, ImportReport, ImportedCookie, Priority, SameSite};
 pub use defaults::{ConfiguredDefault, DefaultInputs, ResolvedSource};
-pub use keyring::{Keyring, SecretService};
+pub use keyring::{Keyring, SecretService, SystemKeyring};
 pub use source::{Catalog, SystemCatalog};
 
 use nautaz_protocol::{
@@ -29,21 +32,47 @@ use nautaz_protocol::{
 };
 use serde_json::{Value, json};
 
-/// Platforms where profiles are read (`capabilities.cookies.platforms`).
+/// Platforms where importing is verified (`capabilities.cookies.platforms`).
 pub const PLATFORMS: [&str; 1] = ["linux"];
+/// Spec 042-C: platforms whose readers are built but wait for the manual test; importing
+/// there needs `NAUTAZ_COOKIE_IMPORT_PREVIEW=1`.
+pub const PREVIEW_PLATFORMS: [&str; 2] = ["windows", "macos"];
 
-pub fn supported() -> bool {
-    cfg!(target_os = "linux")
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
+/// Whether `cookies import` runs in this process (spec 042-C).
+pub fn availability() -> platform::Availability {
+    platform::current_availability(&process_env)
+}
+
+/// `cookies import` here: available, or `COOKIE_UNSUPPORTED_PLATFORM` with the reason and
+/// the alternative (signing in by hand in a QA profile).
 pub fn require_supported() -> Result<(), CommandError> {
-    if supported() {
-        Ok(())
-    } else {
-        Err(CommandError::new(
+    let availability = availability();
+    if availability.import {
+        return Ok(());
+    }
+    Err(CommandError::new(
+        "COOKIE_UNSUPPORTED_PLATFORM",
+        availability
+            .message()
+            .unwrap_or("importing is not available here"),
+    )
+    .with_details(availability.to_json()))
+}
+
+/// `cookies sources`/`default`/`setDefault` (discovery only, never a value) run wherever
+/// the browser layout is known.
+pub fn require_discovery() -> Result<(), CommandError> {
+    match platform::Platform::current() {
+        Some(_) => Ok(()),
+        None => Err(CommandError::new(
             "COOKIE_UNSUPPORTED_PLATFORM",
-            "importing browser cookies is only implemented on Linux",
-        ))
+            "browser profiles are not known on this system",
+        )
+        .with_details(availability().to_json())),
     }
 }
 
@@ -90,6 +119,8 @@ pub fn prepare_import(
         now: cookies::now_chromium_us(),
         browser: resolved.installation.browser,
         allowance: query.sensitive_allowance()?,
+        platform: platform::Platform::current().expect("import is available"),
+        user_data_dir: resolved.installation.user_data_dir.clone(),
     };
     let stores = query.import_stores()?;
     let profile_dir = resolved.profile_dir();
@@ -143,7 +174,7 @@ pub fn sources_report(
     inputs: &DefaultInputs,
     catalog: &dyn Catalog,
 ) -> Result<Value, CommandError> {
-    require_supported()?;
+    require_discovery()?;
     let effective = inputs
         .configured()
         .and_then(|configured| defaults::resolve(None, configured.as_ref(), catalog));
@@ -181,6 +212,8 @@ pub fn sources_report(
         .collect();
     let mut report = json!({
         "platform": std::env::consts::OS,
+        // Spec 042-C: whether `import` runs here, and the alternative when it does not.
+        "import": availability().to_json(),
         "browsers": browsers,
         "systemDefaultBrowser": catalog.system_default(),
     });
@@ -199,7 +232,7 @@ pub fn default_report(
     inputs: &DefaultInputs,
     catalog: &dyn Catalog,
 ) -> Result<Value, CommandError> {
-    require_supported()?;
+    require_discovery()?;
     let configured = inputs.configured();
     let auto = defaults::auto_detect(catalog).map(
         |(installation, profile)| json!({"browser": installation.browser, "profile": profile}),
@@ -239,7 +272,7 @@ pub fn set_default(
     catalog: &dyn Catalog,
     get: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Value, CommandError> {
-    require_supported()?;
+    require_discovery()?;
     let path = defaults::config_path(get).ok_or_else(|| {
         CommandError::new(
             "COOKIE_CONFIG_UNWRITABLE",
@@ -283,7 +316,8 @@ pub fn set_default(
     Ok(report)
 }
 
-#[cfg(test)]
+// The import test reads a Linux profile layout through the verified path.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
@@ -292,6 +326,7 @@ mod tests {
         fn password(
             &self,
             _browser: BrowserKind,
+            _user_data_dir: &std::path::Path,
         ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, CommandError> {
             panic!("a web-storage-only import never asks the keyring")
         }
@@ -310,7 +345,6 @@ mod tests {
             .to_string()
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn s040_r10_prepare_reads_web_storage_without_cookies_or_keyring() {
         let catalog = SystemCatalog::from_env(&|_| None);

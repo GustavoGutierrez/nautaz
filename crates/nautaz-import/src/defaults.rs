@@ -285,7 +285,8 @@ fn finish(
     }
 }
 
-/// `<config>/cookies.json`: `$NAUTAZ_CONFIG_DIR`, `$XDG_CONFIG_HOME/nautaz`, `~/.config/nautaz`.
+/// `<config>/cookies.json`: `$NAUTAZ_CONFIG_DIR`, `$XDG_CONFIG_HOME/nautaz`, `~/.config/nautaz`,
+/// `%APPDATA%\nautaz` (Windows, spec 042-C).
 pub fn config_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let non_empty = |name: &str| get(name).filter(|v| !v.trim().is_empty());
     if let Some(dir) = non_empty("NAUTAZ_CONFIG_DIR") {
@@ -296,7 +297,10 @@ pub fn config_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     {
         return Some(xdg.join("nautaz").join(CONFIG_FILE));
     }
-    non_empty("HOME").map(|home| PathBuf::from(home).join(".config/nautaz").join(CONFIG_FILE))
+    if let Some(home) = non_empty("HOME") {
+        return Some(PathBuf::from(home).join(".config/nautaz").join(CONFIG_FILE));
+    }
+    non_empty("APPDATA").map(|dir| PathBuf::from(dir).join("nautaz").join(CONFIG_FILE))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -709,6 +713,12 @@ mod tests {
         assert_eq!(
             config_path(&xdg),
             Some(PathBuf::from("/x/nautaz/cookies.json"))
+        );
+        // Spec 042-C: Windows has no HOME or XDG; %APPDATA%\nautaz like the other files.
+        let windows = |name: &str| (name == "APPDATA").then(|| "/ad".to_string());
+        assert_eq!(
+            config_path(&windows),
+            Some(PathBuf::from("/ad/nautaz/cookies.json"))
         );
     }
 }

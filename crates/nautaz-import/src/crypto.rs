@@ -1,8 +1,11 @@
-//! Chromium `os_crypt` on Linux (shared by every encrypted profile store).
+//! Chromium `os_crypt` (shared by every encrypted profile store).
 //!
-//! - `v10`: AES-128-CBC with the key PBKDF2-HMAC-SHA1(`"peanuts"`, `"saltysalt"`, 1, 16).
-//! - `v11`: same derivation, password from the Secret Service (`<Name> Safe Storage`).
-//! - IV: 16 spaces; PKCS#7 padding.
+//! - Linux `v10`: AES-128-CBC with the key PBKDF2-HMAC-SHA1(`"peanuts"`, `"saltysalt"`, 1, 16).
+//! - Linux `v11`: same derivation, password from the Secret Service (`<Name> Safe Storage`).
+//! - macOS `v10` (spec 042-C): same cipher, password from the Keychain, 1003 iterations.
+//! - CBC IV: 16 spaces; PKCS#7 padding.
+//! - Windows `v10` (spec 042-C): AES-256-GCM, 12-byte nonce after the prefix, 16-byte tag
+//!   at the end, key from `Local State` (DPAPI). `v20` is app-bound: never opened here.
 //! - Cookie DB `meta.version >= 24`: the plaintext starts with SHA-256(host_key), verified
 //!   and stripped (a mismatch means the row was copied between hosts or the key is wrong).
 //!
@@ -36,21 +39,48 @@ impl Key {
 
 /// PBKDF2-HMAC-SHA1(password, "saltysalt", 1 iteration, 16 bytes).
 pub fn derive_key(password: &[u8]) -> Key {
+    derive_key_iterations(password, 1)
+}
+
+/// PBKDF2-HMAC-SHA1(password, "saltysalt", `iterations`, 16 bytes) (macOS: 1003).
+pub fn derive_key_iterations(password: &[u8], iterations: u32) -> Key {
     let mut key = Zeroizing::new([0u8; 16]);
-    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, SALT, 1, key.as_mut());
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, SALT, iterations, key.as_mut());
     Key(key)
 }
+
+/// A Windows AES-256-GCM cookie key (zeroized on drop, never printed).
+#[derive(Clone)]
+pub struct GcmKey(Zeroizing<[u8; 32]>);
+impl std::fmt::Debug for GcmKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GcmKey([redacted])")
+    }
+}
+impl GcmKey {
+    /// The unprotected `os_crypt` key; `None` unless it is exactly 32 bytes.
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        let array: [u8; 32] = bytes.try_into().ok()?;
+        Some(Self(Zeroizing::new(array)))
+    }
+}
+
+const GCM_NONCE: usize = 12;
+const GCM_TAG: usize = 16;
 
 /// Encryption scheme of one stored value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
     V10,
     V11,
+    /// Windows app-bound encryption (Chrome 127+): only the browser's service opens it.
+    V20,
 }
 pub fn scheme_of(encrypted: &[u8]) -> Option<Scheme> {
     match encrypted.get(..3) {
         Some(b"v10") => Some(Scheme::V10),
         Some(b"v11") => Some(Scheme::V11),
+        Some(b"v20") => Some(Scheme::V20),
         _ => None,
     }
 }
@@ -63,34 +93,25 @@ pub enum DecryptError {
     Failed,
     /// The SHA-256 prefix does not match the row's host key.
     HashMismatch,
+    /// Windows `v20`: app-bound, only the browser itself can open it (never attempted).
+    AppBound,
 }
 impl DecryptError {
     pub fn reason(self) -> &'static str {
         match self {
             Self::UnknownScheme | Self::Failed => "decryptFailed",
             Self::HashMismatch => "hashMismatch",
+            Self::AppBound => "appBound",
         }
     }
 }
 
-/// Decrypt one `encrypted_value` with the key of its scheme (`v10` or `v11`).
-pub fn decrypt_value(
-    encrypted: &[u8],
-    key: &Key,
+/// Strip and check the v24 host hash, then decode UTF-8.
+fn finish_plain(
+    plain: &[u8],
     host_key: &str,
     db_version: i64,
 ) -> Result<Zeroizing<String>, DecryptError> {
-    if scheme_of(encrypted).is_none() {
-        return Err(DecryptError::UnknownScheme);
-    }
-    let body = &encrypted[3..];
-    if body.is_empty() || !body.len().is_multiple_of(16) {
-        return Err(DecryptError::Failed);
-    }
-    let mut buffer = Zeroizing::new(body.to_vec());
-    let plain = Aes128CbcDec::new(key.bytes().into(), &IV.into())
-        .decrypt_padded_mut::<Pkcs7>(&mut buffer)
-        .map_err(|_| DecryptError::Failed)?;
     let plain = if db_version >= HOST_HASH_DB_VERSION {
         if plain.len() < 32 {
             return Err(DecryptError::HashMismatch);
@@ -106,6 +127,57 @@ pub fn decrypt_value(
     std::str::from_utf8(plain)
         .map(|text| Zeroizing::new(text.to_string()))
         .map_err(|_| DecryptError::Failed)
+}
+
+/// Windows: decrypt one `v10`/`v11` value with the AES-256-GCM key of `Local State`.
+/// `v20` is app-bound and reported as such without trying.
+pub fn decrypt_gcm_value(
+    encrypted: &[u8],
+    key: &GcmKey,
+    host_key: &str,
+    db_version: i64,
+) -> Result<Zeroizing<String>, DecryptError> {
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+    match scheme_of(encrypted) {
+        Some(Scheme::V20) => return Err(DecryptError::AppBound),
+        Some(Scheme::V10 | Scheme::V11) => {}
+        None => return Err(DecryptError::UnknownScheme),
+    }
+    let body = &encrypted[3..];
+    if body.len() < GCM_NONCE + GCM_TAG {
+        return Err(DecryptError::Failed);
+    }
+    let (nonce, sealed) = body.split_at(GCM_NONCE);
+    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| DecryptError::Failed)?;
+    let key = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, key.0.as_ref()).map_err(|_| DecryptError::Failed)?,
+    );
+    let mut buffer = Zeroizing::new(sealed.to_vec());
+    let plain = key
+        .open_in_place(nonce, Aad::empty(), &mut buffer)
+        .map_err(|_| DecryptError::Failed)?;
+    finish_plain(plain, host_key, db_version)
+}
+
+/// Decrypt one `encrypted_value` with the key of its scheme (`v10` or `v11`).
+pub fn decrypt_value(
+    encrypted: &[u8],
+    key: &Key,
+    host_key: &str,
+    db_version: i64,
+) -> Result<Zeroizing<String>, DecryptError> {
+    if !matches!(scheme_of(encrypted), Some(Scheme::V10 | Scheme::V11)) {
+        return Err(DecryptError::UnknownScheme);
+    }
+    let body = &encrypted[3..];
+    if body.is_empty() || !body.len().is_multiple_of(16) {
+        return Err(DecryptError::Failed);
+    }
+    let mut buffer = Zeroizing::new(body.to_vec());
+    let plain = Aes128CbcDec::new(key.bytes().into(), &IV.into())
+        .decrypt_padded_mut::<Pkcs7>(&mut buffer)
+        .map_err(|_| DecryptError::Failed)?;
+    finish_plain(plain, host_key, db_version)
 }
 
 /// Test/fixture helper: encrypt like Chromium does (used by unit tests).
@@ -133,14 +205,100 @@ pub fn encrypt_value(
     let mut out = match scheme {
         Scheme::V10 => b"v10".to_vec(),
         Scheme::V11 => b"v11".to_vec(),
+        Scheme::V20 => b"v20".to_vec(),
     };
     out.extend_from_slice(&cipher);
+    out
+}
+
+/// Test/fixture helper: encrypt like Chromium on Windows (AES-256-GCM, `v10`).
+#[cfg(test)]
+pub fn encrypt_gcm_value(
+    plain: &str,
+    key: &[u8; 32],
+    nonce: [u8; 12],
+    host_key: &str,
+    db_version: i64,
+) -> Vec<u8> {
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+    let mut data = Vec::new();
+    if db_version >= HOST_HASH_DB_VERSION {
+        data.extend_from_slice(&Sha256::digest(host_key.as_bytes()));
+    }
+    data.extend_from_slice(plain.as_bytes());
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).unwrap());
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut data)
+        .unwrap();
+    let mut out = b"v10".to_vec();
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&data);
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s042c_c06_mac_v10_uses_the_keychain_password_with_1003_iterations() {
+        let mac = derive_key_iterations(b"keychain-secret", crate::platform::MAC_ITERATIONS);
+        let encrypted = encrypt_value("mac=1", &mac, Scheme::V10, ".a.test", 24);
+        assert_eq!(
+            decrypt_value(&encrypted, &mac, ".a.test", 24)
+                .unwrap()
+                .as_str(),
+            "mac=1"
+        );
+        // The Linux derivation (one iteration) of the same password does not open it.
+        let linux = derive_key(b"keychain-secret");
+        assert!(decrypt_value(&encrypted, &linux, ".a.test", 24).is_err());
+    }
+
+    #[test]
+    fn s042c_c06_windows_v10_is_aes_256_gcm_and_v20_is_never_attempted() {
+        let raw = [7u8; 32];
+        let key = GcmKey::from_slice(&raw).unwrap();
+        assert_eq!(format!("{key:?}"), "GcmKey([redacted])");
+        assert!(GcmKey::from_slice(&raw[..31]).is_none());
+        for version in [23, 24] {
+            let encrypted = encrypt_gcm_value("win=1", &raw, [3; 12], ".a.test", version);
+            assert_eq!(
+                decrypt_gcm_value(&encrypted, &key, ".a.test", version)
+                    .unwrap()
+                    .as_str(),
+                "win=1"
+            );
+        }
+        let encrypted = encrypt_gcm_value("win=1", &raw, [3; 12], ".a.test", 24);
+        let wrong = GcmKey::from_slice(&[8u8; 32]).unwrap();
+        assert_eq!(
+            decrypt_gcm_value(&encrypted, &wrong, ".a.test", 24).unwrap_err(),
+            DecryptError::Failed
+        );
+        assert_eq!(
+            decrypt_gcm_value(&encrypted, &key, ".b.test", 24).unwrap_err(),
+            DecryptError::HashMismatch
+        );
+        let mut tampered = encrypted.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(decrypt_gcm_value(&tampered, &key, ".a.test", 24).is_err());
+        let mut app_bound = encrypted.clone();
+        app_bound[..3].copy_from_slice(b"v20");
+        assert_eq!(
+            decrypt_gcm_value(&app_bound, &key, ".a.test", 24).unwrap_err(),
+            DecryptError::AppBound
+        );
+        assert_eq!(DecryptError::AppBound.reason(), "appBound");
+        assert_eq!(
+            decrypt_gcm_value(b"v10short", &key, "a", 24).unwrap_err(),
+            DecryptError::Failed
+        );
+        // A CBC key never opens v20 either.
+        assert_eq!(
+            decrypt_value(&app_bound, &derive_key(V10_PASSWORD), ".a.test", 24).unwrap_err(),
+            DecryptError::UnknownScheme
+        );
+    }
 
     #[test]
     fn s017_v10_key_is_pbkdf2_of_peanuts() {

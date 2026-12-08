@@ -3,8 +3,9 @@
 //!
 //! No value ever reaches `Debug`, errors or the report: only names, domains and counts.
 
-use crate::crypto::{self, Key, Scheme};
+use crate::crypto::{self, DecryptError, GcmKey, Key, Scheme};
 use crate::keyring::{Keyring, unavailable};
+use crate::platform::{MAC_ITERATIONS, Platform};
 use crate::source::PrivateCopy;
 use nautaz_protocol::{
     BrowserKind, CommandError, MAX_IMPORT_COOKIES, PolicySkips, SensitiveAllowance,
@@ -248,6 +249,10 @@ pub struct ImportOptions {
     pub browser: Option<BrowserKind>,
     /// Sensitive-site categories the request opted in to (spec 017 R19; none by default).
     pub allowance: SensitiveAllowance,
+    /// Spec 042-C: how the profile's values are encrypted (the OS that wrote them).
+    pub platform: Platform,
+    /// Spec 042-C: the profile's user data dir (Windows reads its key from `Local State`).
+    pub user_data_dir: std::path::PathBuf,
 }
 
 /// Counts of one import (no values).
@@ -275,18 +280,54 @@ impl ImportReport {
     }
 }
 
-/// Picks the `v11` key lazily: only when a selected row needs it.
+/// A key from the system store, ready for its platform's cipher.
+enum OsKey {
+    Cbc(Key),
+    Gcm(GcmKey),
+}
+impl OsKey {
+    fn open(&self, row: &RawRow, version: i64) -> Result<zeroize::Zeroizing<String>, DecryptError> {
+        match self {
+            Self::Cbc(key) => {
+                crypto::decrypt_value(&row.encrypted_value, key, &row.host_key, version)
+            }
+            Self::Gcm(key) => {
+                crypto::decrypt_gcm_value(&row.encrypted_value, key, &row.host_key, version)
+            }
+        }
+    }
+}
+
+/// Picks the system-store key lazily: only when a selected row needs it (Linux `v11`,
+/// macOS `v10`, Windows `v10`/`v11`). Linux `v10` uses the fixed key.
 struct KeyChain<'a> {
     keyring: &'a dyn Keyring,
     browser: Option<BrowserKind>,
+    platform: Platform,
+    user_data_dir: &'a Path,
     v10: Key,
-    v11: Option<Option<Key>>,
+    os: Option<Option<OsKey>>,
 }
 impl KeyChain<'_> {
-    /// Find the key that opens `sample` (a selected `v11` value): the profile's browser
-    /// first, then every known browser when unknown (custom user data dir).
-    fn v11_for(&mut self, sample: &RawRow, version: i64) -> Result<Option<&Key>, CommandError> {
-        if self.v11.is_none() {
+    fn make(&self, secret: &[u8]) -> Option<OsKey> {
+        match self.platform {
+            Platform::Linux => Some(OsKey::Cbc(crypto::derive_key(secret))),
+            Platform::MacOs => Some(OsKey::Cbc(crypto::derive_key_iterations(
+                secret,
+                MAC_ITERATIONS,
+            ))),
+            Platform::Windows => GcmKey::from_slice(secret).map(OsKey::Gcm),
+        }
+    }
+
+    /// Find the key that opens `sample` (a selected value that needs the store): the
+    /// profile's browser first, then every known browser when unknown (custom dir).
+    fn os_key_for(
+        &mut self,
+        sample: &RawRow,
+        version: i64,
+    ) -> Result<Option<&OsKey>, CommandError> {
+        if self.os.is_none() {
             let candidates: Vec<BrowserKind> = match self.browser {
                 Some(browser) => vec![browser],
                 None => BrowserKind::ALL.to_vec(),
@@ -295,17 +336,11 @@ impl KeyChain<'_> {
             let mut last_error = None;
             let mut answered = false;
             for browser in candidates {
-                match self.keyring.password(browser) {
-                    Ok(Some(password)) => {
+                match self.keyring.password(browser, self.user_data_dir) {
+                    Ok(Some(secret)) => {
                         answered = true;
-                        let key = crypto::derive_key(&password);
-                        if crypto::decrypt_value(
-                            &sample.encrypted_value,
-                            &key,
-                            &sample.host_key,
-                            version,
-                        )
-                        .is_ok()
+                        if let Some(key) = self.make(&secret)
+                            && key.open(sample, version).is_ok()
                         {
                             chosen = Some(key);
                             break;
@@ -319,14 +354,53 @@ impl KeyChain<'_> {
                 return Err(last_error.unwrap_or_else(|| unavailable("no answer")));
             }
             if chosen.is_none() && last_error.is_none() && self.browser.is_some() {
-                // The keyring answered without an entry for this browser.
+                // The store answered without a key that opens this profile.
                 return Err(unavailable(
-                    "no keyring entry opens the v11 cookies of this profile",
+                    "no key in the system store opens the encrypted cookies of this profile",
                 ));
             }
-            self.v11 = Some(chosen);
+            self.os = Some(chosen);
         }
-        Ok(self.v11.as_ref().and_then(Option::as_ref))
+        Ok(self.os.as_ref().and_then(Option::as_ref))
+    }
+
+    /// Decrypt one stored value with the scheme of its platform, or say why not.
+    fn decrypt(
+        &mut self,
+        row: &RawRow,
+        version: i64,
+    ) -> Result<Result<(zeroize::Zeroizing<String>, &'static str), DecryptError>, CommandError>
+    {
+        let scheme = crypto::scheme_of(&row.encrypted_value);
+        let label = match scheme {
+            Some(Scheme::V10) => "v10",
+            Some(Scheme::V11) => "v11",
+            Some(Scheme::V20) => "v20",
+            None => return Ok(Err(DecryptError::UnknownScheme)),
+        };
+        let needs_store = match (self.platform, scheme) {
+            (Platform::Linux, Some(Scheme::V10)) => {
+                return Ok(crypto::decrypt_value(
+                    &row.encrypted_value,
+                    &self.v10,
+                    &row.host_key,
+                    version,
+                )
+                .map(|value| (value, label)));
+            }
+            (Platform::Windows, Some(Scheme::V20)) => return Ok(Err(DecryptError::AppBound)),
+            (Platform::Linux, Some(Scheme::V11))
+            | (Platform::MacOs, Some(Scheme::V10))
+            | (Platform::Windows, Some(Scheme::V10 | Scheme::V11)) => true,
+            _ => false,
+        };
+        if !needs_store {
+            return Ok(Err(DecryptError::UnknownScheme));
+        }
+        let Some(key) = self.os_key_for(row, version)? else {
+            return Ok(Err(DecryptError::Failed));
+        };
+        Ok(key.open(row, version).map(|value| (value, label)))
     }
 }
 
@@ -346,8 +420,10 @@ pub fn process_rows(
     let mut keys = KeyChain {
         keyring,
         browser: options.browser,
+        platform: options.platform,
+        user_data_dir: &options.user_data_dir,
         v10: crypto::derive_key(crypto::V10_PASSWORD),
-        v11: None,
+        os: None,
     };
     let mut cookies = Vec::new();
     for row in rows {
@@ -383,24 +459,8 @@ pub fn process_rows(
         let (value, scheme) = if row.encrypted_value.is_empty() {
             (zeroize::Zeroizing::new(row.value.clone()), "plain")
         } else {
-            let key = match crypto::scheme_of(&row.encrypted_value) {
-                Some(Scheme::V10) => Some(&keys.v10),
-                Some(Scheme::V11) => keys.v11_for(row, version)?,
-                None => None,
-            };
-            let Some(key) = key else {
-                report.skip("decryptFailed");
-                continue;
-            };
-            match crypto::decrypt_value(&row.encrypted_value, key, &row.host_key, version) {
-                Ok(value) => (
-                    value,
-                    if crypto::scheme_of(&row.encrypted_value) == Some(Scheme::V10) {
-                        "v10"
-                    } else {
-                        "v11"
-                    },
-                ),
+            match keys.decrypt(row, version)? {
+                Ok(decrypted) => decrypted,
                 Err(error) => {
                     report.skip(error.reason());
                     continue;
@@ -584,6 +644,8 @@ mod tests {
             now: now_chromium_us(),
             browser: Some(BrowserKind::Chrome),
             allowance: SensitiveAllowance::none(),
+            platform: Platform::Linux,
+            user_data_dir: std::path::PathBuf::from("/nonexistent"),
         }
     }
     fn fixture() -> (TempDir, std::path::PathBuf) {
@@ -751,6 +813,100 @@ mod tests {
         assert_eq!(cookies.len(), 3);
         assert_eq!(report.skipped.get("deviceBound"), Some(&2));
         assert!(!format!("{report:?}").contains("google-sid"));
+    }
+
+    fn ring_with(secret: &[u8]) -> FixedKeyring {
+        FixedKeyring {
+            passwords: HashMap::from([(BrowserKind::Edge, secret.to_vec())]),
+            unavailable: false,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+
+    #[test]
+    fn s042c_c06_windows_profile_opens_v10_with_the_local_state_key_and_skips_v20() {
+        let tmp = TempDir::new("win");
+        let profile = tmp.path().join("Default");
+        std::fs::create_dir_all(profile.join("Network")).unwrap();
+        let key = [5u8; 32];
+        let gcm = |value: &str, host: &str| {
+            Some(crate::crypto::encrypt_gcm_value(
+                value, &key, [1; 12], host, 24,
+            ))
+        };
+        let mut app_bound = gcm("bound", ".shop.test").unwrap();
+        app_bound[..3].copy_from_slice(b"v20");
+        write_db(
+            &profile.join("Network/Cookies"),
+            24,
+            &[
+                Row {
+                    encrypted: gcm("w-session", ".shop.test"),
+                    ..Row::new(".shop.test", "sid")
+                },
+                Row {
+                    encrypted: Some(app_bound),
+                    ..Row::new(".shop.test", "bound")
+                },
+            ],
+        );
+        let mut opts = options(None);
+        opts.platform = Platform::Windows;
+        opts.browser = Some(BrowserKind::Edge);
+        opts.user_data_dir = tmp.path().to_path_buf();
+        let ring = ring_with(&key);
+        let (cookies, report) = read_profile_cookies(&profile, &opts, &ring).unwrap();
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(
+            (cookies[0].name.as_str(), cookies[0].value.as_str()),
+            ("sid", "w-session")
+        );
+        assert_eq!(report.skipped.get("appBound"), Some(&1));
+        assert_eq!(report.schemes.get("v10"), Some(&1));
+        // A key of the wrong size (not a Windows key) opens nothing: the store is wrong.
+        let error = read_profile_cookies(&profile, &opts, &ring_with(b"short")).unwrap_err();
+        assert_eq!(error.code, "COOKIE_KEYRING_UNAVAILABLE");
+        // The Linux reading of the same rows never applies the Windows cipher.
+        opts.platform = Platform::Linux;
+        let (cookies, report) = read_profile_cookies(&profile, &opts, &ring).unwrap();
+        assert!(cookies.is_empty());
+        assert_eq!(report.skipped.get("decryptFailed"), Some(&2));
+    }
+
+    #[test]
+    fn s042c_c06_macos_profile_opens_v10_with_the_keychain_password() {
+        let tmp = TempDir::new("mac");
+        let profile = tmp.path().join("Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        let secret = b"keychain-secret";
+        let key = crate::crypto::derive_key_iterations(secret, crate::platform::MAC_ITERATIONS);
+        write_db(
+            &profile.join("Cookies"),
+            24,
+            &[Row {
+                encrypted: Some(encrypt_value(
+                    "m-session",
+                    &key,
+                    Scheme::V10,
+                    ".shop.test",
+                    24,
+                )),
+                ..Row::new(".shop.test", "sid")
+            }],
+        );
+        let mut opts = options(None);
+        opts.platform = Platform::MacOs;
+        opts.browser = Some(BrowserKind::Edge);
+        let (cookies, _) = read_profile_cookies(&profile, &opts, &ring_with(secret)).unwrap();
+        assert_eq!(cookies[0].value, "m-session");
+        // No Keychain item for the browser: a clear error, nothing imported.
+        let empty = FixedKeyring {
+            passwords: HashMap::new(),
+            unavailable: false,
+            calls: std::cell::Cell::new(0),
+        };
+        let error = read_profile_cookies(&profile, &opts, &empty).unwrap_err();
+        assert_eq!(error.code, "COOKIE_KEYRING_UNAVAILABLE");
     }
 
     #[test]
