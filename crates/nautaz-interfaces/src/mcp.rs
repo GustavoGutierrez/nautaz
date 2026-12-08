@@ -679,6 +679,40 @@ fn map_observe(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             shape = detail(args, Shape::Find)?;
             "find"
         }
+        // Spec 043: the audit scope is flat like `find` (scopeRef, selector or role+name).
+        "audit" => {
+            ensure_allowed(
+                args,
+                &[
+                    "action",
+                    "space",
+                    "rules",
+                    "limit",
+                    "includePasses",
+                    "crossOriginFrames",
+                    "scopeRef",
+                    "selector",
+                    "role",
+                    "name",
+                    "text",
+                ],
+            )?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            let mut scope = Map::new();
+            if let Some(reference) = args.get("scopeRef") {
+                scope.insert("ref".into(), reference.clone());
+            }
+            copy(args, &mut scope, &["selector", "role", "name", "text"]);
+            if !scope.is_empty() {
+                params.insert("scope".into(), Value::Object(scope));
+            }
+            copy(
+                args,
+                &mut params,
+                &["rules", "limit", "includePasses", "crossOriginFrames"],
+            );
+            "audit"
+        }
         "wait" => {
             ensure_allowed(
                 args,
@@ -1923,6 +1957,47 @@ mod tests {
     }
 
     #[test]
+    fn s043_observe_audit_and_inspect_canopy_compare() {
+        let call = map_tool_call(
+            "observe",
+            &json!({"action":"audit","space":"s","rules":["img.alt"],"limit":5,
+                    "includePasses":true,"crossOriginFrames":true,"selector":"main"}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "audit");
+        let params = call.params.unwrap();
+        assert_eq!(params["scope"], json!({"selector":"main"}));
+        assert_eq!(params["rules"], json!(["img.alt"]));
+        let by_ref = map_tool_call(
+            "observe",
+            &json!({"action":"audit","space":"s","scopeRef":"r4"}),
+        )
+        .unwrap();
+        assert_eq!(by_ref.params.unwrap()["scope"], json!({"ref":"r4"}));
+        assert!(
+            map_tool_call(
+                "observe",
+                &json!({"action":"audit","space":"s","mode":"ax"})
+            )
+            .is_err()
+        );
+        let compare = map_tool_call(
+            "inspect",
+            &json!({"action":"canopy","space":"a","canopy":{"action":"compare","spaces":["b"],
+                    "read":"style","selector":".cta"}}),
+        )
+        .unwrap();
+        assert_eq!(compare.method, "canopy");
+        // An asserting align is still a read.
+        map_tool_call(
+            "inspect",
+            &json!({"action":"canopy","space":"a","canopy":{"action":"align","from":{"selector":"h2"},
+                    "to":{"selector":"input"},"axis":"x","tolerance":0.5,"assert":true}}),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn s041_style_align_reads_and_pointer_locators() {
         for read in [
             json!({"action":"canopy","space":"s","canopy":{"action":"style","selector":"input","properties":["border-radius"],"state":"hover"}}),
@@ -2636,8 +2711,11 @@ mod tests {
         // save/load by name in act) adds 71: 14 437 bytes, still under the cap. Spec 040
         // (cookies import include/origins) adds 49: 14 486 bytes, still under the cap. Spec 041
         // (canopy style/align in the two canopy action enums, act `locator` for
-        // click/hover/scrollTo) adds 60: 14 546 bytes, so the cap rises to 14 600.
-        assert!(legacy <= 14_600, "tools/list is {legacy} bytes");
+        // click/hover/scrollTo) adds 60: 14 546 bytes, so the cap rises to 14 600. Spec 043
+        // (observe `audit` with `rules`/`includePasses`, canopy `compare` in the two canopy
+        // action enums, one clause in the observe description) adds 157: 14 703 bytes, so
+        // the cap rises to 14 750.
+        assert!(legacy <= 14_750, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
