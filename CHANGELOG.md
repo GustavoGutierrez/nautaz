@@ -55,11 +55,20 @@ Guided agent connection from the command line (spec 042, slice A), accessibility
   `deleteReportBrand`, `resetReportBrand`, `previewReportBrand`). Export with `brand` (an id or
   an inline brand), else the saved default, else the built-in Nautaz brand. Colors without
   enough contrast are adjusted and reported. MCP reads brands and exports by brand id.
+- Review groups (spec 043, slice A): `group` opens 2–4 spaces at once with saved viewport
+  presets (mobile 390×844 DPR 3 touch, tablet 820×1180 DPR 2 touch, desktop 1440×900 DPR 1;
+  editable, kept in `viewports.json`), with a leader and opt-in scroll sync (same section and
+  offset by element `id`, else the same fraction) and URL sync, without bounces. Over the
+  space limit the error says how many fit and nothing is created; leases are respected per
+  member and results are per member. In the window: «Responsive group» opens the three
+  presets in one click, the members sit together in the mosaic with a badge and a leader
+  marker, a bar toggles scroll, URL and independent/synced mode, and Settings has a new
+  «Viewports» section. CLI and socket only (no MCP yet).
 
 ### Changed
 
 - Preferences is now the **Settings** modal: a searchable navigation on the left with grouped
-  sections (Appearance, Window, Sessions, Recordings and screenshots, Data and files, Keyboard
+  sections (Appearance, Window, Viewports, Sessions, Recordings and screenshots, Data and files, Keyboard
   shortcuts, About Nautaz) and the settings on the right. Esc or a click outside closes it.
 - Skill `nautaz-browser` (security review findings W007, W011, W013): the examples no longer
   carry literal passwords or PINs; a hard rule says agents never write credentials into a tool

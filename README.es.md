@@ -90,6 +90,7 @@ Más capturas: [`docs/screenshots/`](docs/screenshots/).
 - **Lectura.** `text` (texto plano o Markdown, paginado), `html` (un bloque, limpio) y `meta` (SEO/head con incidencias heurísticas).
 - **Diagnóstico.** `console`, `resources` (red), `assets`, `activity` (comandos atendidos y eventos del motor, nunca parámetros), `metrics` de laboratorio locales (LCP, CLS, FCP, TTFB, INP) y datos de campo de Google CrUX (`crux`, con clave opcional).
 - **Memoria.** RAM real por espacio y total de la aplicación (PSS de `/proc`, incluidos los iframes de otro origen).
+- **Grupos de revisión responsive (spec 043, en curso).** `group` abre de 2 a 4 espacios con los viewports guardados de móvil, tableta y escritorio, con sincronización opcional del scroll (misma sección y desplazamiento) y de la URL que dirige un conductor; en la ventana, «Grupo responsive» lo hace en un clic, los miembros van juntos en el mosaico y Ajustes › «Viewports» edita los preajustes. Por ahora solo CLI y socket (sin herramienta MCP).
 - **Evidencia y grabación.** Línea de tiempo `evidence` con argumentos redactados y frames opcionales, exportada como bundle estático más un plan de reejecución; vídeo WebM (VP8/VP9) con `record` y la feature `recording`.
 - **Los secretos no salen.** Lo escrito en campos sensibles y las variables de plan sensibles se redactan de toda salida.
 

@@ -1,6 +1,6 @@
 # 043 — QA responsive, Canopy y accesibilidad por viewport
 
-> **Estado:** in-progress — 2026-12-08 — 043-B núcleo (auditoría y comparación) en ejecución
+> **Estado:** in-progress — 2026-12-08 — 043-B núcleo (auditoría y comparación) en ejecución; 043-A R01–R02 (grupos, preajustes, scroll y URL sincronizados, UI de escritorio) implementado sin MCP
 
 ## Objetivo y alcance
 
@@ -28,6 +28,25 @@ Incluye comparación local de Chromium, escritorio y headless, accesibilidad aut
 **Auditoría.** Reusar AX, DOM y color/contraste Canopy. Reportar `pass`, `fail`, `review` o `unsupported`. Para contraste usar luminancia lineal sRGB y `(L_claro + 0.05) / (L_oscuro + 0.05)`; registrar umbrales 4,5:1 y 3:1 para texto grande según la regla cubierta. Fondos complejos, gradientes, transparencias no resueltas, contenido dinámico y frames inaccesibles se reportan como revisión o cobertura parcial. Evaluar axe-core como fase posterior con versión fijada, licencia revisada y riesgo de doble contabilización resuelto. Si se integra, ejecutar el código controlado por Nautaz mediante el motor, manteniendo el bloqueo del `evaluate` arbitrario para agentes. Publicar un inventario breve de reglas y cobertura de frames.
 
 **Modelo de hallazgo.** Proponer `findingId`, `ruleId`, `spaceId`, viewport, estado, severidad, localizador estable, resumen, observado, esperado, unidades, tolerancia y referencia de artefacto. El fingerprint usa regla, localizador canónico y perfil de viewport. Una ref efímera acompaña la navegación actual, pero el caso persistente usa rol/nombre o un selector verificable y mantiene el contexto de frame cuando sea necesario. Definir el modelo en protocolo y usarlo en el inspector y la 044. Para comparar alineación: diferencia absoluta en píxeles CSS y tolerancia explícita por proyecto. Para evitar falsos positivos, un selector ausente y una medición fuera de rango son resultados distintos.
+
+## Diseño de 043-A (decisiones)
+
+- **Comando `group`** (66.º del protocolo; acciones `create`, `list`, `status`, `update`, `sync`, `navigate`, `dissolve`, `presets`, `setPreset`, `resetPresets`). Vive en `HostEngine`, no en el motor: el estado es del host y lo comparten `serve`, `--service` y la ventana. Sin `space` ni lease propio; cada orden a un miembro pasa por el camino normal (cuota, motor, registro de actividad).
+- **Preajustes:** móvil 390×844 DPR 3 táctil, tableta 820×1180 DPR 2 táctil, escritorio 1440×900 DPR 1. Editables y guardados por usuario en `<config>/viewports.json` (0600, escritura atómica; si falla, se restauran los anteriores); `resetPresets` vuelve a los de fábrica y borra el archivo cuando no queda nada guardado. La ventana y los agentes editan los mismos.
+- **Validación (TDD):** 2–4 miembros, viewports repetidos rechazados, nombre ≤ 60 caracteres, URL solo http(s). La capacidad se comprueba antes de crear nada: `SPACE_LIMIT` con `needed`, `free`, `open`, `max`, `fits` y `closeToFit`. Si algo falla a mitad, se cierran los espacios ya creados (`details.groupRolledBack`).
+- **Conductor y generación:** el primer miembro conduce; al cerrarlo asciende el siguiente (en orden circular) y con menos de dos miembros el grupo se disuelve. Cada cambio de sync, de miembros o de conductor sube la generación del grupo; las muestras y seguimientos de una generación anterior se descartan.
+- **Scroll (opt-in):** sondeo cada 100 ms en `tick`; una sola fuente por sondeo (el conductor si varios se movieron). Ancla = el elemento con `id` único y no generado más cercano al borde superior, con su desplazamiento; si el destino no la tiene, fracción `scrollTop / max(1, scrollHeight − clientHeight)`. El objetivo se calcula en Rust (`scroll_target_top`) y el destino aplica `scrollTo` instantáneo tras volver a comprobar `navigationId`. Ecos con tolerancia de 2 px: sin rebote. Solo el documento superior y el eje vertical.
+- **Leases:** un miembro con lease de otro no se mueve por el scroll (`skippedLeased`); `group navigate` acepta un token por miembro (`leases`) y devuelve el resultado de cada uno (`succeeded`/`failed`).
+- **URL (opt-in):** una navegación http(s) de un miembro se repite en los demás (fuente `group` en la actividad), con 5 s de silencio por miembro tras la navegación inducida (se libera si falla); los miembros que ya están en esa URL no se tocan.
+- **Ventana:** «Grupo responsive» crea los tres preajustes en un clic (deshabilitado con el motivo si no caben); los miembros van juntos en el mosaico en orden de miembro (con grupos, «Automática» usa el mosaico; «Mixta» sigue disponible) con etiqueta y marca de conductor (relleno + texto, no solo color); barra del grupo con scroll, URL (icono enlazado/desenlazado + texto), modo Independiente/Sincronizado y «Desagrupar»; sección «Viewports» de Ajustes. Todas las acciones son `group` con `source:"ui"`.
+- **Pendiente de 043-A:** herramienta MCP (otra rama ajusta el catálogo bajo un presupuesto de bytes; aquí no se añade nada), contenedores con scroll propio e iframes en la sincronización, y la vista previa visual del preajuste en Ajustes.
+
+## Evidencia de 043-A
+
+- TDD: 21 pruebas en `nautaz-protocol/src/group.rs`, 8 `spec043_*` en `nautaz-runtime/src/host.rs`, 5 en `nautaz-desktop/src/group_model.rs` y la regla de distribución en `workspace.rs`. `cargo test --locked` y `cargo test --locked -p nautaz-desktop` (162) en verde; clippy y `fmt` como en el CI.
+- `examples/e2e_s3_groups043.py` 39/0 headless con CEF real: capacidades, preajustes por defecto, viewport/DPR/touch que ve la página, preajuste guardado que sobrevive al reinicio, `SPACE_LIMIT` sin crear nada, leases por miembro, scroll por ancla (misma sección y desplazamiento) y por fracción, sin rebote, entrada local que no se propaga, URL sincronizada, conductor al cerrar y disolución.
+- `examples/e2e_s3_groups_ui.py` 17/0 en `DISPLAY=:1` (binario `desktop,recording`): botón de un clic, mosaico agrupado, barra, sección «Viewports», sin cupo y «Desagrupar». Capturas revisadas en tema claro ES y oscuro EN (mosaico, modo sincronizado y Ajustes).
+- Regresiones: `e2e_s3_layout.py` 34/34, `e2e_s3_design_qa.py` 57/0, `e2e_s3_snapshot_ax.py` 119/0/0, `e2e_s2.py --headless` 171/171.
 
 ## Diseño de 043-B (decisiones)
 

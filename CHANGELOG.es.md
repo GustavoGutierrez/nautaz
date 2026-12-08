@@ -60,11 +60,21 @@ compartir (spec 044, corte A) y una ventana de Ajustes nueva.
   o una marca en línea), si no con la marca por defecto guardada y si no con la integrada de
   Nautaz. Los colores sin contraste suficiente se ajustan y se avisa. Por MCP se leen las
   marcas y se exporta por id.
+- Grupos de revisión (spec 043, corte A): `group` abre de 2 a 4 espacios a la vez con
+  viewports guardados (móvil 390×844 DPR 3 táctil, tableta 820×1180 DPR 2 táctil, escritorio
+  1440×900 DPR 1; editables, en `viewports.json`), con un conductor y sincronización opcional
+  del scroll (misma sección y desplazamiento por `id` de elemento, si no la misma fracción) y
+  de la URL, sin rebotes. Por encima del límite de espacios el error dice cuántos caben y no se
+  crea nada; los leases se respetan por miembro y los resultados son por miembro. En la
+  ventana: «Grupo responsive» abre los tres en un clic, los miembros van juntos en el mosaico
+  con una etiqueta y la marca del conductor, una barra activa scroll, URL y el modo
+  independiente/sincronizado, y Ajustes tiene la sección «Viewports». Solo CLI y socket (aún
+  sin MCP).
 
 ### Cambiado
 
 - Preferencias pasa a ser el modal **Ajustes**: navegación con buscador a la izquierda, con
-  secciones agrupadas (Apariencia, Ventana, Sesiones, Grabaciones y capturas, Datos y archivos,
+  secciones agrupadas (Apariencia, Ventana, Viewports, Sesiones, Grabaciones y capturas, Datos y archivos,
   Atajos de teclado, Acerca de Nautaz), y los ajustes a la derecha. Esc o un clic fuera lo
   cierra.
 - Skill `nautaz-browser` (avisos W007, W011 y W013 de la revisión de seguridad): los ejemplos ya
