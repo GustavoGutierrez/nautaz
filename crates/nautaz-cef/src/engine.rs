@@ -6744,10 +6744,15 @@ impl Engine {
         );
         let initialized = Arc::new(std::sync::atomic::AtomicBool::new(profile.is_none()));
         let mut handler = ContextReady::new(initialized.clone());
-        let mut context = request_context_create_context(
-            Some(&context_settings),
-            profile.is_some().then_some(&mut handler),
-        )
+        // Spec 042-B: a context on disk makes Chromium create a profile, which records a
+        // `StackTrace` by walking frame pointers to the thread's stack bounds; on a
+        // cooperative task's stack that walk read past it (SIGSEGV). Run it on the thread's.
+        let mut context = nautaz_runtime::cooperative::on_thread_stack(|| {
+            request_context_create_context(
+                Some(&context_settings),
+                profile.is_some().then_some(&mut handler),
+            )
+        })
         .ok_or("Request context creation failed")?;
         // Spec 042-B: a context on disk is a Chrome profile, created asynchronously; a
         // browser on it before `on_request_context_initialized` fails.
@@ -6770,14 +6775,17 @@ impl Engine {
             windowless_frame_rate: DEFAULT_FRAME_RATE,
             ..Default::default()
         };
-        let browser = browser_host_create_browser_sync(
-            Some(&info),
-            Some(&mut client),
-            Some(&"about:blank".into()),
-            Some(&settings),
-            None,
-            Some(&mut context),
-        )
+        // Same reason as the context above: native creation code may walk the stack.
+        let browser = nautaz_runtime::cooperative::on_thread_stack(|| {
+            browser_host_create_browser_sync(
+                Some(&info),
+                Some(&mut client),
+                Some(&"about:blank".into()),
+                Some(&settings),
+                None,
+                Some(&mut context),
+            )
+        })
         .ok_or("Browser creation failed")?;
         self.pages.insert(
             id.clone(),
