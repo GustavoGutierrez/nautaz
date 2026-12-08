@@ -1,6 +1,6 @@
 # Release Linux: build, paquete, SBOM, licencias, firma, actualización y rollback
 
-Guía operativa de la Parte B de la [spec 004](../specs/004-plataformas-rendimiento-release.md) que se puede ejecutar en Linux x86_64: F39 (bundle Ubuntu), higiene de distribución y el núcleo de F46 (actualizaciones firmadas). Es documentación, no spec. Lo que todavía necesita máquinas reales, certificados o CI está en [Pendiente](#pendiente).
+Guía operativa de la Parte B de la [spec 004](../specs/done/004-plataformas-rendimiento-release.md) que se puede ejecutar en Linux x86_64: F39 (bundle Ubuntu), higiene de distribución y el núcleo de F46 (actualizaciones firmadas). Es documentación, no spec. Los requisitos Linux que aún no están verificados se siguen en la [048](../specs/backlog/048-seguimiento-linux-release-y-benchmark.md); esta guía conserva los [pendientes operativos](#pendiente).
 
 ## Resumen
 
@@ -32,7 +32,7 @@ cargo build --release --locked --features cef-engine,recording-source-build   # 
 - CEF está fijado (`cef = "=154.5.0"`, distribución `cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_linux64_minimal`); `cef-dll-sys` la descarga en el build. Con `CEF_PATH=<dir>` se reutiliza una copia ya descargada (CI la cachea así).
 - El perfil `release` ya usa `lto = "thin"`, `codegen-units = 1` y `strip = "debuginfo"`.
 - El paquete usa por defecto `desktop,recording` (ambas implican `cef-engine`): `nautaz` sin argumentos abre la ventana egui/wgpu (X11 o Wayland) y `serve`/`cli`/`mcp`/`gherkin`/`--service` siguen en el mismo binario. `--features cef-engine,recording` da un bundle solo headless.
-- Preferencias de la ventana (tema e idioma): `$XDG_CONFIG_HOME/nautaz/desktop.json`, o `~/.config/nautaz/desktop.json` si no está definido (`%APPDATA%\nautaz\desktop.json` si solo existe `APPDATA`). Fichero 0600 en directorio 0700, escritura atómica; el paquete no lo instala ni lo borra al desinstalar.
+- Ajustes de la ventana (tema e idioma): `$XDG_CONFIG_HOME/nautaz/desktop.json`, o `~/.config/nautaz/desktop.json` si no está definido (`%APPDATA%\nautaz\desktop.json` si solo existe `APPDATA`). Fichero 0600 en directorio 0700, escritura atómica; el paquete no lo instala ni lo borra al desinstalar.
 - Maximizar un espacio en la ventana (botón del tile, doble clic en la cabecera, Esc o `layout` por protocolo) solo cambia la presentación: los demás espacios siguen funcionando sin pausa. `layout` sin ventana (`serve`, `--service`, headless) es un no-op `NO_DESKTOP`.
 
 ### Compatibilidad: Ubuntu 20.04 y posterior

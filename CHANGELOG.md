@@ -13,7 +13,7 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [0.7.0] - 2026-12-08
 
-Guided agent connection from the command line (spec 042, slice A) and a new Settings window.
+Guided agent connection from the command line (spec 042, slice A), accessibility and layout audits per viewport (spec 043, slice B) and a new Settings window.
 
 ### Added
 
@@ -32,6 +32,13 @@ Guided agent connection from the command line (spec 042, slice A) and a new Sett
   the last one needs a real call from the host. Each failed stage says what to do.
 - `nautaz mcp` records the host's `clientInfo` (name and version only) so `doctor` can tell
   that the agent really connected.
+- `audit` (spec 043, slice B, no UI yet): per-viewport accessibility and layout findings for
+  missing accessible names, image `alt`, form labels, horizontal overflow and computable text
+  contrast, each `pass`/`fail`/`review`/`unsupported` with rule, stable locator, reason,
+  coverage and a fingerprint that is the same across runs. `canopy compare` reads one component
+  in two to four spaces side by side, and `canopy align` with a tolerance turns a misalignment
+  into a finding and a repeatable `assert` check. Also in MCP (`observe audit`, `canopy
+  compare`). Partial automated checks, not WCAG conformance.
 
 ### Changed
 

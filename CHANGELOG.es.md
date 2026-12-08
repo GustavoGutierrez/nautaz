@@ -13,8 +13,8 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [0.7.0] - 2026-12-08
 
-Conexión guiada de agentes desde la línea de órdenes (spec 042, corte A) y una ventana de
-Ajustes nueva.
+Conexión guiada de agentes desde la línea de órdenes (spec 042, corte A), auditorías de
+accesibilidad y maquetación por viewport (spec 043, corte B) y una ventana de Ajustes nueva.
 
 ### Añadido
 
@@ -34,6 +34,14 @@ Ajustes nueva.
   hacer.
 - `nautaz mcp` registra el `clientInfo` del host (solo nombre y versión) para que `doctor`
   sepa que el agente se conectó de verdad.
+- `audit` (spec 043, corte B, aún sin UI): hallazgos de accesibilidad y maquetación por
+  viewport para nombre accesible ausente, `alt` de imágenes, labels de formulario, overflow
+  horizontal y contraste de texto calculable, cada uno `pass`/`fail`/`review`/`unsupported` con
+  regla, localizador estable, motivo, cobertura y una huella que no cambia entre corridas.
+  `canopy compare` lee un componente en dos a cuatro espacios a la vez, y `canopy align` con
+  tolerancia convierte un desalineado en un hallazgo y una comprobación `assert` repetible.
+  También por MCP (`observe audit`, `canopy compare`). Comprobaciones automáticas parciales, no
+  conformidad WCAG.
 
 ### Cambiado
 

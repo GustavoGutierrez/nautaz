@@ -50,7 +50,7 @@ Nautaz es un host en Rust que integra Chromium mediante [CEF](https://bitbucket.
   </tr>
   <tr>
     <td><b>Rendimiento.</b> Core Web Vitals de laboratorio con los umbrales de web.dev; INP «No disponible» hasta una interacción real.</td>
-    <td><b>Preferencias.</b> Tema, idioma (ES/EN), monitor de apertura, distribución y atajos de teclado.</td>
+    <td><b>Ajustes.</b> Tema, idioma (ES/EN), monitor de apertura, distribución y atajos de teclado.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/canopy-measure-es.png" alt="Superposiciones Canopy en rust-lang.org: rejilla de 12 columnas, reglas de página, breakpoints, distancia medida entre enlaces y modelo de caja"></td>
@@ -109,7 +109,7 @@ Port nativo de [Canopy Ruler](https://chromewebstore.google.com/detail/dgohjbfgf
 - Chrome por espacio: favicon real, estado de seguridad de Chromium (candado, aviso de certificado, «No seguro»), RAM, viewport y escala.
 - Inspector acoplado (Ctrl+J): Consola, Red, Actividad, SEO, Rendimiento y Detalles.
 - Los agentes manejan la ventana visible: `nautaz cli` y `nautaz mcp` hablan con el socket de la ventana (`--no-socket` para usar solo stdin).
-- Elección del monitor de apertura (`--monitor`, `NAUTAZ_MONITOR` o Preferencias) sin robar el foco; tema claro/oscuro e interfaz en español/inglés.
+- Elección del monitor de apertura (`--monitor`, `NAUTAZ_MONITOR` o Ajustes) sin robar el foco; tema claro/oscuro e interfaz en español/inglés.
 - Capas Canopy por panel (chip y menú «…») y modal «Acerca de» con el crédito de Canopy Ruler.
 - Pintado fluido: subida de texturas BGRA nativa a wgpu, CEF bombeado a 60 Hz y GPU de bajo consumo por defecto (sin congelaciones al redimensionar).
 - Las órdenes de los agentes no congelan la ventana: cada una corre como tarea cooperativa y cede el hilo de UI mientras espera a la página; los espacios visibles pintan a 30 fps (`NAUTAZ_WINDOW_FPS`, 1–60) y los ocultos a 15.

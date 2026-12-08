@@ -1,25 +1,23 @@
 # 004 — S3 Linux: headless, servicio, rendimiento y release
 
-> **Estado:** in-progress — 2026-12-06 — Windows/macOS movidos a la [028](done/028-windows-y-macos.md) y F45 a la [020](backlog/020-perfiles-de-sesion-persistentes.md); pendiente en Linux: resto de F39 (máquina Ubuntu limpia real, X11/Wayland y AppArmor real), canal de publicación de F46 y resto de F48 (tokens, éxito y fidelidad). Parte A verificada con CEF real (F43 headless nativo, F42 servicio, F44 recuperación y F47 limpieza: `e2e_s3_linux.py` 46 PASS / 0 FAIL / 1 GAP, `e2e_s2.py --headless` 171/171); Parte B en Linux: bundle/.deb, SBOM, licencias, `cargo deny` y actualización firmada con rollback verificados en local y en contenedores (ver [release Linux](../docs/release-linux.md)).
+> **Estado:** done — 2026-12-08 — cerrado el alcance Linux verificado: headless, servicio, recuperación, retención, benchmark de recursos, empaquetado base y actualización firmada local. Evidencia: `e2e_s3_linux.py` 46 PASS / 0 FAIL / 1 GAP (perfil temporal después de SIGKILL), `e2e_s2.py --headless` 171/171 y `e2e_s3_update.py` 29/29. Los pendientes de F39, F46 y F48 pasan a la [048](../backlog/048-seguimiento-linux-release-y-benchmark.md); se mantienen las separaciones previas a la [028](028-windows-y-macos.md) y la [020](../backlog/020-perfiles-de-sesion-persistentes.md).
 
 ## Resultado esperado
 
-Distribución autocontenida para Ubuntu y servicio Linux sin escritorio del usuario. El agente controla el mismo contrato en todos los modos. Windows y macOS siguen en la [spec 028](done/028-windows-y-macos.md) (separada el 2026-12-06). CEF está incluido en el producto; no se descarga un Chrome externo en cada ejecución.
+Distribución autocontenida para Ubuntu y servicio Linux sin escritorio del usuario. El agente controla el mismo contrato en todos los modos. Windows y macOS siguen en la [spec 028](028-windows-y-macos.md) (separada el 2026-12-06). CEF está incluido en el producto; no se descarga un Chrome externo en cada ejecución.
 
 ## Partes de la spec
 
-La spec se divide en dos partes con criterios de cierre distintos:
+- **Parte A — núcleo Linux verificado.** Servicio, headless nativo, recuperación y retención (F42–F44 y F47); latencia, CPU y memoria (F48).
+- **Parte B — distribución Linux verificada.** Paquetes base y smoke local/en contenedores (F39), SBOM, licencias y auditoría, y núcleo local de actualización firmada y rollback (F46).
 
-- **Parte A — slice Linux (en ejecución).** Todo lo que se puede ejecutar y verificar en este Linux x86_64: F42, F43, F44, F47 y la parte de F48 de latencia/CPU/RSS. Se verifica con CEF real en esta máquina.
-- **Parte B — release Linux (en curso).** Resto de F39 (bundle Ubuntu en máquina limpia real, X11/Wayland, AppArmor real), canal de publicación de F46, el resto de F48 (tokens, éxito y fidelidad) y la parte Linux de "Distribución y comercialización".
+**Seguimiento del 2026-12-08:** la validación de escritorio en Ubuntu limpio, el canal de actualizaciones firmado y las métricas ampliadas de tareas no se dan por verificadas; pasan a la [048](../backlog/048-seguimiento-linux-release-y-benchmark.md).
 
-**División del 2026-12-06:** F40 (Windows desktop), F41 (macOS desktop), la parte Windows/macOS de F46, firma de código y notarización, las filas Windows/macOS/ARM64 de la matriz de plataformas, las texturas compartidas D3D/IOSurface/Metal, el workflow `platforms` y la paridad de transporte de Slice X pasan a la [spec 028](done/028-windows-y-macos.md). F45 (perfiles persistentes opt-in) pasa a la [spec 020](backlog/020-perfiles-de-sesion-persistentes.md). Los gates de error de Windows/macOS en `bootstrap.rs` siguen intactos.
-
-La spec pasa a `done/` cuando las Partes A y B (Linux) estén cerradas.
+**División del 2026-12-06:** F40 (Windows desktop), F41 (macOS desktop), la parte Windows/macOS de F46, firma de código y notarización, las filas Windows/macOS/ARM64 de la matriz de plataformas, las texturas compartidas D3D/IOSurface/Metal, el workflow `platforms` y la paridad de transporte de Slice X pasaron a la [028](028-windows-y-macos.md). F45 (perfiles persistentes opt-in) pasó a la [020](../backlog/020-perfiles-de-sesion-persistentes.md).
 
 ## Alcance / no alcance
 
-**Alcance (Parte A):**
+**Alcance verificado:**
 
 - Headless nativo en Linux sin `DISPLAY`, `WAYLAND_DISPLAY` ni Xvfb, con sandbox activo y como usuario no-root.
 - Selección del modo por flag (`--headless`), entorno (`NAUTAZ_HEADLESS`) y autodetección; `capabilities.display` informa el modo.
@@ -27,15 +25,16 @@ La spec pasa a `done/` cuando las Partes A y B (Linux) estén cerradas.
 - Aislamiento de un crash del renderer por espacio y recreación.
 - Cuotas de disco para capturas, grabaciones y evidencia; retención opt-in del directorio de artefactos; cierre sin procesos huérfanos tras `shutdown`, SIGTERM o la muerte del padre.
 - Harness reproducible de latencia por comando, CPU y RSS por árbol de procesos, headless frente a display.
+- Paquete base Linux con smoke local y en contenedores, auditoría de distribución y actualización firmada local con rollback.
 
 **No alcance:**
 
-- Windows/macOS: ejecución real, firma, notarización e instaladores (spec [028](done/028-windows-y-macos.md)).
-- F45 perfiles persistentes opt-in (spec [020](backlog/020-perfiles-de-sesion-persistentes.md)).
+- Windows/macOS: ejecución real, firma, notarización e instaladores (spec [028](028-windows-y-macos.md)).
+- F45 perfiles persistentes opt-in (spec [020](../backlog/020-perfiles-de-sesion-persistentes.md)).
 - Ozone Wayland: no se verifica; una sesión solo Wayland resuelve a headless.
 - Ventana desktop (egui) sin display: requiere `DISPLAY` y falla con `DISPLAY_REQUIRED`.
 - Poda automática: la retención solo se ejecuta con `nautaz artifacts prune`.
-- Tokens, éxito y fidelidad en F48: ya los mide `bench/run.py` (ver [benchmarks S2](../docs/benchmarks-s2.md)); este slice no los repite.
+- Validación del escritorio Ubuntu en una máquina o VM limpia, publicación firmada y benchmark ampliado (tokens, éxito y fidelidad): [048](../backlog/048-seguimiento-linux-release-y-benchmark.md).
 - Optimización del event loop (`on_schedule_message_pump_work`), dirty rects y zero-copy: se miden antes de tocarse.
 
 ## Dependencias y supuestos
@@ -43,22 +42,21 @@ La spec pasa a `done/` cuando las Partes A y B (Linux) estén cerradas.
 - CEF fijado: crate `cef = "=154.5.0"` (`154.5.0+154.0.34`), binario `cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_linux64_minimal`, Linux 6.8 x86_64.
 - El sandbox de Linux funciona como usuario no-root con user namespaces (el `chrome-sandbox` no es setuid). Si una distribución los desactiva, el sandbox falla de forma explícita; nunca se pasa `--no-sandbox`.
 - La spec 003 (S2) aporta el contrato; los E2E S2 son la regresión.
-- El resto de la Parte B depende de una máquina Ubuntu limpia real, un escritorio X11/Wayland, ejecución de CI y la custodia de una clave de firma real.
 
 ## Requerimientos
 
 | ID | Requerimiento | Gate verificable | Parte | Estado |
 | --- | --- | --- | --- | --- |
-| F39 | Ubuntu desktop | Bundle y smoke en máquina limpia, X11 y Wayland según soporte declarado | B | parcial: `tar.gz`/`.deb` reproducibles y smoke headless en local y en contenedores Ubuntu 22.04/24.04; falta máquina limpia real, X11/Wayland y AppArmor real |
-| F40 | Windows desktop | Bootstrap sandbox CEF, input sin foco global, empaquetado y actualización | — | movido a la [028](done/028-windows-y-macos.md) (2026-12-06) |
-| F41 | macOS desktop | App/helper bundles, NSApplication, sandbox configurado, firma/notarización | — | movido a la [028](done/028-windows-y-macos.md) (2026-12-06) |
+| F39 | Paquete base Ubuntu | Bundle reproducible y smoke local y en contenedores con sandbox activo | B | verificado para el paquete base; escritorio en Ubuntu limpio y AppArmor real en la [048](../backlog/048-seguimiento-linux-release-y-benchmark.md) |
+| F40 | Windows desktop | Bootstrap sandbox CEF, input sin foco global, empaquetado y actualización | — | movido a la [028](028-windows-y-macos.md) (2026-12-06) |
+| F41 | macOS desktop | App/helper bundles, NSApplication, sandbox configurado, firma/notarización | — | movido a la [028](028-windows-y-macos.md) (2026-12-06) |
 | F42 | Linux servicio | Sin observador; misma API y evidencia que desktop | A | verificado (serve y `--service`) |
 | F43 | Linux headless nativo | Ejecutar sin DISPLAY ni WAYLAND_DISPLAY ni Xvfb; renderer/sandbox/PNG/E2E correctos | A | verificado |
 | F44 | Recuperación | Renderer crash afecta espacio correspondiente; reporta error y permite recrear | A | verificado |
-| F45 | Perfiles persistentes opt-in | Cifrado de secretos del SO, locking, exportación autorizada y versión de perfil | — | movido a la [020](backlog/020-perfiles-de-sesion-persistentes.md) (2026-12-06; locking ya existe por F53) |
-| F46 | Actualización | Paquetes/manifiestos firmados, verificación, rollback compatible | B | parcial: núcleo Linux verificado (ed25519, reglas, apply/rollback); falta canal de publicación (Windows/macOS en la [028](done/028-windows-y-macos.md)) |
+| F45 | Perfiles persistentes opt-in | Cifrado de secretos del SO, locking, exportación autorizada y versión de perfil | — | movido a la [020](../backlog/020-perfiles-de-sesion-persistentes.md) (2026-12-06; locking ya existe por F53) |
+| F46 | Actualización firmada local | Verificar firma y artefacto, aplicar y hacer rollback | B | núcleo Linux verificado; canal de publicación en la [048](../backlog/048-seguimiento-linux-release-y-benchmark.md), Windows/macOS en la [028](028-windows-y-macos.md) |
 | F47 | Limpieza y retención | Cuotas de memoria/disco/frames, cierre sin procesos huérfanos | A | verificado en disco y procesos; ver límites |
-| F48 | Benchmark reproducible | Reporte de latencia, CPU/RSS, tokens, éxito y fidelidad, con dataset y scripts | A/B | parcial: latencia, CPU y RSS; faltan tokens, éxito y fidelidad |
+| F48 | Benchmark base reproducible | Reporte de latencia, CPU y RSS/PSS con corpus y scripts | A | verificado para recursos; tokens, éxito y fidelidad en la [048](../backlog/048-seguimiento-linux-release-y-benchmark.md) |
 
 ## Criterios de aceptación — Parte A
 
@@ -72,6 +70,12 @@ La spec pasa a `done/` cuando las Partes A y B (Linux) estén cerradas.
 - [x] **F47-2** `nautaz artifacts usage|prune` (opt-in, sin daemon) poda por edad y por tamaño, el más antiguo primero, por unidades (captura, grabación con sidecar, bundle de evidencia), protege lo modificado hace menos de 60 s, admite `--dry-run` y nunca toca `downloads/` ni `uploads/` ni sigue symlinks.
 - [x] **F47-3** Sin procesos huérfanos tras `shutdown`, SIGTERM (salida 0, perfil temporal y socket borrados) y la muerte del padre de `--service` (EOF en stdin); tras SIGKILL del navegador tampoco quedan helpers.
 - [x] **F48-1** `bench/perf.py` mide latencia por comando (RTT y motor), CPU y RSS/PSS del árbol, headless frente a display, 1 y 4 espacios, con fallos incluidos y JSON reproducible.
+
+## Criterios de aceptación — Parte B (alcance cerrado)
+
+- [x] **F39-base** Bundle y `.deb` reproducibles al reempaquetar el mismo binario; smoke local y en contenedores Ubuntu 22.04/24.04 con el sandbox activo bajo las condiciones registradas. No demuestra AppArmor ni escritorio en Ubuntu limpio.
+- [x] **F46-local** Verificación de firma y del artefacto, instalación y rollback con bundles reales y claves de prueba; no demuestra publicación firmada.
+- [x] **Distribución base** SBOM e informe de licencias generados y `cargo deny` en verde en la verificación registrada.
 
 ## TDD
 
@@ -93,15 +97,15 @@ El resto (bootstrap CEF, señales, aislamiento) se valida con E2E real.
 | 2026-11-14 | F42 servicio sin observador | verificado | `serve`/`--service` headless con la misma suite S2 (171/171) y `nautaz cli` (1/1 en `e2e_s3_linux.py`); `capabilities.display`/`artifacts` añadidos por `HostEngine` en los dos transportes |
 | 2026-11-14 | F44 aislamiento de crash | verificado | `e2e_s3_linux.py` sección F44 8/8 con dos espacios (y un tercero abierto) |
 | 2026-11-14 | F47 cuotas, retención y huérfanos | verificado con 1 GAP | `e2e_s3_linux.py` secciones F47 20/20 + 1 GAP (SIGKILL deja el perfil temporal) |
-| 2026-11-14 | F48 latencia/CPU/RSS | parcial | `bench/perf.py`, `bench/results/2026-11-14-s3-perf.json`, [resultados](../docs/benchmarks-s3-perf.md) |
+| 2026-11-14 | F48 latencia/CPU/RSS | parcial | `bench/perf.py`, `bench/results/2026-11-14-s3-perf.json`, [resultados](../../docs/benchmarks-s3-perf.md) |
 | 2026-11-14 | F46 núcleo: crate `nautaz-update` y `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status` | verificado en Linux | TDD: 18 tests en rojo con `todo!()` antes de implementar y 11 más para el install; 35 tests en verde. `cargo mutants` sobre policy/manifest/version/artifact: 92 mutantes, 76 detectados, 13 inviables, 3 sin detectar (2 equivalentes; el tercero añadió el test `1.0.0-0`, y version.rs queda 26/26). `e2e_s3_update.py` 29/29 con bundles reales y claves generadas en la prueba |
 | 2026-11-14 | Defecto F46 hallado por el E2E | corregido | `apply` lanzado desde el bundle viejo heredaba `LD_LIBRARY_PATH=<viejo>/lib/nautaz` y un 0.3.0 sin `libcef.so` pasaba el health check. Test de regresión `f46_health_check_does_not_inherit_the_old_bundle_library_path` (rojo antes del arreglo) |
 | 2026-11-14 | F39 bundle y `.deb` (`scripts/package-linux.sh`) | parcial | `tar.gz` 187,6 MB y `.deb` 187,4 MB; reempaquetar el mismo commit da bytes idénticos. `smoke-linux-package.sh` 10/10; `e2e_s3_linux.py` con el lanzador empaquetado y sin `LD_LIBRARY_PATH`: 46 PASS / 0 FAIL / 1 GAP; contenedores `ubuntu:24.04` y `ubuntu:22.04` (`seccomp=unconfined`, usuario sin privilegios): 6/6 cada uno; con el seccomp por defecto de Docker Chromium aborta en vez de correr sin sandbox (2/6, esperado) |
 | 2026-11-14 | Defecto F39 hallado en 24.04 | corregido | `libasound2` virtual resuelto con `liboss4-salsa-asound2` (`undefined symbol: snd_device_name_get_hint`); `Depends` con los nombres `t64` primero |
 | 2026-11-14 | Distribución: SBOM, licencias y CVE | verificado en local | `scripts/third_party.py`: CycloneDX 1.5 determinista (159 componentes, 149 crates + CEF, Chromium, libvpx, libwebm) e informe con 114 textos de licencia; `scripts/audit.sh` (`cargo deny` 0.20.2): advisories, bans, licenses y sources ok tras actualizar `clipboard-win` 5.4.1 (yanked) y documentar `RUSTSEC-2026-0192` (solo `desktop`) |
 | 2026-11-14 | CI: `release-linux`, `platforms` (Windows/macOS/Ubuntu), `supply-chain`, `libvpx-source-build` | sin ejecutar | `actionlint` y `shellcheck` sin errores en local; ningún workflow se ha ejecutado en GitHub (`platforms` sigue en la 028 desde 2026-12-06) |
-| — | F40/F41/F45, resto de F39/F46 y de F48, firma/notarización | pendiente | Requiere máquinas Windows/macOS, ejecución de CI, certificados, notarización y una máquina Ubuntu limpia real |
-| 2026-12-06 | División: Windows/macOS (F40, F41, F46 Windows/macOS, firma/notarización, `platforms`, Slice X) a la [028](done/028-windows-y-macos.md); F45 a la [020](backlog/020-perfiles-de-sesion-persistentes.md) | hecho | Regla 6 de `nautaz-specs`; en la 004 quedan resto de F39, canal de F46 y resto de F48 |
+| 2026-12-06 | División: Windows/macOS (F40, F41, F46 Windows/macOS, firma/notarización, `platforms`, Slice X) a la [028](028-windows-y-macos.md); F45 a la [020](../backlog/020-perfiles-de-sesion-persistentes.md) | hecho | Regla 6 de `nautaz-specs`; en la 004 quedan resto de F39, canal de F46 y resto de F48 |
+| 2026-12-08 | Cierre del alcance Linux verificado; resto de F39/F46/F48 separado | hecho | [048](../backlog/048-seguimiento-linux-release-y-benchmark.md); sin nueva ejecución de runtime para este cambio documental |
 
 ## Evidencia (Parte A)
 
@@ -125,7 +129,7 @@ Commits en la rama `spec004-linux`; binario `cargo build --locked --features cef
 
 ## Evidencia (Parte B, Linux)
 
-Rama `spec004-release`; binario `cargo build --release --locked --features cef-engine,recording`. Guía: [docs/release-linux.md](../docs/release-linux.md).
+Rama `spec004-release`; binario `cargo build --release --locked --features cef-engine,recording`. Guía: [docs/release-linux.md](../../docs/release-linux.md).
 
 - `cargo test --locked`: 223 = 98 raíz + 2 arquitectura + 3 contrato + 13 interfaces + 20 protocolo + 49 runtime + 3 theme + 35 update.
 - `scripts/package-linux.sh --features cef-engine,recording`: `nautaz-0.1.0-linux-x86_64.tar.gz` y `nautaz_0.1.0_amd64.deb`; `libcef.so` con `strip --strip-debug` (1,45 GB → 465 MB).
@@ -142,20 +146,20 @@ Rama `spec004-release`; binario `cargo build --release --locked --features cef-e
 - El manifiesto F46 no caduca; el canal de publicación y la custodia de la clave real no existen todavía.
 - El layout de actualización con symlinks es solo Unix.
 
-## Riesgos y decisiones abiertas
+## Riesgos y seguimiento
 
 - **GL por software en headless.** SwiftShader cuesta ~50 % más CPU. Decidir si se prueba `--use-angle=vulkan` con GPU real o EGL sin X (surfaceless) en una máquina con GPU disponible.
 - **User namespaces.** Distribuciones que los restringen (AppArmor de Ubuntu 24.04 para binarios no confinados) pueden romper el sandbox; el paquete Linux de la Parte B debe declararlo o instalar `chrome-sandbox` setuid.
 - **Cuota por defecto.** 2 GiB total / 1 GiB grabaciones / 512 MiB evidencia (spec 019, 2026-12-06: 6 GiB / 4 GiB para que quepa una grabación de 2 h); ajustable por `NAUTAZ_QUOTA_*_BYTES` (`0` = sin límite).
-- **Resto de la Parte B (Linux)** bloqueado por una máquina Ubuntu limpia real, escritorio X11/Wayland, ejecución de CI y la custodia de la clave de firma; Windows/macOS en la [028](done/028-windows-y-macos.md).
+- **Seguimiento de Linux:** los requisitos de escritorio Ubuntu, canal firmado y benchmark ampliado quedan en la [048](../backlog/048-seguimiento-linux-release-y-benchmark.md).
 
-## Matriz de plataformas
+## Matriz de plataformas (plan original)
 
 | Plataforma | Primer target | Bloqueo en código S1 | Trabajo para habilitar |
 | --- | --- | --- | --- |
 | Ubuntu 24.04 x86_64 | Primero | Runtime no probado | SDK CEF + dependencias, loader, sandbox, display, smoke |
 
-Las filas Windows 11 x86_64, macOS Apple Silicon/Intel y ARM64 están en la [spec 028](done/028-windows-y-macos.md).
+Las filas Windows 11 x86_64, macOS Apple Silicon/Intel y ARM64 están en la [spec 028](028-windows-y-macos.md).
 
 No basta con que Rust compile para otro target. Los archivos CEF, sandbox, helpers y event loops cambian por plataforma. No eliminar los errores explícitos de S1 antes de completar pruebas nativas.
 
@@ -172,7 +176,7 @@ No basta con que Rust compile para otro target. Los archivos CEF, sandbox, helpe
 
 El release que anuncie “headless nativo” queda bloqueado si este PoC falla. Un servicio sin monitor con Xvfb puede distribuirse como modo alternativo identificado, pero no satisface por sí solo ese término.
 
-## Optimización por evidencia
+## Optimización por evidencia (plan original)
 
 ### Event loop y scheduling
 
@@ -184,7 +188,7 @@ Para N espacios: cuotas de concurrencia; espacios en medición no se suspenden a
 
 Primero asegurar corrección del pipeline CPU BGRA. Instrumentar copias por frame y bytes/s. A 1280×800, un frame de cuatro bytes/píxel ocupa 4.096.000 bytes antes de compresión; ocho espacios a 30 fps exceden 983 MB/s si se copian todos completos una vez. No confundir menor tamaño PNG con menor coste del framebuffer.
 
-Optimizar dirty rectangles, reutilizar buffers y evitar BGRA→RGBA en cada presentación si el compositor admite BGRA. Luego importar texturas compartidas con los mecanismos disponibles en Linux según CEF/wgpu (D3D e IOSurface/Metal: [028](done/028-windows-y-macos.md)). Validar synchronization fences, ownership y cierre; nunca reutilizar handles expirados. No afirmar zero-copy hasta instrumentar las copias reales.
+Optimizar dirty rectangles, reutilizar buffers y evitar BGRA→RGBA en cada presentación si el compositor admite BGRA. Luego importar texturas compartidas con los mecanismos disponibles en Linux según CEF/wgpu (D3D e IOSurface/Metal: [028](028-windows-y-macos.md)). Validar synchronization fences, ownership y cierre; nunca reutilizar handles expirados. No afirmar zero-copy hasta instrumentar las copias reales.
 
 El frame más nuevo reemplaza pendientes. Grabación necesita otra cola bounded y política explícita de dropping; no puede bloquear el hilo CEF. PNG/video y escritura van a workers con snapshots de datos inmutables. No retener el mutex del estado durante encoding o I/O.
 
@@ -194,9 +198,9 @@ No desactivar por defecto JS, imágenes, CSS, fuentes, WebGL, accesibilidad, sit
 
 Construcción custom de Chromium/CEF solo si el perfil demuestra un ahorro material que compensa seguridad/mantenimiento. ADR adicional debe indicar componente eliminado, bytes/RSS/latencia ganados, webs afectadas, actualización upstream y tests que detectan regresiones.
 
-## Rendimiento y metodología
+## Rendimiento y metodología (plan original)
 
-Usar los presupuestos de `done/001-arquitectura.md`; primero medir baseline, después fijar gates definitivos. Corpus mínimo:
+Usar los presupuestos de `001-arquitectura.md`; primero medir baseline, después fijar gates definitivos. Corpus mínimo:
 
 - HTML estático, formulario React controlado, SPA con router, tabla 1000 filas.
 - Iframe cross-origin y OOPIF, shadow DOM abierto, canvas, redirecciones, errores TLS.
@@ -216,7 +220,7 @@ Comparar versiones del mismo producto antes/después y, si procede, herramientas
 | Éxito | Aserciones independientes; no autocalificación del agente |
 | Estabilidad | Repeticiones por tarea y tasa de fallo; intervalo de confianza |
 
-## Diseño UI
+## Diseño UI (plan original)
 
 Mosaico de observación, sin controles de navegador en tarjetas. Paleta neutra cálida, grafito y verde de estado, contraste legible, tipografía del sistema o licenciada. Jerarquía: espacio/tarea, fase, viewport, superficie y error contextual. Nada de degradados obligatorios ni morado ornamental.
 
@@ -224,24 +228,24 @@ Compositor conserva aspect ratio, permite foco visual de un espacio y vuelve a m
 
 La fidelidad E2E compara solo contenido de página con su configuración declarada. Las sombras, títulos y cursor de la UI no forman parte de screenshot de página salvo exportación explícita.
 
-## Distribución y comercialización
+## Distribución y comercialización (plan original)
 
 - Fijar versiones y guardar lockfile, checksums del SDK y manifest del bundle; no descargar dependencias arbitrarias en startup del cliente.
 - Generar SBOM SPDX/CycloneDX de crates, SDK, recursos y codecs. Revisar licencias directas/transitivas; conservar notices.
 - Documentar licencia del código propio y de assets/font. Que un SDK permita venta no elimina condiciones de terceros.
-- Windows/macOS (firma, instalador, notarización): [spec 028](done/028-windows-y-macos.md).
+- Windows/macOS (firma, instalador, notarización): [spec 028](028-windows-y-macos.md).
 - Linux: paquete/bundle con dependencias del SO declaradas; sandbox funcional como usuario no-root.
 - Política CVE: seguimiento Chromium/CEF, severidad, plazo de actualización definido por el equipo, test de regresión y rollback.
 - Artefactos con retención configurable; no telemetría de páginas/credenciales por defecto. Logs de diagnóstico opt-in y redactados.
 
-## Casos de uso de aceptación
+## Casos de uso de aceptación (plan original)
 
 **UC12 instalación:** máquina sin Chrome instala el producto, crea espacio, navega y captura sin descarga de navegador externo. **UC13 servidor:** CI sin escritorio ejecuta suite, devuelve reports y termina sin procesos huérfanos. **UC14 upgrade:** nueva versión verifica firma y conserva perfil opt-in compatible; rollback manejado. **UC15 saturación:** al exceder cuotas devuelve BUSY/RESOURCE_LIMIT y mantiene UI/control responsivos.
 
-## Secuencia incremental
+## Secuencia incremental (plan original)
 
 1. Cerrar gate S1 en Linux, sandbox y smoke real.
-2. Integrar scheduler/observación semántica S2; el bootstrap Windows/macOS sigue en la [028](done/028-windows-y-macos.md).
+2. Integrar scheduler/observación semántica S2; el bootstrap Windows/macOS sigue en la [028](028-windows-y-macos.md).
 3. Resolver headless nativo antes de prometer soporte servidor sin display.
 4. Completar Gherkin, grabación, métricas y MCP por lotes de funcionalidades.
 5. Medir corpus; optimizar bottlenecks, no reescribir componentes sin evidencia.

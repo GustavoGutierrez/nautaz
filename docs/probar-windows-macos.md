@@ -27,7 +27,7 @@ Si algo falla, repetir el comando con `NAUTAZ_LOG=info` y guardar la salida de l
 ### Comprobar
 
 1. **Ventana.** Abrir «Nautaz Browser» desde el menú Inicio. Debe abrir la ventana de Nautaz con
-   la marca aplicada (barra Abisal, Manrope, icono Paso). Revisar tema claro/oscuro en Preferencias.
+   la marca aplicada (barra Abisal, Manrope, icono Paso). Revisar tema claro/oscuro en Ajustes.
 2. **Control de la ventana por el socket.** Con la ventana abierta, en PowerShell:
 
    ```powershell
@@ -48,7 +48,7 @@ Si algo falla, repetir el comando con `NAUTAZ_LOG=info` y guardar la salida de l
 5. **MCP.** Configurar un agente con `nautaz-cli.exe mcp` y pedirle que abra una página.
 6. **Desinstalar.** Desde «Aplicaciones instaladas» o `Uninstall.exe`: no debe quedar la carpeta.
 
-Preferencias en `%APPDATA%\nautaz`; artefactos en `%LOCALAPPDATA%\nautaz\artifacts`; socket en
+Ajustes en `%APPDATA%\nautaz`; artefactos en `%LOCALAPPDATA%\nautaz\artifacts`; socket en
 `\\.\pipe\nautaz-<usuario>`.
 
 ## macOS Apple Silicon

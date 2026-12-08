@@ -120,7 +120,7 @@ conduce. Por eso el traspaso de control manual no es el camino principal. Diseñ
   evidencia (F38), artefactos ni logs, y `delete` los borra de forma segura (sin papelera).
 - **Compatibilidad**: el modo actual (espacios efímeros, perfil temporal por proceso) debe
   quedar idéntico cuando no se usa `session`.
-- **Relación con la 004**: F45 de la [spec 004](../004-plataformas-rendimiento-release.md)
+- **Relación con la 004**: F45 de la [spec 004](../done/004-plataformas-rendimiento-release.md)
   (perfiles persistentes opt-in: cifrado de secretos del SO, locking, exportación autorizada y
   versión de perfil) se trasladó aquí el 2026-12-06; esta spec lo cubre.
 

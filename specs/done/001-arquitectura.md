@@ -8,7 +8,7 @@
 
 **Rust + CEF, con UI nativa egui/wgpu.** El núcleo del producto no usa Electron, Node, Tauri, Chrome externo ni Playwright. CEF aporta Chromium integrado; Rust gestiona comandos, espacios, buffers, política y presentación. La UI se puede excluir mediante feature de compilación.
 
-La entrega incluye un núcleo Rust probado y código de integración CEF/desktop. La verificación de tipos con `cargo check --features cef-check,desktop` usa `cef/dox`: **no enlaza libcef, no inicia Chromium y no demuestra runtime**; no se usa como evidencia E2E. El runtime CEF y la UI se validaron después en Linux (S1; ver [002](002-base-ejecutable.md) y [Operación y evidencia](../../docs/operacion-y-evidencia.md)). Windows/macOS y headless nativo siguen pendientes en [004](../004-plataformas-rendimiento-release.md). No es aún un producto multiplataforma terminado ni un binario comercial.
+La entrega incluye un núcleo Rust probado y código de integración CEF/desktop. La verificación de tipos con `cargo check --features cef-check,desktop` usa `cef/dox`: **no enlaza libcef, no inicia Chromium y no demuestra runtime**; no se usa como evidencia E2E. El runtime CEF y la UI se validaron después en Linux (S1; ver [002](002-base-ejecutable.md) y [Operación y evidencia](../../docs/operacion-y-evidencia.md)). Windows/macOS y headless nativo siguen pendientes en [004](004-plataformas-rendimiento-release.md). No es aún un producto multiplataforma terminado ni un binario comercial.
 
 Se empezó a evaluar Electron por facilidad de integración, pero la aclaración de priorizar Rust y eliminar runtimes innecesarios cambió la decisión. Ese prototipo no forma parte de esta entrega ni es dependencia del proyecto.
 

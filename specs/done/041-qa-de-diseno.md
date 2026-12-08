@@ -1,12 +1,11 @@
 # 041 — QA de diseño: estilos calculados, estados, fuentes, alineación y puntero por localizador
 
-> **Estado:** in-progress — 2026-12-07 — implementada y verificada en Linux con CEF real
-> (`e2e_s3_design_qa.py` 57/0 headless sobre un fixture local, sin red). La primera QA real
-> (Angular Material, con la 0.6.0 instalada) encontró dos defectos, corregidos en la 0.6.1
-> (sección «Correcciones de la 0.6.1»). Se cierra cuando una QA real pase sin defectos. Amplía Canopy
-> ([015](done/015-herramientas-de-diseno-canopy.md)), el `find` del núcleo
-> ([024](done/024-snapshot-ax-find-y-delta.md), [030](done/030-snapshot-ax-seguimiento.md)) y
-> el localizador compartido de `expect` ([023](done/023-expect-aserciones-deterministas.md)).
+> **Estado:** done — 2026-12-08 — verificada en Linux con CEF real
+> (`e2e_s3_design_qa.py` 57/0 headless). Verificado manualmente por el usuario (2026-12-08):
+> los dos defectos de la primera QA en Angular Material no se reprodujeron tras aplicar
+> las correcciones de la 0.6.1. Amplía Canopy ([015](015-herramientas-de-diseno-canopy.md)),
+> el `find` del núcleo ([024](024-snapshot-ax-find-y-delta.md), [030](030-snapshot-ax-seguimiento.md))
+> y el localizador compartido de `expect` ([023](023-expect-aserciones-deterministas.md)).
 
 ## Problema
 
@@ -155,6 +154,10 @@ La QA real de una aplicación Angular Material con la 0.6.0 instalada encontró 
 Fixtures en `e2e_s3_design_qa.py`: transiciones de 2 s en `:hover`/`:active` de un botón y en
 `:hover` de un enlace, y una familia con dos caras 600 de rangos disjuntos (cirílico declarado
 primero, latín después).
+
+## Verificación manual (2026-12-08)
+
+El usuario confirmó que probó ambas correcciones en la aplicación Angular Material real y que funcionaron. Esta confirmación es independiente de las 57 pruebas automatizadas ejecutadas con el binario local.
 
 ## Fuera de alcance
 
