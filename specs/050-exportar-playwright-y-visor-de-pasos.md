@@ -1,6 +1,6 @@
 # 050 — Exportar casos a Playwright y visor de la ejecución paso a paso
 
-> **Estado:** in-progress — 2026-12-09 — Iniciada. Fase A (P01–P09, exportar a Playwright) primero; fase B (V01–V05, visor paso a paso) después. D1–D3 decididas.
+> **Estado:** in-progress — 2026-12-09 — Fase A (P01–P09, exportar a Playwright) implementada y verificada (ver «Evidencia de la fase A»). Fase B (V01–V05, visor paso a paso) pendiente. D1–D3 decididas.
 
 ## Problema
 
@@ -121,6 +121,66 @@ que se indique):
 - E2E del visor: informe con `captureSnapshots`, pasos navegables, pestañas con contenido y con
   motivo de vacío, ZIP abierto desde `file://`; capturas revisadas en claro y oscuro, en/es y a 420 px.
 - Documentación actualizada y `scripts/check_examples.py` en verde.
+
+## Evidencia de la fase A (2026-12-09)
+
+Rama `spec-050-playwright`. Binario `--features cef-engine` (debug), Linux, sin `DISPLAY`.
+
+- **Generador** `crates/nautaz-protocol/src/report/playwright.rs` (`case_playwright`,
+  `PLAYWRIGHT_MAPPINGS`, `PLAYWRIGHT_GAPS`, `playwright_mapping_table`) con TDD en
+  `playwright_tests.rs` (rojo comprobado antes de implementar: 15 de 16 fallaban): 18 tests
+  (P01–P09, más uno que recorre las `op` que acepta `PlanStep` —la lista sale del propio error de
+  serde— y falla si alguna no tiene correspondencia ni motivo, y otro que compara la tabla de
+  `skills/nautaz-browser/references/gherkin.md` con `playwright_mapping_table()`).
+- **CLI** `nautaz gherkin promote --format gherkin|playwright|all` (`cli.rs`,
+  `gherkin_promote.rs`): por defecto igual que la 044-B; `playwright` escribe solo
+  `<nombre>.spec.ts` (`--name` como *slug*, si no `case.spec.ts`; sin `--out-dir`, `specText`);
+  el resumen añade `playwright.unsupported` (`seq`, `op`, `reason`, `text`), `playwright.env`,
+  `validation.playwright` y `runPlaywright`. Salida 0 = el plan y cada formato pedido son
+  válidos. 2 tests nuevos y el de la CLI ampliado.
+- `cargo test --locked`: 1089 en verde (106 raíz + 2 arquitectura + 3 contrato + 49 import +
+  174 interfaces + 555 protocolo + 153 runtime + 12 theme + 35 update). `cargo fmt --all
+  --check` y `cargo clippy --locked -p nautaz-protocol -p nautaz-interfaces --all-targets -- -D
+  warnings` limpios.
+- **E2E** `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_playwright050.py
+  target/debug/nautaz`: **17 PASS / 0 FAIL**, dos ejecuciones seguidas (la primera con
+  `--update-golden`, la segunda sin él: el golden `examples/golden/playwright050-checkout.spec.ts`
+  coincide con una sesión nueva normalizando puerto, sesión y números de paso). Sesión en la
+  fixture de CI (`examples/ci/app.py`); `@playwright/test` **1.65.2** (usa chromium y
+  headless-shell 1255), `typescript` 5.9.3 y `@types/node` 24.19.4 fijados e instalados en una
+  carpeta temporal fuera del repositorio; Node 24.16.0. Comprueba: un `test()` que solo importa
+  `@playwright/test`; secretos como `NAUTAZ_SECRET_*` en la cabecera; `getByRole` con
+  `exact: true`, `getByText` y `page.locator` del paso `selectorOnly` en Gherkin; `tsc --noEmit`
+  estricto sin errores (P01); `npx playwright test` en verde con `--until` el último paso
+  correcto y en rojo con el caso por defecto, fallando en el `expect` del paso que falló («Order
+  confirmed»), el mismo paso en el que falla `nautaz gherkin` sobre el mismo caso; mismos bytes en
+  dos `promote` (P09); ni el correo ni la contraseña escritos aparecen en los `.spec.ts` ni en la
+  salida de `promote` (crudo, URL, JSON, base64).
+- **Regresión** `examples/e2e_s3_replay044b.py`: 27 PASS / 0 FAIL.
+- `skills/nautaz-browser/scripts/check_examples.py` con un binario sin CEF: 573 ejemplos, 0 fallos.
+
+Decisiones y diferencias respecto al texto de los requisitos:
+
+- `fill`/`type` promovidos (clic + escritura en el plan) se escriben como una sola llamada sobre
+  el campo: `locator.fill(valor)` / `locator.pressSequentially(valor)`. Un `type` sin campo es
+  `page.keyboard.type`.
+- `select` y `upload` usan el campo del paso promovido (`page.getByLabel(campo, { exact: true })`),
+  porque en el plan solo llevan una ref. Un `clear` del plan siempre lleva ref: queda como
+  «sin equivalente».
+- Un nombre sin rol (`{name}`) va a `getByText` en elementos y a `getByLabel` en campos: Playwright
+  no tiene «cualquier rol con este nombre».
+- `check`/`uncheck`: `promote` no los produce (el caso pulsa la casilla), así que no hay
+  correspondencia propia.
+- `wait selector` comprueba presencia en Nautaz y visibilidad en Playwright (`toBeVisible`, como
+  pide P05); documentado.
+- Coordenadas: `page.mouse.click`/`move` (no rompen el flujo); refs `r<n>` y `f<n>:r<m>`, gestos
+  táctiles salvo `tap`, `audit`, `evaluate`, CPU, perfiles de red y simulaciones de la 043-C →
+  comentario + `test.fixme`; lecturas (`snapshot`, `text`, `screenshot`…) y Canopy → solo comentario.
+
+Hallazgo fuera del alcance: `promote` (044-B) prefiere el rol y nombre del elemento alcanzado al
+`selector` grabado. Para elementos cuyo nombre en Nautaz sale del contenido pero no en ARIA
+(p. ej. `listitem` «Nautaz T-shirt × 1»), Playwright no lo encuentra y `nautaz gherkin` da
+`AMBIGUOUS_ELEMENT` (lista y elemento). Se vio con un `hover` sobre `ul li` y se quitó del E2E.
 
 ## Dependencias y riesgos
 
