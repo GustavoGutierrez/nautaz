@@ -64,7 +64,7 @@ async function copySha(file: ReleaseFile, where: string) {
           <span>
             {{ d.published }} <time :datetime="release.published">{{ published }}</time>
           </span>
-          <a :href="release.notes.release">
+          <a :href="release.notes.release" target="_blank" rel="noopener noreferrer">
             {{ d.notes }}
             <NzIcon name="arrow" />
           </a>
@@ -181,9 +181,9 @@ async function copySha(file: ReleaseFile, where: string) {
 
       <p class="nz-dl__foot">
         <span>{{ d.verify }}</span>
-        <a :href="release.notes.release">{{ d.notes }}</a>
-        <a :href="latestJson">{{ d.index }}</a>
-        <a :href="RELEASES">{{ d.allReleases }}</a>
+        <a :href="release.notes.release" target="_blank" rel="noopener noreferrer">{{ d.notes }}</a>
+        <a :href="latestJson" target="_blank" rel="noopener noreferrer">{{ d.index }}</a>
+        <a :href="RELEASES" target="_blank" rel="noopener noreferrer">{{ d.allReleases }}</a>
       </p>
       <p class="nz-visually-hidden" role="status" aria-live="polite">{{ status }}</p>
     </div>

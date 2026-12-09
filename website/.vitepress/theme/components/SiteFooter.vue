@@ -14,8 +14,8 @@ defineProps<{ t: Copy }>();
       </div>
       <nav class="nz-footer__nav" :aria-label="t.lang === 'es' ? 'Pie de página' : 'Footer'">
         <a :href="t.nav.docsHref">{{ t.nav.docs }}</a>
-        <a :href="REPO">{{ t.footer.repo }}</a>
-        <a :href="RELEASES">{{ t.footer.releases }}</a>
+        <a :href="REPO" target="_blank" rel="noopener noreferrer">{{ t.footer.repo }}</a>
+        <a :href="RELEASES" target="_blank" rel="noopener noreferrer">{{ t.footer.releases }}</a>
         <a :href="t.altLocale.href" :hreflang="t.lang === 'es' ? 'en' : 'es'" :lang="t.lang === 'es' ? 'en' : 'es'">{{
           t.altLocale.label
         }}</a>
