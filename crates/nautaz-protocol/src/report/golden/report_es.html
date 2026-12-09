@@ -6,7 +6,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; font-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;sha256-gOeuT2mvSWncQhN9GYf+Q5lfhq17uaxQspLZqkSsqls=&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; font-src data:; style-src &#39;unsafe-inline&#39;; script-src &#39;sha256-soeDDs1a0PIIMyEmNT2ZQLBpIijWanzmTtLOeffrYEE=&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">
 <meta name="referrer" content="no-referrer">
 <meta name="generator" content="Nautaz Browser 0.7.0">
 <title>Informe de evidencia de QA · 11111111-2222-3333-4444-555555555555</title>
@@ -108,8 +108,26 @@ footer.report-footer p{margin:4px 0}
 .s-omitted .ico{background:var(--info)}
 /* Spec 044-B: replay of the recorded session (frames + events) and the promoted case */
 .replay{display:grid;grid-template-columns:minmax(0,3fr) minmax(280px,2fr);gap:16px;margin:16px 0 0;align-items:start}
-.rp-stage{margin:0;position:sticky;top:72px}
+.rp-keys{margin:8px 0 0}
+.rp-main{min-width:0}
+/* Spec 050 (V02): the frame before and after the selected event, stacked below 600 px */
+.rp-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.rp-stage{margin:0;min-width:0}
+.rp-label{font-size:12px;line-height:18px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;margin:0 0 4px}
 .rp-stage figcaption{font-size:12px;line-height:18px;color:var(--text-muted);margin:4px 0 0}
+/* Spec 050 (V03): step tabs */
+.rp-tabs{display:flex;gap:4px;margin:16px 0 0;border-bottom:1px solid var(--border)}
+.rp-tabs button{font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text-muted);background:transparent;border:0;border-bottom:3px solid transparent;padding:8px 12px;min-height:40px;cursor:pointer}
+.rp-tabs button[aria-selected=true]{color:var(--text);border-bottom-color:var(--primary)}
+.rp-panel{padding:8px 0 0;min-width:0}
+.rp-panel h4{font-size:14px;line-height:20px;font-weight:700;margin:12px 0 0}
+.rp-panel .empty{margin:8px 0}
+.rp-where{margin:4px 0 0;overflow-wrap:anywhere}
+pre.code.rp-text,pre.code.rp-ax{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow-y:auto}
+.rp-link{font-size:12px;text-decoration:none;justify-self:end;grid-column:5;grid-row:1}
+.code-copy{position:relative}
+.code-copy .copy{position:absolute;top:8px;right:24px;font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:32px;padding:4px 12px;cursor:pointer}
+.code-copy pre.code{padding-right:96px;max-height:480px;overflow:auto}
 .rp-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
 .rp-controls button,.rp-controls select{font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:32px;padding:4px 10px;cursor:pointer}
 .rp-controls #rp-play{background:var(--primary);color:var(--on-primary);border-color:var(--primary);min-width:104px}
@@ -118,16 +136,18 @@ footer.report-footer p{margin:4px 0}
 .rp-scrub input{width:100%;accent-color:var(--primary)}
 .rp-status{margin:4px 0 8px;font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .rp-events{list-style:none;margin:0;padding:0;max-height:420px;overflow-y:auto;border:1px solid var(--border);border-radius:6px}
-.rp-events li{padding:6px 8px;border-bottom:1px solid var(--border);display:grid;grid-template-columns:auto auto 1fr;gap:2px 8px;align-items:baseline}
+.rp-events li{padding:6px 8px;border-bottom:1px solid var(--border);display:grid;grid-template-columns:auto auto 1fr auto auto;gap:2px 8px;align-items:baseline}
 .rp-events li:last-child{border-bottom:0}
 .rp-events li .rp-detail{grid-column:1/-1;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text-muted)}
 .rp-events li.rp-fail{box-shadow:inset 4px 0 var(--danger)}
 .rp-events li.rp-current{background:var(--surface-muted);outline:2px solid var(--primary);outline-offset:-2px}
 .rp-events li.rp-future{opacity:.6}
 .rp-op{font-weight:700}
+.rp-events .rp-t{white-space:nowrap}
 pre.code{margin:8px 0 0;padding:12px 16px;background:var(--surface-muted);border:1px solid var(--border);border-radius:6px;overflow-x:auto;white-space:pre}
-@media (max-width:760px){.replay{grid-template-columns:1fr}.rp-stage{position:static}}
-@media print{.rp-controls,.rp-scrub,.rp-status{display:none}.rp-events{max-height:none}}
+@media (max-width:760px){.replay{grid-template-columns:1fr}}
+@media (max-width:600px){.rp-pair{grid-template-columns:1fr}}
+@media print{.rp-controls,.rp-scrub,.rp-status,.rp-tabs,.copy{display:none}.rp-events{max-height:none}}
 #case h3{margin:24px 0 0}
 /* Spec 044-C: diagnostics (network waterfall, correlation, lab metrics, comparison) */
 .filters input[type=search]{font:600 14px/20px Manrope,"Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:32px;padding:4px 8px;min-width:180px}
@@ -181,7 +201,7 @@ p.retry{margin:4px 0 0;font-size:12px;line-height:18px}
   <div><dt>Viewport</dt><dd>1280 × 800 @1x</dd></div>
   <div><dt>Perfil de exportación</dt><dd>Para compartir (redactado)</dd></div>
 </dl>
-<p class="notice" role="note">Redacción aplicada: 4 valores. Este informe solo muestra la evidencia registrada. Abrirlo nunca vuelve a ejecutar nada ni contacta con el sitio probado.</p>
+<p class="notice" role="note">Redacción aplicada: 6 valores. Este informe solo muestra la evidencia registrada. Abrirlo nunca vuelve a ejecutar nada ni contacta con el sitio probado.</p>
 
 
 <nav class="toc" aria-label="Contenido"><ol><li><a href="#summary">Resumen</a></li><li><a href="#charts">Gráficos</a></li><li><a href="#conditions">Condiciones</a></li><li><a href="#steps">Pasos</a></li><li><a href="#replay">Reproducción</a></li><li><a href="#assertions">Aserciones y diferencias visuales</a></li><li><a href="#findings">Hallazgos</a></li><li><a href="#case">Caso repetible</a></li><li><a href="#console">Errores de consola</a></li><li><a href="#network">Red</a></li><li><a href="#diagnostics">Diagnóstico</a></li><li><a href="#frames">Capturas</a></li><li><a href="#coverage">Cobertura y límites</a></li></ol></nav>
@@ -220,8 +240,25 @@ p.retry{margin:4px 0 0;font-size:12px;line-height:18px}
 <section id="replay" aria-labelledby="h-replay">
   <h2 id="h-replay">Reproducción</h2>
   <p class="notice info" role="note">Recorre los eventos y capturas grabados en sus tiempos. Solo muestra la evidencia: nunca toca el sitio probado ni ejecuta nada.</p>
+<p class="sub rp-keys">← y → pasan de un paso a otro; cada paso tiene un enlace (#paso-N) para abrir el informe en él.</p>
 <div class="replay" id="rp" data-end="2100">
-  <figure class="rp-stage"><img id="rp-img" class="shot" alt="" hidden><figcaption id="rp-caption" data-none="No hay captura grabada hasta este evento.">No hay captura grabada hasta este evento.</figcaption></figure>
+  <div class="rp-main">
+    <div class="rp-pair">
+      <figure class="rp-stage"><div class="rp-label">Antes</div><img id="rp-before-img" class="shot" alt="" hidden><figcaption id="rp-before-caption" data-none="No hay captura anterior a este evento.">No hay captura anterior a este evento.</figcaption></figure>
+      <figure class="rp-stage"><div class="rp-label">Después</div><img id="rp-img" class="shot" alt="" hidden><figcaption id="rp-caption" data-none="No hay captura grabada hasta este evento.">No hay captura grabada hasta este evento.</figcaption></figure>
+    </div>
+    <div class="rp-tabs" role="tablist" aria-label="Detalles del paso">
+      <button type="button" role="tab" id="rp-tab-page" data-tab="page" aria-selected="true" aria-controls="rp-panel-page">Página</button>
+      <button type="button" role="tab" id="rp-tab-network" data-tab="network" aria-selected="false" aria-controls="rp-panel-network" tabindex="-1">Red</button>
+      <button type="button" role="tab" id="rp-tab-console" data-tab="console" aria-selected="false" aria-controls="rp-panel-console" tabindex="-1">Consola</button>
+    </div>
+    <div class="rp-panel" id="rp-panel-page" role="tabpanel" aria-labelledby="rp-tab-page" tabindex="0"><p class="sub" id="rp-page-note" hidden></p><div class="rp-block" data-key="1" hidden><p class="sub rp-where">Sign in · http://127.0.0.1:8080/login?token=%5Bredacted%5D</p><h4>Texto visible</h4><pre class="code rp-text" tabindex="0">Sign in
+&lt;img src=x onerror=alert(1)&gt;
+Password: [redacted]</pre><h4>Árbol de accesibilidad (controles)</h4><pre class="code rp-ax" tabindex="0">textbox &quot;Email&quot;  [r1]
+button &quot;Sign in&quot; disabled  [r2]</pre></div><div class="rp-block" data-key="drop-maxSnapshotBytes" hidden><p class="empty">El contenido de la página tras este paso no se guardó: maxSnapshotBytes</p></div></div>
+    <div class="rp-panel" id="rp-panel-network" role="tabpanel" aria-labelledby="rp-tab-network" tabindex="0" hidden><div class="rp-block" data-key="1" hidden><div class="table-wrap"><table><thead><tr><th scope="col" class="">Método</th><th scope="col" class="">URL</th><th scope="col" class="">Estado</th><th scope="col" class="">Tipo</th><th scope="col" class="num">Duración</th><th scope="col" class="">Paso</th></tr></thead><tbody><tr class=""><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:8080/login</td><td class="mono">200</td><td class="">document</td><td class="num">30 ms</td><td class="">durante #1</td></tr><tr class="fail"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:8080/missing.js</td><td class="mono">404</td><td class="">script</td><td class="num">5 ms</td><td class="">durante #1</td></tr><tr class="fail"><td class="mono">GET</td><td class="mono detail">http://127.0.0.1:9/down.png</td><td class="mono">ERR_CONNECTION_REFUSED</td><td class="">image</td><td class="num">1 ms</td><td class="">durante #1</td></tr></tbody></table></div></div><div class="rp-block" data-key="none" hidden><p class="empty">Ninguna petición empezó durante este paso ni después de él.</p></div></div>
+    <div class="rp-panel" id="rp-panel-console" role="tabpanel" aria-labelledby="rp-tab-console" tabindex="0" hidden><div class="rp-block" data-key="none" hidden><p class="empty">No hay errores de consola tras este paso (la evidencia solo guarda errores).</p></div><div class="rp-block" data-key="4" hidden><div class="table-wrap"><table><thead><tr><th scope="col" class="num">#</th><th scope="col" class="">Nivel</th><th scope="col" class="">Mensaje</th><th scope="col" class="">Origen</th></tr></thead><tbody><tr><td class="num">5</td><td class="">error</td><td class="mono detail">Uncaught &lt;b&gt;TypeError&lt;/b&gt;: x is undefined</td><td class="mono detail">http://127.0.0.1:8080/app.js?key=%5Bredacted%5D:12</td></tr></tbody></table></div></div></div>
+  </div>
   <div class="rp-side">
     <div class="rp-controls" role="group" aria-label="Controles de la reproducción">
       <button type="button" id="rp-prev">Evento anterior</button>
@@ -231,7 +268,7 @@ p.retry{margin:4px 0 0;font-size:12px;line-height:18px}
     </div>
     <label class="rp-scrub">Tiempo <input type="range" id="rp-scrub" min="0" max="2100" step="1" value="0"></label>
     <p class="rp-status" aria-live="polite"><output id="rp-time">0</output> · <span id="rp-pos">1 / 9</span></p>
-    <ol class="rp-events" id="rp-events"><li id="rp-1" class="rp-step" data-t="10" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">0,0 s</span> <span class="mono rp-op">navigate</span> <span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span><code class="rp-detail">{&quot;url&quot;:&quot;http://127.0.0.1:8080/login?token=[redacted]&quot;}</code></li><li id="rp-2" class="rp-event" data-t="420" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">0,4 s</span> <span class="mono rp-op">navigation</span> <code class="rp-detail">finish · http://127.0.0.1:8080/login</code></li><li id="rp-3" class="rp-step" data-t="500" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">0,5 s</span> <span class="mono rp-op">fill</span> <span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span><code class="rp-detail">{&quot;ref&quot;:&quot;r3&quot;}</code></li><li id="rp-4" class="rp-step" data-t="600" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">0,6 s</span> <span class="mono rp-op">upload</span> <span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span><code class="rp-detail">{&quot;files&quot;:[&quot;[redacted]&quot;]}</code></li><li id="rp-5" class="rp-fail" data-t="700" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">0,7 s</span> <span class="mono rp-op">console.error</span> <code class="rp-detail">Uncaught &lt;b&gt;TypeError&lt;/b&gt;: x is undefined</code></li><li id="rp-6" class="rp-fail" data-t="800" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">0,8 s</span> <span class="mono rp-op">expect</span> <span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span> EXPECT_FAILED<code class="rp-detail">{&quot;assert&quot;:{&quot;baseline&quot;:&quot;home&quot;,&quot;kind&quot;:&quot;screenshot&quot;}}</code></li><li id="rp-7" class="rp-step" data-t="1800" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">1,8 s</span> <span class="mono rp-op">audit</span> <span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span><code class="rp-detail">{}</code></li><li id="rp-8" class="rp-fail" data-t="2000" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">2,0 s</span> <span class="mono rp-op">click</span> <span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span> TARGET_OBSCURED<code class="rp-detail">{&quot;x&quot;:10,&quot;y&quot;:20}</code></li><li id="rp-9" class="rp-event" data-t="2100" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate"><span class="rp-t mono">2,1 s</span> <span class="mono rp-op">fileChooser</span> <code class="rp-detail">{&quot;files&quot;:[&quot;[redacted]&quot;],&quot;result&quot;:&quot;accepted&quot;}</code></li></ol>
+    <ol class="rp-events" id="rp-events"><li id="rp-1" class="rp-step" data-t="10" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="step" data-before="" data-before-caption="" data-page="1" data-page-note="" data-net="1" data-con="none"><span class="rp-t mono">0,0 s</span> <span class="mono rp-op">navigate</span> <span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span><a class="rp-link mono" id="paso-1" href="#paso-1" title="Enlace a este paso" aria-label="Enlace a este paso 1">#1</a><code class="rp-detail">{&quot;url&quot;:&quot;http://127.0.0.1:8080/login?token=[redacted]&quot;}</code></li><li id="rp-2" class="rp-event" data-t="420" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="event" data-before="frame-000001" data-before-caption="Tras el paso #1 · navigate" data-page="1" data-page-note="La página como la dejó el paso #1 (este evento no cambia la página)." data-net="1" data-con="none"><span class="rp-t mono">0,4 s</span> <span class="mono rp-op">navigation</span> <code class="rp-detail">finish · http://127.0.0.1:8080/login</code></li><li id="rp-3" class="rp-step" data-t="500" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="step" data-before="frame-000001" data-before-caption="Tras el paso #1 · navigate" data-page="1" data-page-note="La página como la dejó el paso #1 (este evento no cambia la página)." data-net="none" data-con="none"><span class="rp-t mono">0,5 s</span> <span class="mono rp-op">fill</span> <span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span><a class="rp-link mono" id="paso-3" href="#paso-3" title="Enlace a este paso" aria-label="Enlace a este paso 3">#3</a><code class="rp-detail">{&quot;ref&quot;:&quot;r3&quot;}</code></li><li id="rp-4" class="rp-step" data-t="600" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="step" data-before="frame-000001" data-before-caption="Tras el paso #1 · navigate" data-page="drop-maxSnapshotBytes" data-page-note="" data-net="none" data-con="4"><span class="rp-t mono">0,6 s</span> <span class="mono rp-op">upload</span> <span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span><a class="rp-link mono" id="paso-4" href="#paso-4" title="Enlace a este paso" aria-label="Enlace a este paso 4">#4</a><code class="rp-detail">{&quot;files&quot;:[&quot;[redacted]&quot;]}</code></li><li id="rp-5" class="rp-fail" data-t="700" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="console" data-before="frame-000001" data-before-caption="Tras el paso #1 · navigate" data-page="drop-maxSnapshotBytes" data-page-note="" data-net="none" data-con="4"><span class="rp-t mono">0,7 s</span> <span class="mono rp-op">console.error</span> <code class="rp-detail">Uncaught &lt;b&gt;TypeError&lt;/b&gt;: x is undefined</code></li><li id="rp-6" class="rp-fail" data-t="800" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="step" data-before="frame-000001" data-before-caption="Tras el paso #1 · navigate" data-page="1" data-page-note="La página como la dejó el paso #1 (este evento no cambia la página)." data-net="none" data-con="none"><span class="rp-t mono">0,8 s</span> <span class="mono rp-op">expect</span> <span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span> EXPECT_FAILED<a class="rp-link mono" id="paso-6" href="#paso-6" title="Enlace a este paso" aria-label="Enlace a este paso 6">#6</a><code class="rp-detail">{&quot;assert&quot;:{&quot;baseline&quot;:&quot;home&quot;,&quot;kind&quot;:&quot;screenshot&quot;}}</code></li><li id="rp-7" class="rp-step" data-t="1800" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="step" data-before="frame-000001" data-before-caption="Tras el paso #1 · navigate" data-page="1" data-page-note="La página como la dejó el paso #1 (este evento no cambia la página)." data-net="none" data-con="none"><span class="rp-t mono">1,8 s</span> <span class="mono rp-op">audit</span> <span class="badge s-pass"><span class="ico" aria-hidden="true">✓</span>cumple</span><a class="rp-link mono" id="paso-7" href="#paso-7" title="Enlace a este paso" aria-label="Enlace a este paso 7">#7</a><code class="rp-detail">{}</code></li><li id="rp-8" class="rp-fail" data-t="2000" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="step" data-before="frame-000001" data-before-caption="Tras el paso #1 · navigate" data-page="1" data-page-note="La página como la dejó el paso #1 (este evento no cambia la página)." data-net="none" data-con="none"><span class="rp-t mono">2,0 s</span> <span class="mono rp-op">click</span> <span class="badge s-fail"><span class="ico" aria-hidden="true">✗</span>falla</span> TARGET_OBSCURED<a class="rp-link mono" id="paso-8" href="#paso-8" title="Enlace a este paso" aria-label="Enlace a este paso 8">#8</a><code class="rp-detail">{&quot;x&quot;:10,&quot;y&quot;:20}</code></li><li id="rp-9" class="rp-event" data-t="2100" data-frame="frame-000001" data-caption="Tras el paso #1 · navigate" data-kind="event" data-before="frame-000001" data-before-caption="Tras el paso #1 · navigate" data-page="1" data-page-note="La página como la dejó el paso #1 (este evento no cambia la página)." data-net="none" data-con="none"><span class="rp-t mono">2,1 s</span> <span class="mono rp-op">fileChooser</span> <code class="rp-detail">{&quot;files&quot;:[&quot;[redacted]&quot;],&quot;result&quot;:&quot;accepted&quot;}</code></li></ol>
   </div>
 </div>
 </section>
@@ -286,6 +323,38 @@ Característica: Evidence 11111111 1–6
 <h3>Escribir los archivos y ejecutar el caso</h3>
 <pre class="code" tabindex="0"><code>nautaz gherkin promote timeline.json --until 6 --locale es --out-dir case
 nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pre>
+<h3>Prueba de Playwright (.spec.ts)</h3>
+<p class="sub">El mismo caso para @playwright/test: los secretos salen de NAUTAZ_SECRET_* y los archivos de NAUTAZ_UPLOADS. Revísalo antes de ejecutarlo.</p>
+<div class="code-copy"><button type="button" class="copy" data-copy="case-spec" data-done="Copiado">Copiar</button><pre class="code" tabindex="0"><code id="case-spec">// Generated by Nautaz from evidence session 11111111-2222-3333-4444-555555555555 (#1–#6).
+// Review it before running it: nothing runs by itself.
+// Required environment variables (the same as `nautaz gherkin --secret NAME=…`):
+//   NAUTAZ_SECRET_URL_1
+//   NAUTAZ_SECRET_TEXT
+// Steps without a Playwright equivalent: 2 (see the `nautaz:` comments).
+import { test, expect } from &#39;@playwright/test&#39;;
+
+function requiredEnv(name: string, value: string | undefined): string {
+  if (value === undefined || value === &#39;&#39;) {
+    throw new Error(&#39;Set &#39; + name + &#39;: see the header of this file.&#39;);
+  }
+  return value;
+}
+
+const NAUTAZ_SECRET_URL_1 = requiredEnv(&#39;NAUTAZ_SECRET_URL_1&#39;, process.env.NAUTAZ_SECRET_URL_1);
+const NAUTAZ_SECRET_TEXT = requiredEnv(&#39;NAUTAZ_SECRET_TEXT&#39;, process.env.NAUTAZ_SECRET_TEXT);
+
+test(&#39;Evidence 11111111 1–6&#39;, async ({ page }) =&gt; {
+  // #1 navigate
+  await page.goto(NAUTAZ_SECRET_URL_1);
+  // nautaz: #3 fill has no equivalent (element known only by a ref of the recorded session)
+  test.fixme(true, &#39;nautaz: #3 fill has no equivalent (element known only by a ref of the recorded session)&#39;);
+  // nautaz: #4 upload has no equivalent (the field has no accessible name)
+  test.fixme(true, &#39;nautaz: #4 upload has no equivalent (the field has no accessible name)&#39;);
+  // #6 expect
+  // nautaz: Nautaz baselines are not interchangeable: create this one with `npx playwright test --update-snapshots`.
+  await expect(page).toHaveScreenshot(&#39;home.png&#39;);
+});
+</code></pre></div>
 </section>
 <section id="console" aria-labelledby="h-console">
   <h2 id="h-console">Errores de consola</h2>
@@ -307,7 +376,7 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
 <!-- ===== Coverage and limits (always present) ===== -->
 <section id="coverage" aria-labelledby="h-coverage">
   <h2 id="h-coverage">Cobertura y límites</h2>
-  <ul class="notes"><li>El texto escrito, los secretos conocidos, los parámetros sensibles de las URL y los valores de cabeceras están redactados.</li><li>Los nombres de archivo y las rutas locales están redactados.</li><li>1 capturas no se tomaron.</li><li>Faltaban 1 adjuntos al exportar el informe.</li><li>2 hallazgos de la auditoría no se guardaron en la línea de tiempo.</li><li>Las comprobaciones automáticas cubren solo una parte de WCAG 2.2. Lo marcado como «requiere revisión» necesita que lo decida una persona (WCAG-EM); un resultado limpio no es una declaración de conformidad.</li><li>Solo los errores de consola forman parte de la línea de tiempo.</li><li>Los vídeos nunca se incrustan ni se copian en el informe.</li><li>El HTML de la página nunca forma parte del informe.</li><li>El texto está redactado, pero las imágenes no: las capturas y diferencias muestran la página tal como era. Revísalas antes de compartir y excluye las que muestren contenido sensible.</li></ul>
+  <ul class="notes"><li>El texto escrito, los secretos conocidos, los parámetros sensibles de las URL y los valores de cabeceras están redactados.</li><li>Los nombres de archivo y las rutas locales están redactados.</li><li>1 capturas no se tomaron.</li><li>1 instantáneas de la página no se guardaron.</li><li>Faltaban 1 adjuntos al exportar el informe.</li><li>2 hallazgos de la auditoría no se guardaron en la línea de tiempo.</li><li>Las comprobaciones automáticas cubren solo una parte de WCAG 2.2. Lo marcado como «requiere revisión» necesita que lo decida una persona (WCAG-EM); un resultado limpio no es una declaración de conformidad.</li><li>Solo los errores de consola forman parte de la línea de tiempo.</li><li>Los vídeos nunca se incrustan ni se copian en el informe.</li><li>El HTML de la página nunca forma parte del informe.</li><li>El texto está redactado, pero las imágenes no: las capturas y diferencias muestran la página tal como era. Revísalas antes de compartir y excluye las que muestren contenido sensible.</li></ul>
   
 </section>
 
@@ -315,7 +384,7 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
 <footer class="report-footer">
   
   <p>Hash de los adjuntos: <span class="mono">d094f98edde47f77c2b71dcd6cbbd0dec09f49a6fd433893ef6c31570aa90831</span></p>
-  <p>Hash del manifiesto: <span class="mono">7c7fb06c7f9aae484b82cf933ded71b2b94d19fa11c55b954f63f05c43c11680</span></p>
+  <p>Hash del manifiesto: <span class="mono">2bad77419fb66806fc853ef505ef7b346f7bbad0be93613c3646b7353afad161</span></p>
   <p>Generado con Nautaz Browser 0.7.0 · Tipografía Manrope, SIL Open Font License 1.1.</p>
 </footer>
 </div>
@@ -364,14 +433,47 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
   if (next) { next.addEventListener("click", function () { go(1); }); }
   apply();
 
+
+  // Spec 050 (D3): Copy buttons copy the text of their target (the generated .spec.ts).
+  var copies = document.querySelectorAll("button.copy");
+  for (var c = 0; c < copies.length; c++) {
+    copies[c].addEventListener("click", function (event) {
+      var button = event.currentTarget;
+      var source = byId(button.getAttribute("data-copy"));
+      if (!source) { return; }
+      var label = button.textContent;
+      var done = function () {
+        button.textContent = button.getAttribute("data-done");
+        setTimeout(function () { button.textContent = label; }, 2000);
+      };
+      var fallback = function () {
+        var range = document.createRange();
+        range.selectNodeContents(source);
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        try { if (document.execCommand("copy")) { done(); } } catch (e) { /* selected: copy by hand */ }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(source.textContent).then(done, fallback);
+      } else {
+        fallback();
+      }
+    });
+  }
+
   // Spec 044-B: replay of the recorded session. Only moves through what the page already
-  // holds (events and frame images); it never fetches, navigates or runs anything.
+  // holds (events, frame images and the step blocks); it never fetches, navigates or runs
+  // anything, and page content is text.
   var stage = byId("rp");
   if (!stage) { return; }
   var items = stage.querySelectorAll("#rp-events li");
   var img = byId("rp-img"), caption = byId("rp-caption"), scrub = byId("rp-scrub");
+  var beforeImg = byId("rp-before-img"), beforeCaption = byId("rp-before-caption");
   var timeOut = byId("rp-time"), pos = byId("rp-pos"), play = byId("rp-play");
-  var speed = byId("rp-speed"), list = byId("rp-events");
+  var speed = byId("rp-speed"), list = byId("rp-events"), pageNote = byId("rp-page-note");
+  var tabs = stage.querySelectorAll("[role=tab]");
+  var regions = { page: "data-page", network: "data-net", console: "data-con" };
   var end = Number(stage.getAttribute("data-end")) || 0;
   var es = document.documentElement.lang === "es";
   var clock = 0, index = -1, timer = null;
@@ -383,6 +485,31 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
     var shot = id ? document.querySelector("#att-" + id + " img") : null;
     return shot ? shot.getAttribute("src") : "";
   }
+  function picture(image, label, id, text) {
+    var src = frameSrc(id);
+    if (src) {
+      if (image.getAttribute("src") !== src) { image.setAttribute("src", src); }
+      image.hidden = false;
+      label.textContent = text;
+    } else {
+      image.hidden = true;
+      label.textContent = label.getAttribute("data-none");
+    }
+  }
+  // Spec 050 (V03): show the blocks this event names in each tab.
+  function blocks(item) {
+    for (var tab in regions) {
+      var key = item.getAttribute(regions[tab]);
+      var panel = byId("rp-panel-" + tab);
+      var all = panel.querySelectorAll(".rp-block");
+      for (var b = 0; b < all.length; b++) {
+        all[b].hidden = all[b].getAttribute("data-key") !== key;
+      }
+    }
+    var note = item.getAttribute("data-page-note");
+    pageNote.textContent = note;
+    pageNote.hidden = !note;
+  }
   function show(i) {
     if (!items.length) { return; }
     i = Math.max(0, Math.min(items.length - 1, i));
@@ -393,15 +520,9 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
       if (k === i) { items[k].setAttribute("aria-current", "step"); } else { items[k].removeAttribute("aria-current"); }
     }
     var item = items[i];
-    var src = frameSrc(item.getAttribute("data-frame"));
-    if (src) {
-      if (img.getAttribute("src") !== src) { img.setAttribute("src", src); }
-      img.hidden = false;
-      caption.textContent = item.getAttribute("data-caption");
-    } else {
-      img.hidden = true;
-      caption.textContent = caption.getAttribute("data-none");
-    }
+    picture(img, caption, item.getAttribute("data-frame"), item.getAttribute("data-caption"));
+    picture(beforeImg, beforeCaption, item.getAttribute("data-before"), item.getAttribute("data-before-caption"));
+    blocks(item);
     pos.textContent = (i + 1) + " / " + items.length;
     list.scrollTop = item.offsetTop - list.offsetTop - list.clientHeight / 2 + item.clientHeight / 2;
   }
@@ -433,11 +554,41 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
       if (clock >= end) { stop(); }
     }, 100);
   }
-  function step(delta) {
+  function select(i) {
     stop();
-    var i = Math.max(0, Math.min(items.length - 1, index + delta));
     seek(Number(items[i].getAttribute("data-t")), true);
     show(i);
+  }
+  function step(delta) {
+    select(Math.max(0, Math.min(items.length - 1, index + delta)));
+  }
+  // Spec 050 (V04): ← / → move to the previous / next step (events in between are skipped).
+  function stepKind(delta) {
+    for (var k = index + delta; k >= 0 && k < items.length; k += delta) {
+      if (items[k].getAttribute("data-kind") === "step") { select(k); return; }
+    }
+  }
+  function choose(tab) {
+    for (var t = 0; t < tabs.length; t++) {
+      var on = tabs[t] === tab;
+      tabs[t].setAttribute("aria-selected", on ? "true" : "false");
+      tabs[t].tabIndex = on ? 0 : -1;
+      byId("rp-panel-" + tabs[t].getAttribute("data-tab")).hidden = !on;
+    }
+  }
+  for (var t = 0; t < tabs.length; t++) {
+    tabs[t].addEventListener("click", function (event) { choose(event.currentTarget); });
+  }
+  // A `#paso-N` link opens the report on that step. While the page is still parsing
+  // `:target` is not set yet, so the fragment of the document URL comes first.
+  function target() {
+    var hash = document.URL.split("#")[1] || "";
+    var link = (hash && byId(hash)) || document.querySelector(":target");
+    var item = link && link.classList.contains("rp-link") ? link.parentNode : null;
+    for (var k = 0; item && k < items.length; k++) {
+      if (items[k] === item) { select(k); return true; }
+    }
+    return false;
   }
   play.addEventListener("click", function () { if (timer) { stop(); } else { start(); } });
   byId("rp-prev").addEventListener("click", function () { step(-1); });
@@ -445,10 +596,32 @@ nautaz gherkin case/case.feature --secret URL_1=… --secret TEXT=…</code></pr
   scrub.addEventListener("input", function () { stop(); seek(Number(scrub.value), false); });
   for (var e = 0; e < items.length; e++) {
     items[e].addEventListener("click", (function (k) {
-      return function () { stop(); seek(Number(items[k].getAttribute("data-t")), true); show(k); };
+      return function () { select(k); };
     })(e));
   }
+  document.addEventListener("keydown", function (event) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) { return; }
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") { return; }
+    var delta = event.key === "ArrowLeft" ? -1 : 1;
+    var focus = event.target;
+    if (focus.getAttribute && focus.getAttribute("role") === "tab") {
+      var place = Array.prototype.indexOf.call(tabs, focus);
+      var next = tabs[(place + delta + tabs.length) % tabs.length];
+      choose(next);
+      next.focus();
+      event.preventDefault();
+      return;
+    }
+    var tag = focus.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || focus.isContentEditable) { return; }
+    var section = byId("replay");
+    if (focus !== document.body && !(section && section.contains(focus))) { return; }
+    stepKind(delta);
+    event.preventDefault();
+  });
+  window.addEventListener("hashchange", target);
   seek(0, true);
+  target();
 })();
 </script>
 </body>

@@ -158,6 +158,9 @@ fn empty(t: &str) -> Result<SafeHtml, CommandError> {
 struct Page<'a> {
     r: &'a ReportRender<'a>,
     l: ReportLocale,
+    /// Spec 050 (D3): whether the «Repeatable case» section carries the `.spec.ts` (left
+    /// out when the page would exceed `maxHtmlBytes` with it).
+    spec: bool,
 }
 
 impl Page<'_> {
@@ -1103,9 +1106,15 @@ impl Page<'_> {
             );
         }
         rows.sort_by_key(|(v, _)| v["seq"].as_u64().unwrap_or(0));
-        let frames_shown = !report["hiddenSections"]
-            .as_array()
-            .is_some_and(|h| h.iter().any(|s| s == "frames"));
+        let hidden = |name: &str| {
+            report["hiddenSections"]
+                .as_array()
+                .is_some_and(|h| h.iter().any(|s| s == name))
+        };
+        let frames_shown = !hidden("frames");
+        let mut steps: Vec<&Value> = report["steps"].as_array().into_iter().flatten().collect();
+        steps.sort_by_key(|s| s["seq"].as_u64().unwrap_or(0));
+        let mut viewer = StepViewer::new(self, &steps)?;
         let mut items = SafeHtml::default();
         let mut frame = String::new();
         let mut frame_caption = String::new();
@@ -1117,6 +1126,9 @@ impl Page<'_> {
             let t = value["tMs"].as_u64().unwrap_or(0).max(last_t);
             last_t = t;
             end = end.max(t + value["durationMs"].as_u64().unwrap_or(0));
+            // Spec 050 (V02): the frame before this event is the last one recorded earlier.
+            let before = frame.clone();
+            let before_caption = frame_caption.clone();
             if let Some(id) = value["frame"].as_str()
                 && frames_shown
                 && self.image_src(id).is_some()
@@ -1163,6 +1175,20 @@ impl Page<'_> {
                     "rp-event",
                 ),
             };
+            // Spec 050 (V03/V04): which page, network and console blocks this event shows,
+            // and a `#paso-N` link on every step.
+            let keys = viewer.keys(seq)?;
+            let link = if *kind == "step" {
+                fill(
+                    "replay_link",
+                    &[
+                        ("seq", text(seq.to_string())),
+                        ("label", text(self.t(ReportKey::ReplayStepLink))),
+                    ],
+                )?
+            } else {
+                SafeHtml::default()
+            };
             items.push(&fill(
                 "replay_item",
                 &[
@@ -1171,12 +1197,20 @@ impl Page<'_> {
                     ("t", text(t.to_string())),
                     ("frame", text(frame.clone())),
                     ("caption", text(frame_caption.clone())),
+                    ("kind", text(*kind)),
+                    ("before", text(before)),
+                    ("before_caption", text(before_caption)),
+                    ("page", text(keys.page)),
+                    ("page_note", text(keys.page_note)),
+                    ("net", text(keys.net)),
+                    ("con", text(keys.con)),
                     (
                         "time",
                         text(format!("{} s", self.l.decimal(t as f64 / 1000.0))),
                     ),
                     ("op", text(op)),
                     ("badge", html(badge_html)),
+                    ("link", html(link)),
                     ("detail", text(detail)),
                 ],
             )?);
@@ -1185,6 +1219,17 @@ impl Page<'_> {
             "replay",
             &[
                 ("intro", text(self.t(ReportKey::ReplayIntro))),
+                ("keys", text(self.t(ReportKey::ReplayKeys))),
+                ("before", text(self.t(ReportKey::ReplayBefore))),
+                ("after", text(self.t(ReportKey::ReplayAfter))),
+                ("no_before", text(self.t(ReportKey::ReplayNoBefore))),
+                ("details", text(self.t(ReportKey::ReplayDetails))),
+                ("tab_page", text(self.t(ReportKey::TabPage))),
+                ("tab_network", text(self.t(ReportKey::TabNetwork))),
+                ("tab_console", text(self.t(ReportKey::TabConsole))),
+                ("pages", html(viewer.pages)),
+                ("networks", html(viewer.networks)),
+                ("consoles", html(viewer.consoles)),
                 ("end", text(end.max(last_t).to_string())),
                 ("no_frame", text(self.t(ReportKey::ReplayNoFrame))),
                 ("controls", text(self.t(ReportKey::ReplayControls))),
@@ -1272,6 +1317,37 @@ impl Page<'_> {
             "nautaz gherkin promote timeline.json --until {until} --locale {} --out-dir case\nnautaz gherkin case/case.feature{secrets}",
             self.l.code()
         );
+        // Spec 050 (D3): the same case as an `@playwright/test` file, with a Copy button.
+        let spec = if self.spec {
+            let export = case_playwright(case);
+            let copy = fill(
+                "copy",
+                &[
+                    ("target", text("case-spec")),
+                    ("done", text(self.t(ReportKey::Copied))),
+                    ("label", text(self.t(ReportKey::Copy))),
+                ],
+            )?;
+            fill(
+                "case_spec",
+                &[
+                    ("label", text(self.t(ReportKey::CaseSpec))),
+                    ("intro", text(self.t(ReportKey::CaseSpecIntro))),
+                    ("copy", html(copy)),
+                    ("spec", text(export.text)),
+                ],
+            )?
+        } else {
+            SafeHtml::join([
+                SafeHtml::trusted("<h3>"),
+                SafeHtml::text(self.t(ReportKey::CaseSpec)),
+                SafeHtml::trusted("</h3>"),
+                fill(
+                    "notice_info",
+                    &[("text", text(self.t(ReportKey::CaseSpecOmitted)))],
+                )?,
+            ])
+        };
         let body = fill(
             "case",
             &[
@@ -1289,6 +1365,7 @@ impl Page<'_> {
                 ),
                 ("run_label", text(self.t(ReportKey::CaseRun))),
                 ("run", text(run)),
+                ("spec", html(spec)),
             ],
         )?;
         section("case", self.t(ReportKey::CaseTitle), body)
@@ -1619,7 +1696,23 @@ fn svg_uri(svg: &str) -> String {
 
 /// Render the report page.
 pub fn render_report_html(r: &ReportRender<'_>) -> Result<String, CommandError> {
-    let p = Page { r, l: r.locale };
+    // Spec 050 (D3): the `.spec.ts` of the case only while the page stays within
+    // `maxHtmlBytes`; otherwise the section says it was left out and how to write it.
+    let page = render_page(r, true)?;
+    match r.manifest["maxHtmlBytes"].as_u64() {
+        Some(max) if page.len() as u64 > max && r.report["case"].is_object() => {
+            render_page(r, false)
+        }
+        _ => Ok(page),
+    }
+}
+
+fn render_page(r: &ReportRender<'_>, spec: bool) -> Result<String, CommandError> {
+    let p = Page {
+        r,
+        l: r.locale,
+        spec,
+    };
     let report = r.report;
     let brand = r.brand;
     let env = &report["environment"];
@@ -1964,6 +2057,10 @@ fn replay_event(data: &Value) -> String {
 
 #[path = "render_diag.rs"]
 mod render_diag;
+
+#[path = "render_viewer.rs"]
+mod render_viewer;
+use render_viewer::StepViewer;
 
 #[cfg(test)]
 #[path = "render_tests.rs"]

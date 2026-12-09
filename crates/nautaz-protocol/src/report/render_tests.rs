@@ -309,3 +309,162 @@ fn e06_suite_scenarios_show_cells_retries_and_only_relative_report_links() {
     assert!(!html.contains("href=\"/abs"));
     assert!(html.contains("intermitente"));
 }
+
+fn render_selected(selected: &Value, manifest: &Value, locale: ReportLocale) -> String {
+    let brand = ResolvedBrand::nautaz(crate::brand_fixture(), Some(crate::brand_fixture()));
+    let images = images();
+    render_report_html(&ReportRender {
+        report: selected,
+        manifest,
+        brand: &brand,
+        locale,
+        assets: ReportAssets::Inline(&images),
+    })
+    .unwrap()
+}
+
+fn replay_part(html: &str) -> &str {
+    let start = html.find("id=\"rp\"").expect("replay stage");
+    &html[start..html[start..].find("</section>").unwrap() + start]
+}
+
+/// The `data-…` attribute of the replay item `rp-<seq>`.
+fn item_attr<'h>(replay: &'h str, seq: u64, attr: &str) -> &'h str {
+    let start = replay.find(&format!("id=\"rp-{seq}\"")).expect("item");
+    let item = &replay[start..start + replay[start..].find('>').unwrap()];
+    let key = format!("{attr}=\"");
+    let at = item
+        .find(&key)
+        .unwrap_or_else(|| panic!("{attr} on rp-{seq}"))
+        + key.len();
+    &item[at..at + item[at..].find('"').unwrap()]
+}
+
+#[test]
+fn v02_every_event_names_the_frame_before_it_and_the_pair_is_drawn() {
+    let html = render(ReportLocale::En, ReportAssets::Inline(&images()));
+    let replay = replay_part(&html);
+    assert!(replay.contains("id=\"rp-before-img\"") && replay.contains("id=\"rp-img\""));
+    assert!(replay.contains(">Before</div>") && replay.contains(">After</div>"));
+    // Step 1 recorded the first frame: nothing before it; later events have it before.
+    assert_eq!(item_attr(replay, 1, "data-before"), "");
+    assert_eq!(item_attr(replay, 1, "data-frame"), "frame-000001");
+    assert_eq!(item_attr(replay, 3, "data-before"), "frame-000001");
+    assert_eq!(
+        item_attr(replay, 3, "data-before-caption"),
+        "After step #1 · navigate"
+    );
+    let es = render(ReportLocale::Es, ReportAssets::Inline(&images()));
+    assert!(es.contains(">Antes</div>") && es.contains(">Después</div>"));
+    // The CSS stacks the pair below 600 px.
+    assert!(html.contains("@media (max-width:600px){.rp-pair{grid-template-columns:1fr}}"));
+}
+
+#[test]
+fn v03_step_tabs_show_page_network_and_console_or_say_why_not() {
+    let html = render(ReportLocale::En, ReportAssets::Inline(&images()));
+    let replay = replay_part(&html);
+    for tab in ["Page", "Network", "Console"] {
+        assert!(replay.contains(&format!(">{tab}</button>")), "{tab} tab");
+    }
+    // Page: step 1 kept its snapshot; page content is escaped text, never markup.
+    assert_eq!(item_attr(replay, 1, "data-page"), "1");
+    assert!(replay.contains("&lt;img src=x onerror=alert(1)&gt;"));
+    assert!(!replay.contains("<img src=x"));
+    assert!(replay.contains("button &quot;Sign in&quot; disabled  [r2]"));
+    // Step 3 (fill) has no snapshot of its own: the page step 1 left, with a note.
+    assert_eq!(item_attr(replay, 3, "data-page"), "1");
+    assert!(item_attr(replay, 3, "data-page-note").contains("step #1"));
+    assert_eq!(
+        replay.matches("data-key=\"1\"").count(),
+        2,
+        "page and network blocks of step 1, once"
+    );
+    // Step 4 (upload): the snapshot was dropped and the tab says why.
+    assert_eq!(item_attr(replay, 4, "data-page"), "drop-maxSnapshotBytes");
+    assert!(replay.contains("The page content after this step was not kept: maxSnapshotBytes"));
+    // Network: the three requests started during step 1; step 3 started none.
+    assert_eq!(item_attr(replay, 1, "data-net"), "1");
+    assert!(replay.contains("ERR_CONNECTION_REFUSED"));
+    assert_eq!(item_attr(replay, 3, "data-net"), "none");
+    assert!(replay.contains("No request started during or after this step."));
+    // Console: the error (seq 5) belongs to step 4.
+    assert_eq!(item_attr(replay, 4, "data-con"), "4");
+    assert_eq!(item_attr(replay, 1, "data-con"), "none");
+    assert!(replay.contains("the evidence keeps errors only"));
+    // Without captureSnapshots, a hidden network and a hidden console, each tab says why.
+    let mut inputs = inputs();
+    inputs.timeline["config"] = json!({"captureFrames": true});
+    for entry in inputs.timeline["entries"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("snapshot");
+    }
+    let mut report = build_report(&inputs);
+    apply_report_profile(&mut report, ReportProfile::Share);
+    let request: ReportExportRequest =
+        serde_json::from_value(json!({"sections": {"network": false, "console": false}})).unwrap();
+    let options = parse_report_export_options("export", &request).unwrap();
+    let (selected, items) = select_report(&report, &options).unwrap();
+    let brand = ResolvedBrand::nautaz(crate::brand_fixture(), Some(crate::brand_fixture()));
+    let manifest = report_manifest(&selected, &items, &options, ReportLocale::Es, &brand);
+    let es = render_selected(&selected, &manifest, ReportLocale::Es);
+    let replay = replay_part(&es);
+    assert_eq!(item_attr(replay, 1, "data-page"), "off");
+    assert!(replay.contains("captureSnapshots:true"));
+    assert_eq!(item_attr(replay, 1, "data-net"), "off");
+    assert!(replay.contains("El registro de red no forma parte de este informe"));
+    assert_eq!(item_attr(replay, 4, "data-con"), "off");
+    assert!(replay.contains("La consola no forma parte de este informe"));
+}
+
+#[test]
+fn v04_steps_link_by_hash_and_the_single_script_moves_by_keyboard() {
+    let html = render(ReportLocale::En, ReportAssets::Inline(&images()));
+    let replay = replay_part(&html);
+    for seq in [1, 3, 4, 6, 7, 8] {
+        assert!(
+            replay.contains(&format!("id=\"paso-{seq}\" href=\"#paso-{seq}\"")),
+            "link of step {seq}"
+        );
+        assert_eq!(item_attr(replay, seq, "data-kind"), "step");
+    }
+    // Events and console rows are not steps and have no link.
+    assert!(!replay.contains("id=\"paso-2\"") && !replay.contains("id=\"paso-5\""));
+    assert_eq!(item_attr(replay, 2, "data-kind"), "event");
+    // Still exactly one script, the hashed one; it reads the page and never navigates.
+    assert_eq!(html.matches("<script").count(), 1);
+    assert!(html.contains(&format!("<script>{REPORT_SCRIPT}</script>")));
+    for needed in ["ArrowLeft", "ArrowRight", ":target", "hashchange"] {
+        assert!(REPORT_SCRIPT.contains(needed), "{needed}");
+    }
+    for forbidden in [
+        "fetch(",
+        "XMLHttpRequest",
+        "location",
+        "window.open",
+        "eval(",
+        "innerHTML",
+        "insertAdjacentHTML",
+        "new Function",
+        "import(",
+    ] {
+        assert!(!REPORT_SCRIPT.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
+fn d3_case_section_shows_the_playwright_file_with_copy_or_says_why_not() {
+    let (selected, manifest, _) = prepared(ReportLocale::En);
+    let html = render_selected(&selected, &manifest, ReportLocale::En);
+    let case = &html[html.find("id=\"case\"").unwrap()..];
+    assert!(case.contains("Playwright test (.spec.ts)"));
+    assert!(case.contains("<code id=\"case-spec\">"));
+    assert!(case.contains("import { test, expect } from &#39;@playwright/test&#39;;"));
+    assert!(case.contains("data-copy=\"case-spec\"") && case.contains(">Copy</button>"));
+    // Over maxHtmlBytes the file is left out with a note (the rest of the page stays).
+    let mut small = manifest.clone();
+    small["maxHtmlBytes"] = json!(1024);
+    let es = render_selected(&selected, &small, ReportLocale::Es);
+    assert!(!es.contains("id=\"case-spec\""));
+    assert!(es.contains("El archivo de Playwright se omitió"));
+    assert!(es.contains("id=\"replay\""));
+}
