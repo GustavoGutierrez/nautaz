@@ -30,6 +30,8 @@ nautaz gherkin suggest --steps steps.nautaz.json 'I sign in as "ana"'
 nautaz gherkin features/login.feature --base-url http://127.0.0.1:8765 \
   --junit junit.xml --ctrf ctrf-report.json --retries 1 --evidence --report-locale es
 nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --out-dir case
+# spec 050: the same case as a @playwright/test file (or --format all for both)
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --format playwright --out-dir tests
 ```
 
 | Option | Meaning |
@@ -308,9 +310,11 @@ attachments; `extra["nautaz.exitCode"]`.
 ## Promote a recorded session (`gherkin promote`)
 
 `nautaz gherkin promote <timeline.json|evidence folder> [--until SEQ | --finding ID]
-[--locale en|es] [--name TEXT] [--base-url URL] [--out-dir DIR]` turns an exported evidence
-session into a repeatable case: `case.feature` (this vocabulary, in that language) and
-`case.plan.json` (a typed plan). Offline: no daemon, no browser, it never runs the case.
+[--locale en|es] [--name TEXT] [--base-url URL] [--out-dir DIR]
+[--format gherkin|playwright|all]` turns an exported evidence session into a repeatable case:
+`case.feature` (this vocabulary, in that language) and `case.plan.json` (a typed plan), and
+with `--format playwright|all` a `@playwright/test` file (below). Offline: no daemon, no
+browser, it never runs the case.
 
 - By default the case ends at the first failed command or assertion (kept, so the case
   reproduces the failure). `--until SEQ` picks the last step (e.g. the last passing one);
@@ -329,6 +333,88 @@ session into a repeatable case: `case.feature` (this vocabulary, in that languag
   `CASE_SOURCE_NOT_FOUND`, `CASE_EMPTY`).
 
 The portable report shows the same case («Repeatable case»), next to the replay.
+
+### Export to Playwright (`--format playwright|all`)
+
+`--format playwright` writes the case as one `@playwright/test` file instead of the feature
+and the plan; `--format all` writes the three (`gherkin`, the default, keeps the 044-B output).
+The file is `<name>.spec.ts` (`--name` as a slug, else `case.spec.ts`); without `--out-dir`
+the summary carries it as `specText`. Promoting still never runs anything: the `.spec.ts` is
+yours and runs with your Playwright (`npx playwright test`). No `playwright.config.ts` is
+written: `baseURL` and context options go in the file's `test.use`.
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 \
+  --until 12 --format playwright --name "Checkout flow" --out-dir tests
+NAUTAZ_SECRET_EMAIL=… NAUTAZ_SECRET_PASSWORD=… npx playwright test tests/checkout-flow.spec.ts
+```
+
+- It imports only `@playwright/test` and has one `test()`. Every step starts with a
+  `// #SEQ op` comment, so a failure line points at the recorded step.
+- Locators: `role`+`name` → `page.getByRole(role, { name, exact: true })` (Nautaz's name rule:
+  whole normalized name, case-sensitive; `exact:false` drops `exact`), `text` →
+  `page.getByText`, `selector` → `page.locator`; a name without role → `getByText` (an
+  element) or `getByLabel` (a field). A step that was `selectorOnly` in Gherkin is exported.
+- Secrets: `${secret_NAME}` → `process.env.NAUTAZ_SECRET_NAME`, the variables `nautaz gherkin`
+  reads. The header lists them and the file throws at load when one is unset; no value is
+  ever written.
+- Nothing is dropped silently: a step Playwright cannot express is a
+  `// nautaz: #SEQ op has no equivalent (reason)` comment, plus `test.fixme(true, …)` when
+  skipping it changes what the test checks (refs, audit, evaluate, CPU or network throttling,
+  review simulations…). The JSON summary lists them in `playwright.unsupported`, with the
+  variables in `playwright.env`, `validation.playwright` (`valid` = at least one statement,
+  `fixme`) and `runPlaywright`. Exit 0 = the plan and every requested format are valid.
+- Semantics differ in places: `networkQuiet` → `networkidle` (commented), `expect` retries
+  until Playwright's timeout (the recorded `timeoutMs` is kept as `{ timeout }`), route rules
+  match first-added in Nautaz and last-added in Playwright, context emulation applies to the
+  whole test, and Nautaz screenshot baselines are not reused (`--update-snapshots`).
+- Tested with `@playwright/test` 1.65.2 and TypeScript 5.9 (`tsc --noEmit --strict`).
+
+The mapping, generated from the list the exporter uses:
+
+<!-- playwright-mappings:start (generated: playwright_mapping_table) -->
+| Nautaz | Playwright | Notes |
+| --- | --- | --- |
+| `navigate` | `page.goto(url)` | URLs under `--base-url` become relative and the base goes to `test.use({ baseURL })` |
+| `click` | `locator.click()`, `dblclick()` | `button`, `clickCount` and `modifiers` as options; coordinates → `page.mouse.click(x, y)` |
+| `hover` | `locator.hover()` | coordinates → `page.mouse.move(x, y)` |
+| `fill` | `locator.fill(value)` | the field of the promoted step; a plan `fill` without a ref fills the focused element |
+| `type` | `locator.pressSequentially(value)` | without a field: `page.keyboard.type(value)` |
+| `clear` | `locator.fill('')` | without a ref: the focused element |
+| `press` | `page.keyboard.press(key)` | same key names (`Enter`, `Shift+Tab`) |
+| `select` | `page.getByLabel(field, { exact: true }).selectOption(…)` | by `label` or `value`; the field is the accessible name of the promoted step |
+| `upload` | `page.getByLabel(field, { exact: true }).setInputFiles(path)` | Nautaz paths are relative to its uploads folder: make them relative to your project |
+| `drag` | `from.dragTo(to)` | two coordinates → `page.mouse` move/down/move/up with `steps` |
+| `scrollTo` | `locator.scrollIntoViewIfNeeded()` | coordinates and edges → `window.scrollTo` through `page.evaluate` |
+| `scrollBy` | `window.scrollBy(dx, dy)` through `page.evaluate` |  |
+| `touch` | `page.touchscreen.tap(x, y)` | `tap` by coordinates only, with `hasTouch: true`; other gestures → `test.fixme` |
+| `wait` | `waitForLoadState`, `waitForURL`, `expect(…).toBeVisible()` | `load`/`domReady`/`url`; `text`/`selector`/`role` wait for a visible match; `networkQuiet` → `networkidle` (different rule, commented); `all` one after another |
+| `expect` | `toContainText`, `toHaveText`, `toHaveURL`, `toHaveTitle`, `toHaveCount`, `toBeVisible`…, `toHaveValue`, `toHaveAttribute`, `toHaveScreenshot` | `not` → `.not`; `min`/`max` → `expect.poll`; Nautaz screenshot baselines are not reused: create Playwright's with `--update-snapshots` |
+| `route` | `page.route(…)` with `abort`/`fulfill`/`continue`, `page.unrouteAll()` | globs as anchored regular expressions; Nautaz applies the first matching rule, Playwright the last one added |
+| `emulation` | `page.emulateMedia`, `test.use({ deviceScaleFactor, userAgent, locale, timezoneId, hasTouch })`, `context.setGeolocation`, `grantPermissions`, `setOffline` | context options apply to the whole test; CPU, network throttling profiles and review simulations → `test.fixme` |
+| `snapshot` | no equivalent: comment | read-only observation, not replayed |
+| `text` | no equivalent: comment | read-only observation, not replayed |
+| `find` | no equivalent: comment | read-only observation, not replayed |
+| `html` | no equivalent: comment | read-only observation, not replayed |
+| `meta` | no equivalent: comment | read-only observation, not replayed |
+| `pdf` | no equivalent: comment | read-only observation, not replayed |
+| `screenshot` | no equivalent: comment | read-only observation, not replayed |
+| `layout` | no equivalent: comment | layout of the Nautaz window |
+| `canopy` | no equivalent: comment | Canopy design tools draw and measure, nothing to replay |
+| `record` | no equivalent: comment | Nautaz screen recording |
+| `audit` | no equivalent: comment + `test.fixme` | audit rules run in Nautaz: check it with the audit command |
+| `evaluate` | no equivalent: comment + `test.fixme` | restricted evaluate: its code is not kept in the evidence |
+| `group` | no equivalent: comment + `test.fixme` | responsive groups of spaces: use Playwright projects per viewport |
+| `state` | no equivalent: comment + `test.fixme` | Nautaz state files: use Playwright storageState |
+| `cookies` | no equivalent: comment + `test.fixme` | cookies imported from an installed browser |
+| `storage` | no equivalent: comment + `test.fixme` | Nautaz storage command |
+| `consent` | no equivalent: comment + `test.fixme` | Nautaz consent command |
+| `policy` | no equivalent: comment + `test.fixme` | space policies (dialogs, popups, downloads) |
+| `dialog` | no equivalent: comment + `test.fixme` | answer to a dialog: use page.on('dialog') |
+| `ref` | no equivalent: comment + `test.fixme` | element known only by a ref of the recorded session |
+| `f<n>:r<m>` | no equivalent: comment + `test.fixme` | element in a cross-origin frame known only by its ref: use frameLocator with a locator |
+| `touch gesture` | no equivalent: comment + `test.fixme` | touch gestures other than tap (longPress, swipe, pinch) |
+<!-- playwright-mappings:end -->
 
 Cucumber Messages (`--messages FILE`): one JSON envelope per line, validated in tests against
 the official JSON Schemas of `cucumber/messages` **35.0.0** (`meta.protocolVersion`): `meta`,

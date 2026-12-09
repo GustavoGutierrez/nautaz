@@ -181,5 +181,21 @@ the case ends at the first failure, so it reproduces the bug; `--until` the last
 gives a regression test that passes now. Typed text always becomes a secret placeholder, and
 steps that need a look are marked `# REVIEW`, `# UNSUPPORTED` or `# OMITTED`.
 
+### Export to Playwright
+
+If your team already runs `@playwright/test`, promote the same session to a TypeScript test
+instead (or `--format all` for both):
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --until 12 --format playwright --name "Checkout flow" --out-dir tests
+NAUTAZ_SECRET_EMAIL=… NAUTAZ_SECRET_PASSWORD=… npx playwright test tests/checkout-flow.spec.ts
+```
+
+It writes one `checkout-flow.spec.ts` that imports only `@playwright/test`: locators become
+`getByRole`, `getByText` or `locator`, assertions become `expect(…)` matchers, and secrets are
+read from the same `NAUTAZ_SECRET_*` variables, listed at the top of the file. A step Playwright
+cannot express stays as a `// nautaz:` comment, with `test.fixme` when skipping it would change
+what the test checks; the summary lists them. No `playwright.config.ts` is written.
+
 The full vocabulary, parameter types and gotchas are in
 [`references/gherkin.md`](https://github.com/GustavoGutierrez/nautaz/blob/main/skills/nautaz-browser/references/gherkin.md).

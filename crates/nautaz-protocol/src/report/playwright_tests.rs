@@ -573,3 +573,24 @@ fn p03_mapping_table_lists_every_entry_once() {
     }
     assert!(table.starts_with("| Nautaz | Playwright |"), "{table}");
 }
+
+#[test]
+fn p03_the_skill_reference_carries_the_generated_mapping_table() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../skills/nautaz-browser/references/gherkin.md"
+    );
+    let doc = std::fs::read_to_string(path).unwrap();
+    let start = "<!-- playwright-mappings:start (generated: playwright_mapping_table) -->\n";
+    let end = "<!-- playwright-mappings:end -->";
+    let table = playwright_mapping_table();
+    let block = doc
+        .split_once(start)
+        .and_then(|(_, rest)| rest.split_once(end))
+        .map(|(block, _)| block);
+    assert_eq!(
+        block,
+        Some(table.as_str()),
+        "update the table in {path} to:\n{table}"
+    );
+}

@@ -608,6 +608,19 @@ nautaz gherkin case/case.feature --base-url http://127.0.0.1:8765 --secret EMAIL
    it is fixed). `--until` the last passing step gives a regression test that passes now.
 3. Run it only when the user asks, against a test environment (`# REVIEW … changes data`).
 
+If the project already uses Playwright, write the same case as a `@playwright/test` file instead
+(spec 050; `--format all` writes both):
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --until 12 \
+  --format playwright --name "Checkout flow" --out-dir tests
+NAUTAZ_SECRET_EMAIL="$EMAIL" NAUTAZ_SECRET_PASSWORD="$PASSWORD" npx playwright test tests/checkout-flow.spec.ts
+```
+
+Read `playwright.unsupported` in the summary: each entry is a `// nautaz:` comment in the file,
+and a `test.fixme` there means Playwright skips the test until someone writes that step by hand
+(a ref-only element, an audit, CPU throttling…). The mapping table is in `gherkin.md`.
+
 ## 29. Browser QA in CI (GitHub Actions)
 
 Copy `examples/ci/`: `run-qa.sh SUITE` starts the fixture (or uses `STAGING_URL`), waits for

@@ -187,15 +187,10 @@ pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 22] = [
         "answer to a dialog: use page.on('dialog')",
         true,
     ),
-    gap("refOnly", "refOnly", REF_ONLY, true),
+    gap("ref", "refOnly", REF_ONLY, true),
+    gap("f<n>:r<m>", "crossOriginFrameRef", FRAME_REF, true),
     gap(
-        "crossOriginFrameRef",
-        "crossOriginFrameRef",
-        FRAME_REF,
-        true,
-    ),
-    gap(
-        "touchGesture",
+        "touch gesture",
         "touchGesture",
         "touch gestures other than tap (longPress, swipe, pinch)",
         true,
@@ -286,9 +281,9 @@ impl Gap {
     }
     fn reference(reference: &str) -> Self {
         if reference.contains(':') {
-            Self::of("crossOriginFrameRef")
+            Self::of("f<n>:r<m>")
         } else {
-            Self::of("refOnly")
+            Self::of("ref")
         }
     }
 }
@@ -783,7 +778,7 @@ impl Gen<'_> {
                     reference: Some(reference),
                     ..
                 } => return Err(Gap::reference(reference)),
-                _ => return Err(Gap::of("touchGesture")),
+                _ => return Err(Gap::of("touch gesture")),
             },
             PlanStep::Wait {
                 condition,
@@ -1065,7 +1060,7 @@ impl Gen<'_> {
                 match mode {
                     Some(CaptureMode::FullPage) => options.push(opt("fullPage", "true")),
                     Some(CaptureMode::Element) => {
-                        return Err(Gap::of("refOnly"));
+                        return Err(Gap::of("ref"));
                     }
                     _ => {}
                 }
