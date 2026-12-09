@@ -17,6 +17,7 @@
 //! - `charts`: deterministic inline SVG charts.
 //! - `diagnostics`: spec 044-C waterfall, step correlation, lab series and run comparison.
 //! - `sarif`: spec 044-C SARIF 2.1.0 log of the findings.
+//! - `playwright`: spec 050 `@playwright/test` file from a promoted case.
 //! - `zip`: minimal stored ZIP writer with verified flat/relative entry names.
 
 mod brand;
@@ -28,6 +29,7 @@ mod diagnostics;
 mod fixture;
 mod i18n;
 mod model;
+mod playwright;
 mod promote;
 mod render;
 mod sarif;
@@ -42,6 +44,7 @@ pub use ctrf::*;
 pub use diagnostics::*;
 pub use i18n::*;
 pub use model::*;
+pub use playwright::*;
 pub use promote::*;
 pub use render::*;
 pub use sarif::*;
