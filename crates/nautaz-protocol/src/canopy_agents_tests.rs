@@ -439,7 +439,7 @@ fn s049_r02_vertical_stack_finds_the_odd_gap_and_the_misaligned_item() {
     assert_eq!(segments.len(), 3);
     assert_eq!(
         segments[0],
-        json!({"x1": 140.0, "y1": 40.0, "x2": 140.0, "y2": 56.0, "label": "16", "outlier": false})
+        json!({"x1": 140.0, "y1": 40.0, "x2": 140.0, "y2": 56.0, "label": "16px", "outlier": false})
     );
     assert_eq!(segments[1]["outlier"], true);
     // Sub-pixel layout noise stays in the numbers, not in the drawn chips.
@@ -450,8 +450,8 @@ fn s049_r02_vertical_stack_finds_the_odd_gap_and_the_misaligned_item() {
     ];
     let report = spacing_report(&items, None, DEFAULT_SPACING_TOLERANCE, None);
     assert_eq!(report["gaps"][0]["px"], 3.99);
-    assert_eq!(report["segments"][0]["label"], "4");
-    assert_eq!(report["segments"][1]["label"], "4.5");
+    assert_eq!(report["segments"][0]["label"], "4px");
+    assert_eq!(report["segments"][1]["label"], "4.5px");
 }
 
 #[test]

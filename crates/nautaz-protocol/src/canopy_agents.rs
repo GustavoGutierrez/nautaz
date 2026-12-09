@@ -676,17 +676,6 @@ pub struct SpacingItem {
     pub rect: CanopyRect,
 }
 
-/// The text of a chip: one decimal is all a drawn label needs (`3.99` reads as `4`); the
-/// report keeps two.
-fn px_text(value: f64) -> String {
-    let rounded = (value * 10.0).round() / 10.0;
-    if rounded.fract() == 0.0 {
-        format!("{}", rounded as i64)
-    } else {
-        format!("{rounded}")
-    }
-}
-
 /// The largest group of values that lie within `tolerance` of the group's smallest one:
 /// `(representative, tie)`.
 fn modal(values: &[f64], tolerance: f64) -> Option<(f64, bool)> {
@@ -796,7 +785,7 @@ pub fn spacing_report(
         };
         segments.push(json!({
             "x1": r2(x1), "y1": r2(y1), "x2": r2(x2), "y2": r2(y2),
-            "label": px_text(*px), "outlier": outlier,
+            "label": canopy_distance_label(*px), "outlier": outlier,
         }));
     }
     let gap = mode.map_or(Value::Null, |(mode, tie)| {

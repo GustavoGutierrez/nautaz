@@ -186,6 +186,11 @@ Casos que fallan primero (en `canopy_agents.rs` y `canopy.rs`):
   la página acaba ahí, y evitando las cajas anotadas); los distintivos se deslizaban lejos de
   su caja en rejillas densas; la marca de desalineación estaba en el borde contrario; las
   etiquetas de huecos mostraban `3.99`/`4.01`.
+- Un solo formato para las distancias dibujadas (`measure`, `spacing`, reglas): px CSS con un
+  decimal como máximo, sin `.0` final y siempre con la unidad (`24px`, `4.5px`; desvíos con
+  signo, `+6px`). Antes `measure` escribía `127.86px` y `spacing` `16`/`+6`. Vive en
+  `canopy_distance_label`/`canopy_offset_label` (`canopy_math.rs`, TDD); el runtime de la
+  página ya no formatea números. Los números de las respuestas siguen con dos decimales.
 - `skills/nautaz-browser/scripts/check_examples.py`: 573 ejemplos, 0 fallos.
 - Catálogo MCP: 14 705 → 14 803 B; tope 14 750 → 14 850 (`docs/mcp-current-state.md`).
 

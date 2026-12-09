@@ -53,7 +53,6 @@
     return 'rgba(' + r + ',' + g + ',' + b + ',' + (a * (alpha === undefined ? 1 : alpha)).toFixed(3) + ')';
   };
   const round = (v) => Math.round(v * 100) / 100;
-  const px = (v) => { const r = round(v); return (Number.isInteger(r) ? r : r) + 'px'; };
 
   // ---------- host ----------
   const ensureHost = () => {
@@ -391,7 +390,7 @@
     const group = groupFor(ruler.anchor, 'Rulers');
     st.layer = (ruler.anchor === 'viewport' ? 'view' : 'doc') + 'Rulers';
     const [x1, y1] = ruler.from, [x2, y2] = ruler.to;
-    const text = (ruler.label ? ruler.label + ' · ' : '') + px(ruler.length);
+    const text = (ruler.label ? ruler.label + ' · ' : '') + ruler.distance;
     measureLabel(group, x1, y1, x2, y2, text, ruler.color);
   };
   const arrowHead = (group, x1, y1, x2, y2, color, width) => {

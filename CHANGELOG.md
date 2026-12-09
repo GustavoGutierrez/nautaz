@@ -36,6 +36,9 @@ visible changes raise the middle number and fixes raise the last one
 
 - Canopy overlays: pixel-snapped strokes with a contrast halo, labels kept inside the page and
   clear of each other and of the annotated elements.
+- Canopy: every drawn distance (`measure`, `spacing`, rulers) uses one format, CSS px with at
+  most one decimal and the unit (`24px`, `4.5px`, `+6px`); `segments[].label` of `spacing` now
+  carries `px`. The numbers of the responses do not change.
 - Canopy errors an agent can act on (`NO_MATCH`, `ELEMENT_NOT_FOUND`, `AMBIGUOUS_ELEMENT`,
   `STALE_REFERENCE`, `INVALID_SELECTOR`, `OUT_OF_VIEWPORT`) carry a `hint`.
 - `canopy measure` accepts `role`/`name`/`text` in `from`/`to` (it used to reject them).

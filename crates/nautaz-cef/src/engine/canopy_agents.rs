@@ -393,7 +393,7 @@ impl Engine {
                 .flatten()
                 .map(|outlier| {
                     let delta = outlier["delta"].as_f64().unwrap_or(0.0);
-                    json!({"index": outlier["index"], "text": format!("{delta:+}"),
+                    json!({"index": outlier["index"], "text": nautaz_protocol::canopy_offset_label(delta),
                            "edge": edge, "delta": delta})
                 })
                 .collect();

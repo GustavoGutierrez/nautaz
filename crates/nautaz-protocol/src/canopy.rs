@@ -530,6 +530,14 @@ impl CanopyRuler {
         value["angle"] = json!(round2(dy.atan2(dx).to_degrees()));
         value
     }
+
+    /// The ruler as the page runtime draws it: `to_json` plus the text of its chip.
+    fn to_scene(&self) -> Value {
+        let mut value = self.to_json();
+        let length = (self.to[0] - self.from[0]).hypot(self.to[1] - self.from[1]);
+        value["distance"] = json!(canopy_distance_label(length));
+        value
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2550,7 +2558,7 @@ impl CanopyState {
             "pageRulers": self.page_rulers,
             "xray": self.xray.map(|max| json!({"maxElements": max})),
             "breakpoints": if self.breakpoints { json!(self.breakpoint_lines) } else { Value::Null },
-            "rulers": self.rulers.iter().map(CanopyRuler::to_json).collect::<Vec<_>>(),
+            "rulers": self.rulers.iter().map(CanopyRuler::to_scene).collect::<Vec<_>>(),
             "shapes": self.shapes,
             "reference": if self.visible(CanopyTool::Reference) { json!(self.reference) } else { Value::Null },
         })

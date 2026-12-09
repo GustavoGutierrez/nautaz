@@ -37,6 +37,9 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 - Superposiciones de Canopy: trazos ajustados al píxel con halo de contraste y etiquetas que no
   salen de la página ni se pisan entre sí ni tapan los elementos anotados.
+- Canopy: todas las distancias dibujadas (`measure`, `spacing`, reglas) usan el mismo formato,
+  px CSS con un decimal como máximo y la unidad (`24px`, `4.5px`, `+6px`); `segments[].label`
+  de `spacing` lleva ahora `px`. Los números de las respuestas no cambian.
 - Los errores de Canopy sobre los que un agente puede actuar (`NO_MATCH`, `ELEMENT_NOT_FOUND`,
   `AMBIGUOUS_ELEMENT`, `STALE_REFERENCE`, `INVALID_SELECTOR`, `OUT_OF_VIEWPORT`) llevan `hint`.
 - `canopy measure` acepta `role`/`name`/`text` en `from`/`to` (antes los rechazaba).

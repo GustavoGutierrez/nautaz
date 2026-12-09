@@ -47,7 +47,7 @@ pub fn measure_rects(a: CanopyRect, b: CanopyRect) -> Value {
         if length > 0.0 {
             segments.push(json!({
                 "x1": r2(x1), "y1": r2(y1), "x2": r2(x2), "y2": r2(y2),
-                "label": px_label(length),
+                "label": canopy_distance_label(length),
             }));
         }
     };
@@ -125,12 +125,25 @@ fn r2(value: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
-fn px_label(value: f64) -> String {
-    let rounded = r2(value);
+/// The text of every distance chip Canopy draws (`measure`, `spacing`, rulers): CSS px
+/// with at most one decimal, no trailing `.0`, always with the unit (`24px`, `4.5px`;
+/// `3.99` reads as `4px`). Only the drawn text: the numbers of a report keep two decimals.
+pub fn canopy_distance_label(px: f64) -> String {
+    let rounded = (px * 10.0).round() / 10.0;
     if rounded.fract() == 0.0 {
         format!("{}px", rounded as i64)
     } else {
         format!("{rounded}px")
+    }
+}
+
+/// [`canopy_distance_label`] for an offset: the sign is always written (`+6px`, `-7.5px`).
+pub fn canopy_offset_label(px: f64) -> String {
+    let label = canopy_distance_label(px);
+    if label.starts_with('-') || label == "0px" {
+        label
+    } else {
+        format!("+{label}")
     }
 }
 
@@ -1004,6 +1017,18 @@ mod tests {
             reference: Some(reference.into()),
             rect: rect(x, y, width, height),
         }
+    }
+
+    #[test]
+    fn distance_labels_share_one_format() {
+        assert_eq!(canopy_distance_label(24.0), "24px");
+        assert_eq!(canopy_distance_label(127.86), "127.9px");
+        assert_eq!(canopy_distance_label(3.99), "4px");
+        assert_eq!(canopy_distance_label(4.46), "4.5px");
+        assert_eq!(canopy_distance_label(-0.04), "0px");
+        assert_eq!(canopy_offset_label(6.0), "+6px");
+        assert_eq!(canopy_offset_label(-7.5), "-7.5px");
+        assert_eq!(canopy_offset_label(0.0), "0px");
     }
 
     #[test]
