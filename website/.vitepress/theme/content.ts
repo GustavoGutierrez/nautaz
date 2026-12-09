@@ -358,12 +358,12 @@ const en: Copy = {
     shots: [
       {
         file: "overview-console",
-        alt: "Five real sites, one in a 390 by 844 mobile viewport, tiled in the Nautaz workspace with the console inspector open",
+        alt: "Five real sites, one in a 390 by 844 mobile viewport, tiled in the Nautaz workspace with spaces opened by Claude Code and Codex and the console inspector open",
         caption: "Five isolated spaces on real sites, each with favicon, security state, RAM and viewport.",
       },
       {
         file: "canopy-measure",
-        alt: "Canopy overlays on rust-lang.org: column grid, page rulers, breakpoints and a measured box",
+        alt: "Canopy on rust-lang.org: page rulers, 48px spacing rulers between links and columns, and a 24px measurement",
         caption: "Canopy draws grids, rulers and measurements for agents and for you.",
       },
       {
@@ -711,12 +711,12 @@ const es: Copy = {
     shots: [
       {
         file: "overview-console",
-        alt: "Cinco sitios reales, uno en una vista móvil de 390 por 844, en mosaico en Nautaz con el inspector de consola abierto",
+        alt: "Cinco sitios reales, uno en una vista móvil de 390 por 844, en mosaico en Nautaz con espacios abiertos por Claude Code y Codex y el inspector de consola abierto",
         caption: "Cinco espacios aislados con sitios reales, cada uno con favicon, seguridad, RAM y tamaño de vista.",
       },
       {
         file: "canopy-measure",
-        alt: "Capas de Canopy sobre rust-lang.org: cuadrícula de columnas, reglas, breakpoints y una caja medida",
+        alt: "Canopy sobre rust-lang.org: reglas de página, separaciones de 48px entre enlaces y columnas y una medida de 24px",
         caption: "Canopy dibuja cuadrículas, reglas y medidas para los agentes y para ti.",
       },
       {
