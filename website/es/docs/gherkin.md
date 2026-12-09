@@ -10,6 +10,12 @@ Los pasos son un vocabulario cerrado de frases tipadas en español e inglés (Cu
 Expressions): cada paso coincide exactamente con una definición o falla con un error preciso. No
 interviene ningún modelo durante la ejecución, así que es determinista.
 
+Los archivos son Gherkin estándar, leídos con el parser oficial de Cucumber: palabras clave en
+cualquier idioma de Gherkin, `Background`, `Scenario Outline`, `Rule`, tablas y DocStrings. Lo
+que es fijo es el vocabulario de pasos: no hay definiciones de paso en código, así que una
+característica escrita para otro proyecto de Cucumber solo se ejecuta si sus pasos coinciden con
+las frases de Nautaz o con los [alias del proyecto](#frases-del-proyecto-alias) que definas.
+
 ## Una característica pequeña
 
 Esta característica prueba la página de acceso de la [guía rápida](/es/docs/quick-start#_0-una-pagina-para-probar):

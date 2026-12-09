@@ -10,6 +10,12 @@ steps are a closed vocabulary of typed phrases in English and Spanish (Cucumber 
 every step matches exactly one definition or fails with a precise error. No model is involved
 when the test runs, so a run is deterministic.
 
+The files themselves are standard Gherkin, read with the official Cucumber parser: keywords in
+any Gherkin language, `Background`, `Scenario Outline`, `Rule`, tables and doc strings. What is
+fixed is the step vocabulary: there are no step definitions in code, so a feature written for
+another Cucumber project runs only when its steps match Nautaz phrases or the
+[project aliases](#project-phrases-aliases) you define.
+
 ## A small feature
 
 This feature tests the sign-in page from the [quick start](/docs/quick-start#_0-a-page-to-test):
