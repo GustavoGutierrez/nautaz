@@ -18,8 +18,10 @@ nautaz cli evidence '{"space":"SP","action":"export"}'
 ```
 
 While active, evidence records every command on the space (with redacted arguments), page
-events, console errors and, with `captureFrames`, a frame after each change. Typed text, prompt
-answers, plan variables, lease tokens and sensitive URL values are never stored.
+events, console errors and, with `captureFrames`, a frame after each change. With
+`captureSnapshots:true` it also keeps, after each change, the visible text of the page and its
+controls (role and accessible name, never form values). Typed text, prompt answers, plan
+variables, lease tokens and sensitive URL values are never stored.
 
 `export` writes `<artifacts>/evidence/<session>/`:
 
@@ -39,11 +41,15 @@ has a strict Content Security Policy and never re-runs the session. It holds:
 - **Steps and assertions**, with the visual diffs of failed screenshot comparisons.
 - **Findings** from audits, with WCAG references.
 - **Replay**: the recorded steps, page events and console errors at their recorded times, with
-  the frame of each moment (previous/next, play at 1–8×, a time scrubber). It only shows the
+  the frames before and after each moment (previous/next, play at 1–8×, a time scrubber) and
+  three tabs per step: **Page** (the text and controls kept by `captureSnapshots`), **Network**
+  (the requests the step started) and **Console** (its errors); an empty tab says why. ← and →
+  move between steps, and `report.html#paso-7` opens the report on step 7. It only shows the
   evidence; it never touches the tested site.
 - **Repeatable case**: the session as a Gherkin feature and a typed plan, up to the first
   failure. Typed text is always a `${secret_…}` placeholder. Write the files with
-  [`nautaz gherkin promote`](/docs/gherkin#turn-a-recorded-session-into-a-test).
+  [`nautaz gherkin promote`](/docs/gherkin#turn-a-recorded-session-into-a-test). The same case
+  as a Playwright `.spec.ts` comes with a Copy button.
 - **Diagnostics**: a network waterfall on one time axis (connection, waiting and download phases
   when the browser exposes them), each request and console error linked to its step, and the
   lab metrics of the run. `export` with `compare` set to an earlier session id adds the
