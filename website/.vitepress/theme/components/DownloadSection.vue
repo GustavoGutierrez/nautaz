@@ -9,6 +9,7 @@
  */
 import { computed, ref } from "vue";
 import { type Copy, RELEASES } from "../content";
+import { trackDownload } from "../downloads";
 import { data as release, type ReleaseFile, type System } from "../release.data";
 import NzIcon from "./NzIcon.vue";
 
@@ -99,6 +100,7 @@ async function copySha(file: ReleaseFile, where: string) {
                 class="nz-button nz-dl__primary"
                 :class="{ 'nz-dl__primary--preview': file.status === 'preview' }"
                 :href="file.url"
+                @click="trackDownload(file, release.version, 'primary')"
               >
                 <NzIcon name="download" />
                 <span>{{ d.kinds[file.kind].button }}</span>
@@ -153,7 +155,7 @@ async function copySha(file: ReleaseFile, where: string) {
           <p class="nz-dl__system-text">{{ d.systems[os].text }}</p>
           <ul class="nz-dl__files">
             <li v-for="file in filesOf(os)" :key="file.id" class="nz-dl__file">
-              <a class="nz-dl__file-link" :href="file.url">
+              <a class="nz-dl__file-link" :href="file.url" @click="trackDownload(file, release.version, 'file_list')">
                 <span class="nz-dl__file-text">
                   <strong>{{ d.kinds[file.kind].label }}</strong>
                   <span>{{ d.kinds[file.kind].text }}</span>

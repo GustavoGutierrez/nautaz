@@ -128,11 +128,13 @@ a Google por este motivo.
 - **Datos que se tratan:** la dirección IP, que Google usa para deducir tu ubicación aproximada
   (país, región, ciudad); el tipo de dispositivo, el sistema operativo, el navegador, el idioma y
   la resolución de pantalla; las páginas que visitas, la página de procedencia y tus interacciones
-  con el sitio (por ejemplo, desplazamientos, clics en enlaces externos o descargas); y los
+  con el sitio (por ejemplo, desplazamientos o clics en enlaces externos); si descargas un
+  paquete desde la sección de descarga, cuál (sistema, formato, versión, nombre del archivo y si
+  pulsaste el botón recomendado o la lista completa); y los
   identificadores de las cookies `_ga` (distingue a los usuarios) y `_ga_<id>` (mantiene el estado
   de la sesión), que por defecto duran **2 años**.
 - **Finalidad:** medir de forma agregada la audiencia del sitio (cuántas visitas recibe, desde
-  dónde y qué páginas se leen) para mejorarlo. No se usa para publicidad ni para identificarte.
+  dónde, qué páginas se leen y qué paquetes se descargan) para mejorarlo. No se usa para publicidad ni para identificarte.
 - **Base:** tu autorización, que das al pulsar «Aceptar» (sección 9). Puedes retirarla en cualquier
   momento con el enlace **«Preferencias de cookies»** del pie del sitio: desde ese momento no se
   vuelve a cargar Google Analytics y el sitio borra las cookies `_ga` y `_ga_<id>` de nautaz.dev

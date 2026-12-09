@@ -228,8 +228,8 @@ export default defineConfig({
   description: meta.en.description,
   cleanUrls: true,
   appearance: false,
-  // Project notes for contributors, not pages.
-  srcExclude: ["PRODUCT.md", "DESIGN.md", "README.md"],
+  // Project notes for contributors (and the GTM container in analytics/), not pages.
+  srcExclude: ["PRODUCT.md", "DESIGN.md", "README.md", "analytics/**"],
   locales: {
     root: {
       label: "English",

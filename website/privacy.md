@@ -133,11 +133,13 @@ this purpose.
 - **Data processed:** the IP address, which Google uses to derive your approximate location
   (country, region, city); the device type, operating system, browser, language and screen
   resolution; the pages you visit, the referring page and your interactions with the site (for
-  example, scrolling, clicks on external links or downloads); and the identifiers of the cookies
+  example, scrolling or clicks on external links); if you download a package from the download
+  section, which one (system, format, version, file name and whether you used the recommended
+  button or the full list); and the identifiers of the cookies
   `_ga` (distinguishes users) and `_ga_<id>` (persists the session state), which last **2 years**
   by default.
 - **Purpose:** to measure the site's audience in aggregate (how many visits it gets, from where and
-  which pages are read) in order to improve it. It is not used for advertising or to identify you.
+  which pages are read and which packages are downloaded) in order to improve it. It is not used for advertising or to identify you.
 - **Basis:** your authorization, given by pressing "Accept" (section 9). You may withdraw it at any
   time with the **"Cookie preferences"** link in the site footer: from then on Google Analytics is
   no longer loaded and the site deletes the `_ga` and `_ga_<id>` cookies of nautaz.dev it can read.
