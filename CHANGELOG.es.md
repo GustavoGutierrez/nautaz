@@ -11,6 +11,10 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+Canopy para agentes (spec 049): `diagnose`, `spacing`, `cascade`, `annotate` y `reference` para implementar interfaz y corregir defectos visuales, veredictos antes/después, captura en la misma respuesta, localizadores por rol o texto, superposiciones más claras con un solo formato para las distancias dibujadas, y las mismas acciones por MCP y en la ventana.
+
 ### Añadido
 
 - Canopy para agentes (spec 049): cinco acciones de `canopy` para implementar interfaz y corregir

@@ -11,6 +11,10 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+Canopy for agents (spec 049): `diagnose`, `spacing`, `cascade`, `annotate` and `reference` to implement UI and fix UI bugs, before/after verdicts, a screenshot in the same answer, locators by role or text, clearer overlays with one format for the drawn distances, and the same actions over MCP and in the window.
+
 ### Added
 
 - Canopy for agents (spec 049): five `canopy` actions for implementing UI and fixing UI bugs.
