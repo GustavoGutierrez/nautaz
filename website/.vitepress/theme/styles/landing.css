@@ -2140,6 +2140,19 @@ html.motion .nz-page--mobile {
   gap: 0.25rem 0.5rem;
 }
 
+/* "Cookie preferences" opens the consent banner: a button that reads like the links next to it. */
+.nz-footer__link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
 @media (max-width: 47.99rem) {
   .nz-footer__inner {
     grid-template-columns: 1fr;

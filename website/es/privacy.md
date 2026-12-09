@@ -1,6 +1,6 @@
 ---
 title: Política de Tratamiento de Datos Personales y Privacidad
-description: Cómo trata los datos personales nautaz.dev y qué datos maneja Nautaz Browser en tu equipo, según la Ley 1581 de 2012 de Colombia. Sin analítica, sin publicidad, sin cookies del sitio y sin telemetría.
+description: Cómo trata los datos personales nautaz.dev y qué datos maneja Nautaz Browser en tu equipo, según la Ley 1581 de 2012 de Colombia. Google Analytics solo con tu consentimiento, sin publicidad y sin telemetría en el software.
 sidebar: false
 prev: false
 next: false
@@ -13,8 +13,10 @@ Esta política explica qué datos personales se tratan cuando visitas **nautaz.d
 escribes a **contact@nautaz.dev** y cuando usas **Nautaz Browser** (la aplicación de escritorio,
 la CLI y el servidor MCP), para qué se tratan y cómo puedes ejercer tus derechos.
 
-En resumen: el sitio no usa analítica, publicidad ni rastreo, y no instala cookies. El software
-funciona en tu equipo, no tiene telemetría ni cuentas y no envía datos al autor.
+En resumen: el sitio solo carga Google Analytics, a través de Google Tag Manager, si lo aceptas
+en el aviso de cookies; si no lo aceptas, no instala cookies ni carga nada de Google. No muestra
+publicidad. El software funciona en tu equipo, no tiene telemetría ni cuentas y no envía datos al
+autor.
 
 ## 1. Responsable del Tratamiento
 
@@ -88,13 +90,16 @@ la dirección IP, el agente de usuario (navegador y sistema), la URL pedida, la 
 - **Preferencia de tema:** si eliges el tema claro u oscuro con el botón de la cabecera, el sitio
   guarda esa elección en el `localStorage` de tu navegador con la clave `nz-theme`. Ese dato no
   sale de tu equipo y puedes borrarlo cuando quieras desde la configuración del navegador.
+- **Tu elección sobre las cookies de analítica:** el sitio guarda en `localStorage`, con la clave
+  `nz-consent`, si aceptaste o rechazaste Google Analytics, la fecha y la versión del aviso, para
+  no volver a preguntarte. Tampoco sale de tu equipo.
 - **Sistema para la descarga:** la sección de descarga lee en tu navegador el sistema operativo y
   la arquitectura que este informa, solo para recomendar el paquete adecuado. No se guarda ni se
   envía a ninguna parte.
 
-El sitio **no instala cookies**, no usa analítica, no muestra publicidad y no incluye
-rastreadores. Las fuentes tipográficas se sirven desde el propio sitio, sin peticiones a
-terceros.
+Mientras no aceptes la analítica (sección 6.5), el sitio **no instala cookies** ni carga nada de
+Google. No muestra publicidad. Las fuentes tipográficas se sirven desde el propio sitio, sin
+peticiones a terceros.
 
 ### 6.3 Vídeo de demostración
 
@@ -112,6 +117,30 @@ un paquete desde allí, se aplican los [Términos de
 Servicio](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) y la
 [Declaración de Privacidad](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 de GitHub.
+
+### 6.5 Google Analytics (solo con tu consentimiento)
+
+El sitio usa **Google Analytics**, cargado mediante **Google Tag Manager**, servicios de Google
+LLC (Estados Unidos). **Solo se carga si pulsas «Aceptar»** en el aviso de cookies; si pulsas
+«Rechazar», no eliges nada o tienes JavaScript desactivado, tu navegador no hace ninguna petición
+a Google por este motivo.
+
+- **Datos que se tratan:** la dirección IP, que Google usa para deducir tu ubicación aproximada
+  (país, región, ciudad); el tipo de dispositivo, el sistema operativo, el navegador, el idioma y
+  la resolución de pantalla; las páginas que visitas, la página de procedencia y tus interacciones
+  con el sitio (por ejemplo, desplazamientos, clics en enlaces externos o descargas); y los
+  identificadores de las cookies `_ga` (distingue a los usuarios) y `_ga_<id>` (mantiene el estado
+  de la sesión), que por defecto duran **2 años**.
+- **Finalidad:** medir de forma agregada la audiencia del sitio (cuántas visitas recibe, desde
+  dónde y qué páginas se leen) para mejorarlo. No se usa para publicidad ni para identificarte.
+- **Base:** tu autorización, que das al pulsar «Aceptar» (sección 9). Puedes retirarla en cualquier
+  momento con el enlace **«Preferencias de cookies»** del pie del sitio: desde ese momento no se
+  vuelve a cargar Google Analytics y el sitio borra las cookies `_ga` y `_ga_<id>` de nautaz.dev
+  que pueda leer. También puedes borrar las cookies de Google en cualquier momento desde la
+  configuración de tu navegador.
+- Más información: [Política de Privacidad de Google](https://policies.google.com/privacy) y
+  [Cómo utiliza Google la información de los sitios que usan sus
+  servicios](https://policies.google.com/technologies/partner-sites).
 
 ## 7. Mensajes a contact@nautaz.dev
 
@@ -154,6 +183,9 @@ de 2012), que puede darse por escrito, de forma oral o mediante conductas inequ�
 permitan concluir razonablemente que se otorgó; el silencio nunca equivale a autorización
 (artículo 2.2.2.25.2.4 del Decreto 1074 de 2015).
 
+- Al pulsar «Aceptar» en el aviso de cookies autorizas, de forma expresa, el Tratamiento descrito
+  en la sección 6.5, incluido el envío de esos datos a Google en Estados Unidos. Sin esa acción no
+  se carga Google Analytics. Tu elección queda guardada en tu navegador (sección 6.2).
 - Al escribir a contact@nautaz.dev después de conocer esta política, autorizas el Tratamiento
   descrito en la sección 7.
 - Los datos técnicos de la sección 6.1 son los mínimos necesarios para que tu navegador reciba
@@ -172,8 +204,15 @@ salvo cuando exista un deber legal o contractual de conservarlos.
   internacional (artículo 2.2.2.25.5.1 del Decreto 1074 de 2015). Para algunos fines propios, como
   la seguridad de su red, Cloudflare actúa bajo su [política de
   privacidad](https://www.cloudflare.com/privacypolicy/).
-- **Google/YouTube** y **GitHub** no son Encargados del Responsable: actúan como responsables
-  independientes cuando tú decides reproducir el vídeo, visitar GitHub o descargar desde allí.
+- **Google LLC** (Estados Unidos) presta Google Analytics y Google Tag Manager. Para la
+  analítica de la sección 6.5 trata los datos por cuenta del Responsable, como **Encargado**,
+  según las condiciones de Google Analytics y sus condiciones de tratamiento de datos: es una
+  **transmisión** internacional (artículo 2.2.2.25.5.1 del Decreto 1074 de 2015), que además
+  cuenta con tu autorización expresa (artículo 26, literal a, de la Ley 1581 de 2012). Google
+  puede tratar estos datos en Estados Unidos y en otros países donde opera.
+- **Google/YouTube** (al reproducir el vídeo) y **GitHub** no son Encargados del Responsable:
+  actúan como responsables independientes cuando tú decides reproducir el vídeo, visitar GitHub o
+  descargar desde allí.
 - El Responsable **no vende ni transfiere** datos personales a terceros. Si en el futuro fuera
   necesaria una transferencia internacional, se haría según el artículo 26 de la Ley 1581 de 2012.
 
@@ -243,6 +282,9 @@ ley, incluido el aviso a la SIC cuando corresponda.
 
 - **Datos técnicos de la visita:** los conserva Cloudflare durante el tiempo que fijan sus
   políticas; el Responsable no guarda copias.
+- **Datos de Google Analytics:** Google los conserva durante el plazo configurado en la propiedad
+  de Google Analytics, que no supera los 14 meses; las cookies `_ga` y `_ga_<id>` duran 2 años en
+  tu navegador salvo que las borres o retires tu consentimiento.
 - **Mensajes de contacto:** se conservan mientras sea necesario para responder y llevar registro
   de la solicitud, y se suprimen cuando lo pidas, salvo que exista un deber legal de conservarlos.
 - **Vigencia:** la base de datos de mensajes de contacto estará vigente mientras el Responsable
@@ -268,7 +310,8 @@ nueva autorización.
 
 Esta página hace también de aviso de privacidad: identifica al Responsable (sección 1), describe
 el Tratamiento y sus finalidades (secciones 6 a 8), tus derechos (sección 12) y cómo conocer esta
-política y sus cambios (sección 17). Está enlazada desde el pie del sitio.
+política y sus cambios (sección 17). Está enlazada desde el pie del sitio y desde el aviso de
+cookies, que resume la analítica antes de que decidas.
 
 ## 19. Idioma
 
@@ -276,4 +319,4 @@ Esta política se publica en español y en inglés. La versión en español es l
 
 ---
 
-**Versión 1.0** · En vigor desde el 9 de diciembre de 2026.
+**Versión 1.1** · En vigor desde el 9 de diciembre de 2026 (versión 1.0 del mismo día, sin Google Analytics).

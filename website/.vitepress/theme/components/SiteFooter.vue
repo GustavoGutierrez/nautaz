@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useData } from "vitepress";
 import { computed } from "vue";
+import { openPreferences } from "../consent";
 import { type Copy, RELEASES, REPO } from "../content";
 import { isLegal } from "../docs";
 import NzSignature from "./NzSignature.vue";
@@ -41,6 +42,8 @@ const altHref = computed(() => {
           <a :href="t.footer.privacyHref">{{ t.footer.privacy }}</a>
           <span aria-hidden="true">·</span>
           <a :href="t.footer.termsHref">{{ t.footer.terms }}</a>
+          <span aria-hidden="true">·</span>
+          <button type="button" class="nz-footer__link-button" @click="openPreferences">{{ t.footer.cookies }}</button>
         </p>
       </div>
     </div>

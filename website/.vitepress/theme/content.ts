@@ -143,7 +143,10 @@ export interface Copy {
     privacyHref: string;
     terms: string;
     termsHref: string;
+    cookies: string;
   };
+  /** Analytics consent banner (components/ConsentBanner.vue). */
+  consent: { title: string; text: string; policy: string; accept: string; reject: string };
 }
 
 const en: Copy = {
@@ -488,6 +491,14 @@ const en: Copy = {
     privacyHref: "/privacy",
     terms: "Terms of Use",
     termsHref: "/terms",
+    cookies: "Cookie preferences",
+  },
+  consent: {
+    title: "Analytics cookies",
+    text: "If you accept, we use Google Analytics (Google LLC, United States) to measure visits: it sets cookies and sends usage data from this browser to Google. If you reject, nothing from Google loads. You can change your choice at any time from «Cookie preferences», in the footer of the home page.",
+    policy: "Privacy policy",
+    accept: "Accept",
+    reject: "Reject",
   },
 };
 
@@ -835,6 +846,14 @@ Escenario: Teclado y espera
     privacyHref: "/es/privacy",
     terms: "Términos y condiciones",
     termsHref: "/es/terms",
+    cookies: "Preferencias de cookies",
+  },
+  consent: {
+    title: "Cookies de analítica",
+    text: "Si lo aceptas, usamos Google Analytics (Google LLC, Estados Unidos) para medir las visitas: instala cookies y envía a Google datos de uso de este navegador. Si lo rechazas, no se carga nada de Google. Puedes cambiar tu elección cuando quieras desde «Preferencias de cookies», en el pie de la página de inicio.",
+    policy: "Política de privacidad",
+    accept: "Aceptar",
+    reject: "Rechazar",
   },
 };
 

@@ -1,6 +1,6 @@
 ---
 title: Privacy Policy
-description: How nautaz.dev processes personal data and what data Nautaz Browser handles on your computer, under Colombian Law 1581 of 2012. No analytics, no advertising, no site cookies and no telemetry.
+description: How nautaz.dev processes personal data and what data Nautaz Browser handles on your computer, under Colombian Law 1581 of 2012. Google Analytics only with your consent, no advertising and no telemetry in the software.
 sidebar: false
 prev: false
 next: false
@@ -19,8 +19,10 @@ This policy explains which personal data are processed when you visit **nautaz.d
 write to **contact@nautaz.dev** and when you use **Nautaz Browser** (the desktop app, the CLI and
 the MCP server), why they are processed and how you can exercise your rights.
 
-In short: the site uses no analytics, advertising or tracking, and sets no cookies. The software
-runs on your computer, has no telemetry or accounts and sends no data to the author.
+In short: the site only loads Google Analytics, through Google Tag Manager, if you accept it in
+the cookie notice; if you do not, it sets no cookies and loads nothing from Google. It shows no
+advertising. The software runs on your computer, has no telemetry or accounts and sends no data to
+the author.
 
 ## 1. Data controller
 
@@ -94,12 +96,16 @@ time.
 - **Theme preference:** if you choose the light or dark theme with the header button, the site
   stores that choice in your browser's `localStorage` under the key `nz-theme`. It never leaves
   your device, and you can delete it at any time from your browser settings.
+- **Your choice about analytics cookies:** the site stores in `localStorage`, under the key
+  `nz-consent`, whether you accepted or rejected Google Analytics, the date and the version of the
+  notice, so it does not ask again. It does not leave your device either.
 - **System for the download:** the download section reads, in your browser, the operating system
   and architecture your browser reports, only to recommend the right package. It is neither
   stored nor sent anywhere.
 
-The site **sets no cookies**, uses no analytics, shows no advertising and includes no trackers.
-Fonts are served from the site itself, with no requests to third parties.
+Until you accept analytics (section 6.5), the site **sets no cookies** and loads nothing from
+Google. It shows no advertising. Fonts are served from the site itself, with no requests to third
+parties.
 
 ### 6.3 Demo video
 
@@ -116,6 +122,29 @@ from it, GitHub's [Terms of
 Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) and [Privacy
 Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 apply.
+
+### 6.5 Google Analytics (only with your consent)
+
+The site uses **Google Analytics**, loaded through **Google Tag Manager**, services of Google LLC
+(United States). **It only loads if you press "Accept"** in the cookie notice; if you press
+"Reject", make no choice or have JavaScript disabled, your browser makes no request to Google for
+this purpose.
+
+- **Data processed:** the IP address, which Google uses to derive your approximate location
+  (country, region, city); the device type, operating system, browser, language and screen
+  resolution; the pages you visit, the referring page and your interactions with the site (for
+  example, scrolling, clicks on external links or downloads); and the identifiers of the cookies
+  `_ga` (distinguishes users) and `_ga_<id>` (persists the session state), which last **2 years**
+  by default.
+- **Purpose:** to measure the site's audience in aggregate (how many visits it gets, from where and
+  which pages are read) in order to improve it. It is not used for advertising or to identify you.
+- **Basis:** your authorization, given by pressing "Accept" (section 9). You may withdraw it at any
+  time with the **"Cookie preferences"** link in the site footer: from then on Google Analytics is
+  no longer loaded and the site deletes the `_ga` and `_ga_<id>` cookies of nautaz.dev it can read.
+  You can also delete Google's cookies at any time from your browser settings.
+- More information: [Google Privacy Policy](https://policies.google.com/privacy) and [How Google
+  uses information from sites or apps that use its
+  services](https://policies.google.com/technologies/partner-sites).
 
 ## 7. Messages to contact@nautaz.dev
 
@@ -157,6 +186,9 @@ Processing requires the data subject's prior and informed authorization (article
 reasonably be concluded that it was given; silence never counts as authorization (article
 2.2.2.25.2.4 of Decree 1074 of 2015).
 
+- By pressing "Accept" in the cookie notice you expressly authorize the processing described in
+  section 6.5, including sending those data to Google in the United States. Without that action
+  Google Analytics does not load. Your choice is kept in your browser (section 6.2).
 - By writing to contact@nautaz.dev after being informed of this policy, you authorize the
   processing described in section 7.
 - The technical data in section 6.1 are the minimum needed for your browser to receive the pages
@@ -174,8 +206,15 @@ except where there is a legal or contractual duty to keep them.
   **transmission** (article 2.2.2.25.5.1 of Decree 1074 of 2015). For some purposes of its own,
   such as the security of its network, Cloudflare acts under its [privacy
   policy](https://www.cloudflare.com/privacypolicy/).
-- **Google/YouTube** and **GitHub** are not the controller's processors: they act as independent
-  controllers when you choose to play the video, visit GitHub or download from it.
+- **Google LLC** (United States) provides Google Analytics and Google Tag Manager. For the
+  analytics in section 6.5 it processes the data on the controller's behalf, as a **processor**,
+  under the Google Analytics terms and its data processing terms: this is an international
+  **transmission** (article 2.2.2.25.5.1 of Decree 1074 of 2015), which also has your express
+  authorization (article 26, letter a, of Law 1581 of 2012). Google may process these data in the
+  United States and in other countries where it operates.
+- **Google/YouTube** (when playing the video) and **GitHub** are not the controller's processors:
+  they act as independent controllers when you choose to play the video, visit GitHub or download
+  from it.
 - The controller **does not sell or transfer** personal data to third parties. Should an
   international transfer ever be needed, it would follow article 26 of Law 1581 of 2012.
 
@@ -244,6 +283,9 @@ including notifying the SIC where applicable.
 
 - **Technical data of the visit:** kept by Cloudflare for the time its policies set; the
   controller keeps no copies.
+- **Google Analytics data:** Google keeps them for the period set in the Google Analytics
+  property, which does not exceed 14 months; the `_ga` and `_ga_<id>` cookies last 2 years in your
+  browser unless you delete them or withdraw your consent.
 - **Contact messages:** kept as long as needed to answer and keep a record of the request, and
   deleted when you ask, unless there is a legal duty to keep them.
 - **Validity:** the contact message database will remain in force while the controller maintains
@@ -268,7 +310,8 @@ requested.
 
 This page also serves as the privacy notice: it identifies the controller (section 1) and
 describes the processing and its purposes (sections 6 to 8), your rights (section 12) and how to
-learn about this policy and its changes (section 17). It is linked from the footer of the site.
+learn about this policy and its changes (section 17). It is linked from the footer of the site and
+from the cookie notice, which summarizes analytics before you decide.
 
 ## 19. Language
 
@@ -276,4 +319,4 @@ This policy is published in Spanish and English. The Spanish version prevails.
 
 ---
 
-**Version 1.0** · Effective as of 9 December 2026.
+**Version 1.1** · Effective as of 9 December 2026 (version 1.0 of the same day, without Google Analytics).
