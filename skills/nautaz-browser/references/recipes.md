@@ -751,3 +751,23 @@ All reads, no lease, no `evaluate`. Numbers are CSS px; rects are document coord
   picture of both at once.
 - The viewport is compared, not the full page: scroll (`scrollTo`) and compare section by
   section with one mockup crop per section.
+
+## 34. Show a person what happened at each step (step viewer)
+
+When the user wants to look through a session step by step (what the page said, which requests
+ran, which errors appeared), record the page content too:
+
+```json
+{"method":"evidence","params":{"space":"SP","action":"start","captureFrames":true,"captureSnapshots":true}}
+{"method":"evidence","params":{"space":"SP","action":"stop"}}
+{"method":"evidence","params":{"space":"SP","action":"export","format":"html","locale":"es"}}
+```
+
+- `captureSnapshots` keeps the visible text and the accessibility rows after each mutating
+  step (no form values; typed and known secrets as `[redacted]`). Long sessions: lower
+  `maxSnapshots` or `maxSnapshotBytes`; dropped ones are counted and the «Page» tab says why.
+- Call `metrics` after loading if the «Network» tab should show request phases; without
+  network evidence the tab says the log is not part of the report.
+- Point the user at a step with its link: `report.html#paso-7` (also inside the ZIP, opened
+  from `file://`). ← / → move between steps.
+- The «Repeatable case» section carries the Playwright `.spec.ts` with a Copy button.

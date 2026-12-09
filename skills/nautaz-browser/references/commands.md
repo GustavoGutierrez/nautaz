@@ -1364,10 +1364,13 @@ world instead, behind a third key.
 ### `evidence` (lease except `status`)
 
 `action` `start`/`stop`/`status`/`export`; with `start` only: `captureFrames` (false),
-`maxEntries` 1–2000 (2000), `maxFrames` 0–200 (200), `maxFrameBytes` 1–512 MiB (64 MiB).
+`maxEntries` 1–2000 (2000), `maxFrames` 0–200 (200), `maxFrameBytes` 1–512 MiB (64 MiB),
+`captureSnapshots` (false, spec 050), `maxSnapshots` 0–200 (200), `maxSnapshotBytes`
+1 B–64 MiB (8 MiB).
 
 ```json
 {"method":"evidence","params":{"space":"SP","action":"start","captureFrames":true}}
+{"method":"evidence","params":{"space":"SP","action":"start","captureFrames":true,"captureSnapshots":true,"maxSnapshots":50}}
 {"method":"evidence","params":{"space":"SP","action":"status"}}
 {"method":"evidence","params":{"space":"SP","action":"export"}}
 {"method":"evidence","params":{"space":"SP","action":"stop"}}
@@ -1375,7 +1378,15 @@ world instead, behind a third key.
 
 While active it records every command on the space (redacted args: `type`/`fill` text,
 `promptText`, variables, lease and sensitive query values are never stored), page events and
-console errors, plus a PNG after each mutating command with `captureFrames`. `export` writes
+console errors, plus a PNG after each mutating command with `captureFrames`. With
+`captureSnapshots` each mutating command (also a failed one) keeps `snapshot` in its timeline
+entry: `url`, `title`, the visible `text` (≤ 16 000 characters, `textTruncated`) and `ax`, the
+compact accessibility rows of `snapshot mode:"ax" interactiveOnly` (`ref`, `role`, `name`,
+`states`; ≤ 200 rows, `axTruncated`; **never form values**), redacted like the rest
+(typed and known secrets become `[redacted]` even when the page echoes them). Over
+`maxSnapshots`/`maxSnapshotBytes` the entry gets `{"dropped":"maxSnapshots"}` and `counts`
+has `droppedSnapshots`/`snapshotDropReasons`; it does not move the `snapshot` delta baselines.
+`export` writes
 `<artifacts>/evidence/<session>/{timeline.json,index.html,frames/}` and returns `dir`,
 `timeline`, `viewer`, `frames`, `replayKinds`. `timeline.json#/reexecution/plan` is a derived
 F19 plan that never runs automatically: secrets appear as `${secret_N}` with an entry in
@@ -1411,6 +1422,19 @@ first. Options (only with `export`/`exportPreview`):
   «Diagnostics» section then compares lab metrics (median of each run's samples, difference,
   `partial` with the reason when one side has no data; a notice when viewport, network, CPU or
   emulation differ). Unknown session: `COMPARE_NOT_FOUND`.
+
+**Step viewer** (spec 050): the «Replay» section shows, for the selected event, the frame
+before and after it side by side (stacked below 600 px) and three tabs: «Page» (visible text
+and accessibility rows kept by `captureSnapshots`; an event that does not change the page shows
+what the previous step left, with a note), «Network» (the requests that started during or after
+the step, from the Diagnostics correlation) and «Console» (the errors linked to the step); an
+empty tab says why (no `captureSnapshots`, nothing recorded, section hidden). ← / → move between
+steps and every step has a `#paso-N` link (`report.html#paso-7` opens the report on step 7, also
+from `file://`). Page content is escaped text; the page keeps its single hashed script. The
+`share` profile also hides, in snapshots and `expect` values, the names of the files the session
+uploaded. «Repeatable case» shows the Playwright `.spec.ts` with a Copy button when the HTML
+stays under `maxHtmlBytes` (otherwise it is left out with a note; `nautaz gherkin promote
+--format playwright` writes it).
 
 **Diagnostics section** (since 0.7.0): a network waterfall on one time axis (connection,
 waiting and download phases from Resource Timing when a `metrics` call recorded them; else a
