@@ -77,8 +77,8 @@ pub const PLAYWRIGHT_MAPPINGS: [PlaywrightMapping; 17] = [
     },
     PlaywrightMapping {
         op: "upload",
-        playwright: "`page.getByLabel(field, { exact: true }).setInputFiles(path)`",
-        note: "Nautaz paths are relative to its uploads folder: make them relative to your project",
+        playwright: "`page.getByLabel(field, { exact: true }).setInputFiles(path.join(NAUTAZ_UPLOADS, file))`",
+        note: "the path is joined to `NAUTAZ_UPLOADS`, the same uploads folder Nautaz reads",
     },
     PlaywrightMapping {
         op: "drag",
@@ -216,13 +216,16 @@ const fn gap(
     }
 }
 
+/// The uploads folder variable, the same one `nautaz serve` reads.
+const UPLOADS_VAR: &str = "NAUTAZ_UPLOADS";
+
 /// The generated file and what it could not express.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlaywrightExport {
     pub text: String,
     /// `{seq, op, reason, text}` of every step written as a `nautaz:` no-equivalent comment.
     pub unsupported: Vec<Value>,
-    /// Environment variables the file reads (`NAUTAZ_SECRET_<NAME>`), in header order.
+    /// Environment variables the file reads (`NAUTAZ_SECRET_<NAME>`, `NAUTAZ_UPLOADS`), in header order.
     pub env: Vec<String>,
     /// Whether some step became `test.fixme`.
     pub fixme: bool,
@@ -454,6 +457,15 @@ impl Gen<'_> {
             Some(entry) => entry.1 = value,
             None => self.uses.push((key.to_string(), value)),
         }
+    }
+
+    /// A Nautaz uploads path (relative to its uploads folder) resolved under the same
+    /// `NAUTAZ_UPLOADS` folder at run time, so the file runs unedited.
+    fn uploads_path(&mut self, file: &str) -> String {
+        if !self.env.iter().any(|v| v == UPLOADS_VAR) {
+            self.env.push(UPLOADS_VAR.to_string());
+        }
+        format!("path.join({UPLOADS_VAR}, {})", quote(file))
     }
 
     fn secret(&mut self, name: &str) -> String {
@@ -1184,11 +1196,8 @@ impl Gen<'_> {
                     format!("Buffer.from({}, 'base64')", quote(body)),
                 ));
             } else if let Some(file) = &fulfill.body_file {
-                handler.push(
-                    "// nautaz: the body file is relative to Nautaz's uploads folder: make the path relative to this project."
-                        .into(),
-                );
-                options.push(opt("path", quote(file)));
+                let resolved = self.uploads_path(file);
+                options.push(opt("path", resolved));
             }
             handler.push(format!("await route.fulfill({});", args(&[], &options)));
         } else {
@@ -1428,14 +1437,10 @@ impl Gen<'_> {
         let mut lines = vec![format!("// #{seq} {op}")];
         if plan.is_empty() {
             if op == "upload" && params.len() == 2 {
+                let resolved = self.uploads_path(&params[0]);
                 lines.push(format!(
-                    "// nautaz: {} is relative to Nautaz's uploads folder: make it relative to this project.",
-                    params[0].replace('\n', " ")
-                ));
-                lines.push(format!(
-                    "await page.getByLabel({}, {{ exact: true }}).setInputFiles({});",
-                    quote(&params[1]),
-                    quote(&params[0])
+                    "await page.getByLabel({}, {{ exact: true }}).setInputFiles({resolved});",
+                    quote(&params[1])
                 ));
             } else if status == "omitted" {
                 lines.push(format!(
@@ -1554,11 +1559,21 @@ pub fn case_playwright(case: &Value) -> PlaywrightExport {
     ));
     out.push_str("// Review it before running it: nothing runs by itself.\n");
     if !generator.env.is_empty() {
-        out.push_str(
-            "// Required environment variables (the same as `nautaz gherkin --secret NAME=…`):\n",
-        );
+        if generator.env.iter().any(|v| v != UPLOADS_VAR) {
+            out.push_str(
+                "// Required environment variables (the same as `nautaz gherkin --secret NAME=…`):\n",
+            );
+        } else {
+            out.push_str("// Required environment variables:\n");
+        }
         for var in &generator.env {
-            out.push_str(&format!("//   {var}\n"));
+            if var == UPLOADS_VAR {
+                out.push_str(&format!(
+                    "//   {var} (the folder with the files to upload, as for `nautaz serve`)\n"
+                ));
+            } else {
+                out.push_str(&format!("//   {var}\n"));
+            }
         }
     }
     if !generator.unsupported.is_empty() {
@@ -1567,7 +1582,11 @@ pub fn case_playwright(case: &Value) -> PlaywrightExport {
             generator.unsupported.len()
         ));
     }
-    out.push_str("import { test, expect } from '@playwright/test';\n\n");
+    out.push_str("import { test, expect } from '@playwright/test';\n");
+    if generator.env.iter().any(|v| v == UPLOADS_VAR) {
+        out.push_str("import * as path from 'node:path';\n");
+    }
+    out.push('\n');
     if !generator.uses.is_empty() {
         out.push_str(&format!("test.use({});\n\n", object(&generator.uses)));
     }

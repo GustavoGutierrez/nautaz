@@ -65,7 +65,7 @@ Fuera:
 | --- | --- | --- |
 | P01 | `promote --format playwright` escribe `<nombre>.spec.ts` con un `test()` por caso, importando solo `@playwright/test`. | El archivo compila con `tsc --noEmit` y corre con `npx playwright test` sin cambios. |
 | P02 | Localizadores: `role`+`name` → `page.getByRole(role, { name, exact })`, con `exact` igual a la regla de nombre de Nautaz (U1 de la 025); `text` → `page.getByText`; `selector` → `page.locator`. | Cada forma se cubre en TDD y en el E2E. Un caso que en Gherkin era `selectorOnly` se exporta a Playwright. |
-| P03 | Acciones: `navigate` → `page.goto` (relativa si hay `base_url`, que pasa a `baseURL`); `click` (botón, doble clic, modificadores); `fill`; `type` → `pressSequentially`; `clear` → `fill('')`; `press` → `keyboard.press`; `select` → `selectOption`; `check`/`uncheck`; `hover`; `drag` → `dragTo`; `upload` → `setInputFiles` con rutas relativas al proyecto. | Tabla de correspondencias en la documentación, generada de la misma lista que usa el generador. |
+| P03 | Acciones: `navigate` → `page.goto` (relativa si hay `base_url`, que pasa a `baseURL`); `click` (botón, doble clic, modificadores); `fill`; `type` → `pressSequentially`; `clear` → `fill('')`; `press` → `keyboard.press`; `select` → `selectOption`; `check`/`uncheck`; `hover`; `drag` → `dragTo`; `upload` → `setInputFiles` con la ruta unida a `NAUTAZ_UPLOADS`. | Tabla de correspondencias en la documentación, generada de la misma lista que usa el generador. |
 | P04 | Aserciones `expect`: `text`, `url`, `title`, `count`, `state`, `value`, `attribute` → `toContainText`/`toHaveURL`/`toHaveTitle`/`toHaveCount`/`toBeVisible`… /`toHaveValue`/`toHaveAttribute`, con `not` → `.not`. `screenshot` → `toHaveScreenshot` con un comentario: la referencia se crea con `--update-snapshots`, porque las de Nautaz no son intercambiables. | El caso rojo de la fixture falla en Playwright en la misma aserción que en Nautaz. |
 | P05 | Esperas: `wait load`/`url` → `waitForLoadState`/`waitForURL`; `wait text`/`selector`/`role` → `expect(...).toBeVisible()`. `networkQuiet` → `waitForLoadState('networkidle')`, marcado con un comentario porque la semántica difiere. | Ninguna espera se descarta en silencio. |
 | P06 | Secretos: `${secret_NAME}` → `process.env.NAUTAZ_SECRET_NAME`, la misma variable que usa `nautaz gherkin`. El archivo empieza con la lista de variables necesarias. | Ningún valor secreto aparece en el `.spec.ts` (crudo, URL-encoded, JSON ni base64), con la batería de la 044-B. |
@@ -167,6 +167,11 @@ Decisiones y diferencias respecto al texto de los requisitos:
 - `select` y `upload` usan el campo del paso promovido (`page.getByLabel(campo, { exact: true })`),
   porque en el plan solo llevan una ref. Un `clear` del plan siempre lleva ref: queda como
   «sin equivalente».
+- Archivos (2026-12-09): la ruta de un `upload` y el `fulfill.bodyFile` de `route` son relativas a
+  la carpeta de subidas de Nautaz; el archivo generado las une a `process.env.NAUTAZ_UPLOADS`
+  (la misma variable de `nautaz serve`, en la cabecera y exigida al cargar) con
+  `import * as path from 'node:path'`, que solo se añade cuando hay archivos. Así corre sin
+  editarlo; antes quedaban con un comentario para cambiar la ruta a mano.
 - Un nombre sin rol (`{name}`) va a `getByText` en elementos y a `getByLabel` en campos: Playwright
   no tiene «cualquier rol con este nombre».
 - `check`/`uncheck`: `promote` no los produce (el caso pulsa la casilla), así que no hay

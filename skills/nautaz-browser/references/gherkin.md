@@ -358,6 +358,9 @@ NAUTAZ_SECRET_EMAIL=… NAUTAZ_SECRET_PASSWORD=… npx playwright test tests/che
 - Secrets: `${secret_NAME}` → `process.env.NAUTAZ_SECRET_NAME`, the variables `nautaz gherkin`
   reads. The header lists them and the file throws at load when one is unset; no value is
   ever written.
+- Files: an `upload` path or a `route` `fulfill.bodyFile` is relative to Nautaz's uploads
+  folder, so the file joins it to `process.env.NAUTAZ_UPLOADS` (the same variable `nautaz serve`
+  reads, listed in the header): set it to the folder with those files and the test runs unedited.
 - Nothing is dropped silently: a step Playwright cannot express is a
   `// nautaz: #SEQ op has no equivalent (reason)` comment, plus `test.fixme(true, …)` when
   skipping it changes what the test checks (refs, audit, evaluate, CPU or network throttling,
@@ -383,7 +386,7 @@ The mapping, generated from the list the exporter uses:
 | `clear` | `locator.fill('')` | without a ref: the focused element |
 | `press` | `page.keyboard.press(key)` | same key names (`Enter`, `Shift+Tab`) |
 | `select` | `page.getByLabel(field, { exact: true }).selectOption(…)` | by `label` or `value`; the field is the accessible name of the promoted step |
-| `upload` | `page.getByLabel(field, { exact: true }).setInputFiles(path)` | Nautaz paths are relative to its uploads folder: make them relative to your project |
+| `upload` | `page.getByLabel(field, { exact: true }).setInputFiles(path.join(NAUTAZ_UPLOADS, file))` | the path is joined to `NAUTAZ_UPLOADS`, the same uploads folder Nautaz reads |
 | `drag` | `from.dragTo(to)` | two coordinates → `page.mouse` move/down/move/up with `steps` |
 | `scrollTo` | `locator.scrollIntoViewIfNeeded()` | coordinates and edges → `window.scrollTo` through `page.evaluate` |
 | `scrollBy` | `window.scrollBy(dx, dy)` through `page.evaluate` |  |

@@ -205,9 +205,51 @@ fn p03_fill_type_select_and_upload_use_the_case_field() {
     );
     has(
         text,
-        "await page.getByLabel('Attach', { exact: true }).setInputFiles('report.pdf');",
+        "await page.getByLabel('Attach', { exact: true }).setInputFiles(path.join(NAUTAZ_UPLOADS, 'report.pdf'));",
     );
     assert!(export.unsupported.is_empty(), "{:?}", export.unsupported);
+}
+
+#[test]
+fn p03_upload_and_body_file_resolve_under_nautaz_uploads() {
+    // Nautaz upload paths are relative to its uploads folder (`NAUTAZ_UPLOADS`): the file
+    // reads the same variable, so it runs unedited wherever that folder is set.
+    let timeline = json!({"schema": EVIDENCE_SCHEMA, "session": "abcdef12-0000", "space": "s1",
+    "entries": [
+        {"seq": 1, "kind": "command", "op": "upload", "args": {"files": ["docs/report.pdf"]},
+         "ok": true, "durationMs": 10, "atMs": 1, "data": {"target": {"role": "button", "name": "Attach"}}},
+    ]});
+    let export = case_playwright(&promote_case(&timeline, &PromoteOptions::default()).unwrap());
+    let text = &export.text;
+    has(text, "import * as path from 'node:path';");
+    has(
+        text,
+        "//   NAUTAZ_UPLOADS (the folder with the files to upload, as for `nautaz serve`)",
+    );
+    has(
+        text,
+        "const NAUTAZ_UPLOADS = requiredEnv('NAUTAZ_UPLOADS', process.env.NAUTAZ_UPLOADS);",
+    );
+    has(
+        text,
+        "setInputFiles(path.join(NAUTAZ_UPLOADS, 'docs/report.pdf'));",
+    );
+    assert!(!text.contains("make it relative"), "{text}");
+    assert!(!text.contains("test.fixme"), "{text}");
+    assert_eq!(export.env, vec!["NAUTAZ_UPLOADS".to_string()]);
+
+    let text = ts(vec![json!({"op": "route", "action": "add",
+        "rule": {"url": "**/a.json", "fulfill": {"status": 200, "bodyFile": "mocks/a.json"}}})]);
+    has(&text, "path: path.join(NAUTAZ_UPLOADS, 'mocks/a.json')");
+    has(&text, "import * as path from 'node:path';");
+    assert!(!text.contains("make the path relative"), "{text}");
+
+    // Without files nothing else is imported (P01).
+    let text = ts(vec![json!({"op": "navigate", "url": "${baseUrl}/"})]);
+    assert!(
+        !text.contains("node:path") && !text.contains("NAUTAZ_UPLOADS"),
+        "{text}"
+    );
 }
 
 #[test]
