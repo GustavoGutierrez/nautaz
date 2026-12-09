@@ -1605,6 +1605,9 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "maxEntries",
                     "maxFrames",
                     "maxFrameBytes",
+                    "captureSnapshots",
+                    "maxSnapshots",
+                    "maxSnapshotBytes",
                     "lease",
                     "report",
                 ],
@@ -1657,6 +1660,9 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
                     "maxEntries",
                     "maxFrames",
                     "maxFrameBytes",
+                    "captureSnapshots",
+                    "maxSnapshots",
+                    "maxSnapshotBytes",
                     "lease",
                 ],
             );
@@ -2013,6 +2019,22 @@ mod tests {
         assert_eq!(evidence.method, "evidence");
         assert_eq!(evidence.params.as_ref().unwrap()["action"], "start");
         assert_eq!(evidence.params.as_ref().unwrap()["captureFrames"], true);
+        // Spec 050 (V01): page snapshots per step over MCP too.
+        let snapshots = map_tool_call(
+            "inspect",
+            &json!({"action":"evidence","space":"s","evidenceAction":"start",
+                    "captureSnapshots":true,"maxSnapshots":5,"maxSnapshotBytes":4096}),
+        )
+        .unwrap();
+        let params = snapshots.params.as_ref().unwrap();
+        assert_eq!(params["captureSnapshots"], true);
+        assert_eq!(params["maxSnapshots"], 5);
+        assert_eq!(params["maxSnapshotBytes"], 4096);
+        let schema = tool_definitions().to_string();
+        assert!(
+            schema.contains("captureSnapshots"),
+            "inspect lists captureSnapshots"
+        );
         assert!(map_tool_call("inspect", &json!({"action":"evidence","space":"s"})).is_err());
         let assets = map_tool_call("inspect", &json!({"action":"assets","space":"s"})).unwrap();
         assert_eq!(assets.method, "assets");
@@ -3329,6 +3351,8 @@ mod tests {
         // under the same cap.
         // Spec 049 (canopy `diagnose`/`spacing`/`cascade`/`annotate`/`reference` in the two
         // canopy action enums) adds 98: 14 803 bytes, so the cap rises to 14 850.
+        // Spec 050 (inspect `captureSnapshots`) adds 38: 14 841 bytes, under the same cap;
+        // `maxSnapshots`/`maxSnapshotBytes` are accepted but not listed (defaults fit).
         for tool in tool_definitions().as_array().unwrap() {
             println!(
                 "{} {}",

@@ -7053,8 +7053,75 @@ impl Engine {
         {
             self.capture_evidence_frame(&space, seq, baseline);
         }
+        // Spec 050 (V01): the page after every mutating command (also a failed one: what
+        // the page showed is what explains the failure).
+        if let Some(seq) = seq
+            && nautaz_protocol::evidence_command_has_effects(&op, &wire["params"])
+            && self
+                .evidence
+                .get(&space)
+                .is_some_and(|r| r.config.capture_snapshots)
+        {
+            self.capture_evidence_snapshot(&space, seq);
+        }
         self.harvest_evidence(&space);
         result
+    }
+    /// Spec 050 (V01): visible text and the compact AX rows of the page, redacted (form
+    /// values never read; known secrets scrubbed) and bounded by the session's limits. The
+    /// snapshot baselines of `snapshot delta` are not touched.
+    fn capture_evidence_snapshot(&mut self, space: &str, seq: u64) {
+        let (Some(page), Some(recorder)) = (self.pages.get(space), self.evidence.get_mut(space))
+        else {
+            return;
+        };
+        if let Err(reason) = recorder.snapshot_slot() {
+            recorder.drop_snapshot(seq, reason);
+            return;
+        }
+        let text_query = TextQuery {
+            space: space.to_string(),
+            max_chars: (nautaz_protocol::MAX_EVIDENCE_SNAPSHOT_TEXT_CHARS as u32 + 1)
+                .min(nautaz_protocol::MAX_CONTENT_MAX_CHARS),
+            ..TextQuery::default()
+        };
+        let text = take_text(page, &text_query).map(|mut text| {
+            let surface = page.shared.lock().unwrap();
+            let status = surface.state.to_json(surface.frame.generation);
+            text["url"] = status["url"].clone();
+            text["title"] = status["title"].clone();
+            text
+        });
+        let ax_query = SnapshotQuery {
+            mode: SnapshotMode::Ax,
+            interactive_only: true,
+            include_values: false,
+            limit: nautaz_protocol::MAX_EVIDENCE_SNAPSHOT_AX_ROWS as u32 + 1,
+            ..SnapshotQuery::default()
+        };
+        let ax = ax::collect_ax_snapshot(page, &ax_query).map(|collection| {
+            build_snapshot_window(
+                collection.nodes,
+                &ax_query,
+                collection.scan,
+                MAX_SNAPSHOT_BYTES,
+            )
+        });
+        if let (Err(text_error), Err(_)) = (&text, &ax) {
+            recorder.drop_snapshot(seq, &text_error.code);
+            return;
+        }
+        let mut snapshot = nautaz_protocol::evidence_page_snapshot(
+            text.as_ref().map_err(|e| e.code.as_str()),
+            ax.as_ref().map_err(|e| e.code.as_str()),
+        );
+        page.shared
+            .lock()
+            .unwrap()
+            .state
+            .secrets
+            .scrub_value(&mut snapshot);
+        recorder.attach_snapshot(seq, snapshot);
     }
     fn harvest_evidence(&mut self, space: &str) {
         let (Some(page), Some(recorder)) = (self.pages.get(space), self.evidence.get_mut(space))
@@ -7555,6 +7622,9 @@ impl Engine {
                     max_entries,
                     max_frames,
                     max_frame_bytes,
+                    capture_snapshots,
+                    max_snapshots,
+                    max_snapshot_bytes,
                     lease,
                     ..
                 } = command
@@ -7564,7 +7634,8 @@ impl Engine {
                 self.evidence_command(
                     space,
                     action,
-                    EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes),
+                    EvidenceConfig::new(capture_frames, max_entries, max_frames, max_frame_bytes)
+                        .with_snapshots(capture_snapshots, max_snapshots, max_snapshot_bytes),
                     lease,
                     request,
                 )
