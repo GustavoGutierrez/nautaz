@@ -132,7 +132,18 @@ export interface Copy {
   };
   safety: { title: string; lead: string; items: { title: string; text: string }[] };
   download: DownloadCopy;
-  footer: { tagline: string; license: string; font: string; repo: string; releases: string };
+  footer: {
+    tagline: string;
+    license: string;
+    font: string;
+    repo: string;
+    releases: string;
+    /** Legal pages (privacy.md and terms.md in each locale). */
+    privacy: string;
+    privacyHref: string;
+    terms: string;
+    termsHref: string;
+  };
 }
 
 const en: Copy = {
@@ -473,6 +484,10 @@ const en: Copy = {
     font: "Manrope is used under the SIL Open Font License 1.1.",
     repo: "Repository",
     releases: "Releases",
+    privacy: "Privacy Policy",
+    privacyHref: "/privacy",
+    terms: "Terms of Use",
+    termsHref: "/terms",
   },
 };
 
@@ -816,6 +831,10 @@ Escenario: Teclado y espera
     font: "Manrope se usa bajo la SIL Open Font License 1.1.",
     repo: "Repositorio",
     releases: "Versiones",
+    privacy: "Política de privacidad",
+    privacyHref: "/es/privacy",
+    terms: "Términos y condiciones",
+    termsHref: "/es/terms",
   },
 };
 

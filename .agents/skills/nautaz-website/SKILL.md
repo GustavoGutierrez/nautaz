@@ -50,6 +50,7 @@ Cargo). Se construye con VitePress y la sirven los *static assets* de Cloudflare
 | `website/.vitepress/theme/release.data.ts` | Datos de descarga: el `latest.json` del último release, leído al compilar; sin red, con el repo privado o sin el asset, usa `website/data/latest.fallback.json` |
 | `website/.vitepress/theme/components/DownloadSection.vue` | Sección de descarga: todos los paquetes en el HTML; el sistema del visitante (`data-os`/`data-arch`/`data-distro` en `<html>`, script en `config.ts` antes del primer pintado) solo decide el recomendado, con CSS |
 | `website/docs/`, `website/es/docs/` | Documentación (`/docs`, `/es/docs`): las mismas páginas en EN y ES, con `title` y `description` en el frontmatter |
+| `website/privacy.md`, `website/terms.md`, `website/es/privacy.md`, `website/es/terms.md` | Política de privacidad y términos de uso (`/privacy`, `/terms`, `/es/privacy`, `/es/terms`) bajo la ley colombiana; el español prevalece. Layout de documentación sin barra lateral (`pageClass: nz-legal`, `isLegal` en `theme/docs.ts`), con el pie del sitio; enlazadas desde el pie (`footer.privacy`/`terms` en `content.ts`). Cambiar el texto = nueva versión y fecha al final de ambas páginas |
 | `website/public/` | Favicons, manifest, `robots.txt`, `og-{en,es}.png`, marca, fuente, capturas |
 | `website/og/` | Fuente de las imágenes OG (`build-og.py` → SVG → PNG con Inkscape) |
 | `website/wrangler.jsonc` | Worker `nautaz-website`, dominio propio `nautaz.dev` |

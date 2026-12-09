@@ -2134,6 +2134,12 @@ html.motion .nz-page--mobile {
   font-size: 0.875rem;
 }
 
+.nz-footer__legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+}
+
 @media (max-width: 47.99rem) {
   .nz-footer__inner {
     grid-template-columns: 1fr;

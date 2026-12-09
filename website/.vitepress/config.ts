@@ -1,12 +1,13 @@
 import { type DefaultTheme, defineConfig, type HeadConfig } from "vitepress";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isDocs } from "./theme/docs";
+import { isDocs, isLegal, LEGAL_PAGES, usesDocsLayout } from "./theme/docs";
 
 /**
  * VitePress config for nautaz.dev: an English landing page at `/` and its Spanish twin at
  * `/es` (`layout: landing`), plus the documentation under `/docs` and `/es/docs`, which uses
- * VitePress' default docs layout with a sidebar (see theme/Layout.vue).
+ * VitePress' default docs layout with a sidebar (see theme/Layout.vue), and the legal pages
+ * (`/privacy`, `/terms` and their Spanish twins under `/es`) in the same layout without one.
  */
 
 const SITE = "https://nautaz.dev";
@@ -279,16 +280,19 @@ export default defineConfig({
       "if(matchMedia('(prefers-reduced-motion: no-preference)').matches)document.documentElement.classList.add('motion')",
     ],
   ],
-  // Doc pages: "<page title> · Nautaz docs" (the landing keeps its own full title).
+  // Doc pages: "<page title> · Nautaz docs"; legal pages: "<page title> · Nautaz Browser" (the
+  // landing keeps its own full title).
   transformPageData(pageData) {
     if (isDocs(pageData.relativePath)) {
       pageData.titleTemplate = localeOf(pageData.relativePath) === "es" ? ":title · Documentación de Nautaz" : ":title · Nautaz docs";
+    } else if (isLegal(pageData.relativePath)) {
+      pageData.titleTemplate = ":title · Nautaz Browser";
     }
   },
   transformHead({ pageData, title: pageTitle, description: pageDescription }) {
     if (pageData.isNotFound) return [["meta", { name: "robots", content: "noindex" }]];
     const locale = localeOf(pageData.relativePath);
-    const docs = isDocs(pageData.relativePath);
+    const docs = usesDocsLayout(pageData.relativePath);
     const title = docs ? pageTitle : meta[locale].title;
     const description = docs ? pageDescription : meta[locale].description;
     const ogAlt = meta[locale].ogAlt;
@@ -326,21 +330,26 @@ export default defineConfig({
   // The default theme's icon stylesheet is only used by the docs layout (language menu, social
   // links, sidebar chevrons); the landing has no such icons, so it skips the request.
   transformHtml(code, _id, { pageData }) {
-    if (isDocs(pageData.relativePath)) return code;
+    if (usesDocsLayout(pageData.relativePath)) return code;
     return code.replace(/\s*<link rel="preload stylesheet" href="\/vp-icons\.css" as="style">/, "");
   },
-  // Docs pages link the docs layout's stylesheet up front: the layout is an async chunk whose
-  // CSS VitePress would otherwise only load after hydration (an unstyled first paint).
+  // Docs and legal pages link the docs layout's stylesheet up front: the layout is an async
+  // chunk whose CSS VitePress would otherwise only load after hydration (an unstyled first paint).
   async buildEnd({ outDir }) {
     const css = (await readdir(join(outDir, "assets"))).find((name) => /^DocsLayout\.[\w-]+\.css$/.test(name));
     if (!css) throw new Error("docs layout stylesheet not found in the build");
     const link = `<link rel="stylesheet" href="/assets/${css}">`;
+    const files: string[] = [];
     for (const dir of ["docs", "es/docs"]) {
       for (const name of await readdir(join(outDir, dir))) {
-        if (!name.endsWith(".html")) continue;
-        const file = join(outDir, dir, name);
-        await writeFile(file, (await readFile(file, "utf8")).replace("</head>", `${link}</head>`));
+        if (name.endsWith(".html")) files.push(join(outDir, dir, name));
       }
+    }
+    for (const dir of ["", "es"]) {
+      for (const page of LEGAL_PAGES) files.push(join(outDir, dir, page.replace(/\.md$/, ".html")));
+    }
+    for (const file of files) {
+      await writeFile(file, (await readFile(file, "utf8")).replace("</head>", `${link}</head>`));
     }
   },
   sitemap: {
