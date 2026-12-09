@@ -1,6 +1,6 @@
 # 050 — Exportar casos a Playwright y visor de la ejecución paso a paso
 
-> **Estado:** in-progress — 2026-12-09 — Fase A (P01–P09, exportar a Playwright) implementada y verificada (ver «Evidencia de la fase A»). Fase B (V01–V05, visor paso a paso) pendiente. D1–D3 decididas.
+> **Estado:** done — 2026-12-09 — Fase A (P01–P09, exportar a Playwright) y fase B (V01–V05 y D3, visor paso a paso) implementadas y verificadas (ver «Evidencia de la fase A» y «Evidencia de la fase B»). D1–D3 decididas.
 
 ## Problema
 
@@ -186,6 +186,98 @@ Hallazgo fuera del alcance: `promote` (044-B) prefiere el rol y nombre del eleme
 `selector` grabado. Para elementos cuyo nombre en Nautaz sale del contenido pero no en ARIA
 (p. ej. `listitem` «Nautaz T-shirt × 1»), Playwright no lo encuentra y `nautaz gherkin` da
 `AMBIGUOUS_ELEMENT` (lista y elemento). Se vio con un `hover` sobre `ul li` y se quitó del E2E.
+
+## Evidencia de la fase B (2026-12-09)
+
+Rama `spec-050-viewer` (desde `develop` 8e223bd). Binario `--features cef-engine,recording`
+(debug), Linux, sin `DISPLAY` salvo `e2e_s2_evidence.py` (pide `DISPLAY`; arranca con `--service`,
+sin ventana).
+
+- **V01** `crates/nautaz-protocol/src/evidence.rs`: `validate_evidence_snapshots` (opciones solo
+  con `start`; `maxSnapshots` 0–200, por defecto 200; `maxSnapshotBytes` 1 B–64 MiB, por defecto
+  8 MiB), `EvidenceConfig::with_snapshots`, `EvidenceEntry.snapshot`, `snapshot_slot`/
+  `attach_snapshot`/`drop_snapshot` con `snapshots`/`snapshotBytes`/`droppedSnapshots`/
+  `snapshotDropReasons` en `counts` y `truncated`, y `evidence_page_snapshot` (`url`, `title`,
+  `text` ≤ 16 000 caracteres con `textTruncated`, filas `ax` `ref`/`role`/`name`/`states` ≤ 200
+  con `axTruncated`; nunca valores ni rectángulos; una mitad que falla queda como
+  `textError`/`axError`). TDD en `evidence_tests.rs` (4 tests, rojos antes de implementar).
+  Motor (`crates/nautaz-cef/src/engine.rs`, `capture_evidence_snapshot`): tras cada comando con
+  efectos, `take_text` + `collect_ax_snapshot` (`interactiveOnly`, sin valores, sin tocar las
+  líneas base de `delta`), los secretos del espacio fuera y `attach_snapshot`. MCP `inspect
+  evidence` acepta `captureSnapshots`/`maxSnapshots`/`maxSnapshotBytes`; solo el primero está en
+  el esquema (catálogo 14 803 → 14 841 B, tope 14 850).
+- **V02/V03/V04** `report/render.rs` + `report/render_viewer.rs` (`StepViewer`) +
+  `templates/report_v1_parts.html`/`.css`/`.js`: par «Antes»/«Después» (el fotograma anterior es
+  el último grabado antes del evento; apilado por debajo de 600 px), pestañas «Página»/«Red»/
+  «Consola» con ARIA (`tablist`, ←/→ entre pestañas) y un bloque por paso referido por
+  atributos `data-page`/`data-net`/`data-con` (el contenido no se repite por evento); cada
+  pestaña vacía dice por qué (`captureSnapshots` apagado, descartada con su motivo, ningún paso
+  anterior, ninguna petición, consola sin errores, sección oculta). Un evento que no cambia la
+  página muestra la del último paso con una nota. ←/→ entre pasos (fuera de campos y
+  pestañas), enlace `#paso-N` en cada paso (fragmento de `document.URL` al cargar y
+  `hashchange`), un solo script con su hash; el test prohíbe `fetch(`, `XMLHttpRequest`,
+  `location`, `window.open`, `eval(`, `innerHTML`, `insertAdjacentHTML`, `new Function` e
+  `import(`. Textos en/es en `i18n.rs`.
+- **V05** `report/model.rs`: con `share`, los nombres de los archivos que manejó la sesión
+  (`files`/rutas de los argumentos y su raíz si tiene ≥ 4 caracteres) y el prefijo
+  `C:\fakepath\` salen de todas las cadenas de pasos, eventos, aserciones y caso (texto y
+  nombres de las instantáneas, `actual` de `expect`); la URL de la instantánea pasa por
+  `redact_display_url`. TDD en `model_tests.rs` con la batería de la 044-A (crudo, URL, JSON,
+  base64 en tres fases) sobre el modelo y sobre el HTML.
+- **D3** «Caso repetible» muestra el `.spec.ts` de `case_playwright` con un botón Copiar
+  (`navigator.clipboard`, si no selección + `execCommand`) en el mismo script; si la página
+  supera `maxHtmlBytes` se vuelve a componer sin él y con una nota.
+- Goldens `report/golden/report_{en,es}.html` regenerados a propósito y revisados (fixture con
+  una instantánea con `<img onerror>` escapado y otra descartada por `maxSnapshotBytes`;
+  nueva nota «1 page snapshots were not kept»; redacciones 4 → 6). Reglas de `vocab.rs` y de
+  contraste de marca sin cambios. Tests de render nuevos: `v02_…`, `v03_…`, `v04_…`, `d3_…`.
+- `cargo test --locked`: **1100** en verde (106 raíz + 2 arquitectura + 3 contrato + 49 import +
+  174 interfaces + 566 protocolo + 153 runtime + 12 theme + 35 update). `cargo fmt --all
+  --check`, `cargo clippy --locked -p nautaz-protocol -p nautaz-interfaces --all-targets -- -D
+  warnings` y `cargo clippy --locked -p nautaz -p nautaz-cef --features
+  nautaz/cef-engine,nautaz/recording -- -D warnings` limpios.
+- **E2E** `env -u DISPLAY -u WAYLAND_DISPLAY python3 examples/e2e_s3_viewer050.py
+  target/debug/nautaz --shots DIR`: **31 PASS / 0 FAIL**. Fixture local que repite en pantalla
+  la contraseña escrita y un secreto de `plan`, adjunta un archivo y lanza una petición y un
+  error de consola al pulsar. Comprueba: instantánea en cada comando mutador y en ninguno de
+  solo lectura; texto, título y controles sin valores; contraseña y secreto como `[redacted]`
+  dentro de la instantánea; `maxSnapshots:1` guarda una y cuenta dos con su motivo; 201 →
+  `INVALID_ARGUMENT`; sin la opción no se guarda nada; par de fotogramas; `#paso-N` en cada
+  paso; un script; `.spec.ts` con Copiar; el nombre del archivo subido fuera del informe
+  `share`; pestañas en/es y motivos; `report.html#paso-N` abre en el paso; «Red» con la
+  petición del clic, «Consola» con su error; → y ← entre pasos; nota de un paso que no cambia
+  la página; motivo de «Red» vacía; sin fotograma anterior en el primer paso; sin errores de
+  consola (CSP) ni peticiones salvo el propio informe; sin `captureSnapshots` la pestaña dice
+  cómo activarlo; el ZIP abierto desde `file://` en Chrome headless con `#paso-N` selecciona el
+  paso y muestra su bloque sin violaciones de CSP; ni la contraseña ni el secreto en
+  `timeline.json`, `report-en.html`, `report-es.html`, el ZIP ni sus entradas (crudo, URL,
+  JSON, base64). Capturas revisadas (reproducción en/es claro/oscuro, 420 px, «Red» oscuro,
+  «Consola» claro, «Caso repetible»); corregido tras verlas: el `#N` de un paso fallido bajaba
+  de línea, el texto visible doblaba la altura con líneas en blanco y no se ajustaba a 420 px,
+  el tiempo partía «5,4 s» y el botón Copiar tapaba la barra de desplazamiento.
+- **Regresiones**: `e2e_s3_replay044b.py` 27/0, `e2e_s3_report044.py` 44/0,
+  `e2e_s3_playwright050.py` 17/0, `e2e_s3_diag044c.py` 28/0 (el script tiene 28
+  comprobaciones), `e2e_s2_mcp.py --headless` 114/114, `e2e_s2_evidence.py` 21/21 (tras añadir
+  las tres opciones nuevas al `config` esperado de `start`).
+- `skills/nautaz-browser/scripts/check_examples.py` con un binario sin CEF: 577 ejemplos, 0 fallos;
+  `skills/nautaz-browser.zip` regenerado; web `pnpm build` en verde (sin desplegar).
+
+Decisiones y diferencias respecto al texto de los requisitos:
+
+- Las instantáneas se toman tras cada comando **con efectos, también si falló** (un clic que
+  no llega a su destino deja la página que hay que mirar); los fotogramas siguen tomándose solo
+  tras los que terminaron bien.
+- Nunca se guardan valores de campos (`include_values:false`), ni siquiera los no sensibles:
+  el contenido de un formulario queda en el texto visible solo si la página lo muestra, y
+  entonces pasa por la redacción por valor.
+- Por MCP, `maxSnapshots`/`maxSnapshotBytes` se aceptan pero no figuran en el esquema, para no
+  pasar el tope del catálogo; los valores por defecto bastan en la práctica.
+- V05 va más allá de las instantáneas: el perfil `share` quita los nombres de archivo de toda
+  cadena del informe (el E2E lo encontró en el `actual` de un `expect` que leía la misma página).
+- «Red» usa la correlación de la 044-C, que solo existe con evidencia de red en el informe: si
+  la sección de red está oculta o no hay diagnóstico, la pestaña lo dice en lugar de inventar.
+- El ancla `#paso-N` usa la misma palabra en los dos idiomas, para que un enlace compartido
+  sirva con cualquier informe.
 
 ## Dependencias y riesgos
 
