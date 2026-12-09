@@ -76,8 +76,9 @@ Solo specs y ADRs cerrados. La documentación operativa y los registros de evide
 | 048 | [Linux: validación de escritorio, canal firmado y benchmark ampliado](backlog/048-seguimiento-linux-release-y-benchmark.md) | Seguimiento de F39 (Ubuntu limpio, AppArmor y backend de escritorio), F46 (canal firmado) y F48 (tokens, éxito y fidelidad) |
 | 050 | [Exportar casos a Playwright y visor de la ejecución paso a paso](backlog/050-exportar-playwright-y-visor-de-pasos.md) | Propuesta (2026-12-09) tras el análisis competitivo: `promote --format playwright` y reproducción con antes/después, página, red y consola por paso |
 | 051 | [Insights de rendimiento, heap snapshots y errores con source maps](backlog/051-insights-de-rendimiento-memoria-y-errores.md) | Propuesta (2026-12-09): atribución de LCP/CLS/INP, comando `insights` con hallazgos, *stack traces* resueltos con source maps y *heap snapshots* bajo política; D1 decide Lighthouse |
+| 052 | [Bóveda de credenciales con inicio de sesión por nombre](backlog/052-boveda-de-credenciales.md) | Propuesta (2026-12-09): almacén cifrado con la clave del Secret Service, `login` por nombre sin que el agente vea el valor, ligado al origen frente a la inyección de prompts, TOTP, gestión solo por el usuario |
 
-Siguiente ID libre: **052**. Los IDs 035, 037 y 038 quedaron sin usar (la 031 se cerró sin seguimiento y no usó la 037; la 032 tampoco necesitó la 038) y no se reasignan; la 039 se cerró sin seguimiento propio.
+Siguiente ID libre: **053**. Los IDs 035, 037 y 038 quedaron sin usar (la 031 se cerró sin seguimiento y no usó la 037; la 032 tampoco necesitó la 038) y no se reasignan; la 039 se cerró sin seguimiento propio.
 
 ### Mapa de capacidades pendientes (2026-12-06)
 
