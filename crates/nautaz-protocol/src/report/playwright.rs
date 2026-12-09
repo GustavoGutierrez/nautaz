@@ -1391,7 +1391,15 @@ impl Gen<'_> {
             .push(json!({"seq": seq, "op": op, "reason": gap.reason, "text": gap.text}));
     }
 
-    fn emit(&mut self, lines: Vec<String>) {
+    fn emit(&mut self, mut lines: Vec<String>) {
+        // The `// #N op` marker is redundant when the step is only its `nautaz:` note.
+        if lines.len() > 1
+            && lines[1..]
+                .iter()
+                .all(|l| l.starts_with("// nautaz: #") || l.starts_with("test.fixme("))
+        {
+            lines.remove(0);
+        }
         for line in lines {
             if line.starts_with("await ") {
                 self.statements += 1;
