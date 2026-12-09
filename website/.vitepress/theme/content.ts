@@ -132,7 +132,21 @@ export interface Copy {
   };
   safety: { title: string; lead: string; items: { title: string; text: string }[] };
   download: DownloadCopy;
-  footer: { tagline: string; license: string; font: string; repo: string; releases: string };
+  footer: {
+    tagline: string;
+    license: string;
+    font: string;
+    repo: string;
+    releases: string;
+    /** Legal pages (privacy.md and terms.md in each locale). */
+    privacy: string;
+    privacyHref: string;
+    terms: string;
+    termsHref: string;
+    cookies: string;
+  };
+  /** Analytics consent banner (components/ConsentBanner.vue). */
+  consent: { title: string; text: string; policy: string; accept: string; reject: string };
 }
 
 const en: Copy = {
@@ -344,12 +358,12 @@ const en: Copy = {
     shots: [
       {
         file: "overview-console",
-        alt: "Five real sites, one in a 390 by 844 mobile viewport, tiled in the Nautaz workspace with the console inspector open",
+        alt: "Five real sites, one in a 390 by 844 mobile viewport, tiled in the Nautaz workspace with spaces opened by Claude Code and Codex and the console inspector open",
         caption: "Five isolated spaces on real sites, each with favicon, security state, RAM and viewport.",
       },
       {
         file: "canopy-measure",
-        alt: "Canopy overlays on rust-lang.org: column grid, page rulers, breakpoints and a measured box",
+        alt: "Canopy on rust-lang.org: page rulers, 48px spacing rulers between links and columns, and a 24px measurement",
         caption: "Canopy draws grids, rulers and measurements for agents and for you.",
       },
       {
@@ -473,6 +487,18 @@ const en: Copy = {
     font: "Manrope is used under the SIL Open Font License 1.1.",
     repo: "Repository",
     releases: "Releases",
+    privacy: "Privacy Policy",
+    privacyHref: "/privacy",
+    terms: "Terms of Use",
+    termsHref: "/terms",
+    cookies: "Cookie preferences",
+  },
+  consent: {
+    title: "Analytics cookies",
+    text: "If you accept, we use Google Analytics (Google LLC, United States) to measure visits: it sets cookies and sends usage data from this browser to Google. If you reject, nothing from Google loads. You can change your choice at any time from «Cookie preferences», in the footer of the home page.",
+    policy: "Privacy policy",
+    accept: "Accept",
+    reject: "Reject",
   },
 };
 
@@ -685,12 +711,12 @@ const es: Copy = {
     shots: [
       {
         file: "overview-console",
-        alt: "Cinco sitios reales, uno en una vista móvil de 390 por 844, en mosaico en Nautaz con el inspector de consola abierto",
+        alt: "Cinco sitios reales, uno en una vista móvil de 390 por 844, en mosaico en Nautaz con espacios abiertos por Claude Code y Codex y el inspector de consola abierto",
         caption: "Cinco espacios aislados con sitios reales, cada uno con favicon, seguridad, RAM y tamaño de vista.",
       },
       {
         file: "canopy-measure",
-        alt: "Capas de Canopy sobre rust-lang.org: cuadrícula de columnas, reglas, breakpoints y una caja medida",
+        alt: "Canopy sobre rust-lang.org: reglas de página, separaciones de 48px entre enlaces y columnas y una medida de 24px",
         caption: "Canopy dibuja cuadrículas, reglas y medidas para los agentes y para ti.",
       },
       {
@@ -816,6 +842,18 @@ Escenario: Teclado y espera
     font: "Manrope se usa bajo la SIL Open Font License 1.1.",
     repo: "Repositorio",
     releases: "Versiones",
+    privacy: "Política de privacidad",
+    privacyHref: "/es/privacy",
+    terms: "Términos y condiciones",
+    termsHref: "/es/terms",
+    cookies: "Preferencias de cookies",
+  },
+  consent: {
+    title: "Cookies de analítica",
+    text: "Si lo aceptas, usamos Google Analytics (Google LLC, Estados Unidos) para medir las visitas: instala cookies y envía a Google datos de uso de este navegador. Si lo rechazas, no se carga nada de Google. Puedes cambiar tu elección cuando quieras desde «Preferencias de cookies», en el pie de la página de inicio.",
+    policy: "Política de privacidad",
+    accept: "Aceptar",
+    reject: "Rechazar",
   },
 };
 

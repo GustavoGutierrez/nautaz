@@ -405,6 +405,7 @@ pub enum Key {
     CanopyRulers,
     CanopyDrawings,
     CanopyMarks,
+    CanopyReference,
     CanopyIndicator,
     CanopyIndicatorTooltip,
     CanopyMenuHeading,
@@ -673,7 +674,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 598] = [
+    pub const ALL: [Key; 599] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -1011,6 +1012,7 @@ impl Key {
         Key::CanopyRulers,
         Key::CanopyDrawings,
         Key::CanopyMarks,
+        Key::CanopyReference,
         Key::CanopyIndicator,
         Key::CanopyIndicatorTooltip,
         Key::CanopyMenuHeading,
@@ -1800,8 +1802,9 @@ fn es(key: Key) -> &'static str {
         Key::CanopyXray => "Rayos X",
         Key::CanopyBreakpoints => "Puntos de quiebre",
         Key::CanopyRulers => "Reglas (medidas)",
-        Key::CanopyDrawings => "Dibujos",
+        Key::CanopyDrawings => "Dibujos y anotaciones",
         Key::CanopyMarks => "Marcas (resaltados)",
+        Key::CanopyReference => "Referencia (maqueta)",
         Key::CanopyIndicator => "Canopy · {n}",
         Key::CanopyIndicatorTooltip => "Capas activas de Canopy: {n}",
         Key::CanopyMenuHeading => "Herramientas de diseño · Canopy",
@@ -2539,8 +2542,9 @@ fn en(key: Key) -> &'static str {
         Key::CanopyXray => "X-Ray",
         Key::CanopyBreakpoints => "Breakpoints",
         Key::CanopyRulers => "Rulers (measurements)",
-        Key::CanopyDrawings => "Drawings",
+        Key::CanopyDrawings => "Drawings and annotations",
         Key::CanopyMarks => "Marks (highlights)",
+        Key::CanopyReference => "Reference (mockup)",
         Key::CanopyIndicator => "Canopy · {n}",
         Key::CanopyIndicatorTooltip => "Active Canopy layers: {n}",
         Key::CanopyMenuHeading => "Design tools · Canopy",

@@ -1,13 +1,13 @@
 {
   "schema": "nautaz.latest/v1",
   "product": "nautaz",
-  "version": "0.3.0",
-  "tag": "v0.3.0",
-  "published": "2026-12-07T00:04:04Z",
+  "version": "0.7.0",
+  "tag": "v0.7.0",
+  "published": "2026-12-08T22:43:35Z",
   "notes": {
-    "release": "https://github.com/GustavoGutierrez/nautaz/releases/tag/v0.3.0",
-    "en": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.md#030---2026-12-06",
-    "es": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.es.md#030---2026-12-06"
+    "release": "https://github.com/GustavoGutierrez/nautaz/releases/tag/v0.7.0",
+    "en": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.md#070---2026-12-08",
+    "es": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.es.md#070---2026-12-08"
   },
   "page": "https://nautaz.dev/#download",
   "platforms": {
@@ -16,14 +16,13 @@
       "engine": "supported"
     },
     "windows": {
-      "status": "preview",
-      "engine": "unsupported",
-      "reason": "UNSUPPORTED_PLATFORM"
+      "status": "stable",
+      "engine": "supported"
     },
     "macos": {
       "status": "preview",
-      "engine": "unsupported",
-      "reason": "UNSUPPORTED_PLATFORM"
+      "engine": "service",
+      "reason": "desktop window not enabled yet"
     }
   },
   "files": [
@@ -32,10 +31,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "deb",
-      "name": "nautaz_0.3.0_amd64.deb",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.3.0/nautaz_0.3.0_amd64.deb",
-      "size": 199077868,
-      "sha256": "064aa372d99eee52e2c3cc922acd0f8d7e1737ce8e02a59aed2a6b0bf84d1f60",
+      "name": "nautaz_0.7.0_amd64.deb",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.7.0/nautaz_0.7.0_amd64.deb",
+      "size": 202846458,
+      "sha256": "4b03e3d59d6525d1ce1867acd82e5f528427bc432ce4e6c157aa86ce295e3d2b",
       "recommended": true,
       "status": "stable"
     },
@@ -44,10 +43,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "appimage",
-      "name": "nautaz-0.3.0-x86_64.AppImage",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.3.0/nautaz-0.3.0-x86_64.AppImage",
-      "size": 184715768,
-      "sha256": "8eb196a984dd16a52b2ad45afaaebc797fd48f2017904b1fd223bb5bb2c28fc2",
+      "name": "nautaz-0.7.0-x86_64.AppImage",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.7.0/nautaz-0.7.0-x86_64.AppImage",
+      "size": 188103160,
+      "sha256": "31196f5b2b34a3ce70ae5d3043fbcdcfd08beb73c2b0084f8368d60a4517dd13",
       "recommended": false,
       "status": "stable"
     },
@@ -56,10 +55,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "tar.gz",
-      "name": "nautaz-0.3.0-linux-x86_64.tar.gz",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.3.0/nautaz-0.3.0-linux-x86_64.tar.gz",
-      "size": 199302097,
-      "sha256": "e0fc4095bf1d8736b83b0e9ef467fb939c5e86fe63f4336d5842e25d68d58f65",
+      "name": "nautaz-0.7.0-linux-x86_64.tar.gz",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.7.0/nautaz-0.7.0-linux-x86_64.tar.gz",
+      "size": 203082142,
+      "sha256": "2a2ce98bcf6f5509aa2d652a06d85832da1c5cb8fb1a5172c3794fcae992c067",
       "recommended": false,
       "status": "stable"
     },
@@ -68,34 +67,34 @@
       "os": "windows",
       "arch": "x86_64",
       "kind": "setup",
-      "name": "Nautaz-0.3.0-Setup-x64.exe",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.3.0/Nautaz-0.3.0-Setup-x64.exe",
-      "size": 146933839,
-      "sha256": "6ca187b4b74586d53ae544b0626d40b2cfa67cb365c1f15199209912e01ae521",
+      "name": "Nautaz-0.7.0-Setup-x64.exe",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.7.0/Nautaz-0.7.0-Setup-x64.exe",
+      "size": 149508240,
+      "sha256": "2335a1203650b187507f4c9f8de1e86069e83051b549cb65055e08394cfd3319",
       "recommended": true,
-      "status": "preview"
+      "status": "stable"
     },
     {
       "id": "windows-zip-x64",
       "os": "windows",
       "arch": "x86_64",
       "kind": "zip",
-      "name": "nautaz-0.3.0-windows-x64.zip",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.3.0/nautaz-0.3.0-windows-x64.zip",
-      "size": 211358014,
-      "sha256": "95c34bd92f9fddd85dac8bdff3aa096a8762728e26531275a093152656fe202c",
+      "name": "nautaz-0.7.0-windows-x64.zip",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.7.0/nautaz-0.7.0-windows-x64.zip",
+      "size": 220061481,
+      "sha256": "36ec2844afb1f7a053ff549756861decd7d71852455b6a68c2515116956153cf",
       "recommended": false,
-      "status": "preview"
+      "status": "stable"
     },
     {
       "id": "macos-dmg-arm64",
       "os": "macos",
       "arch": "arm64",
       "kind": "dmg",
-      "name": "Nautaz-0.3.0-macos-arm64.dmg",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.3.0/Nautaz-0.3.0-macos-arm64.dmg",
-      "size": 232109726,
-      "sha256": "c4f214d4c3cc7495912004e2467567cf8819d82c65e3d6eda93673704753d9be",
+      "name": "Nautaz-0.7.0-macos-arm64.dmg",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.7.0/Nautaz-0.7.0-macos-arm64.dmg",
+      "size": 262678042,
+      "sha256": "e8a63c758279440cb31a22a425a8804a3779999cbcb908e0a96dfd35e6e7fce8",
       "recommended": true,
       "status": "preview"
     }
@@ -104,18 +103,18 @@
     {
       "id": "sbom",
       "kind": "cyclonedx",
-      "name": "nautaz-0.3.0-sbom.cdx.json",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.3.0/nautaz-0.3.0-sbom.cdx.json",
-      "size": 248132,
-      "sha256": "53073f41294ec2e8cc893bf1746cd09c20e623b188554688dd30fee9257e8e18"
+      "name": "nautaz-0.7.0-sbom.cdx.json",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.7.0/nautaz-0.7.0-sbom.cdx.json",
+      "size": 256528,
+      "sha256": "c4e64ffc9f367c0b51b8d02dfe9433d1c041d60e9027d6245d8fd7b3d784cf2d"
     },
     {
       "id": "licenses",
       "kind": "markdown",
-      "name": "nautaz-0.3.0-THIRD_PARTY_LICENSES.md",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.3.0/nautaz-0.3.0-THIRD_PARTY_LICENSES.md",
-      "size": 630378,
-      "sha256": "91ac6ea49cbd1a3fb075d77d3ee0524649807574ff93abe2265a34300f5031b5"
+      "name": "nautaz-0.7.0-THIRD_PARTY_LICENSES.md",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.7.0/nautaz-0.7.0-THIRD_PARTY_LICENSES.md",
+      "size": 674666,
+      "sha256": "5046874857639a026b60c2125ecd9ace79ec27936c86e718fdd9cb98c772efe7"
     }
   ]
 }

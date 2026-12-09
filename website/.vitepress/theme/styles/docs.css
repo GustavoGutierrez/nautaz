@@ -131,3 +131,9 @@
     animation: none !important;
   }
 }
+
+/* Legal pages (privacy, terms) end with the site footer: the aside's bottom curtain, fixed to
+   the viewport, would otherwise cover it. */
+.nz-legal .aside-curtain {
+  display: none;
+}

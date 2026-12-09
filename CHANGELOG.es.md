@@ -11,6 +11,44 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+Canopy para agentes (spec 049): `diagnose`, `spacing`, `cascade`, `annotate` y `reference` para implementar interfaz y corregir defectos visuales, veredictos antes/después, captura en la misma respuesta, localizadores por rol o texto, superposiciones más claras con un solo formato para las distancias dibujadas, y las mismas acciones por MCP y en la ventana.
+
+### Añadido
+
+- Canopy para agentes (spec 049): cinco acciones de `canopy` para implementar interfaz y corregir
+  defectos visuales. `diagnose` explica por qué un elemento se ve mal (`clipped` por qué
+  antepasado y cuántos px, `overlapped` por qué elemento y por qué, `truncated`,
+  `overflowsParent`, `smallTarget`, `hidden`…) con una pista por defecto; `spacing` mide las
+  separaciones y la alineación de elementos hermanos y marca las que se salen; `cascade` da la
+  declaración ganadora de una propiedad con su selector, hoja y línea, las declaraciones a las
+  que ganó y la cadena de `var()`; `annotate` dibuja llamadas numeradas y devuelve su leyenda;
+  `reference` compara el viewport con una maqueta en PNG de la carpeta de subidas (1×/2×/3×),
+  devuelve las zonas que difieren con sus elementos y puede superponer la maqueta o las
+  diferencias.
+- `save`/`against` en `diagnose` y `spacing`: veredicto de antes y después (`fixed`, `improved`,
+  `unchanged`, `regressed`) de la misma lectura tras un arreglo.
+- `screenshot` (`true`, `"viewport"`, `"fullPage"`) en `inspect`, `measure`, `find`, `highlight`,
+  `draw`, `diagnose`, `spacing`, `annotate` y `reference`: la captura se toma con la
+  superposición ya pintada y llega en la misma respuesta.
+- Localizadores por `role` (+`name`) o `text` en `inspect`, `color`, `font`, `cssGrid`,
+  `highlight`, `draw` y en `from`/`to` de `measure`; `measure` `to:{"box":"parent"|"viewport"}`.
+- Ventana: el distintivo y el menú de Canopy muestran la capa de referencia y las anotaciones.
+- MCP: las cinco acciones por `inspect` (lecturas) y `act` (cambios de la superposición).
+
+### Cambiado
+
+- Superposiciones de Canopy: trazos ajustados al píxel con halo de contraste y etiquetas que no
+  salen de la página ni se pisan entre sí ni tapan los elementos anotados.
+- Canopy: todas las distancias dibujadas (`measure`, `spacing`, reglas) usan el mismo formato,
+  px CSS con un decimal como máximo y la unidad (`24px`, `4.5px`, `+6px`); `segments[].label`
+  de `spacing` lleva ahora `px`. Los números de las respuestas no cambian.
+- Los errores de Canopy sobre los que un agente puede actuar (`NO_MATCH`, `ELEMENT_NOT_FOUND`,
+  `AMBIGUOUS_ELEMENT`, `STALE_REFERENCE`, `INVALID_SELECTOR`, `OUT_OF_VIEWPORT`) llevan `hint`.
+- `canopy measure` acepta `role`/`name`/`text` en `from`/`to` (antes los rechazaba).
+- El tope de `tools/list` de MCP sube de 14 750 a 14 850 bytes (14 803 medidos).
+
 ## [0.7.0] - 2026-12-08
 
 Conexión guiada de agentes desde la línea de órdenes y la ventana (spec 042, corte A), supervisión de quién

@@ -181,9 +181,10 @@ fn gesture_schema() -> Value {
 
 /// Canopy actions that can only read (inspect) or that can change the overlay (act). Some
 /// actions do both depending on their parameters (`ruler` list/add, `draw` list/add,
-/// `inspect`/`find` with `highlight`, `measure`/`breakpoints` with `draw`): they are in
+/// `inspect`/`find`/`diagnose` with `highlight`, `measure`/`breakpoints`/`spacing` with `draw`,
+/// `annotate` list/add, `reference` compare/overlay): they are in
 /// both lists, and the daemon-side split (`is_mutating`) decides.
-pub(super) const CANOPY_READS: [&str; 15] = [
+pub(super) const CANOPY_READS: [&str; 20] = [
     "status",
     "inspect",
     "measure",
@@ -199,8 +200,13 @@ pub(super) const CANOPY_READS: [&str; 15] = [
     "style",
     "align",
     "compare",
+    "diagnose",
+    "spacing",
+    "cascade",
+    "annotate",
+    "reference",
 ];
-pub(super) const CANOPY_CHANGES: [&str; 14] = [
+pub(super) const CANOPY_CHANGES: [&str; 18] = [
     "enable",
     "disable",
     "reset",
@@ -215,6 +221,10 @@ pub(super) const CANOPY_CHANGES: [&str; 14] = [
     "draw",
     "highlight",
     "laser",
+    "diagnose",
+    "spacing",
+    "annotate",
+    "reference",
 ];
 
 /// The parameters of one daemon command in an object named after it, with the actions this

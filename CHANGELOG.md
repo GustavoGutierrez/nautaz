@@ -11,6 +11,43 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+Canopy for agents (spec 049): `diagnose`, `spacing`, `cascade`, `annotate` and `reference` to implement UI and fix UI bugs, before/after verdicts, a screenshot in the same answer, locators by role or text, clearer overlays with one format for the drawn distances, and the same actions over MCP and in the window.
+
+### Added
+
+- Canopy for agents (spec 049): five `canopy` actions for implementing UI and fixing UI bugs.
+  `diagnose` explains why an element looks wrong (`clipped` by which ancestor and how many px,
+  `overlapped` by which element and why, `truncated`, `overflowsParent`, `smallTarget`, `hidden`…)
+  with a hint per issue; `spacing` measures the gaps and alignment of siblings and flags the odd
+  ones; `cascade` reports the winning declaration of a property with its selector, stylesheet and
+  line, the declarations it beat and the `var()` chain; `annotate` draws numbered callouts and
+  returns their legend; `reference` compares the viewport with a mockup PNG from the uploads
+  folder (1×/2×/3×), returns the differing regions with their elements and can lay the mockup or
+  the differences over the page.
+- `save`/`against` on `diagnose` and `spacing`: a before/after verdict (`fixed`, `improved`,
+  `unchanged`, `regressed`) for the same read after a fix.
+- `screenshot` (`true`, `"viewport"`, `"fullPage"`) on `inspect`, `measure`, `find`, `highlight`,
+  `draw`, `diagnose`, `spacing`, `annotate` and `reference`: the capture is taken after the
+  overlay is painted and returned in the same answer.
+- Locators by `role` (+`name`) or `text` on `inspect`, `color`, `font`, `cssGrid`, `highlight`,
+  `draw` and `measure` `from`/`to`; `measure` `to:{"box":"parent"|"viewport"}`.
+- Window: the Canopy chip and menu show the reference layer and the annotations.
+- MCP: the five actions through `inspect` (reads) and `act` (overlay changes).
+
+### Changed
+
+- Canopy overlays: pixel-snapped strokes with a contrast halo, labels kept inside the page and
+  clear of each other and of the annotated elements.
+- Canopy: every drawn distance (`measure`, `spacing`, rulers) uses one format, CSS px with at
+  most one decimal and the unit (`24px`, `4.5px`, `+6px`); `segments[].label` of `spacing` now
+  carries `px`. The numbers of the responses do not change.
+- Canopy errors an agent can act on (`NO_MATCH`, `ELEMENT_NOT_FOUND`, `AMBIGUOUS_ELEMENT`,
+  `STALE_REFERENCE`, `INVALID_SELECTOR`, `OUT_OF_VIEWPORT`) carry a `hint`.
+- `canopy measure` accepts `role`/`name`/`text` in `from`/`to` (it used to reject them).
+- The MCP `tools/list` cap rises from 14 750 to 14 850 bytes (14 803 measured).
+
 ## [0.7.0] - 2026-12-08
 
 Guided agent connection from the command line and the window (spec 042, slice A), supervision of who acts and named QA profiles (spec 042, slice B), browser profiles on Windows and macOS behind a verified-only gate (spec 042, slice C), responsive review groups, accessibility and layout audits per viewport with their inspector tabs, review simulations and findings turned into checks (spec 043), a portable QA report to share with a replay, sessions promoted to repeatable tests a CI example, QA project profiles run as parallel viewport matrices and diagnostics with a network waterfall and run comparison (spec 044) and a new Settings window.

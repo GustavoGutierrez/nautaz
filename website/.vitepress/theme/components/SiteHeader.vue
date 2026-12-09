@@ -81,7 +81,7 @@ onUnmounted(() => {
           <span class="nz-sr">: {{ t.altLocale.label }}</span>
         </a>
         <ThemeToggle :t="t" />
-        <a class="nz-header__icon nz-header__wide" :href="REPO" :aria-label="t.nav.github">
+        <a class="nz-header__icon nz-header__wide" :href="REPO" target="_blank" rel="noopener noreferrer" :aria-label="t.nav.github">
           <NzIcon name="github" />
         </a>
         <a class="nz-button nz-button--small nz-header__wide" :href="DOWNLOAD">
@@ -114,7 +114,7 @@ onUnmounted(() => {
           <li><a href="#features">{{ t.nav.features }}</a></li>
           <li><a :href="t.nav.docsHref">{{ t.nav.docs }}</a></li>
           <li>
-            <a :href="REPO"><NzIcon name="github" /><span>{{ t.nav.github }}</span></a>
+            <a :href="REPO" target="_blank" rel="noopener noreferrer"><NzIcon name="github" /><span>{{ t.nav.github }}</span></a>
           </li>
         </ul>
         <a class="nz-button nz-header__panel-cta" href="#download">

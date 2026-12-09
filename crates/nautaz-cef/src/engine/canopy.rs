@@ -41,6 +41,9 @@ C.h = { resolveRef, refFor, info, frameOffset, styleOf, isVisible, isRendered, d
 send(C.run(__CANOPY_OPTIONS__));
 "#;
 
+#[path = "canopy_agents.rs"]
+mod agents;
+
 const CANOPY_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Host-side Canopy state of one space.
@@ -54,6 +57,10 @@ pub struct CanopySpace {
     /// Bumped on every scene change; the runtime re-renders when it holds another one.
     scene_version: u64,
     devtools_ids: i32,
+    /// Spec 049 R05: reads kept with `save` (dropped with the space).
+    checks: nautaz_protocol::SavedChecks,
+    /// Spec 049 R08: identity of the last reference image handed to the runtime.
+    reference_key: u64,
 }
 
 fn hex(rgb: nautaz_protocol::Rgb) -> String {
@@ -512,6 +519,10 @@ impl Engine {
     }
 
     pub(super) fn execute_canopy(&mut self, query: CanopyQuery) -> Result<Value, CommandError> {
+        self.execute_canopy_inner(query).map_err(agents::with_hint)
+    }
+
+    fn execute_canopy_inner(&mut self, query: CanopyQuery) -> Result<Value, CommandError> {
         let space = query.space.clone();
         let request = query.parse()?;
         if let CanopyRequest::Compare { spaces, .. } = request {
@@ -545,7 +556,21 @@ impl Engine {
             {
                 require_top_level_ref(reference, "canopy")?;
             }
+            if let CanopyRequest::AnnotateAdd { items, .. } = &request {
+                for item in items {
+                    if let CanopyTarget::Ref {
+                        reference,
+                        revision,
+                    } = &item.target
+                    {
+                        require_top_level_ref(reference, "canopy")?;
+                        check_ref(page, reference, *revision)?;
+                    }
+                }
+            }
         }
+        // Spec 049 R06: role/name/text targets become the ref of their one visible match.
+        let request = self.canopy_resolve(&space, request)?;
         self.canopy_follow_navigation(&space);
         let palette = canopy_palette();
         let applied = {
@@ -592,6 +617,7 @@ impl Engine {
                 }
             }
         }
+        self.canopy_finish(&query, &mut result)?;
         if let Some(object) = result.as_object_mut() {
             object.insert("action".into(), json!(query.action));
             object.insert(
@@ -712,6 +738,9 @@ impl Engine {
                 }
                 measurement["fromElement"] = value["fromElement"].clone();
                 measurement["toElement"] = value["toElement"].clone();
+                if !value["toBox"].is_null() {
+                    measurement["toBox"] = value["toBox"].clone();
+                }
                 measurement["coordinates"] = json!("document");
                 Ok(json!({"measure": measurement}))
             }
@@ -987,6 +1016,19 @@ impl Engine {
                 Ok(json!({"align": align}))
             }
             CanopyRequest::Xray { .. } => unreachable!("xray off is state-only"),
+            CanopyRequest::Diagnose { .. } => self.canopy_diagnose(space, request),
+            CanopyRequest::Spacing { .. } => self.canopy_spacing(space, request),
+            CanopyRequest::Cascade { target, properties } => {
+                self.canopy_cascade(space, target, properties)
+            }
+            CanopyRequest::Reference {
+                file,
+                overlay,
+                opacity,
+                threshold,
+                limit,
+                draw,
+            } => self.canopy_reference(space, file, *overlay, *opacity, *threshold, *limit, *draw),
             other => Err(CommandError::new(
                 "UNSUPPORTED_ACTION",
                 format!("canopy request {other:?} has no page step"),
@@ -1146,7 +1188,8 @@ fn request_targets(request: &CanopyRequest) -> Vec<&CanopyTarget> {
         CanopyRequest::Inspect { target, .. }
         | CanopyRequest::Color { target, .. }
         | CanopyRequest::Font { target }
-        | CanopyRequest::CssGrid { target } => vec![target],
+        | CanopyRequest::CssGrid { target }
+        | CanopyRequest::Cascade { target, .. } => vec![target],
         CanopyRequest::Measure { from, to, .. } => vec![from, to],
         _ => Vec::new(),
     }
@@ -1155,7 +1198,9 @@ fn request_targets(request: &CanopyRequest) -> Vec<&CanopyTarget> {
 /// Spec 041: refs named directly by `style`/`align` (checked like other Canopy refs).
 fn element_refs(request: &CanopyRequest) -> Vec<(&str, Option<u64>)> {
     match request {
-        CanopyRequest::Style { elements, .. } => elements.reference().into_iter().collect(),
+        CanopyRequest::Style { elements, .. }
+        | CanopyRequest::Diagnose { elements, .. }
+        | CanopyRequest::Spacing { elements, .. } => elements.reference().into_iter().collect(),
         CanopyRequest::Align { from, to, .. } => {
             from.reference().into_iter().chain(to.reference()).collect()
         }

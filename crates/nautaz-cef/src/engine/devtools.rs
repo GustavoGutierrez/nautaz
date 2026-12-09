@@ -23,14 +23,35 @@ static NEXT_SHARED_ID: AtomicI32 = AtomicI32::new(0);
 /// DevTools method results by message id: (success, raw JSON).
 type DevToolsSlots = Arc<Mutex<HashMap<i32, (bool, Vec<u8>)>>>;
 
+/// Spec 049: the events one session asked to keep (`capture_events`), as raw messages.
+#[derive(Default)]
+struct EventCapture {
+    /// `{"method":"<name>"` prefix of the wanted event; empty = none.
+    prefix: Vec<u8>,
+    messages: Vec<Vec<u8>>,
+}
+type DevToolsEvents = Arc<Mutex<EventCapture>>;
+/// Bound of kept events (a page with thousands of stylesheets must not grow it forever).
+const MAX_CAPTURED_EVENTS: usize = 4_096;
+
 wrap_dev_tools_message_observer! {
     struct DevToolsResults {
         results: DevToolsSlots,
+        events: DevToolsEvents,
     }
     impl DevToolsMessageObserver {
         // Spec 030 R4: CEF reports method results of flat child sessions (OOPIF targets,
         // `sessionId`) only as raw messages, never through `on_dev_tools_method_result`.
         fn on_dev_tools_message(&self, _browser: Option<&mut Browser>, message: Option<&[u8]>) -> ::std::os::raw::c_int {
+            if let Some(message) = message {
+                let mut events = self.events.lock().unwrap();
+                if !events.prefix.is_empty()
+                    && message.starts_with(&events.prefix)
+                    && events.messages.len() < MAX_CAPTURED_EVENTS
+                {
+                    events.messages.push(message.to_vec());
+                }
+            }
             if let Some((id, success, body)) = message.and_then(child_session_result)
                 && id >= DEVTOOLS_ID_BASE
             {
@@ -70,6 +91,7 @@ fn child_session_result(message: &[u8]) -> Option<(i32, bool, Vec<u8>)> {
 pub(super) struct DevTools {
     host: cef::BrowserHost,
     results: DevToolsSlots,
+    events: DevToolsEvents,
     _registration: cef::Registration,
     next: i32,
     /// Spec 030 R4: flat child session (an OOPIF target) every call goes to, if any.
@@ -79,13 +101,15 @@ impl DevTools {
     pub(super) fn open(browser: &Browser, first_id: i32) -> Result<Self, String> {
         let host = browser.host().ok_or("missing browser host")?;
         let results = Arc::new(Mutex::new(HashMap::new()));
-        let mut observer = DevToolsResults::new(results.clone());
+        let events = DevToolsEvents::default();
+        let mut observer = DevToolsResults::new(results.clone(), events.clone());
         let registration = host
             .add_dev_tools_message_observer(Some(&mut observer))
             .ok_or("DevTools observer was rejected")?;
         Ok(Self {
             host,
             results,
+            events,
             _registration: registration,
             next: first_id,
             session: None,
@@ -96,6 +120,17 @@ impl DevTools {
     pub(super) fn open_shared(browser: &Browser) -> Result<Self, String> {
         let block = NEXT_SHARED_ID.fetch_add(10_000, Ordering::Relaxed) % SHARED_ID_SPAN;
         Self::open(browser, SHARED_ID_BASE + block)
+    }
+
+    /// Spec 049: keep the events named `method` (of the page's own session) from now on.
+    pub(super) fn capture_events(&mut self, method: &str) {
+        let mut events = self.events.lock().unwrap();
+        events.prefix = format!("{{\"method\":\"{method}\"").into_bytes();
+        events.messages.clear();
+    }
+
+    pub(super) fn take_events(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.events.lock().unwrap().messages)
     }
 
     fn send(&mut self, method: &str, params: &Value) -> Result<i32, String> {

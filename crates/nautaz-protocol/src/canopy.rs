@@ -32,9 +32,9 @@ pub const CANOPY_COORD_LIMIT: f64 = 1_000_000.0;
 pub const DEFAULT_CANOPY_LASER_MS: u64 = 1_500;
 pub const MAX_CANOPY_LASER_MS: u64 = 10_000;
 /// Version of the in-page runtime contract; a page holding another version is rebuilt.
-pub const CANOPY_RUNTIME_VERSION: u32 = 1;
+pub const CANOPY_RUNTIME_VERSION: u32 = 2;
 
-pub const CANOPY_ACTIONS: [&str; 23] = [
+pub const CANOPY_ACTIONS: [&str; 28] = [
     "status",
     "enable",
     "disable",
@@ -58,6 +58,11 @@ pub const CANOPY_ACTIONS: [&str; 23] = [
     "style",
     "align",
     "compare",
+    "diagnose",
+    "spacing",
+    "cascade",
+    "annotate",
+    "reference",
 ];
 
 /// Overlay layers. Content layers (`rulers`, `drawings`, `marks`) are visible by default
@@ -72,8 +77,10 @@ pub enum CanopyTool {
     Rulers,
     Drawings,
     Marks,
+    /// Spec 049 R08: the reference image laid over the page (`reference overlay`).
+    Reference,
 }
-pub const CANOPY_TOOLS: [CanopyTool; 7] = [
+pub const CANOPY_TOOLS: [CanopyTool; 8] = [
     CanopyTool::Grid,
     CanopyTool::PageRulers,
     CanopyTool::Xray,
@@ -81,6 +88,7 @@ pub const CANOPY_TOOLS: [CanopyTool; 7] = [
     CanopyTool::Rulers,
     CanopyTool::Drawings,
     CanopyTool::Marks,
+    CanopyTool::Reference,
 ];
 impl CanopyTool {
     pub fn as_str(self) -> &'static str {
@@ -92,6 +100,7 @@ impl CanopyTool {
             Self::Rulers => "rulers",
             Self::Drawings => "drawings",
             Self::Marks => "marks",
+            Self::Reference => "reference",
         }
     }
     pub fn parse(name: &str) -> Result<Self, CommandError> {
@@ -101,12 +110,15 @@ impl CanopyTool {
             .ok_or_else(|| {
                 CommandError::invalid_argument(format!(
                     "unknown canopy tool {name:?}; expected one of grid, pageRulers, xray, \
-                     breakpoints, rulers, drawings, marks"
+                     breakpoints, rulers, drawings, marks, reference"
                 ))
             })
     }
     fn is_content(self) -> bool {
-        matches!(self, Self::Rulers | Self::Drawings | Self::Marks)
+        matches!(
+            self,
+            Self::Rulers | Self::Drawings | Self::Marks | Self::Reference
+        )
     }
 }
 
@@ -131,6 +143,34 @@ pub struct CanopyPoint {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Spec 049 R06 (`measure` `to` only): `parent` (the element's parent box) or
+    /// `viewport`.
+    #[serde(rename = "box", default, skip_serializing_if = "Option::is_none")]
+    pub box_of: Option<String>,
+}
+
+/// Spec 049 R04: one annotation of `annotate` (`items`): an element and what to say.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CanopyAnnotation {
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// Flat wire parameters of `canopy` (and of the `canopy` plan step). `action` selects the
@@ -248,6 +288,28 @@ pub struct CanopyQuery {
     /// Spec 043 R03 (`compare`): the read to run in each space: `style` or `align`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<String>,
+    /// Spec 049 R04: annotations of `annotate` (or one through the top-level locator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<CanopyAnnotation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
+    /// Spec 049 R06: `true`/`"viewport"` or `"fullPage"` — capture after the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<Value>,
+    /// Spec 049 R05: keep this read under a name / compare it with a saved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<String>,
+    /// Spec 049 R08: reference image, relative to the uploads folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<String>,
     #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
@@ -288,10 +350,32 @@ pub enum CanopyTarget {
         x: f64,
         y: f64,
     },
+    /// Spec 049 R06: role (+ name) or text; the adapter resolves it to the one visible
+    /// match (a ref) before the page is asked.
+    Query(FindQuery),
+    /// Spec 049 R06 (`measure` `to`): the parent box of `from`, or the viewport.
+    Box(CanopyBox),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanopyBox {
+    Parent,
+    Viewport,
+}
+impl CanopyBox {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Parent => "parent",
+            Self::Viewport => "viewport",
+        }
+    }
+}
+
 impl CanopyTarget {
     pub fn to_json(&self) -> Value {
         match self {
+            Self::Query(query) => json!({"locator": query.core_locator()}),
+            Self::Box(of) => json!({"box": of.as_str()}),
             Self::Ref {
                 reference,
                 revision,
@@ -337,6 +421,8 @@ pub enum ShapeKind {
     Text,
     Marker,
     Highlight,
+    /// Spec 049 R04: a numbered annotation anchored to an element (`annotate`).
+    Callout,
 }
 impl ShapeKind {
     fn parse(value: &str) -> Result<Self, CommandError> {
@@ -414,6 +500,9 @@ pub struct CanopyShape {
     pub step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Spec 049 R04: the longer explanation of a callout (legend only, never drawn).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub persist: bool,
 }
 
@@ -439,6 +528,14 @@ impl CanopyRuler {
         value["dy"] = json!(round2(dy));
         value["length"] = json!(round2(dx.hypot(dy)));
         value["angle"] = json!(round2(dy.atan2(dx).to_degrees()));
+        value
+    }
+
+    /// The ruler as the page runtime draws it: `to_json` plus the text of its chip.
+    fn to_scene(&self) -> Value {
+        let mut value = self.to_json();
+        let length = (self.to[0] - self.from[0]).hypot(self.to[1] - self.from[1]);
+        value["distance"] = json!(canopy_distance_label(length));
         value
     }
 }
@@ -485,6 +582,45 @@ pub struct ShapeSpec {
     pub step: Option<u32>,
     pub text: Option<String>,
     pub persist: bool,
+    /// Spec 049 R06: the element by role (+ name) or text; the adapter turns it into
+    /// `reference` before the shape is added.
+    pub query: Option<FindQuery>,
+}
+
+/// Spec 049 R04: one validated annotation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotateSpec {
+    /// `Ref`, `Selector` or `Query` (resolved to a ref by the adapter).
+    pub target: CanopyTarget,
+    pub label: Option<String>,
+    pub note: Option<String>,
+    pub color: Option<String>,
+}
+
+/// Spec 049 R08: how the reference image is laid over the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReferenceOverlay {
+    Off,
+    /// The reference itself, translucent.
+    Onion,
+    /// Only the differing pixels.
+    Difference,
+}
+
+/// Spec 049 R06: capture taken after the action, in the same call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanopyShot {
+    Viewport,
+    FullPage,
+}
+impl CanopyShot {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Viewport => "viewport",
+            Self::FullPage => "fullPage",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -618,6 +754,48 @@ pub enum CanopyRequest {
         read: Box<CanopyRequest>,
         spaces: Vec<String>,
     },
+    /// Spec 049 R01: what is wrong with each match and why (read-only unless `highlight`).
+    Diagnose {
+        elements: CanopyElements,
+        limit: u32,
+        highlight: bool,
+        save: Option<String>,
+        against: Option<String>,
+    },
+    /// Spec 049 R02: gaps and alignment of siblings (read-only unless `draw`).
+    Spacing {
+        elements: CanopyElements,
+        axis: Option<AlignAxis>,
+        tolerance: f64,
+        limit: u32,
+        draw: bool,
+        save: Option<String>,
+        against: Option<String>,
+    },
+    /// Spec 049 R03: which declaration set each property (read-only).
+    Cascade {
+        target: CanopyTarget,
+        properties: Vec<CascadeProperty>,
+    },
+    /// Spec 049 R04: numbered callouts.
+    AnnotateAdd {
+        items: Vec<AnnotateSpec>,
+        replace: bool,
+        persist: bool,
+    },
+    AnnotateList,
+    AnnotateRemove(String),
+    AnnotateClear,
+    /// Spec 049 R08: compare the viewport with a reference image of the uploads folder.
+    Reference {
+        file: String,
+        overlay: ReferenceOverlay,
+        opacity: f64,
+        threshold: f64,
+        limit: u32,
+        draw: bool,
+    },
+    ReferenceClear,
 }
 
 impl CanopyRequest {
@@ -635,7 +813,12 @@ impl CanopyRequest {
             | Self::Style { .. }
             | Self::Align { .. }
             | Self::Compare { .. }
+            | Self::Cascade { .. }
+            | Self::AnnotateList
             | Self::DrawList => false,
+            Self::Diagnose { highlight, .. } => *highlight,
+            Self::Spacing { draw, .. } => *draw,
+            Self::Reference { overlay, draw, .. } => *draw || *overlay != ReferenceOverlay::Off,
             Self::Inspect { highlight, .. } | Self::Find { highlight, .. } => *highlight,
             Self::Measure { draw, .. } | Self::Breakpoints { draw } => *draw,
             _ => true,
@@ -745,6 +928,39 @@ fn target_of(
     }
 }
 
+/// Spec 049 R06: like [`target_of`], plus role (+ name) or text (one visible match,
+/// resolved by the adapter).
+#[allow(clippy::too_many_arguments)]
+fn locator_target(
+    reference: &Option<String>,
+    revision: Option<u64>,
+    selector_value: &Option<String>,
+    x: Option<f64>,
+    y: Option<f64>,
+    text: &Option<String>,
+    role: &Option<String>,
+    name: &Option<String>,
+    what: &str,
+) -> Result<Option<CanopyTarget>, CommandError> {
+    if text.is_none() && role.is_none() {
+        if name.is_some() {
+            return Err(CommandError::invalid_argument(format!(
+                "{what}: name only applies to role"
+            )));
+        }
+        return target_of(reference, revision, selector_value, x, y, what);
+    }
+    if reference.is_some() || selector_value.is_some() || x.is_some() || y.is_some() {
+        return Err(CommandError::invalid_argument(format!(
+            "{what}: use exactly one of ref, selector, text, role (+ name) or x/y"
+        )));
+    }
+    match elements_of(&None, revision, &None, text, role, name, what)? {
+        CanopyElements::Query(query) => Ok(Some(CanopyTarget::Query(query))),
+        CanopyElements::Ref { .. } => unreachable!("no ref was given"),
+    }
+}
+
 /// Spec 041: an element set — exactly one of ref (+ revision), selector, text or role
 /// (+ name), validated like Canopy `find`.
 fn elements_of(
@@ -821,22 +1037,43 @@ fn point_target(point: &Option<CanopyPoint>, name: &str) -> Result<CanopyTarget,
     let point = point
         .as_ref()
         .ok_or_else(|| CommandError::invalid_argument(format!("measure requires `{name}`")))?;
-    if point.role.is_some() || point.name.is_some() || point.text.is_some() {
-        return Err(CommandError::invalid_argument(format!(
-            "measure `{name}` takes ref, selector or x/y (role/name/text are for align)"
-        )));
+    if let Some(of) = point.box_of.as_deref() {
+        let alone = CanopyPoint {
+            box_of: point.box_of.clone(),
+            ..CanopyPoint::default()
+        };
+        if name != "to" || *point != alone {
+            return Err(CommandError::invalid_argument(
+                "measure: `box` goes alone in `to` ({\"box\":\"parent\"} or {\"box\":\"viewport\"})",
+            ));
+        }
+        return match of {
+            "parent" => Ok(CanopyTarget::Box(CanopyBox::Parent)),
+            "viewport" => Ok(CanopyTarget::Box(CanopyBox::Viewport)),
+            other => Err(CommandError::invalid_argument(format!(
+                "measure box must be parent or viewport, not {other:?}"
+            ))),
+        };
     }
     require_target(
-        target_of(
+        locator_target(
             &point.reference,
             point.revision,
             &point.selector,
             point.x,
             point.y,
+            &point.text,
+            &point.role,
+            &point.name,
             name,
         )?,
         name,
     )
+    .map_err(|_| {
+        CommandError::invalid_argument(format!(
+            "measure `{name}` requires ref, selector, role (+ name), text or x/y"
+        ))
+    })
 }
 
 fn xy(point: &Option<CanopyPoint>, name: &str) -> Result<[f64; 2], CommandError> {
@@ -850,6 +1087,7 @@ fn xy(point: &Option<CanopyPoint>, name: &str) -> Result<[f64; 2], CommandError>
             role: None,
             name: None,
             text: None,
+            box_of: None,
         }) => Ok([coordinate(*x, name)?, coordinate(*y, name)?]),
         _ => Err(CommandError::invalid_argument(format!(
             "`{name}` must be a point {{x, y}}"
@@ -860,7 +1098,8 @@ fn xy(point: &Option<CanopyPoint>, name: &str) -> Result<[f64; 2], CommandError>
 fn tools(values: &Option<Vec<String>>, required: bool) -> Result<Vec<CanopyTool>, CommandError> {
     match values {
         None if required => Err(CommandError::invalid_argument(
-            "tools is required (grid, pageRulers, xray, breakpoints, rulers, drawings, marks)",
+            "tools is required (grid, pageRulers, xray, breakpoints, rulers, drawings, marks, \
+             reference)",
         )),
         None => Ok(Vec::new()),
         Some(values) if values.is_empty() => {
@@ -904,12 +1143,33 @@ impl CanopyQuery {
         match action {
             "status" | "viewport" => &[],
             "enable" | "disable" | "reset" => &["tools"],
-            "inspect" => &["ref", "revision", "selector", "x", "y", "highlight"],
-            "measure" => &["from", "to", "draw"],
+            "inspect" => &[
+                "ref",
+                "revision",
+                "selector",
+                "x",
+                "y",
+                "text",
+                "role",
+                "name",
+                "highlight",
+                "screenshot",
+            ],
+            "measure" => &["from", "to", "draw", "screenshot"],
             "ruler" => &["from", "to", "anchor", "color", "label", "persist", "id"],
             "pageRulers" => &[],
-            "color" => &["ref", "revision", "selector", "x", "y", "includeOverlays"],
-            "font" | "cssGrid" => &["ref", "revision", "selector"],
+            "color" => &[
+                "ref",
+                "revision",
+                "selector",
+                "x",
+                "y",
+                "text",
+                "role",
+                "name",
+                "includeOverlays",
+            ],
+            "font" | "cssGrid" => &["ref", "revision", "selector", "text", "role", "name"],
             "xray" => &["maxElements"],
             "find" => &[
                 "selector",
@@ -919,6 +1179,7 @@ impl CanopyQuery {
                 "limit",
                 "highlight",
                 "frames",
+                "screenshot",
             ],
             "grid" => &["size", "color", "columns", "gutter", "maxWidth", "margin"],
             "breakpoints" => &["draw"],
@@ -945,6 +1206,9 @@ impl CanopyQuery {
                 "text",
                 "persist",
                 "id",
+                "role",
+                "name",
+                "screenshot",
             ],
             "laser" => &["x", "y", "durationMs"],
             "style" => &[
@@ -978,6 +1242,68 @@ impl CanopyQuery {
                 "mode",
                 "tolerance",
             ],
+            "diagnose" => &[
+                "ref",
+                "revision",
+                "selector",
+                "text",
+                "role",
+                "name",
+                "limit",
+                "highlight",
+                "save",
+                "against",
+                "screenshot",
+            ],
+            "spacing" => &[
+                "ref",
+                "revision",
+                "selector",
+                "text",
+                "role",
+                "name",
+                "axis",
+                "tolerance",
+                "limit",
+                "draw",
+                "save",
+                "against",
+                "screenshot",
+            ],
+            "cascade" => &[
+                "ref",
+                "revision",
+                "selector",
+                "text",
+                "role",
+                "name",
+                "properties",
+            ],
+            "annotate" => &[
+                "ref",
+                "revision",
+                "selector",
+                "text",
+                "role",
+                "name",
+                "label",
+                "note",
+                "color",
+                "items",
+                "replace",
+                "persist",
+                "id",
+                "screenshot",
+            ],
+            "reference" => &[
+                "file",
+                "overlay",
+                "opacity",
+                "threshold",
+                "limit",
+                "draw",
+                "screenshot",
+            ],
             _ => &[],
         }
     }
@@ -1004,7 +1330,12 @@ impl CanopyQuery {
                 self.action
             )));
         }
-        if self.verb.is_some() && !matches!(self.action.as_str(), "ruler" | "draw") {
+        if self.verb.is_some()
+            && !matches!(
+                self.action.as_str(),
+                "ruler" | "draw" | "annotate" | "reference"
+            )
+        {
             return Err(CommandError::invalid_argument(format!(
                 "canopy {} does not take `verb`",
                 self.action
@@ -1028,20 +1359,24 @@ impl CanopyQuery {
             )));
         }
         self.check_fields()?;
+        self.shot()?;
         let target = || {
-            target_of(
+            locator_target(
                 &self.reference,
                 self.revision,
                 &self.selector,
                 self.x,
                 self.y,
+                &self.text,
+                &self.role,
+                &self.name,
                 &self.action,
             )
         };
         let element = || -> Result<CanopyTarget, CommandError> {
             if self.x.is_some() || self.y.is_some() {
                 return Err(CommandError::invalid_argument(format!(
-                    "{} requires ref or selector",
+                    "{} requires ref, selector, role (+ name) or text",
                     self.action
                 )));
             }
@@ -1127,6 +1462,14 @@ impl CanopyQuery {
             "style" => self.parse_style()?,
             "align" => self.parse_align()?,
             "compare" => self.parse_compare()?,
+            "diagnose" => self.parse_diagnose()?,
+            "spacing" => self.parse_spacing()?,
+            "cascade" => CanopyRequest::Cascade {
+                target: element()?,
+                properties: cascade_properties(self.properties.as_deref().unwrap_or_default())?,
+            },
+            "annotate" => self.parse_annotate()?,
+            "reference" => self.parse_reference()?,
             _ => unreachable!("action checked above"),
         })
     }
@@ -1187,6 +1530,278 @@ impl CanopyQuery {
         Ok(CanopyRequest::Compare {
             read: Box::new(request),
             spaces,
+        })
+    }
+
+    /// Spec 049 R06: the capture asked with `screenshot` (`true`/`"viewport"`/`"fullPage"`).
+    pub fn shot(&self) -> Result<Option<CanopyShot>, CommandError> {
+        match &self.screenshot {
+            None | Some(Value::Bool(false)) => Ok(None),
+            Some(Value::Bool(true)) => Ok(Some(CanopyShot::Viewport)),
+            Some(Value::String(mode)) if mode == "viewport" => Ok(Some(CanopyShot::Viewport)),
+            Some(Value::String(mode)) if mode == "fullPage" => Ok(Some(CanopyShot::FullPage)),
+            Some(other) => Err(CommandError::invalid_argument(format!(
+                "screenshot must be true, \"viewport\" or \"fullPage\", not {other}"
+            ))),
+        }
+    }
+
+    fn element_set(&self, what: &str) -> Result<CanopyElements, CommandError> {
+        elements_of(
+            &self.reference,
+            self.revision,
+            &self.selector,
+            &self.text,
+            &self.role,
+            &self.name,
+            what,
+        )
+    }
+
+    fn check_names(&self) -> Result<(Option<String>, Option<String>), CommandError> {
+        Ok((
+            self.save.as_deref().map(validate_check_name).transpose()?,
+            self.against
+                .as_deref()
+                .map(validate_check_name)
+                .transpose()?,
+        ))
+    }
+
+    fn parse_diagnose(&self) -> Result<CanopyRequest, CommandError> {
+        let (save, against) = self.check_names()?;
+        Ok(CanopyRequest::Diagnose {
+            elements: self.element_set("diagnose")?,
+            limit: bounded_u32(
+                self.limit,
+                DEFAULT_DIAGNOSE_LIMIT,
+                MAX_DIAGNOSE_LIMIT,
+                "limit",
+            )?,
+            highlight: self.highlight,
+            save,
+            against,
+        })
+    }
+
+    fn parse_spacing(&self) -> Result<CanopyRequest, CommandError> {
+        let (save, against) = self.check_names()?;
+        let axis = match self.axis.as_deref() {
+            None => None,
+            Some("x") => Some(AlignAxis::X),
+            Some("y") => Some(AlignAxis::Y),
+            Some(other) => {
+                return Err(CommandError::invalid_argument(format!(
+                    "spacing axis must be x (a row) or y (a stack), not {other:?}; omit it to detect it"
+                )));
+            }
+        };
+        let tolerance = match self.tolerance {
+            None => DEFAULT_SPACING_TOLERANCE,
+            Some(value) if value.is_finite() && (0.0..=MAX_SPACING_TOLERANCE).contains(&value) => {
+                value
+            }
+            Some(_) => {
+                return Err(CommandError::invalid_argument(format!(
+                    "spacing tolerance must be 0..={MAX_SPACING_TOLERANCE} px"
+                )));
+            }
+        };
+        Ok(CanopyRequest::Spacing {
+            elements: self.element_set("spacing")?,
+            axis,
+            tolerance,
+            limit: bounded_u32(
+                self.limit,
+                DEFAULT_SPACING_ITEMS,
+                MAX_SPACING_ITEMS,
+                "limit",
+            )?,
+            draw: self.draw,
+            save,
+            against,
+        })
+    }
+
+    fn parse_annotate(&self) -> Result<CanopyRequest, CommandError> {
+        let op = self.verb.as_deref().unwrap_or("add");
+        let single = self.reference.is_some()
+            || self.selector.is_some()
+            || self.text.is_some()
+            || self.role.is_some()
+            || self.name.is_some()
+            || self.label.is_some()
+            || self.note.is_some()
+            || self.color.is_some();
+        let adding = single || self.items.is_some() || self.replace || self.persist;
+        match op {
+            "add" => {
+                if self.id.is_some() {
+                    return Err(CommandError::invalid_argument(
+                        "annotate add assigns the id",
+                    ));
+                }
+                let wire: Vec<CanopyAnnotation> = match (&self.items, single) {
+                    (Some(_), true) => {
+                        return Err(CommandError::invalid_argument(
+                            "annotate takes items or one top-level annotation, not both",
+                        ));
+                    }
+                    (Some(items), false) => items.clone(),
+                    (None, _) => vec![CanopyAnnotation {
+                        reference: self.reference.clone(),
+                        revision: self.revision,
+                        selector: self.selector.clone(),
+                        role: self.role.clone(),
+                        name: self.name.clone(),
+                        text: self.text.clone(),
+                        label: self.label.clone(),
+                        note: self.note.clone(),
+                        color: self.color.clone(),
+                    }],
+                };
+                if !(1..=MAX_ANNOTATE_ITEMS).contains(&wire.len()) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "annotate takes 1..={MAX_ANNOTATE_ITEMS} items"
+                    )));
+                }
+                let mut items = Vec::with_capacity(wire.len());
+                for (index, item) in wire.iter().enumerate() {
+                    let what = format!("annotate item {}", index + 1);
+                    let target = locator_target(
+                        &item.reference,
+                        item.revision,
+                        &item.selector,
+                        None,
+                        None,
+                        &item.text,
+                        &item.role,
+                        &item.name,
+                        &what,
+                    )?
+                    .ok_or_else(|| {
+                        CommandError::invalid_argument(format!(
+                            "{what} requires ref, selector, role (+ name) or text"
+                        ))
+                    })?;
+                    if self.persist && !matches!(target, CanopyTarget::Selector(_)) {
+                        return Err(CommandError::invalid_argument(
+                            "persist needs a selector: refs, roles and texts are resolved in one document",
+                        ));
+                    }
+                    items.push(AnnotateSpec {
+                        target,
+                        label: item
+                            .label
+                            .as_deref()
+                            .map(|l| bounded_text(l, MAX_CANOPY_LABEL_CHARS, "label"))
+                            .transpose()?,
+                        note: item
+                            .note
+                            .as_deref()
+                            .map(|n| bounded_text(n, MAX_NOTE_CHARS, "note"))
+                            .transpose()?,
+                        color: item.color.as_deref().map(parse_canopy_color).transpose()?,
+                    });
+                }
+                Ok(CanopyRequest::AnnotateAdd {
+                    items,
+                    replace: self.replace,
+                    persist: self.persist,
+                })
+            }
+            "list" | "clear" if adding || self.id.is_some() => Err(CommandError::invalid_argument(
+                format!("annotate {op} takes no parameters"),
+            )),
+            "list" => Ok(CanopyRequest::AnnotateList),
+            "clear" => Ok(CanopyRequest::AnnotateClear),
+            "remove" => {
+                if adding {
+                    return Err(CommandError::invalid_argument(
+                        "annotate remove takes only id",
+                    ));
+                }
+                self.id
+                    .clone()
+                    .map(CanopyRequest::AnnotateRemove)
+                    .ok_or_else(|| CommandError::invalid_argument("annotate remove requires id"))
+            }
+            other => Err(CommandError::invalid_argument(format!(
+                "annotate verb must be add, list, remove or clear, not {other:?}"
+            ))),
+        }
+    }
+
+    fn parse_reference(&self) -> Result<CanopyRequest, CommandError> {
+        match self.verb.as_deref() {
+            None | Some("compare") => {}
+            Some("clear") => {
+                if self.file.is_some()
+                    || self.overlay.is_some()
+                    || self.opacity.is_some()
+                    || self.threshold.is_some()
+                    || self.limit.is_some()
+                    || self.draw
+                {
+                    return Err(CommandError::invalid_argument(
+                        "reference clear takes no parameters",
+                    ));
+                }
+                return Ok(CanopyRequest::ReferenceClear);
+            }
+            Some(other) => {
+                return Err(CommandError::invalid_argument(format!(
+                    "reference verb must be compare or clear, not {other:?}"
+                )));
+            }
+        }
+        let file = self.file.as_deref().map(str::trim).unwrap_or_default();
+        if file.is_empty() {
+            return Err(CommandError::invalid_argument(
+                "reference requires file: a PNG inside the uploads folder (relative path)",
+            ));
+        }
+        if !file.to_ascii_lowercase().ends_with(".png") {
+            return Err(CommandError::invalid_argument(
+                "reference file must be a PNG (export the mockup as .png)",
+            ));
+        }
+        let overlay = match self.overlay.as_deref() {
+            None | Some("off") => ReferenceOverlay::Off,
+            Some("onion") => ReferenceOverlay::Onion,
+            Some("difference") => ReferenceOverlay::Difference,
+            Some(other) => {
+                return Err(CommandError::invalid_argument(format!(
+                    "reference overlay must be off, onion or difference, not {other:?}"
+                )));
+            }
+        };
+        let opacity = match self.opacity {
+            None => 0.5,
+            Some(value) if (0.05..=1.0).contains(&value) => value,
+            Some(_) => {
+                return Err(CommandError::invalid_argument("opacity must be 0.05..=1"));
+            }
+        };
+        let threshold = match self.threshold {
+            None => DEFAULT_REFERENCE_THRESHOLD,
+            Some(value) if (0.0..=1.0).contains(&value) => value,
+            Some(_) => {
+                return Err(CommandError::invalid_argument("threshold must be 0..=1"));
+            }
+        };
+        Ok(CanopyRequest::Reference {
+            file: file.to_string(),
+            overlay,
+            opacity,
+            threshold,
+            limit: bounded_u32(
+                self.limit,
+                DEFAULT_REFERENCE_REGIONS,
+                MAX_REFERENCE_REGIONS,
+                "limit",
+            )?,
+            draw: self.draw,
         })
     }
 
@@ -1557,7 +2172,34 @@ impl CanopyQuery {
         let anchor = CanopyAnchor::parse(self.anchor.as_deref())?;
         let has_box = self.width.is_some() || self.height.is_some();
         let has_xy = self.x.is_some() || self.y.is_some();
-        let element = self.reference.is_some() || self.selector.is_some();
+        // Spec 049 R06: the element by role (+ name); `highlight` also by text.
+        let locator_text = if kind == ShapeKind::Highlight {
+            self.text.clone()
+        } else {
+            None
+        };
+        let query = if self.role.is_some() || self.name.is_some() || locator_text.is_some() {
+            if self.reference.is_some() || self.selector.is_some() {
+                return Err(CommandError::invalid_argument(
+                    "use one of ref, selector, role (+ name) or text",
+                ));
+            }
+            match elements_of(
+                &None,
+                None,
+                &None,
+                &locator_text,
+                &self.role,
+                &self.name,
+                "shape",
+            )? {
+                CanopyElements::Query(query) => Some(query),
+                CanopyElements::Ref { .. } => None,
+            }
+        } else {
+            None
+        };
+        let element = self.reference.is_some() || self.selector.is_some() || query.is_some();
         let segment = self.from.is_some() || self.to.is_some();
         let reject = |what: &str| {
             Err(CommandError::invalid_argument(
@@ -1646,6 +2288,7 @@ impl CanopyQuery {
                 }
                 ShapeGeometry::Points { points }
             }
+            ShapeKind::Callout => return reject("draw (use annotate)"),
         };
         let text = match (kind, &self.text) {
             (ShapeKind::Text, Some(text)) if !text.trim().is_empty() => {
@@ -1654,6 +2297,7 @@ impl CanopyQuery {
             (ShapeKind::Text, _) => {
                 return Err(CommandError::invalid_argument("text shape requires text"));
             }
+            (ShapeKind::Highlight, Some(_)) => None,
             (_, Some(_)) => return reject("text (use label)"),
             (_, None) => None,
         };
@@ -1691,7 +2335,7 @@ impl CanopyQuery {
                 )));
             }
         };
-        if self.persist && self.reference.is_some() {
+        if self.persist && (self.reference.is_some() || query.is_some()) {
             return Err(CommandError::invalid_argument(
                 "a ref belongs to one document and cannot persist across navigation; \
                  anchor it with a selector",
@@ -1715,6 +2359,7 @@ impl CanopyQuery {
             step,
             text,
             persist: self.persist,
+            query,
         })
     }
 
@@ -1763,6 +2408,19 @@ pub struct CanopyState {
     next_ruler: u64,
     /// Ids of added shapes, newest last (for `undo`).
     history: Vec<String>,
+    /// Spec 049 R08: the reference image laid over the page.
+    reference: Option<ReferenceLayer>,
+}
+
+/// Spec 049 R08: the overlay of a reference image (the pixels stay in the adapter).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceLayer {
+    pub file: String,
+    pub overlay: ReferenceOverlay,
+    pub opacity: f64,
+    /// Identity of the image the runtime holds (a new comparison is a new key).
+    pub key: u64,
 }
 
 /// What the adapter must do after [`CanopyState::apply`].
@@ -1785,6 +2443,7 @@ impl CanopyState {
             && self.rulers.is_empty()
             && self.shapes.is_empty()
             && !self.marks
+            && self.reference.is_none()
     }
 
     fn visible(&self, tool: CanopyTool) -> bool {
@@ -1793,8 +2452,49 @@ impl CanopyState {
             CanopyTool::PageRulers => self.page_rulers,
             CanopyTool::Xray => self.xray.is_some(),
             CanopyTool::Breakpoints => self.breakpoints,
+            CanopyTool::Reference => {
+                self.reference.is_some() && !self.hidden.contains(&CanopyTool::Reference)
+            }
             content => !self.hidden.contains(&content),
         }
+    }
+
+    /// Spec 049 R04: the legend of the annotations (callouts), by number.
+    pub fn annotations(&self) -> Vec<Value> {
+        let mut legend: Vec<(u32, Value)> = self
+            .shapes
+            .iter()
+            .filter(|shape| shape.kind == ShapeKind::Callout)
+            .map(|shape| {
+                let number = shape.step.unwrap_or(0);
+                let mut entry = json!({"n": number, "id": shape.id});
+                for (key, value) in [
+                    ("label", &shape.label),
+                    ("note", &shape.note),
+                    ("ref", &shape.reference),
+                    ("selector", &shape.selector),
+                ] {
+                    if let Some(value) = value {
+                        entry[key] = json!(value);
+                    }
+                }
+                (number, entry)
+            })
+            .collect();
+        legend.sort_by_key(|(number, _)| *number);
+        legend.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// Spec 049 R08: show (or replace) the reference overlay.
+    pub fn set_reference(&mut self, layer: Option<ReferenceLayer>) {
+        if layer.is_some() {
+            self.hidden.remove(&CanopyTool::Reference);
+        }
+        self.reference = layer;
+    }
+
+    pub fn reference(&self) -> Option<&ReferenceLayer> {
+        self.reference.as_ref()
     }
 
     /// Layers currently drawing something.
@@ -1834,8 +2534,11 @@ impl CanopyState {
                 "xray": {"on": self.xray.is_some(), "maxElements": self.xray},
                 "breakpoints": {"on": self.breakpoints},
                 "rulers": {"visible": self.visible(CanopyTool::Rulers), "count": self.rulers.len()},
-                "drawings": {"visible": self.visible(CanopyTool::Drawings), "count": self.shapes.len()},
+                "drawings": {"visible": self.visible(CanopyTool::Drawings), "count": self.shapes.len(),
+                             "annotations": self.annotations().len()},
                 "marks": {"visible": self.visible(CanopyTool::Marks), "present": self.marks},
+                "reference": {"on": self.visible(CanopyTool::Reference),
+                              "file": self.reference.as_ref().map(|layer| layer.file.clone())},
             },
             "persisted": {"rulers": persisted_rulers, "drawings": persisted_shapes},
         })
@@ -1855,8 +2558,9 @@ impl CanopyState {
             "pageRulers": self.page_rulers,
             "xray": self.xray.map(|max| json!({"maxElements": max})),
             "breakpoints": if self.breakpoints { json!(self.breakpoint_lines) } else { Value::Null },
-            "rulers": self.rulers.iter().map(CanopyRuler::to_json).collect::<Vec<_>>(),
+            "rulers": self.rulers.iter().map(CanopyRuler::to_scene).collect::<Vec<_>>(),
             "shapes": self.shapes,
+            "reference": if self.visible(CanopyTool::Reference) { json!(self.reference) } else { Value::Null },
         })
     }
 
@@ -1870,6 +2574,8 @@ impl CanopyState {
         self.history.retain(|id| shapes.iter().any(|s| &s.id == id));
         self.marks = false;
         self.breakpoint_lines.clear();
+        // The reference was compared with the old document.
+        self.reference = None;
     }
 
     /// Breakpoint widths of the current document (shown while the layer is on).
@@ -1971,6 +2677,7 @@ impl CanopyState {
                             clear_marks = true;
                             self.marks = false;
                         }
+                        CanopyTool::Reference => self.reference = None,
                     }
                     if tool.is_content() {
                         self.hidden.remove(tool);
@@ -2084,6 +2791,7 @@ impl CanopyState {
                     label: spec.label.clone(),
                     step: spec.step,
                     text: spec.text.clone(),
+                    note: None,
                     persist: spec.persist,
                 };
                 let result = json!({"shape": shape, "count": self.shapes.len() + 1});
@@ -2123,6 +2831,110 @@ impl CanopyState {
                     false,
                 )
             }
+            CanopyRequest::AnnotateAdd {
+                items,
+                replace,
+                persist,
+            } => {
+                let kept = if *replace {
+                    self.shapes
+                        .iter()
+                        .filter(|shape| shape.kind != ShapeKind::Callout)
+                        .count()
+                } else {
+                    self.shapes.len()
+                };
+                if kept + items.len() > MAX_CANOPY_SHAPES {
+                    return Err(canopy_limit("shapes", MAX_CANOPY_SHAPES));
+                }
+                if *replace {
+                    self.remove_callouts();
+                }
+                let mut number = self
+                    .shapes
+                    .iter()
+                    .filter(|shape| shape.kind == ShapeKind::Callout)
+                    .filter_map(|shape| shape.step)
+                    .max()
+                    .unwrap_or(0);
+                let mut added = Vec::new();
+                for item in items {
+                    let (reference, selector) = match &item.target {
+                        CanopyTarget::Ref { reference, .. } => (Some(reference.clone()), None),
+                        CanopyTarget::Selector(selector) => (None, Some(selector.clone())),
+                        _ => {
+                            return Err(CommandError::invalid_argument(
+                                "annotate: the element was not resolved",
+                            ));
+                        }
+                    };
+                    number += 1;
+                    self.next_shape += 1;
+                    let id = format!("d{}", self.next_shape);
+                    self.shapes.push(CanopyShape {
+                        id: id.clone(),
+                        kind: ShapeKind::Callout,
+                        anchor: CanopyAnchor::Document,
+                        geometry: ShapeGeometry::Element,
+                        reference,
+                        selector,
+                        color: item
+                            .color
+                            .clone()
+                            .unwrap_or_else(|| palette.annotation.clone()),
+                        stroke_width: 2.0,
+                        fill: None,
+                        opacity: 1.0,
+                        label: item.label.clone(),
+                        step: Some(number),
+                        text: None,
+                        note: item.note.clone(),
+                        persist: *persist,
+                    });
+                    self.history.push(id.clone());
+                    added.push(id);
+                }
+                let annotations = self.annotations();
+                Self::effect(
+                    json!({"added": added, "count": annotations.len(), "annotations": annotations}),
+                    true,
+                    false,
+                )
+            }
+            CanopyRequest::AnnotateList => {
+                let annotations = self.annotations();
+                Self::effect(
+                    json!({"count": annotations.len(), "annotations": annotations}),
+                    false,
+                    false,
+                )
+            }
+            CanopyRequest::AnnotateRemove(id) => {
+                let before = self.shapes.len();
+                self.shapes
+                    .retain(|shape| !(shape.kind == ShapeKind::Callout && &shape.id == id));
+                if self.shapes.len() == before {
+                    return Err(CommandError::new(
+                        "CANOPY_NOT_FOUND",
+                        format!("no annotation {id:?}; annotate verb:list shows the ids"),
+                    ));
+                }
+                self.history.retain(|entry| entry != id);
+                let annotations = self.annotations();
+                Self::effect(
+                    json!({"removed": id, "count": annotations.len(), "annotations": annotations}),
+                    true,
+                    false,
+                )
+            }
+            CanopyRequest::AnnotateClear => {
+                let removed = self.remove_callouts();
+                Self::effect(json!({"removed": removed, "count": 0}), true, false)
+            }
+            CanopyRequest::ReferenceClear => {
+                let had = self.reference.take().is_some();
+                Self::effect(json!({"reference": {"cleared": had}}), true, false)
+            }
             CanopyRequest::DrawClear => {
                 let removed = self.shapes.len();
                 self.shapes.clear();
@@ -2131,6 +2943,15 @@ impl CanopyState {
             }
             _ => return Ok(None),
         }))
+    }
+
+    fn remove_callouts(&mut self) -> usize {
+        let before = self.shapes.len();
+        self.shapes.retain(|shape| shape.kind != ShapeKind::Callout);
+        let shapes = &self.shapes;
+        self.history
+            .retain(|id| shapes.iter().any(|shape| &shape.id == id));
+        before - self.shapes.len()
     }
 
     /// `xray on` keeps its element budget in the state (the summary comes from the page).
@@ -2159,6 +2980,35 @@ pub fn canopy_capability() -> Value {
         "actions": CANOPY_ACTIONS,
         "tools": CANOPY_TOOLS.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
         "shapes": ["rect","ellipse","line","arrow","text","marker","highlight"],
+        "locators": "ref, selector, role (+ name) or text on inspect, color, font, cssGrid, highlight, draw (role), measure from/to, style, align, diagnose, spacing, cascade and annotate; one visible match or AMBIGUOUS_ELEMENT with candidates",
+        "screenshot": {"values": [true, "viewport", "fullPage"], "actions": ["inspect","measure","find","highlight","draw","diagnose","spacing","annotate","reference"]},
+        "diagnose": {
+            "issues": ["hidden","zeroSize","clipped","overlapped","truncated","clipsContent","spills","overflowsParent","outsideDocument","smallTarget"],
+            "limit": {"default": DEFAULT_DIAGNOSE_LIMIT, "max": MAX_DIAGNOSE_LIMIT},
+            "minTargetPx": MIN_TARGET_PX,
+            "check": {"save": "keep the read under a name", "against": "changes since the saved read", "saved": MAX_SAVED_CHECKS,
+                      "verdicts": ["fixed","improved","unchanged","regressed","clean"]},
+        },
+        "spacing": {
+            "set": "one match: its children; several: the matches",
+            "axis": ["x","y","auto"],
+            "tolerance": {"default": DEFAULT_SPACING_TOLERANCE, "max": MAX_SPACING_TOLERANCE},
+            "limit": {"default": DEFAULT_SPACING_ITEMS, "max": MAX_SPACING_ITEMS},
+            "issues": ["gap","misaligned"],
+        },
+        "cascade": {
+            "source": "DevTools CSS.getMatchedStylesForNode",
+            "properties": {"max": MAX_CASCADE_PROPERTIES, "allowed": "canopy style properties, background-image/mask-image/list-style-image/border-image-source (URLs redacted) and custom properties (--name)"},
+            "origins": ["author","inline","attribute","user-agent","inherited","default"],
+        },
+        "annotate": {"items": MAX_ANNOTATE_ITEMS, "noteChars": MAX_NOTE_CHARS, "verbs": ["add","list","remove","clear"], "layer": "drawings"},
+        "reference": {
+            "file": "PNG inside the uploads folder",
+            "scales": [1, 2, 3],
+            "overlays": ["off","onion","difference"],
+            "regions": {"default": DEFAULT_REFERENCE_REGIONS, "max": MAX_REFERENCE_REGIONS, "cellPx": REFERENCE_CELL_PX},
+            "threshold": DEFAULT_REFERENCE_THRESHOLD,
+        },
         "anchors": ["document","viewport"],
         "limits": {
             "shapes": MAX_CANOPY_SHAPES,
@@ -2828,10 +3678,10 @@ mod tests {
             let error = parse(bad).unwrap_err();
             assert_eq!(error.code, "INVALID_ARGUMENT", "{why}: {}", error.message);
         }
-        // `measure` keeps its point/element targets: no role/text there.
-        let error = parse(json!({"action":"measure","from":{"role":"button"},"to":{"ref":"r2"}}))
-            .unwrap_err();
-        assert_eq!(error.code, "INVALID_ARGUMENT");
+        // Spec 049 R06: `measure` takes role/text too (one visible match).
+        assert!(
+            parse(json!({"action":"measure","from":{"role":"button"},"to":{"ref":"r2"}})).is_ok()
+        );
         assert!(
             !query(json!({"action":"align","from":{"ref":"r1"},"to":{"ref":"r2"},"axis":"x"}))
                 .requires_lease()
@@ -2895,5 +3745,385 @@ mod tests {
         ] {
             assert!(query.core_locator().strategy().is_ok());
         }
+    }
+
+    #[test]
+    fn s049_r06_locators_everywhere_and_measure_boxes() {
+        for action in ["inspect", "color", "font", "cssGrid"] {
+            let request =
+                parse(json!({"action": action, "role": "button", "name": "Save"})).unwrap();
+            let target = match request {
+                CanopyRequest::Inspect { target, .. }
+                | CanopyRequest::Color { target, .. }
+                | CanopyRequest::Font { target }
+                | CanopyRequest::CssGrid { target } => target,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(
+                target,
+                CanopyTarget::Query(FindQuery::Role {
+                    role: "button".into(),
+                    name: Some("Save".into())
+                })
+            );
+            assert!(
+                parse(json!({"action": action, "text": "Total"})).is_ok(),
+                "{action}"
+            );
+            for bad in [
+                json!({"action": action, "text": "a", "selector": "b"}),
+                json!({"action": action, "name": "a"}),
+                json!({"action": action, "role": "button", "ref": "r1"}),
+            ] {
+                assert_eq!(parse(bad).unwrap_err().code, "INVALID_ARGUMENT", "{action}");
+            }
+        }
+        let CanopyRequest::Measure { from, to, .. } =
+            parse(json!({"action":"measure","from":{"text":"Price"},"to":{"box":"parent"}}))
+                .unwrap()
+        else {
+            panic!("measure")
+        };
+        assert_eq!(from, CanopyTarget::Query(FindQuery::Text("Price".into())));
+        assert_eq!(to, CanopyTarget::Box(CanopyBox::Parent));
+        assert!(
+            parse(json!({"action":"measure","from":{"selector":"h1"},"to":{"box":"viewport"}}))
+                .is_ok()
+        );
+        for bad in [
+            json!({"action":"measure","from":{"box":"parent"},"to":{"selector":"h1"}}),
+            json!({"action":"measure","from":{"selector":"h1"},"to":{"box":"page"}}),
+            json!({"action":"measure","from":{"selector":"h1"},"to":{"box":"parent","selector":"p"}}),
+        ] {
+            assert_eq!(parse(bad).unwrap_err().code, "INVALID_ARGUMENT");
+        }
+        // Shapes: role (+ name) anywhere, text only for `highlight` (a text shape's `text`
+        // is its content).
+        let CanopyRequest::DrawAdd(spec) =
+            parse(json!({"action":"highlight","text":"Checkout","label":"here"})).unwrap()
+        else {
+            panic!("highlight")
+        };
+        assert_eq!(spec.query, Some(FindQuery::Text("Checkout".into())));
+        assert_eq!(spec.geometry, ShapeGeometry::Element);
+        assert!(
+            parse(json!({"action":"draw","shape":"rect","role":"button","name":"Buy"})).is_ok()
+        );
+        for bad in [
+            json!({"action":"draw","shape":"rect","text":"Buy"}),
+            json!({"action":"highlight","role":"button","selector":"a"}),
+            json!({"action":"highlight","role":"button","persist":true}),
+            json!({"action":"draw","shape":"callout","selector":"a"}),
+        ] {
+            assert_eq!(parse(bad).unwrap_err().code, "INVALID_ARGUMENT");
+        }
+    }
+
+    #[test]
+    fn s049_r06_screenshot_in_the_same_call() {
+        let q = query(
+            json!({"action":"measure","from":{"selector":"a"},"to":{"selector":"b"},"draw":true,"screenshot":true}),
+        );
+        assert_eq!(q.shot().unwrap(), Some(CanopyShot::Viewport));
+        assert!(q.parse().is_ok());
+        assert_eq!(
+            query(json!({"action":"annotate","selector":"a","screenshot":"fullPage"}))
+                .shot()
+                .unwrap(),
+            Some(CanopyShot::FullPage)
+        );
+        assert_eq!(
+            query(json!({"action":"inspect","selector":"a","screenshot":false}))
+                .shot()
+                .unwrap(),
+            None
+        );
+        for bad in [
+            json!({"action":"inspect","selector":"a","screenshot":"element"}),
+            json!({"action":"inspect","selector":"a","screenshot":1}),
+            // Not a drawing action: nothing to show.
+            json!({"action":"cascade","selector":"a","properties":["color"],"screenshot":true}),
+            json!({"action":"status","screenshot":true}),
+        ] {
+            assert_eq!(parse(bad).unwrap_err().code, "INVALID_ARGUMENT");
+        }
+        // A capture does not change the overlay: no lease for a pure read.
+        assert!(
+            !query(json!({"action":"diagnose","selector":"a","screenshot":true})).requires_lease()
+        );
+    }
+
+    #[test]
+    fn s049_r01_r02_r03_diagnose_spacing_cascade_validation() {
+        let CanopyRequest::Diagnose {
+            limit,
+            highlight,
+            save,
+            against,
+            ..
+        } = parse(json!({"action":"diagnose","selector":".card","save":" before "})).unwrap()
+        else {
+            panic!("diagnose")
+        };
+        assert_eq!((limit, highlight), (DEFAULT_DIAGNOSE_LIMIT, false));
+        assert_eq!((save.as_deref(), against), (Some("before"), None));
+        assert!(
+            query(json!({"action":"diagnose","role":"button","highlight":true})).requires_lease()
+        );
+        let CanopyRequest::Spacing {
+            axis,
+            tolerance,
+            limit,
+            draw,
+            ..
+        } = parse(json!({"action":"spacing","selector":"nav > a","axis":"x","tolerance":1}))
+            .unwrap()
+        else {
+            panic!("spacing")
+        };
+        assert_eq!(
+            (axis, tolerance, limit, draw),
+            (Some(AlignAxis::X), 1.0, DEFAULT_SPACING_ITEMS, false)
+        );
+        assert!(query(json!({"action":"spacing","selector":"ul","draw":true})).requires_lease());
+        assert!(
+            !query(json!({"action":"spacing","selector":"ul","against":"before"})).requires_lease()
+        );
+        let CanopyRequest::Cascade { properties, .. } =
+            parse(json!({"action":"cascade","text":"Buy","properties":["color","--brand"]}))
+                .unwrap()
+        else {
+            panic!("cascade")
+        };
+        assert_eq!(properties.len(), 2);
+        for bad in [
+            json!({"action":"diagnose"}),
+            json!({"action":"diagnose","selector":"a","limit":21}),
+            json!({"action":"diagnose","selector":"a","save":"a b"}),
+            json!({"action":"diagnose","selector":"a","draw":true}),
+            json!({"action":"spacing","selector":"a","axis":"z"}),
+            json!({"action":"spacing","selector":"a","tolerance":-1}),
+            json!({"action":"spacing","selector":"a","limit":61}),
+            json!({"action":"cascade","selector":"a"}),
+            json!({"action":"cascade","selector":"a","properties":["content"]}),
+            json!({"action":"cascade","x":1,"y":2,"properties":["color"]}),
+        ] {
+            assert_eq!(
+                parse(bad.clone()).unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
+    }
+
+    fn annotate(state: &mut CanopyState, value: Value) -> Result<Value, CommandError> {
+        let request = parse(value)?;
+        Ok(state
+            .apply(&request, &palette())?
+            .expect("state-only")
+            .result)
+    }
+
+    #[test]
+    fn s049_r04_annotations_are_numbered_listed_and_removed() {
+        let mut state = CanopyState::default();
+        let added = annotate(
+            &mut state,
+            json!({"action":"annotate","items":[
+                {"selector":".title","label":"Clipped","note":"overflow:hidden on .panel"},
+                {"ref":"r7","label":"Gap 24, expected 16","color":"#ff0000"},
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(added["count"], 2);
+        assert_eq!(
+            added["annotations"],
+            json!([
+                {"n":1,"id":"d1","label":"Clipped","note":"overflow:hidden on .panel","selector":".title"},
+                {"n":2,"id":"d2","label":"Gap 24, expected 16","ref":"r7"},
+            ])
+        );
+        assert_eq!(state.active(), vec![CanopyTool::Drawings]);
+        // The scene carries them as callouts in the drawings layer; the note is legend-only
+        // text but travels with the shape.
+        let scene = state.scene(&palette());
+        assert_eq!(scene["shapes"][0]["kind"], "callout");
+        assert_eq!(scene["shapes"][0]["step"], 1);
+        assert_eq!(scene["shapes"][1]["color"], "#ff0000");
+        // One more through the top-level form continues the numbering.
+        let more = annotate(
+            &mut state,
+            json!({"action":"annotate","selector":"footer","label":"ok"}),
+        )
+        .unwrap();
+        assert_eq!(more["annotations"][2]["n"], 3);
+        assert_eq!(state.status()["layers"]["drawings"]["annotations"], 3);
+        let listed = annotate(&mut state, json!({"action":"annotate","verb":"list"})).unwrap();
+        assert_eq!(listed["count"], 3);
+        let removed = annotate(
+            &mut state,
+            json!({"action":"annotate","verb":"remove","id":"d2"}),
+        )
+        .unwrap();
+        assert_eq!(removed["count"], 2);
+        assert_eq!(
+            annotate(
+                &mut state,
+                json!({"action":"annotate","verb":"remove","id":"d2"})
+            )
+            .unwrap_err()
+            .code,
+            "CANOPY_NOT_FOUND"
+        );
+        // `replace` starts over; other drawings stay.
+        state
+            .apply(
+                &parse(json!({"action":"draw","shape":"rect","x":1,"y":1,"width":5,"height":5}))
+                    .unwrap(),
+                &palette(),
+            )
+            .unwrap();
+        let replaced = annotate(
+            &mut state,
+            json!({"action":"annotate","selector":"h1","replace":true}),
+        )
+        .unwrap();
+        assert_eq!(replaced["annotations"].as_array().unwrap().len(), 1);
+        assert_eq!(replaced["annotations"][0]["n"], 1);
+        assert_eq!(state.shapes().len(), 2);
+        annotate(&mut state, json!({"action":"annotate","verb":"clear"})).unwrap();
+        assert_eq!(state.shapes().len(), 1);
+        assert_eq!(state.annotations().len(), 0);
+        // Ref-anchored annotations die with the document; persisted selector ones stay.
+        annotate(
+            &mut state,
+            json!({"action":"annotate","selector":"h1","persist":true}),
+        )
+        .unwrap();
+        annotate(&mut state, json!({"action":"annotate","ref":"r1"})).unwrap();
+        state.on_navigation();
+        assert_eq!(state.annotations().len(), 1);
+    }
+
+    #[test]
+    fn s049_r04_annotate_validation() {
+        for bad in [
+            json!({"action":"annotate"}),
+            json!({"action":"annotate","items":[]}),
+            json!({"action":"annotate","items":[{"label":"no element"}]}),
+            json!({"action":"annotate","items":[{"selector":"a"}],"selector":"b"}),
+            json!({"action":"annotate","items":[{"selector":"a","x":1}]}),
+            json!({"action":"annotate","role":"button","persist":true}),
+            json!({"action":"annotate","ref":"r1","persist":true}),
+            json!({"action":"annotate","selector":"a","id":"d1"}),
+            json!({"action":"annotate","verb":"list","selector":"a"}),
+            json!({"action":"annotate","verb":"remove"}),
+            json!({"action":"annotate","verb":"undo"}),
+            json!({"action":"annotate","selector":"a","note":"n".repeat(MAX_NOTE_CHARS + 1)}),
+        ] {
+            let error = serde_json::from_value::<CanopyQuery>(bad.clone())
+                .map_err(|e| CommandError::invalid_argument(e.to_string()))
+                .and_then(|q| q.parse())
+                .unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{bad}");
+        }
+        let many: Vec<Value> = (0..=MAX_ANNOTATE_ITEMS)
+            .map(|_| json!({"selector":"a"}))
+            .collect();
+        assert!(parse(json!({"action":"annotate","items":many})).is_err());
+        assert!(query(json!({"action":"annotate","selector":"a"})).requires_lease());
+        assert!(!query(json!({"action":"annotate","verb":"list"})).requires_lease());
+        // A role/text target must be resolved by the adapter before the state takes it.
+        let unresolved = parse(json!({"action":"annotate","role":"button"})).unwrap();
+        assert!(
+            CanopyState::default()
+                .apply(&unresolved, &palette())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn s049_r08_reference_validation_and_layer() {
+        let CanopyRequest::Reference {
+            file,
+            overlay,
+            opacity,
+            threshold,
+            limit,
+            draw,
+        } = parse(json!({"action":"reference","file":"mock/home.png"})).unwrap()
+        else {
+            panic!("reference")
+        };
+        assert_eq!(file, "mock/home.png");
+        assert_eq!(overlay, ReferenceOverlay::Off);
+        assert_eq!(
+            (opacity, threshold, limit, draw),
+            (
+                0.5,
+                DEFAULT_REFERENCE_THRESHOLD,
+                DEFAULT_REFERENCE_REGIONS,
+                false
+            )
+        );
+        // Comparing is a read; laying the image over the page or drawing regions is not.
+        assert!(!query(json!({"action":"reference","file":"a.png"})).requires_lease());
+        assert!(
+            query(json!({"action":"reference","file":"a.png","overlay":"onion"})).requires_lease()
+        );
+        assert!(query(json!({"action":"reference","file":"a.png","draw":true})).requires_lease());
+        assert!(query(json!({"action":"reference","verb":"clear"})).requires_lease());
+        for bad in [
+            json!({"action":"reference"}),
+            json!({"action":"reference","file":"a.jpg"}),
+            json!({"action":"reference","file":"a.png","overlay":"multiply"}),
+            json!({"action":"reference","file":"a.png","opacity":0}),
+            json!({"action":"reference","file":"a.png","threshold":2}),
+            json!({"action":"reference","file":"a.png","limit":25}),
+            json!({"action":"reference","verb":"clear","file":"a.png"}),
+            json!({"action":"reference","file":"a.png","selector":"a"}),
+        ] {
+            assert_eq!(
+                parse(bad.clone()).unwrap_err().code,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
+        let mut state = CanopyState::default();
+        state.set_reference(Some(ReferenceLayer {
+            file: "a.png".into(),
+            overlay: ReferenceOverlay::Onion,
+            opacity: 0.4,
+            key: 3,
+        }));
+        assert_eq!(state.active(), vec![CanopyTool::Reference]);
+        assert!(!state.is_idle());
+        assert_eq!(
+            state.scene(&palette())["reference"],
+            json!({"file":"a.png","overlay":"onion","opacity":0.4,"key":3})
+        );
+        state
+            .apply(
+                &parse(json!({"action":"disable","tools":["reference"]})).unwrap(),
+                &palette(),
+            )
+            .unwrap();
+        assert_eq!(state.scene(&palette())["reference"], Value::Null);
+        assert!(state.reference().is_some());
+        state
+            .apply(
+                &parse(json!({"action":"reference","verb":"clear"})).unwrap(),
+                &palette(),
+            )
+            .unwrap();
+        assert!(state.reference().is_none());
+        state.set_reference(Some(ReferenceLayer {
+            file: "a.png".into(),
+            overlay: ReferenceOverlay::Difference,
+            opacity: 1.0,
+            key: 4,
+        }));
+        state.on_navigation();
+        assert!(state.reference().is_none());
     }
 }

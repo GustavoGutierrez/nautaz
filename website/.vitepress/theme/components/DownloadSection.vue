@@ -9,6 +9,7 @@
  */
 import { computed, ref } from "vue";
 import { type Copy, RELEASES } from "../content";
+import { trackDownload } from "../downloads";
 import { data as release, type ReleaseFile, type System } from "../release.data";
 import NzIcon from "./NzIcon.vue";
 
@@ -64,7 +65,7 @@ async function copySha(file: ReleaseFile, where: string) {
           <span>
             {{ d.published }} <time :datetime="release.published">{{ published }}</time>
           </span>
-          <a :href="release.notes.release">
+          <a :href="release.notes.release" target="_blank" rel="noopener noreferrer">
             {{ d.notes }}
             <NzIcon name="arrow" />
           </a>
@@ -99,6 +100,7 @@ async function copySha(file: ReleaseFile, where: string) {
                 class="nz-button nz-dl__primary"
                 :class="{ 'nz-dl__primary--preview': file.status === 'preview' }"
                 :href="file.url"
+                @click="trackDownload(file, release.version, 'primary')"
               >
                 <NzIcon name="download" />
                 <span>{{ d.kinds[file.kind].button }}</span>
@@ -153,7 +155,7 @@ async function copySha(file: ReleaseFile, where: string) {
           <p class="nz-dl__system-text">{{ d.systems[os].text }}</p>
           <ul class="nz-dl__files">
             <li v-for="file in filesOf(os)" :key="file.id" class="nz-dl__file">
-              <a class="nz-dl__file-link" :href="file.url">
+              <a class="nz-dl__file-link" :href="file.url" @click="trackDownload(file, release.version, 'file_list')">
                 <span class="nz-dl__file-text">
                   <strong>{{ d.kinds[file.kind].label }}</strong>
                   <span>{{ d.kinds[file.kind].text }}</span>
@@ -181,9 +183,9 @@ async function copySha(file: ReleaseFile, where: string) {
 
       <p class="nz-dl__foot">
         <span>{{ d.verify }}</span>
-        <a :href="release.notes.release">{{ d.notes }}</a>
-        <a :href="latestJson">{{ d.index }}</a>
-        <a :href="RELEASES">{{ d.allReleases }}</a>
+        <a :href="release.notes.release" target="_blank" rel="noopener noreferrer">{{ d.notes }}</a>
+        <a :href="latestJson" target="_blank" rel="noopener noreferrer">{{ d.index }}</a>
+        <a :href="RELEASES" target="_blank" rel="noopener noreferrer">{{ d.allReleases }}</a>
       </p>
       <p class="nz-visually-hidden" role="status" aria-live="polite">{{ status }}</p>
     </div>

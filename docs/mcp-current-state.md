@@ -165,3 +165,30 @@ quitar los `§` del catálogo, 14 705 B después (el catálogo ya es ASCII).
   decisión del usuario.
 - **Anotaciones:** sin cambios (`audit` con `assert` sigue siendo una lectura de `observe`).
   Iguales en las dos eras.
+
+## Catálogo tras la spec 049 (2026-12-08)
+
+Medido igual que las tablas anteriores. El tope sube de 14 750 a **14 850 B**.
+
+| Herramienta | Con 043/044-B | Con 049 |
+| --- | --- | --- |
+| `workspace` | 1 473 | 1 473 |
+| `observe` | 4 363 | 4 363 |
+| `act` | 3 990 | 4 034 |
+| `run` | 2 435 | 2 435 |
+| `inspect` | 2 428 | 2 482 |
+| **`tools/list`** | **14 705** | **14 803** |
+
+- **Superficie nueva (+98 B):** cinco acciones de Canopy (`diagnose`, `spacing`, `cascade`,
+  `annotate`, `reference`) en la lista de `inspect` (lecturas) y cuatro en la de `act` (`cascade`
+  solo lee). Sin herramienta nueva ni texto de descripción: sus parámetros siguen en
+  `commands.md#canopy`.
+- **Por qué sube el tope:** tras la compactación de la 043/044-B quedaban 45 B libres y los
+  nombres de acción son el mínimo que necesita un cliente para descubrir las lecturas; quitar
+  texto de otras herramientas para ganar 53 B habría empeorado descripciones ya ajustadas. El
+  tope nuevo es el tamaño medido redondeado a los 50 B siguientes.
+- **Reparto lectura/cambio:** como `inspect`/`find`/`measure`, las acciones que dibujan solo con
+  un parámetro (`diagnose highlight`, `spacing draw`, `reference overlay|draw`, `annotate add`)
+  están en las dos listas y el mapeo las rechaza en `inspect` (`-32602`) cuando cambian la
+  superposición.
+

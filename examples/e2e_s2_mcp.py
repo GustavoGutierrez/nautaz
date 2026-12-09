@@ -309,7 +309,7 @@ def main():
             legacy_hints,
         )
         list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
-        check("021/026/027/032/041/043/044 tools/list under 14 750 bytes", list_bytes <= 14750, list_bytes)
+        check("021/026/027/032/041/043/044/049 tools/list under 14 850 bytes", list_bytes <= 14850, list_bytes)
         by_tool = {tool["name"]: tool for tool in listed["result"]["tools"]}
         def enum_of(name, *path):
             node = by_tool[name]["inputSchema"]["properties"]

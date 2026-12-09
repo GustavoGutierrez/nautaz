@@ -35,7 +35,7 @@ onBeforeUnmount(() => observer?.disconnect());
               <NzIcon name="download" />
               <span>{{ t.hero.primary }}</span>
             </a>
-            <a class="nz-button nz-button--ghost" :href="REPO">
+            <a class="nz-button nz-button--ghost" :href="REPO" target="_blank" rel="noopener noreferrer">
               <NzIcon name="github" />
               <span>{{ t.hero.secondary }}</span>
             </a>

@@ -77,7 +77,7 @@ function stamp(seconds: number) {
         </div>
         <p class="nz-video__meta">
           <span>{{ t.demo.meta }}</span>
-          <a :href="`https://www.youtube.com/watch?v=${VIDEO_ID}`">{{ t.demo.watch }}</a>
+          <a :href="`https://www.youtube.com/watch?v=${VIDEO_ID}`" target="_blank" rel="noopener noreferrer">{{ t.demo.watch }}</a>
         </p>
       </div>
     </div>
