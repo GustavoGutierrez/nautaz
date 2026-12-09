@@ -1,6 +1,6 @@
 # 050 — Exportar casos a Playwright y visor de la ejecución paso a paso
 
-> **Estado:** backlog — 2026-12-09 — Propuesta tras el análisis competitivo de diciembre de 2026. Depende de la 044-B (`promote`, reproducción), cerrada. Pendiente de decidir el inicio.
+> **Estado:** in-progress — 2026-12-09 — Iniciada. Fase A (P01–P09, exportar a Playwright) primero; fase B (V01–V05, visor paso a paso) después. D1–D3 decididas.
 
 ## Problema
 
@@ -85,12 +85,14 @@ Fuera:
 
 ## Decisiones abiertas
 
-- **D1.** ¿Producir además el `trace.zip` de Playwright? Solo si su formato está documentado como
-  estable; si no, se descarta y queda registrado el motivo.
-- **D2.** ¿Generar también `playwright.config.ts` (con `baseURL` y `use`), o solo el test? Propuesta:
-  solo el test, con `test.use` en el propio archivo, para no pisar la configuración del equipo.
-- **D3.** ¿Exportar a Playwright también desde la sección «Caso repetible» del informe (botón
-  Copiar)? Propuesta: sí, si no supera el tope de tamaño del informe.
+- **D1 (decidida, 2026-12-09): no se escribe `trace.zip`.** La documentación de Playwright explica
+  cómo grabar y abrir trazas (`playwright.dev/docs/trace-viewer`, `docs/api/class-tracing`), pero no
+  publica el formato del archivo; sus detalles solo aparecen en análisis de terceros del código
+  fuente. El visor es el del informe de Nautaz (fase B).
+- **D2 (decidida): solo el test.** `test.use` y `baseURL` van en el propio `.spec.ts`; no se genera
+  `playwright.config.ts`, para no pisar la configuración del equipo.
+- **D3 (decidida): sí, en la fase B.** La sección «Caso repetible» del informe muestra también el
+  `.spec.ts` con un botón Copiar, si no supera `maxHtmlBytes`.
 
 ## TDD
 
