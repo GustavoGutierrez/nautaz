@@ -11,6 +11,44 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
+Exportar a Playwright y visor paso a paso (spec 050): un caso promovido se convierte en un archivo `@playwright/test` que corre con `npx playwright test` sin editarlo, y el informe portátil recorre una ejecución paso a paso con la página antes y después, su contenido, y la red y la consola de cada paso.
+
+### Añadido
+
+- `nautaz gherkin promote --format gherkin|playwright|all` (spec 050): escribe `<nombre>.spec.ts`
+  con un `test()` que solo importa `@playwright/test`. Los localizadores pasan a `getByRole` (con
+  la misma regla de nombre exacto que Nautaz), `getByText` y `locator`; las acciones, las
+  aserciones `expect`, las esperas, `route` y la emulación pasan a sus llamadas de Playwright. Los
+  secretos son `process.env.NAUTAZ_SECRET_<NOMBRE>` (listados en la cabecera, nunca un valor
+  literal) y los archivos de `upload` y `fulfill.bodyFile` se unen a `NAUTAZ_UPLOADS`. Los pasos
+  sin equivalente quedan como comentarios `// nautaz:` con el motivo, más `test.fixme` si rompen
+  el flujo, y se listan en el resumen de `promote`. La salida es determinista. Probado con
+  `@playwright/test` 1.65.2.
+- `evidence start {captureSnapshots:true}` (spec 050): tras cada paso que cambia la página, la
+  evidencia guarda el texto visible y las filas de accesibilidad (rol, nombre, estados, nunca
+  valores de formulario), redactados como el resto de la evidencia. Límites `maxSnapshots`
+  (≤ 200) y `maxSnapshotBytes`, con descartes contados.
+- Visor paso a paso del informe (spec 050): la sección «Reproducción» muestra el fotograma antes y
+  después del paso seleccionado y las pestañas «Página», «Red» y «Consola» de ese paso; cada
+  pestaña dice por qué está vacía. ←/→ pasan de un paso a otro y cada paso tiene un enlace
+  `#paso-N`. El informe sigue con un único script con hash y abre desde `file://`.
+- La sección «Caso repetible» del informe muestra el `.spec.ts` generado con un botón Copiar
+  cuando cabe en `maxHtmlBytes`.
+
+### Cambiado
+
+- El perfil `share` del informe también quita los nombres de los archivos subidos de todo el
+  informe (pasos, eventos, aserciones y el caso), no solo de los campos de archivo.
+
+### Corregido
+
+- Ventana de escritorio: con un grupo responsive sincronizado, `scrollBy`, `touch` y `click`
+  sobre un miembro podían fallar con `PROBE_FAILED: probe channel closed without payload`, porque
+  la sonda de la sincronización se quedaba con la respuesta de la orden. Cada sonda tiene ahora su
+  propio hueco de respuesta (antes fallaban 8 de 60 órdenes; ahora ninguna).
+
 ## [0.8.0] - 2026-12-09
 
 Canopy para agentes (spec 049): `diagnose`, `spacing`, `cascade`, `annotate` y `reference` para implementar interfaz y corregir defectos visuales, veredictos antes/después, captura en la misma respuesta, localizadores por rol o texto, superposiciones más claras con un solo formato para las distancias dibujadas, y las mismas acciones por MCP y en la ventana.
