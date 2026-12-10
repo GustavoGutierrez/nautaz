@@ -42,6 +42,7 @@ use nautaz_protocol::{
     ResolvedTouch, TouchFrame, TouchGesture, TouchPhase, TouchSignal, TouchTracker, touch_frames,
 };
 use nautaz_runtime::cancel::{CancelRegistry, CancelToken};
+use nautaz_runtime::probe_channel::{ProbeChannel, ProbePoll};
 use nautaz_runtime::profile::ProfileInfo;
 use nautaz_runtime::spaces::SpaceState;
 use nautaz_theme as theme;
@@ -1425,18 +1426,16 @@ if (!actionable(hit)) {
 }
 "#;
 
-#[derive(Default)]
-pub struct ProbeState {
-    expected: Option<String>,
-    result: Option<String>,
-}
-
 fn run_probe(
     shared: &Shared,
     frame: &cef::Frame,
     body: &str,
     timeout: Duration,
 ) -> Result<Value, CommandError> {
+    if body.contains("__EXPECT__") {
+        // Spec 007: a ref body must state its check; never default a strict request to identity.
+        return Err(CommandError::probe_failed("ref probe without a ref check"));
+    }
     let nonce = uuid::Uuid::new_v4().to_string();
     {
         let mut surface = shared.lock().unwrap();
@@ -1446,13 +1445,11 @@ fn run_probe(
         if let Some(dialog) = &surface.state.dialog {
             return Err(CommandError::dialog_open(&dialog.kind));
         }
-        surface.probe.expected = Some(nonce.clone());
-        surface.probe.result = None;
-    }
-    if body.contains("__EXPECT__") {
-        // Spec 007: a ref body must state its check; never default a strict request to identity.
-        shared.lock().unwrap().probe.expected = None;
-        return Err(CommandError::probe_failed("ref probe without a ref check"));
+        surface.probe.open(&nonce);
+        let waiting = surface.probe.pending();
+        if waiting > 1 {
+            tracing::debug!(space=%surface.state.id, waiting, "probe opened while another probe of the space waits");
+        }
     }
     let floor = shared.lock().unwrap().state.ref_floor();
     let script = PROBE_TEMPLATE
@@ -1470,43 +1467,41 @@ fn run_probe(
         {
             let mut surface = shared.lock().unwrap();
             if let Some(error) = surface.state.renderer_crashed() {
-                surface.probe.expected = None;
-                surface.probe.result = None;
+                surface.probe.abandon(&nonce);
                 return Err(error);
             }
             if let Some(dialog) = &surface.state.dialog {
                 // A JS dialog blocks the renderer: fail fast instead of timing out.
                 let kind = dialog.kind.clone();
-                surface.probe.expected = None;
-                surface.probe.result = None;
+                surface.probe.abandon(&nonce);
                 return Err(CommandError::dialog_open(&kind));
             }
-            if surface.probe.expected.as_deref() == Some(nonce.as_str()) {
+            match surface.probe.poll(&nonce) {
                 // Still waiting for the matching console message.
-            } else if let Some(payload) = surface.probe.result.take() {
-                let mut value: Value = serde_json::from_str(&payload).map_err(|error| {
-                    CommandError::probe_failed(format!("invalid probe JSON: {error}"))
-                })?;
-                if let Some(next) = value
-                    .as_object_mut()
-                    .and_then(|object| object.remove("__refNext"))
-                    .and_then(|next| next.as_u64())
-                {
-                    surface.state.observe_ref_next(next);
+                ProbePoll::Waiting => {}
+                ProbePoll::Ready(payload) => {
+                    let mut value: Value = serde_json::from_str(&payload).map_err(|error| {
+                        CommandError::probe_failed(format!("invalid probe JSON: {error}"))
+                    })?;
+                    if let Some(next) = value
+                        .as_object_mut()
+                        .and_then(|object| object.remove("__refNext"))
+                        .and_then(|next| next.as_u64())
+                    {
+                        surface.state.observe_ref_next(next);
+                    }
+                    return Ok(value);
                 }
-                return Ok(value);
-            } else {
-                return Err(CommandError::probe_failed(
-                    "probe channel closed without payload",
-                ));
+                // Only the renderer-terminated path closes the channel under a waiting probe.
+                ProbePoll::Gone => {
+                    return Err(CommandError::probe_failed(
+                        "probe channel closed without payload",
+                    ));
+                }
             }
         }
         if Instant::now() >= deadline {
-            let mut surface = shared.lock().unwrap();
-            if surface.probe.expected.as_deref() == Some(nonce.as_str()) {
-                surface.probe.expected = None;
-                surface.probe.result = None;
-            }
+            shared.lock().unwrap().probe.abandon(&nonce);
             return Err(CommandError::probe_failed(format!(
                 "timeout after {} ms",
                 timeout.as_millis()
@@ -2216,7 +2211,9 @@ pub struct Surface {
     pub state: SpaceState,
     pub frame: SurfaceFrame,
     pub closed: bool,
-    pub probe: ProbeState,
+    /// One slot per waiting probe: a side-lane command and the group sync may probe the
+    /// same space at once in the window (`nautaz_runtime::probe_channel`).
+    pub probe: ProbeChannel,
     /// F36 popup requests queued by `on_before_popup`; `Engine::tick` applies the policy.
     pub popups: Vec<PopupRequest>,
     /// F35: this space's download directory (`<downloads root>/<space id>`).
@@ -2571,12 +2568,7 @@ wrap_display_handler! {
    if let Some(rest)=text.strip_prefix("NAUTAZ_PROBE:") {
     let Some((nonce,payload))=rest.split_once(':') else{return 0};
     let mut surface=self.shared.lock().unwrap();
-    if surface.probe.expected.as_deref()==Some(nonce){
-     surface.probe.result=Some(payload.to_string());
-     surface.probe.expected=None;
-     return 1;
-    }
-    return 0;
+    return i32::from(surface.probe.deliver(nonce,payload));
    }
    let level=if level==LogSeverity::ERROR{"error"}else if level==LogSeverity::WARNING{"warning"}else if level==LogSeverity::INFO{"info"}else if level==LogSeverity::VERBOSE{"verbose"}else if level==LogSeverity::FATAL{"fatal"}else{"log"};
    let mut surface=self.shared.lock().unwrap();
@@ -2645,8 +2637,7 @@ wrap_request_handler! {
   fn on_render_process_terminated(&self,_browser:Option<&mut Browser>,status:TerminationStatus,error_code:i32,_error_string:Option<&CefString>){
    let kind=if status==TerminationStatus::PROCESS_WAS_KILLED{"PROCESS_WAS_KILLED"}else if status==TerminationStatus::PROCESS_CRASHED{"PROCESS_CRASHED"}else if status==TerminationStatus::PROCESS_OOM{"PROCESS_OOM"}else if status==TerminationStatus::ABNORMAL_TERMINATION{"ABNORMAL_TERMINATION"}else{"TERMINATED"};
    let mut surface=self.shared.lock().unwrap();
-   surface.probe.expected=None;
-   surface.probe.result=None;
+   surface.probe.close_all();
    surface.state.observe_renderer_terminated(&format!("{kind} ({error_code})"));
    tracing::warn!(space=%surface.state.id,status=kind,code=error_code,"renderer process terminated");
   }
@@ -6782,7 +6773,7 @@ impl Engine {
             state,
             frame: SurfaceFrame::default(),
             closed: false,
-            probe: ProbeState::default(),
+            probe: ProbeChannel::default(),
             popups: Vec::new(),
             downloads_dir: self.files.downloads.join(&id),
             uploads_root: self.files.uploads.clone(),

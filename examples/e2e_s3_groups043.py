@@ -22,6 +22,10 @@ headless, local fixtures only, no network).
       dominant container is synced by anchor (same section, same offset from the
       container's top) and by fraction without ids; the documents never move; no bounce.
   G12 measured limit: a scroller inside an iframe (same-origin app shell) is not synced.
+  G13 input on the leader while scroll and URL sync are on (`scrollBy`, `touch` swipe,
+      `click`): none fails with PROBE_FAILED (the sync probes and the command's own probe
+      each keep their reply; the window variant, where it was seen, is U7 in
+      `e2e_s3_groups_ui.py`).
   G10 closing the leader promotes the next member; closing down to one dissolves the group
       and leaves the last space open. `dissolve` keeps or closes the spaces.
 
@@ -199,6 +203,29 @@ def wait_title(app, space, predicate, timeout=6.0):
             return True, last
         time.sleep(0.15)
     return False, last
+
+
+INPUT_WHILE_SYNCED = 45
+
+
+def input_while_synced(app, space, count):
+    """`scrollBy`, `touch` swipe and `click` in turn on one synced member; the PROBE_FAILED
+    replies (a click on an empty point may answer NO_TARGET, that is the page)."""
+    failures = []
+    for i in range(count):
+        kind = i % 3
+        if kind == 0:
+            method, params = "scrollBy", {"space": space, "deltaY": 300 if (i // 3) % 4 < 3 else -600}
+        elif kind == 1:
+            method, params = "touch", {"space": space, "gesture": {
+                "kind": "swipe", "from": {"x": 200, "y": 600}, "to": {"x": 200, "y": 350},
+                "durationMs": 200, "steps": 8}}
+        else:
+            method, params = "click", {"space": space, "x": 30, "y": 20}
+        reply = app.raw(method, params)
+        if (reply.get("error") or {}).get("code") == "PROBE_FAILED":
+            failures.append((method, reply.get("error")))
+    return failures
 
 
 def group(app, **params):
@@ -481,6 +508,16 @@ def run(app, base, r, work):
     r.check("G12 iframe shell (measured limit): the leader's iframe scrolls, followers stay at 0",
             moved and all(y == "0" for y in still), {"leader": lead, "followers": still})
     group(app, action="sync", group=view["id"], scroll=False)
+
+    # G13: page input on the leader while the group syncs it.
+    for space in spaces:
+        app.call("navigate", {"space": space, "url": f"{base}/anchors"})
+        load(app, space)
+    group(app, action="sync", group=view["id"], scroll=True, navigation=True)
+    failures = input_while_synced(app, spaces[0], INPUT_WHILE_SYNCED)
+    r.check(f"G13 {INPUT_WHILE_SYNCED} scrollBy/touch/click on the synced leader: 0 PROBE_FAILED",
+            not failures, failures[:5])
+    group(app, action="sync", group=view["id"], scroll=False, navigation=False)
 
     # G10: leader removal and dissolution.
     app.call("space.close", {"space": spaces[0]})

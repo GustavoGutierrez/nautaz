@@ -11,6 +11,9 @@
       next group uses it; «Restablecer» restores the defaults.
   U5  with too many spaces the button is disabled and says how many to close.
   U6  «Desagrupar» dissolves the group and keeps the spaces.
+  U7  input on the leader while scroll and URL sync are on: `scrollBy`, `touch` swipe and
+      `click` run in the side lane and wait for their probe while the window ticks the group
+      sync on the same space; 0 PROBE_FAILED in 60 commands.
   Screenshots (--shots DIR): mosaic with the group and the Viewports section, light ES and
   dark EN.
 
@@ -32,6 +35,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from e2e_s3_canopy import App, Results, own_window, wait_for  # noqa: E402
+from e2e_s3_groups043 import input_while_synced  # noqa: E402
 
 PAGE = """<!doctype html><html lang=es><meta charset=utf-8>
 <meta name=viewport content='width=device-width'><title>Catálogo</title>
@@ -206,6 +210,12 @@ def main():
         time.sleep(0.5)
         capture("groups-viewports-dark-en.png")
         app.stdin("ui.view", {"prefs": {"open": False}})
+
+        # U7: side-lane input on the leader while the window syncs the group.
+        app.call("group", {"action": "sync", "group": group["id"], "scroll": True, "navigation": True})
+        failures = input_while_synced(app, members[0], 60)
+        r.check("U7 60 scrollBy/touch/click on the synced leader: 0 PROBE_FAILED", not failures, failures[:5])
+        app.call("group", {"action": "sync", "group": group["id"], "scroll": False, "navigation": False})
 
         # U6: ungroup.
         reply = hook({"dissolve": group["id"]})
