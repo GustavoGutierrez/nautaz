@@ -622,7 +622,8 @@ fn p03_the_skill_reference_carries_the_generated_mapping_table() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../skills/nautaz-browser/references/gherkin.md"
     );
-    let doc = std::fs::read_to_string(path).unwrap();
+    // A Windows checkout may convert the doc to CRLF; the table content is what matters.
+    let doc = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     let start = "<!-- playwright-mappings:start (generated: playwright_mapping_table) -->\n";
     let end = "<!-- playwright-mappings:end -->";
     let table = playwright_mapping_table();
