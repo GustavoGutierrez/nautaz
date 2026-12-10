@@ -10,6 +10,12 @@ steps are a closed vocabulary of typed phrases in English and Spanish (Cucumber 
 every step matches exactly one definition or fails with a precise error. No model is involved
 when the test runs, so a run is deterministic.
 
+The files themselves are standard Gherkin, read with the official Cucumber parser: keywords in
+any Gherkin language, `Background`, `Scenario Outline`, `Rule`, tables and doc strings. What is
+fixed is the step vocabulary: there are no step definitions in code, so a feature written for
+another Cucumber project runs only when its steps match Nautaz phrases or the
+[project aliases](#project-phrases-aliases) you define.
+
 ## A small feature
 
 This feature tests the sign-in page from the [quick start](/docs/quick-start#_0-a-page-to-test):
@@ -174,6 +180,22 @@ It writes `case.feature` and `case.plan.json` and validates both; it never runs 
 the case ends at the first failure, so it reproduces the bug; `--until` the last passing step
 gives a regression test that passes now. Typed text always becomes a secret placeholder, and
 steps that need a look are marked `# REVIEW`, `# UNSUPPORTED` or `# OMITTED`.
+
+### Export to Playwright
+
+If your team already runs `@playwright/test`, promote the same session to a TypeScript test
+instead (or `--format all` for both):
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --until 12 --format playwright --name "Checkout flow" --out-dir tests
+NAUTAZ_SECRET_EMAIL=… NAUTAZ_SECRET_PASSWORD=… npx playwright test tests/checkout-flow.spec.ts
+```
+
+It writes one `checkout-flow.spec.ts` that imports only `@playwright/test`: locators become
+`getByRole`, `getByText` or `locator`, assertions become `expect(…)` matchers, and secrets are
+read from the same `NAUTAZ_SECRET_*` variables, listed at the top of the file. A step Playwright
+cannot express stays as a `// nautaz:` comment, with `test.fixme` when skipping it would change
+what the test checks; the summary lists them. No `playwright.config.ts` is written.
 
 The full vocabulary, parameter types and gotchas are in
 [`references/gherkin.md`](https://github.com/GustavoGutierrez/nautaz/blob/main/skills/nautaz-browser/references/gherkin.md).

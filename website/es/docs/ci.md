@@ -79,6 +79,26 @@ informes JUnit, CTRF, JSON y de evidencia en `QA_OUT` y siempre apaga el daemon.
 `.github/workflows/qa-example.yml` instala el `.deb` publicado, lo ejecuta y sube `QA_OUT` con
 `if: always()`.
 
+## Ejecutar un caso promovido en Playwright
+
+Si el CI ya ejecuta `@playwright/test`, promueve una sesión grabada a una prueba en TypeScript y
+guárdala junto a las demás:
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESION --base-url "$STAGING_URL" \
+  --until 12 --format playwright --name "Checkout flow" --out-dir tests
+NAUTAZ_SECRET_EMAIL="$EMAIL" NAUTAZ_SECRET_PASSWORD="$PASSWORD" NAUTAZ_UPLOADS="$PWD/fixtures" \
+  npx playwright test tests/checkout-flow.spec.ts
+```
+
+- Los secretos salen de las mismas variables `NAUTAZ_SECRET_*` que `nautaz gherkin --secret`;
+  el archivo las lista al principio y se detiene al cargar si falta alguna.
+- Los archivos subidos y los cuerpos de `route` se leen de `NAUTAZ_UPLOADS`, la carpeta que los
+  contiene.
+- Un paso que Playwright no puede expresar queda como comentario `// nautaz:` (con `test.fixme`
+  si omitirlo cambia la prueba). Consulta [Exportar a Playwright](/es/docs/gherkin#exportar-a-playwright).
+- El informe exportado muestra el mismo `.spec.ts` en «Caso repetible», con un botón Copiar.
+
 ## Proyectos de QA: baterías × viewports
 
 Un perfil `nautaz.project/v1` guarda toda la configuración en el repositorio, junto a las

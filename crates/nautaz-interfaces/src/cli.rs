@@ -59,7 +59,8 @@ pub enum GherkinMode {
 }
 
 /// Spec 044-B (E03): `nautaz gherkin promote <timeline.json|bundle dir> [--until SEQ |
-/// --finding ID] [--locale en|es] [--name TEXT] [--base-url URL] [--out-dir DIR]`.
+/// --finding ID] [--locale en|es] [--name TEXT] [--base-url URL] [--out-dir DIR]
+/// [--format gherkin|playwright|all]` (spec 050: `playwright` writes a `.spec.ts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromoteArgs {
     pub timeline: PathBuf,
@@ -71,6 +72,29 @@ pub struct PromoteArgs {
     pub base_url: Option<String>,
     /// Write `case.feature` and `case.plan.json` there; without it, print them.
     pub out_dir: Option<PathBuf>,
+    /// Spec 050: what to write (default `gherkin`: the feature and the plan).
+    pub format: PromoteFormat,
+}
+
+/// Spec 050: output of `gherkin promote --format`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PromoteFormat {
+    /// `case.feature` + `case.plan.json` (spec 044-B).
+    #[default]
+    Gherkin,
+    /// `<name>.spec.ts` for `@playwright/test`.
+    Playwright,
+    /// Both.
+    All,
+}
+
+impl PromoteFormat {
+    pub fn gherkin(self) -> bool {
+        matches!(self, Self::Gherkin | Self::All)
+    }
+    pub fn playwright(self) -> bool {
+        matches!(self, Self::Playwright | Self::All)
+    }
 }
 
 /// Spec 044-B: `--retries` bound (re-runs of a failed scenario).
@@ -85,6 +109,7 @@ fn parse_promote(args: &[String]) -> Result<PromoteArgs, CommandError> {
         name: None,
         base_url: None,
         out_dir: None,
+        format: PromoteFormat::Gherkin,
     };
     let mut timeline = None;
     let mut index = 0;
@@ -124,6 +149,19 @@ fn parse_promote(args: &[String]) -> Result<PromoteArgs, CommandError> {
             "--name" => parsed.name = Some(value()?),
             "--base-url" => parsed.base_url = Some(value()?),
             "--out-dir" => parsed.out_dir = Some(PathBuf::from(value()?)),
+            "--format" => {
+                let format = value()?;
+                parsed.format = match format.as_str() {
+                    "gherkin" => PromoteFormat::Gherkin,
+                    "playwright" => PromoteFormat::Playwright,
+                    "all" => PromoteFormat::All,
+                    _ => {
+                        return Err(invalid(format!(
+                            "--format must be gherkin, playwright or all; got {format:?}"
+                        )));
+                    }
+                };
+            }
             other if other.starts_with('-') => {
                 return Err(invalid(format!("unknown gherkin promote option {other:?}")));
             }
@@ -1335,6 +1373,18 @@ mod tests {
         assert_eq!(p.locale, "es");
         assert_eq!(p.base_url.as_deref(), Some("http://x"));
         assert_eq!(p.out_dir, Some(PathBuf::from("case")));
+        assert_eq!(p.format, PromoteFormat::Gherkin);
+        for (flag, format) in [
+            ("--format=playwright", PromoteFormat::Playwright),
+            ("--format=all", PromoteFormat::All),
+            ("--format=gherkin", PromoteFormat::Gherkin),
+        ] {
+            let parsed = mode(&["gherkin", "promote", "bundle", flag]).unwrap();
+            let GherkinMode::Promote(p) = parsed.mode else {
+                panic!("not promote")
+            };
+            assert_eq!(p.format, format, "{flag}");
+        }
         let run = mode(&[
             "gherkin",
             "f.feature",
@@ -1359,6 +1409,7 @@ mod tests {
             &["gherkin", "promote", "a", "--until", "x"],
             &["gherkin", "promote", "a", "--until", "1", "--finding", "f"],
             &["gherkin", "promote", "a", "--locale", "fr"],
+            &["gherkin", "promote", "a", "--format", "ts"],
             &["gherkin", "f.feature", "--retries", "4"],
             &["gherkin", "f.feature", "--report-locale", "es"],
             &["gherkin", "f.feature", "--dry-run", "--ctrf", "c.json"],

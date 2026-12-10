@@ -718,7 +718,7 @@ fn inspect() -> Value {
     for key in ["space", "lease", "type", "urlContains"] {
         properties.insert(key.into(), string());
     }
-    for key in ["summaryOnly", "clear", "captureFrames"] {
+    for key in ["summaryOnly", "clear", "captureFrames", "captureSnapshots"] {
         properties.insert(key.into(), boolean());
     }
     properties.insert("status".into(), integer());

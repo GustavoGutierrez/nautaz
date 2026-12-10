@@ -11,6 +11,44 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
+Playwright export and step viewer (spec 050): a promoted case becomes a `@playwright/test` file that runs with `npx playwright test` without edits, and the portable report walks a run step by step with the page before and after, its content, and the network and console of each step.
+
+### Added
+
+- `nautaz gherkin promote --format gherkin|playwright|all` (spec 050): writes `<name>.spec.ts`
+  with one `test()` that imports only `@playwright/test`. Locators map to `getByRole` (with the
+  same exact-name rule as Nautaz), `getByText` and `locator`; actions, `expect` assertions, waits,
+  `route` and emulation map to their Playwright calls. Secrets become
+  `process.env.NAUTAZ_SECRET_<NAME>` (listed in the file header, never a literal value), and the
+  files of `upload` and `fulfill.bodyFile` are joined to `NAUTAZ_UPLOADS`. Steps with no
+  equivalent are written as `// nautaz:` comments with the reason, plus `test.fixme` when they
+  break the flow, and are listed in the `promote` summary. The output is deterministic. Tested
+  with `@playwright/test` 1.65.2.
+- `evidence start {captureSnapshots:true}` (spec 050): after each mutating step the evidence keeps
+  the visible text and the accessibility rows of the page (role, name, states, never form
+  values), redacted like the rest of the evidence. Limits `maxSnapshots` (≤ 200) and
+  `maxSnapshotBytes`, with counted drops.
+- Report step viewer (spec 050): the "Replay" section shows the frame before and after the
+  selected step, and "Page", "Network" and "Console" tabs for that step; each tab says why it is
+  empty. ←/→ move between steps and every step has a `#paso-N` link. The report keeps a single
+  hashed script and opens from `file://`.
+- The "Repeatable case" section of the report shows the generated `.spec.ts` with a Copy button
+  when it fits under `maxHtmlBytes`.
+
+### Changed
+
+- The `share` profile of the report also removes uploaded file names everywhere in the report
+  (steps, events, assertions and the case), not only in the file fields.
+
+### Fixed
+
+- Desktop window: with a responsive group in sync, `scrollBy`, `touch` and `click` on a member
+  could fail with `PROBE_FAILED: probe channel closed without payload`, because the group sync
+  probe took the reply meant for the command. Every probe now has its own reply slot (8 of 60
+  commands failed before, 0 after).
+
 ## [0.8.0] - 2026-12-09
 
 Canopy for agents (spec 049): `diagnose`, `spacing`, `cascade`, `annotate` and `reference` to implement UI and fix UI bugs, before/after verdicts, a screenshot in the same answer, locators by role or text, clearer overlays with one format for the drawn distances, and the same actions over MCP and in the window.

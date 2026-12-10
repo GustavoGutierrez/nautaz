@@ -4,13 +4,14 @@
 //! builds the case with `nautaz_protocol::promote_case`, writes it as Gherkin in the
 //! chosen language and as a typed plan, and validates both before saying anything is
 //! ready: the feature resolves against the step registry (`--dry-run`) and the plan is a
-//! valid `plan` command. Promoting never runs the case.
+//! valid `plan` command. Spec 050: `--format playwright|all` also writes the case as a
+//! `@playwright/test` file (`nautaz_protocol::case_playwright`). Promoting never runs the case.
 
 use crate::cli::PromoteArgs;
 use crate::gherkin_runner::dry_run_source;
 use nautaz_protocol::{
-    Command, CommandError, EVIDENCE_SCHEMA, PromoteOptions, ReportLocale, case_feature,
-    promote_case,
+    Command, CommandError, EVIDENCE_SCHEMA, PlaywrightExport, PromoteOptions, ReportLocale,
+    case_feature, case_playwright, promote_case,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -110,39 +111,76 @@ fn write_file(path: &Path, content: &str) -> Result<(), CommandError> {
     })
 }
 
-/// `nautaz gherkin promote`: prints a JSON summary; 0 when the Gherkin case resolves and
-/// the plan validates, 1 when either does not, 2 on a usage or input error.
-pub fn run(args: &PromoteArgs, steps: Option<&Path>) -> i32 {
-    let outcome = promote(args, steps).and_then(|(case, feature, validation)| {
-        let plan_text = serde_json::to_string_pretty(&case["plan"]).unwrap_or_default() + "\n";
-        let mut out = json!({
-            "schema": case["schema"],
-            "name": case["name"],
-            "locale": args.locale,
-            "automatic": false,
-            "source": case["source"],
-            "secrets": case["secrets"],
-            "review": case["review"],
-            "unsupported": case["unsupported"],
-            "omitted": case["omitted"],
-            "validation": validation,
+/// Spec 050: file name of the Playwright test: the `--name` as a slug, else `case`.
+pub fn spec_file_name(name: Option<&str>) -> String {
+    let mut slug = String::new();
+    for c in name.unwrap_or("").chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug.trim_end_matches('-').chars().take(60).collect();
+    let slug = slug.trim_end_matches('-');
+    format!("{}.spec.ts", if slug.is_empty() { "case" } else { slug })
+}
+
+/// Build the case, write (or embed) the requested formats and return the JSON summary.
+pub fn summarize(args: &PromoteArgs, steps: Option<&Path>) -> Result<Value, CommandError> {
+    let (case, feature, mut validation) = promote(args, steps)?;
+    let format = args.format;
+    let plan_text = serde_json::to_string_pretty(&case["plan"]).unwrap_or_default() + "\n";
+    let mut formats = Vec::new();
+    if format.gherkin() {
+        formats.push("gherkin");
+    }
+    if format.playwright() {
+        formats.push("playwright");
+    }
+    let mut out = json!({
+        "schema": case["schema"],
+        "name": case["name"],
+        "locale": args.locale,
+        "formats": formats,
+        "automatic": false,
+        "source": case["source"],
+        "secrets": case["secrets"],
+        "review": case["review"],
+        "unsupported": case["unsupported"],
+        "omitted": case["omitted"],
+    });
+    let secrets: String = case["secrets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["name"].as_str())
+        .map(|name| format!(" --secret {name}=…"))
+        .collect();
+    let base = case["baseUrl"]
+        .as_str()
+        .map(|b| format!(" --base-url {b}"))
+        .unwrap_or_default();
+    let export = format.playwright().then(|| case_playwright(&case));
+    if let Some(export) = &export {
+        validation["playwright"] = json!({
+            "valid": export.statements > 0,
+            "statements": export.statements,
+            "fixme": export.fixme,
         });
-        let secrets: String = case["secrets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s["name"].as_str())
-            .map(|name| format!(" --secret {name}=…"))
-            .collect();
-        let base = case["baseUrl"]
-            .as_str()
-            .map(|b| format!(" --base-url {b}"))
-            .unwrap_or_default();
-        match &args.out_dir {
-            Some(dir) => {
-                std::fs::create_dir_all(dir).map_err(|error| {
-                    CommandError::new("CASE_WRITE_FAILED", format!("{}: {error}", dir.display()))
-                })?;
+        out["playwright"] = json!({"unsupported": export.unsupported, "env": export.env});
+    }
+    out["validation"] = validation;
+    let spec_name = spec_file_name(args.name.as_deref());
+    let env_prefix = |export: &PlaywrightExport| -> String {
+        export.env.iter().map(|var| format!("{var}=… ")).collect()
+    };
+    match &args.out_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir).map_err(|error| {
+                CommandError::new("CASE_WRITE_FAILED", format!("{}: {error}", dir.display()))
+            })?;
+            if format.gherkin() {
                 let feature_path: PathBuf = dir.join(CASE_FEATURE_FILE);
                 let plan_path: PathBuf = dir.join(CASE_PLAN_FILE);
                 write_file(&feature_path, &feature)?;
@@ -154,22 +192,49 @@ pub fn run(args: &PromoteArgs, steps: Option<&Path>) -> i32 {
                     feature_path.display()
                 ));
             }
-            None => {
+            if let Some(export) = &export {
+                let spec_path: PathBuf = dir.join(&spec_name);
+                write_file(&spec_path, &export.text)?;
+                out["spec"] = json!(spec_path);
+                out["runPlaywright"] = json!(format!(
+                    "{}npx playwright test {}",
+                    env_prefix(export),
+                    spec_path.display()
+                ));
+            }
+        }
+        None => {
+            if format.gherkin() {
                 out["featureText"] = json!(feature);
                 out["plan"] = case["plan"].clone();
                 out["run"] = json!(format!("nautaz gherkin {CASE_FEATURE_FILE}{base}{secrets}"));
             }
+            if let Some(export) = &export {
+                out["specText"] = json!(export.text);
+                out["runPlaywright"] = json!(format!(
+                    "{}npx playwright test {spec_name}",
+                    env_prefix(export)
+                ));
+            }
         }
-        Ok(out)
-    });
-    match outcome {
+    }
+    Ok(out)
+}
+
+/// `nautaz gherkin promote`: prints a JSON summary; 0 when the plan validates and every
+/// requested format is valid (the Gherkin case resolves; the Playwright file has at least
+/// one statement), 1 when one is not, 2 on a usage or input error.
+pub fn run(args: &PromoteArgs, steps: Option<&Path>) -> i32 {
+    match summarize(args, steps) {
         Ok(out) => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".into())
             );
-            let valid = out["validation"]["gherkin"]["valid"] == true
-                && out["validation"]["plan"]["valid"] == true;
+            let validation = &out["validation"];
+            let valid = validation["plan"]["valid"] == true
+                && (!args.format.gherkin() || validation["gherkin"]["valid"] == true)
+                && (!args.format.playwright() || validation["playwright"]["valid"] == true);
             if valid { 0 } else { 1 }
         }
         Err(error) => {
@@ -182,6 +247,7 @@ pub fn run(args: &PromoteArgs, steps: Option<&Path>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::PromoteFormat;
     use nautaz_protocol::{CASE_PHRASES, REDACTED};
 
     fn cmd(seq: u64, op: &str, args: Value, ok: bool, data: Value) -> Value {
@@ -238,6 +304,7 @@ mod tests {
             name: None,
             base_url: Some("http://127.0.0.1:9".into()),
             out_dir: None,
+            format: PromoteFormat::Gherkin,
         }
     }
 
@@ -305,6 +372,68 @@ mod tests {
             promote(&unknown, None).unwrap_err().code,
             "CASE_SOURCE_NOT_FOUND"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn p01_format_playwright_writes_only_the_spec_and_lists_what_it_could_not_say() {
+        let dir = scratch("playwright");
+        let path = write_timeline(&dir);
+        let mut a = args(path.clone(), "en");
+        a.out_dir = Some(dir.join("pw"));
+        a.format = PromoteFormat::Playwright;
+        a.name = Some("Sign in & pay".into());
+        let summary = summarize(&a, None).unwrap();
+        let spec = dir.join("pw").join("sign-in-pay.spec.ts");
+        assert_eq!(summary["spec"], json!(spec), "{summary}");
+        let text = std::fs::read_to_string(&spec).unwrap();
+        assert!(text.contains("import { test, expect } from '@playwright/test';"));
+        assert!(text.contains("test.use({ baseURL: 'http://127.0.0.1:9' });"));
+        assert!(!dir.join("pw").join(CASE_FEATURE_FILE).exists());
+        assert!(!dir.join("pw").join(CASE_PLAN_FILE).exists());
+        assert_eq!(summary["formats"], json!(["playwright"]));
+        assert_eq!(summary["validation"]["playwright"]["valid"], true);
+        assert!(
+            summary["validation"]["playwright"]["statements"]
+                .as_u64()
+                .unwrap()
+                > 10
+        );
+        let env = summary["playwright"]["env"].as_array().unwrap();
+        assert!(env.contains(&json!("NAUTAZ_SECRET_CORREO")), "{summary}");
+        assert!(
+            summary["runPlaywright"]
+                .as_str()
+                .unwrap()
+                .contains("npx playwright test"),
+            "{summary}"
+        );
+        assert!(summary["playwright"]["unsupported"].is_array());
+        assert_eq!(run(&a, None), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn p01_format_all_writes_feature_plan_and_spec_and_default_stays_gherkin() {
+        let dir = scratch("all");
+        let path = write_timeline(&dir);
+        let mut a = args(path.clone(), "en");
+        a.out_dir = Some(dir.join("all"));
+        a.format = PromoteFormat::All;
+        assert_eq!(run(&a, None), 0);
+        for file in [CASE_FEATURE_FILE, CASE_PLAN_FILE, "case.spec.ts"] {
+            assert!(dir.join("all").join(file).exists(), "{file}");
+        }
+        let mut g = args(path, "en");
+        g.out_dir = Some(dir.join("g"));
+        let summary = summarize(&g, None).unwrap();
+        assert!(summary.get("spec").is_none() && summary.get("playwright").is_none());
+        assert!(!dir.join("g").join("case.spec.ts").exists());
+        // Printed, not written: the spec text is in the summary.
+        let mut p = args(dir.join("timeline.json"), "en");
+        p.format = PromoteFormat::Playwright;
+        let printed = summarize(&p, None).unwrap();
+        assert!(printed["specText"].as_str().unwrap().contains("test('"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

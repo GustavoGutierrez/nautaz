@@ -368,3 +368,124 @@ fn e03_share_profile_keeps_upload_file_names_out_of_the_case() {
             .any(|u| u["op"] == "upload")
     );
 }
+
+/// The forms a secret could leak in: raw, URL-encoded (form and percent), JSON-escaped
+/// and base64 at the three byte alignments (the 044-A battery).
+fn leak_forms(secret: &str) -> Vec<String> {
+    let mut forms = vec![secret.to_string()];
+    let form: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    forms.push(form.replace('+', "%20"));
+    forms.push(form);
+    let json = serde_json::to_string(secret).unwrap();
+    forms.push(json[1..json.len() - 1].to_string());
+    for shift in 0..3 {
+        let mut data = vec![0u8; shift];
+        data.extend_from_slice(secret.as_bytes());
+        let encoded = crate::base64_encode(&data);
+        // Skip the characters that depend on the padding bytes.
+        let start = (shift * 4).div_ceil(3);
+        forms.push(encoded[start..encoded.len().saturating_sub(4)].to_string());
+    }
+    forms.retain(|f| f.len() >= 4);
+    forms
+}
+
+fn with_snapshots(secret: &str) -> ReportInputs {
+    let mut inputs = inputs();
+    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    inputs.timeline["config"] = json!({"captureFrames": true, "captureSnapshots": true});
+    inputs.timeline["entries"][0]["snapshot"] = json!({
+        "url": format!("http://127.0.0.1:8080/login?token={encoded}&q=ok"),
+        "title": "Sign in",
+        "text": format!("Welcome\nYour code is {secret}"),
+        "ax": [{"ref": "r1", "role": "textbox", "name": "Email"},
+               {"ref": "r2", "role": "link", "name": format!("reset?k={encoded}")}]
+    });
+    inputs.timeline["entries"][3]["snapshot"] = json!({
+        "url": "http://127.0.0.1:8080/upload",
+        "text": "Attached: contrato-secreto.pdf (12 KB)\nC:\\fakepath\\contrato-secreto.pdf",
+        "ax": [{"ref": "r4", "role": "button", "name": "Remove contrato-secreto.pdf"},
+               {"ref": "r5", "role": "button",
+                "name": format!("Send {}", serde_json::to_string(secret).unwrap())}]
+    });
+    // An `expect` reads the same page: its actual text shows the file name too.
+    inputs.timeline["entries"][5]["data"]["assertion"]["actual"]["text"] =
+        json!("Attached: contrato-secreto.pdf");
+    inputs
+}
+
+#[test]
+fn v05_report_steps_carry_the_page_snapshot_and_the_capture_flag() {
+    let report = build_report(&with_snapshots("Zq7-Secret!x"));
+    assert_eq!(report["capture"]["snapshots"], true);
+    assert_eq!(report["steps"][0]["snapshot"]["title"], "Sign in");
+    assert_eq!(report["steps"][0]["snapshot"]["ax"][0]["name"], "Email");
+    assert!(report["steps"][1].get("snapshot").is_none());
+    // A snapshot that was not kept says why on its step.
+    let mut inputs = inputs();
+    inputs.timeline["config"] = json!({"captureFrames": true});
+    inputs.timeline["entries"][0]["snapshot"] = json!({"dropped": "maxSnapshots"});
+    inputs.timeline["counts"]["droppedSnapshots"] = json!(1);
+    let report = build_report(&inputs);
+    assert_eq!(report["steps"][0]["snapshot"]["dropped"], "maxSnapshots");
+    assert_eq!(report["capture"]["snapshots"], false);
+    assert!(
+        report["coverage"]["notes"]
+            .to_string()
+            .contains("snapshotsDropped")
+    );
+}
+
+#[test]
+fn v05_share_profile_redacts_snapshot_content() {
+    let secret = "Zq7-Secret!x";
+    let mut inputs = with_snapshots(secret);
+    // The engine scrubs the known secrets of the space before building the report.
+    let mut secrets = SecretValues::default();
+    secrets.remember(secret);
+    secrets.scrub_value(&mut inputs.timeline);
+    let mut shared = build_report(&inputs);
+    share(&mut shared);
+    let text = shared.to_string();
+    assert!(!text.contains("contrato-secreto"), "{text}");
+    assert!(!text.contains("fakepath"), "{text}");
+    for form in leak_forms(secret) {
+        assert!(!text.contains(&form), "{form} in {text}");
+    }
+    let url = shared["steps"][0]["snapshot"]["url"].as_str().unwrap();
+    assert!(url.contains("q=ok") && !url.contains("Zq7"), "{url}");
+    assert_eq!(shared["steps"][0]["snapshot"]["ax"][0]["name"], "Email");
+    assert!(
+        text.contains("Attached: [redacted]"),
+        "expect actual scrubbed"
+    );
+    // The rendered page (with its single script) leaks none of them either.
+    let request: ReportExportRequest = serde_json::from_value(json!({})).unwrap();
+    let options = parse_report_export_options("export", &request).unwrap();
+    let (selected, items) = select_report(&shared, &options).unwrap();
+    let brand = ResolvedBrand::nautaz(crate::brand_fixture(), Some(crate::brand_fixture()));
+    let manifest = report_manifest(&selected, &items, &options, ReportLocale::En, &brand);
+    let images = std::collections::BTreeMap::new();
+    let html = render_report_html(&ReportRender {
+        report: &selected,
+        manifest: &manifest,
+        brand: &brand,
+        locale: ReportLocale::En,
+        assets: ReportAssets::Inline(&images),
+    })
+    .unwrap();
+    assert!(
+        html.contains("Your code is [redacted]"),
+        "the page tab shows the text"
+    );
+    assert!(!html.contains("contrato-secreto"));
+    for form in leak_forms(secret) {
+        assert!(!html.contains(&form), "{form} in the page");
+    }
+    // The full profile keeps file names (never secrets).
+    let mut full = build_report(&inputs);
+    apply_report_profile(&mut full, ReportProfile::Full);
+    let text = full.to_string();
+    assert!(text.contains("contrato-secreto.pdf"));
+    assert!(!text.contains(secret));
+}

@@ -196,7 +196,8 @@ def main():
         check(
             "start reports an active session with default limits",
             started["active"] is True
-            and started["config"] == {"captureFrames": True, "maxEntries": 2000, "maxFrames": 200, "maxFrameBytes": 64 * 1024 * 1024}
+            and started["config"] == {"captureFrames": True, "maxEntries": 2000, "maxFrames": 200, "maxFrameBytes": 64 * 1024 * 1024,
+                                   "captureSnapshots": False, "maxSnapshots": 200, "maxSnapshotBytes": 8 * 1024 * 1024}
             and started["counts"]["entries"] == 0,
             started,
         )

@@ -22,6 +22,17 @@ pub const MAX_EVIDENCE_FRAME_BYTES: u64 = 512 * 1024 * 1024;
 /// Redacted command arguments larger than this are replaced by a size marker.
 pub const MAX_EVIDENCE_ARGS_BYTES: usize = 4_096;
 pub const REDACTED: &str = "[redacted]";
+/// Spec 050 (V01): page snapshots (visible text + compact AX rows) kept per step.
+pub const DEFAULT_EVIDENCE_MAX_SNAPSHOTS: u32 = 200;
+pub const MAX_EVIDENCE_SNAPSHOTS: u32 = 200;
+pub const DEFAULT_EVIDENCE_MAX_SNAPSHOT_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_EVIDENCE_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+/// Visible text kept per snapshot (characters; longer text is cut and marked).
+pub const MAX_EVIDENCE_SNAPSHOT_TEXT_CHARS: usize = 16_000;
+/// Accessibility rows kept per snapshot.
+pub const MAX_EVIDENCE_SNAPSHOT_AX_ROWS: usize = 200;
+/// Longest accessible name kept per row.
+pub const MAX_EVIDENCE_SNAPSHOT_NAME_CHARS: usize = 160;
 
 /// Spec 015: like [`evidence_op_has_effects`], but a `canopy` command only has effects when
 /// it changes the overlay (reads such as `inspect` or `find` do not).
@@ -265,6 +276,33 @@ pub fn validate_evidence(
     Ok(())
 }
 
+/// Spec 050 (V01): `captureSnapshots`, `maxSnapshots` (0..=200) and `maxSnapshotBytes`
+/// are only valid with `start`.
+pub fn validate_evidence_snapshots(
+    action: &str,
+    capture_snapshots: bool,
+    max_snapshots: Option<u32>,
+    max_snapshot_bytes: Option<u64>,
+) -> Result<(), CommandError> {
+    let configured = capture_snapshots || max_snapshots.is_some() || max_snapshot_bytes.is_some();
+    if action != "start" && configured {
+        return Err(CommandError::invalid_argument(
+            "captureSnapshots/maxSnapshots/maxSnapshotBytes are only valid with start",
+        ));
+    }
+    if max_snapshots.is_some_and(|n| n > MAX_EVIDENCE_SNAPSHOTS) {
+        return Err(CommandError::invalid_argument(format!(
+            "maxSnapshots must be 0..={MAX_EVIDENCE_SNAPSHOTS}"
+        )));
+    }
+    if max_snapshot_bytes.is_some_and(|n| !(1..=MAX_EVIDENCE_SNAPSHOT_BYTES).contains(&n)) {
+        return Err(CommandError::invalid_argument(format!(
+            "maxSnapshotBytes must be 1..={MAX_EVIDENCE_SNAPSHOT_BYTES}"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceConfig {
@@ -272,6 +310,10 @@ pub struct EvidenceConfig {
     pub max_entries: u32,
     pub max_frames: u32,
     pub max_frame_bytes: u64,
+    /// Spec 050 (V01): visible text and compact AX rows after each mutating command.
+    pub capture_snapshots: bool,
+    pub max_snapshots: u32,
+    pub max_snapshot_bytes: u64,
 }
 impl EvidenceConfig {
     pub fn new(
@@ -285,7 +327,22 @@ impl EvidenceConfig {
             max_entries: max_entries.unwrap_or(DEFAULT_EVIDENCE_MAX_ENTRIES),
             max_frames: max_frames.unwrap_or(DEFAULT_EVIDENCE_MAX_FRAMES),
             max_frame_bytes: max_frame_bytes.unwrap_or(DEFAULT_EVIDENCE_MAX_FRAME_BYTES),
+            capture_snapshots: false,
+            max_snapshots: DEFAULT_EVIDENCE_MAX_SNAPSHOTS,
+            max_snapshot_bytes: DEFAULT_EVIDENCE_MAX_SNAPSHOT_BYTES,
         }
+    }
+    /// Spec 050 (V01): page snapshots per step (off unless asked).
+    pub fn with_snapshots(
+        mut self,
+        capture: bool,
+        max_snapshots: Option<u32>,
+        max_snapshot_bytes: Option<u64>,
+    ) -> Self {
+        self.capture_snapshots = capture;
+        self.max_snapshots = max_snapshots.unwrap_or(DEFAULT_EVIDENCE_MAX_SNAPSHOTS);
+        self.max_snapshot_bytes = max_snapshot_bytes.unwrap_or(DEFAULT_EVIDENCE_MAX_SNAPSHOT_BYTES);
+        self
     }
 }
 
@@ -319,6 +376,10 @@ pub struct EvidenceEntry {
     pub frame: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+    /// Spec 050 (V01): the page after the command (`evidence_page_snapshot`), or
+    /// `{"dropped": reason}` when it was not kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Value>,
 }
 impl EvidenceEntry {
     fn event(kind: &str, data: Value) -> Self {
@@ -336,6 +397,7 @@ impl EvidenceEntry {
             navigation_id: None,
             frame: None,
             data: Some(data),
+            snapshot: None,
         }
     }
 }
@@ -449,6 +511,10 @@ pub struct EvidenceRecorder {
     frame_bytes: u64,
     dropped_frames: u64,
     frame_drop_reasons: BTreeMap<String, u64>,
+    snapshots: u32,
+    snapshot_bytes: u64,
+    dropped_snapshots: u64,
+    snapshot_drop_reasons: BTreeMap<String, u64>,
     missed_events: u64,
     cursors: BTreeMap<&'static str, u64>,
     last_navigation: Option<(u64, u8)>,
@@ -490,6 +556,10 @@ impl EvidenceRecorder {
             frame_bytes: 0,
             dropped_frames: 0,
             frame_drop_reasons: BTreeMap::new(),
+            snapshots: 0,
+            snapshot_bytes: 0,
+            dropped_snapshots: 0,
+            snapshot_drop_reasons: BTreeMap::new(),
             missed_events: 0,
             cursors: BTreeMap::new(),
             last_navigation: None,
@@ -566,6 +636,7 @@ impl EvidenceRecorder {
             navigation_id,
             frame: None,
             data: None,
+            snapshot: None,
         };
         self.push(entry, started_mono_ms, started_unix_ms)
     }
@@ -640,6 +711,48 @@ impl EvidenceRecorder {
             .frame_drop_reasons
             .entry(reason.to_string())
             .or_default() += 1;
+    }
+    /// Spec 050 (V01): whether one more page snapshot may be kept; `Err` is the reason.
+    pub fn snapshot_slot(&self) -> Result<(), &'static str> {
+        if !self.config.capture_snapshots {
+            return Err("disabled");
+        }
+        if self.snapshots >= self.config.max_snapshots {
+            return Err("maxSnapshots");
+        }
+        if self.snapshot_bytes >= self.config.max_snapshot_bytes {
+            return Err("maxSnapshotBytes");
+        }
+        Ok(())
+    }
+    /// Keep the page snapshot of step `seq` (already redacted by the caller). A snapshot
+    /// over the byte quota is refused (`false`), counted, and the step says why.
+    pub fn attach_snapshot(&mut self, seq: u64, snapshot: Value) -> bool {
+        if !self.entries.iter().any(|e| e.seq == seq) {
+            return false;
+        }
+        let bytes = serde_json::to_vec(&snapshot).map_or(0, |b| b.len() as u64);
+        if self.snapshot_bytes.saturating_add(bytes) > self.config.max_snapshot_bytes {
+            self.drop_snapshot(seq, "maxSnapshotBytes");
+            return false;
+        }
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.seq == seq) {
+            entry.snapshot = Some(snapshot);
+        }
+        self.snapshots += 1;
+        self.snapshot_bytes += bytes;
+        true
+    }
+    /// Count a snapshot that was not kept; the step (when recorded) carries the reason.
+    pub fn drop_snapshot(&mut self, seq: u64, reason: &str) {
+        self.dropped_snapshots += 1;
+        *self
+            .snapshot_drop_reasons
+            .entry(reason.to_string())
+            .or_default() += 1;
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.seq == seq) {
+            entry.snapshot = Some(json!({"dropped": reason}));
+        }
     }
     pub fn frame_paths(&self) -> Vec<&str> {
         self.entries
@@ -787,11 +900,18 @@ impl EvidenceRecorder {
             "frameBytes": self.frame_bytes,
             "droppedFrames": self.dropped_frames,
             "frameDropReasons": self.frame_drop_reasons,
+            "snapshots": self.snapshots,
+            "snapshotBytes": self.snapshot_bytes,
+            "droppedSnapshots": self.dropped_snapshots,
+            "snapshotDropReasons": self.snapshot_drop_reasons,
             "missedEvents": self.missed_events,
         })
     }
     pub fn truncated(&self) -> bool {
-        self.dropped_entries > 0 || self.dropped_frames > 0 || self.missed_events > 0
+        self.dropped_entries > 0
+            || self.dropped_frames > 0
+            || self.dropped_snapshots > 0
+            || self.missed_events > 0
     }
     pub fn summary(&self) -> Value {
         json!({
@@ -820,12 +940,77 @@ impl EvidenceRecorder {
             "maxEntries": self.config.max_entries,
             "maxFrames": self.config.max_frames,
             "maxFrameBytes": self.config.max_frame_bytes,
+            "maxSnapshots": self.config.max_snapshots,
+            "maxSnapshotBytes": self.config.max_snapshot_bytes,
             "maxArgsBytes": MAX_EVIDENCE_ARGS_BYTES,
         });
         doc["entries"] = json!(self.entries);
         doc["reexecution"] = derive_reexecution_plan(&self.entries);
         doc
     }
+}
+
+/// Spec 050 (V01): the page after a step, from a `text` result (plain) and an
+/// `interactiveOnly` `snapshot mode:"ax"` result. Keeps the visible text, URL and title
+/// and one row per control (`ref`, `role`, `name`, non-default `states`), never form
+/// values, geometry or CSS paths. Bounded: text, rows and names are cut and marked. A
+/// half that failed keeps its error code (`textError`/`axError`). Known secrets are
+/// scrubbed by the caller (`SecretValues`), like every other evidence output.
+pub fn evidence_page_snapshot(text: Result<&Value, &str>, ax: Result<&Value, &str>) -> Value {
+    let mut out = Map::new();
+    match text {
+        Ok(text) => {
+            for key in ["url", "title"] {
+                if let Some(value) = text[key].as_str() {
+                    out.insert(key.into(), json!(value));
+                }
+            }
+            let body = text["text"].as_str().unwrap_or("");
+            out.insert(
+                "text".into(),
+                json!(truncate_chars(body, MAX_EVIDENCE_SNAPSHOT_TEXT_CHARS)),
+            );
+            if body.chars().count() > MAX_EVIDENCE_SNAPSHOT_TEXT_CHARS || text["truncated"] == true
+            {
+                out.insert("textTruncated".into(), json!(true));
+            }
+        }
+        Err(code) => {
+            out.insert("textError".into(), json!(code));
+        }
+    }
+    match ax {
+        Ok(ax) => {
+            let nodes = ax["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let rows: Vec<Value> = nodes
+                .iter()
+                .take(MAX_EVIDENCE_SNAPSHOT_AX_ROWS)
+                .map(|node| {
+                    let mut row = Map::new();
+                    for key in ["ref", "role"] {
+                        row.insert(key.into(), node[key].clone());
+                    }
+                    let name = node["name"].as_str().unwrap_or("");
+                    row.insert(
+                        "name".into(),
+                        json!(truncate_chars(name, MAX_EVIDENCE_SNAPSHOT_NAME_CHARS)),
+                    );
+                    if let Some(states) = node["states"].as_object().filter(|s| !s.is_empty()) {
+                        row.insert("states".into(), Value::Object(states.clone()));
+                    }
+                    Value::Object(row)
+                })
+                .collect();
+            if nodes.len() > MAX_EVIDENCE_SNAPSHOT_AX_ROWS || ax["truncated"] == true {
+                out.insert("axTruncated".into(), json!(true));
+            }
+            out.insert("ax".into(), json!(rows));
+        }
+        Err(code) => {
+            out.insert("axError".into(), json!(code));
+        }
+    }
+    Value::Object(out)
 }
 
 /// Plan-step keys copied from recorded (already redacted) command args, per op.
@@ -1261,3 +1446,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
     out.push('…');
     out
 }
+
+#[cfg(test)]
+#[path = "evidence_tests.rs"]
+mod tests;

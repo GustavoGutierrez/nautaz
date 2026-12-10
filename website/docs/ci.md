@@ -75,6 +75,25 @@ and evidence reports under `QA_OUT`, and always shuts the daemon down. The workf
 `.github/workflows/qa-example.yml` installs the released `.deb`, runs it and uploads `QA_OUT`
 with `if: always()`.
 
+## Run a promoted case in Playwright
+
+If CI already runs `@playwright/test`, promote a recorded session to a TypeScript test and
+commit it next to the others:
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESSION --base-url "$STAGING_URL" \
+  --until 12 --format playwright --name "Checkout flow" --out-dir tests
+NAUTAZ_SECRET_EMAIL="$EMAIL" NAUTAZ_SECRET_PASSWORD="$PASSWORD" NAUTAZ_UPLOADS="$PWD/fixtures" \
+  npx playwright test tests/checkout-flow.spec.ts
+```
+
+- Secrets come from the same `NAUTAZ_SECRET_*` variables as `nautaz gherkin --secret`; the
+  file lists them at the top and stops at load when one is missing.
+- Uploaded files and `route` bodies are read from `NAUTAZ_UPLOADS`, the folder that holds them.
+- A step Playwright cannot express stays as a `// nautaz:` comment (with `test.fixme` when
+  skipping it changes the test). See [Export to Playwright](/docs/gherkin#export-to-playwright).
+- The exported report shows the same `.spec.ts` in «Repeatable case», with a Copy button.
+
 ## QA projects: suites × viewports
 
 A `nautaz.project/v1` profile keeps the whole setup in the repository, next to the features:

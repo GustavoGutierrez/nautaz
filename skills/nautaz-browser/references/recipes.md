@@ -608,6 +608,19 @@ nautaz gherkin case/case.feature --base-url http://127.0.0.1:8765 --secret EMAIL
    it is fixed). `--until` the last passing step gives a regression test that passes now.
 3. Run it only when the user asks, against a test environment (`# REVIEW … changes data`).
 
+If the project already uses Playwright, write the same case as a `@playwright/test` file instead
+(spec 050; `--format all` writes both):
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --until 12 \
+  --format playwright --name "Checkout flow" --out-dir tests
+NAUTAZ_SECRET_EMAIL="$EMAIL" NAUTAZ_SECRET_PASSWORD="$PASSWORD" npx playwright test tests/checkout-flow.spec.ts
+```
+
+Read `playwright.unsupported` in the summary: each entry is a `// nautaz:` comment in the file,
+and a `test.fixme` there means Playwright skips the test until someone writes that step by hand
+(a ref-only element, an audit, CPU throttling…). The mapping table is in `gherkin.md`.
+
 ## 29. Browser QA in CI (GitHub Actions)
 
 Copy `examples/ci/`: `run-qa.sh SUITE` starts the fixture (or uses `STAGING_URL`), waits for
@@ -738,3 +751,23 @@ All reads, no lease, no `evaluate`. Numbers are CSS px; rects are document coord
   picture of both at once.
 - The viewport is compared, not the full page: scroll (`scrollTo`) and compare section by
   section with one mockup crop per section.
+
+## 34. Show a person what happened at each step (step viewer)
+
+When the user wants to look through a session step by step (what the page said, which requests
+ran, which errors appeared), record the page content too:
+
+```json
+{"method":"evidence","params":{"space":"SP","action":"start","captureFrames":true,"captureSnapshots":true}}
+{"method":"evidence","params":{"space":"SP","action":"stop"}}
+{"method":"evidence","params":{"space":"SP","action":"export","format":"html","locale":"es"}}
+```
+
+- `captureSnapshots` keeps the visible text and the accessibility rows after each mutating
+  step (no form values; typed and known secrets as `[redacted]`). Long sessions: lower
+  `maxSnapshots` or `maxSnapshotBytes`; dropped ones are counted and the «Page» tab says why.
+- Call `metrics` after loading if the «Network» tab should show request phases; without
+  network evidence the tab says the log is not part of the report.
+- Point the user at a step with its link: `report.html#paso-7` (also inside the ZIP, opened
+  from `file://`). ← / → move between steps.
+- The «Repeatable case» section carries the Playwright `.spec.ts` with a Copy button.

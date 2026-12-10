@@ -296,6 +296,36 @@ report_keys!(
     CasePlan,
     CaseRun,
     CaseNone,
+    NoteSnapshotsDropped,
+    ReplayKeys,
+    ReplayBefore,
+    ReplayAfter,
+    ReplayNoBefore,
+    ReplayStepLink,
+    ReplayDetails,
+    TabPage,
+    TabNetwork,
+    TabConsole,
+    PageText,
+    PageAx,
+    PageFromStep,
+    PageCut,
+    PageNoRows,
+    PageOff,
+    PageNone,
+    PageDropped,
+    PageFailed,
+    NetNone,
+    NetOff,
+    ConsoleNone,
+    ConsoleOff,
+    BeforeFirstStep,
+    LinkDuring,
+    CaseSpec,
+    CaseSpecIntro,
+    CaseSpecOmitted,
+    Copy,
+    Copied,
     ColReason,
     StatusOmitted,
     TimelineCapped,
@@ -544,6 +574,44 @@ fn en(key: ReportKey) -> &'static str {
         CasePlan => "Typed plan (JSON)",
         CaseRun => "Write the files and run the case",
         CaseNone => "No command of this session can be promoted to a case.",
+        NoteSnapshotsDropped => "{n} page snapshots were not kept.",
+        ReplayKeys => {
+            "← and → move between steps; each step has a link (#paso-N) to open the report on it."
+        }
+        ReplayBefore => "Before",
+        ReplayAfter => "After",
+        ReplayNoBefore => "No frame before this event.",
+        ReplayStepLink => "Link to this step",
+        ReplayDetails => "Step details",
+        TabPage => "Page",
+        TabNetwork => "Network",
+        TabConsole => "Console",
+        PageText => "Visible text",
+        PageAx => "Accessibility tree (controls)",
+        PageFromStep => "The page as step #{n} left it (this event does not change the page).",
+        PageCut => "Cut to the session limits.",
+        PageNoRows => "No controls on the page.",
+        PageOff => {
+            "The session did not keep the page content: start the evidence with captureSnapshots:true."
+        }
+        PageNone => "No step before this event changed the page.",
+        PageDropped => "The page content after this step was not kept:",
+        PageFailed => "Could not read part of the page:",
+        NetNone => "No request started during or after this step.",
+        NetOff => "The network log is not part of this report (hidden or not recorded).",
+        ConsoleNone => "No console errors after this step (the evidence keeps errors only).",
+        ConsoleOff => "The console is not part of this report (hidden by the export options).",
+        BeforeFirstStep => "This event happened before the first step.",
+        LinkDuring => "during",
+        CaseSpec => "Playwright test (.spec.ts)",
+        CaseSpecIntro => {
+            "The same case for @playwright/test: secrets come from NAUTAZ_SECRET_* and files from NAUTAZ_UPLOADS. Review it before running it."
+        }
+        CaseSpecOmitted => {
+            "The Playwright file was left out: with it the page would exceed maxHtmlBytes. Write it with nautaz gherkin promote --format playwright."
+        }
+        Copy => "Copy",
+        Copied => "Copied",
         ColReason => "Reason",
         StatusOmitted => "omitted",
         TimelineCapped => "The timeline shows the first {n} steps; the table lists all of them.",
@@ -819,6 +887,48 @@ fn es(key: ReportKey) -> &'static str {
         CasePlan => "Plan tipado (JSON)",
         CaseRun => "Escribir los archivos y ejecutar el caso",
         CaseNone => "Ningún comando de esta sesión se puede convertir en caso.",
+        NoteSnapshotsDropped => "{n} instantáneas de la página no se guardaron.",
+        ReplayKeys => {
+            "← y → pasan de un paso a otro; cada paso tiene un enlace (#paso-N) para abrir el informe en él."
+        }
+        ReplayBefore => "Antes",
+        ReplayAfter => "Después",
+        ReplayNoBefore => "No hay captura anterior a este evento.",
+        ReplayStepLink => "Enlace a este paso",
+        ReplayDetails => "Detalles del paso",
+        TabPage => "Página",
+        TabNetwork => "Red",
+        TabConsole => "Consola",
+        PageText => "Texto visible",
+        PageAx => "Árbol de accesibilidad (controles)",
+        PageFromStep => "La página como la dejó el paso #{n} (este evento no cambia la página).",
+        PageCut => "Recortado a los límites de la sesión.",
+        PageNoRows => "No hay controles en la página.",
+        PageOff => {
+            "La sesión no guardó el contenido de la página: inicia la evidencia con captureSnapshots:true."
+        }
+        PageNone => "Ningún paso anterior a este evento cambió la página.",
+        PageDropped => "El contenido de la página tras este paso no se guardó:",
+        PageFailed => "No se pudo leer parte de la página:",
+        NetNone => "Ninguna petición empezó durante este paso ni después de él.",
+        NetOff => "El registro de red no forma parte de este informe (oculto o no grabado).",
+        ConsoleNone => {
+            "No hay errores de consola tras este paso (la evidencia solo guarda errores)."
+        }
+        ConsoleOff => {
+            "La consola no forma parte de este informe (oculta por las opciones de exportación)."
+        }
+        BeforeFirstStep => "Este evento ocurrió antes del primer paso.",
+        LinkDuring => "durante",
+        CaseSpec => "Prueba de Playwright (.spec.ts)",
+        CaseSpecIntro => {
+            "El mismo caso para @playwright/test: los secretos salen de NAUTAZ_SECRET_* y los archivos de NAUTAZ_UPLOADS. Revísalo antes de ejecutarlo."
+        }
+        CaseSpecOmitted => {
+            "El archivo de Playwright se omitió: con él la página superaría maxHtmlBytes. Escríbelo con nautaz gherkin promote --format playwright."
+        }
+        Copy => "Copiar",
+        Copied => "Copiado",
         ColReason => "Motivo",
         StatusOmitted => "omitido",
         TimelineCapped => {
@@ -943,6 +1053,7 @@ pub fn report_note_text(locale: ReportLocale, code: &str, count: u64) -> String 
     let key = match code {
         "entriesDropped" => ReportKey::NoteEntriesDropped,
         "framesDropped" => ReportKey::NoteFramesDropped,
+        "snapshotsDropped" => ReportKey::NoteSnapshotsDropped,
         "missedEvents" => ReportKey::NoteMissedEvents,
         "missingAttachment" => ReportKey::NoteMissingAttachment,
         "networkTruncated" => ReportKey::NoteNetworkTruncated,

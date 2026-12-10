@@ -10,6 +10,12 @@ Los pasos son un vocabulario cerrado de frases tipadas en español e inglés (Cu
 Expressions): cada paso coincide exactamente con una definición o falla con un error preciso. No
 interviene ningún modelo durante la ejecución, así que es determinista.
 
+Los archivos son Gherkin estándar, leídos con el parser oficial de Cucumber: palabras clave en
+cualquier idioma de Gherkin, `Background`, `Scenario Outline`, `Rule`, tablas y DocStrings. Lo
+que es fijo es el vocabulario de pasos: no hay definiciones de paso en código, así que una
+característica escrita para otro proyecto de Cucumber solo se ejecuta si sus pasos coinciden con
+las frases de Nautaz o con los [alias del proyecto](#frases-del-proyecto-alias) que definas.
+
 ## Una característica pequeña
 
 Esta característica prueba la página de acceso de la [guía rápida](/es/docs/quick-start#_0-una-pagina-para-probar):
@@ -177,6 +183,23 @@ Escribe `case.feature` y `case.plan.json` y valida los dos; nunca los ejecuta. P
 termina en el primer fallo, así que reproduce el error; `--until` con el último paso correcto da
 una prueba de regresión que pasa ahora. El texto escrito siempre se convierte en un marcador de
 secreto, y los pasos que hay que revisar se marcan `# REVISAR`, `# SIN PASO` u `# OMITIDO`.
+
+### Exportar a Playwright
+
+Si tu equipo ya trabaja con `@playwright/test`, promueve la misma sesión a una prueba en
+TypeScript (o usa `--format all` para tener las dos):
+
+```bash
+nautaz gherkin promote artifacts/evidence/SESION --base-url http://127.0.0.1:8765 --until 12 --format playwright --name "Flujo de pago" --out-dir tests
+NAUTAZ_SECRET_EMAIL=… NAUTAZ_SECRET_PASSWORD=… npx playwright test tests/flujo-de-pago.spec.ts
+```
+
+Escribe un único `flujo-de-pago.spec.ts` que solo importa `@playwright/test`: los localizadores
+pasan a `getByRole`, `getByText` o `locator`, las aserciones a *matchers* de `expect(…)` y los
+secretos se leen de las mismas variables `NAUTAZ_SECRET_*`, listadas al principio del archivo.
+Un paso que Playwright no puede expresar queda como comentario `// nautaz:`, con `test.fixme`
+cuando saltárselo cambiaría lo que comprueba la prueba; el resumen los lista. No se escribe
+`playwright.config.ts`.
 
 El vocabulario completo, los tipos de parámetro y los detalles están en
 [`references/gherkin.md`](https://github.com/GustavoGutierrez/nautaz/blob/main/skills/nautaz-browser/references/gherkin.md)

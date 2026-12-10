@@ -31,8 +31,22 @@
 <!--part:image--><figure id="att-{{id}}"><img class="shot" src="{{src}}" alt="{{caption}}" loading="lazy"><figcaption>{{caption}}</figcaption></figure><!--/part-->
 <!--part:missing_image--><figure id="att-{{id}}"><figcaption>{{caption}} · {{missing}}</figcaption></figure><!--/part-->
 <!--part:replay--><p class="notice info" role="note">{{intro}}</p>
+<p class="sub rp-keys">{{keys}}</p>
 <div class="replay" id="rp" data-end="{{end}}">
-  <figure class="rp-stage"><img id="rp-img" class="shot" alt="" hidden><figcaption id="rp-caption" data-none="{{no_frame}}">{{no_frame}}</figcaption></figure>
+  <div class="rp-main">
+    <div class="rp-pair">
+      <figure class="rp-stage"><div class="rp-label">{{before}}</div><img id="rp-before-img" class="shot" alt="" hidden><figcaption id="rp-before-caption" data-none="{{no_before}}">{{no_before}}</figcaption></figure>
+      <figure class="rp-stage"><div class="rp-label">{{after}}</div><img id="rp-img" class="shot" alt="" hidden><figcaption id="rp-caption" data-none="{{no_frame}}">{{no_frame}}</figcaption></figure>
+    </div>
+    <div class="rp-tabs" role="tablist" aria-label="{{details}}">
+      <button type="button" role="tab" id="rp-tab-page" data-tab="page" aria-selected="true" aria-controls="rp-panel-page">{{tab_page}}</button>
+      <button type="button" role="tab" id="rp-tab-network" data-tab="network" aria-selected="false" aria-controls="rp-panel-network" tabindex="-1">{{tab_network}}</button>
+      <button type="button" role="tab" id="rp-tab-console" data-tab="console" aria-selected="false" aria-controls="rp-panel-console" tabindex="-1">{{tab_console}}</button>
+    </div>
+    <div class="rp-panel" id="rp-panel-page" role="tabpanel" aria-labelledby="rp-tab-page" tabindex="0"><p class="sub" id="rp-page-note" hidden></p>{{pages}}</div>
+    <div class="rp-panel" id="rp-panel-network" role="tabpanel" aria-labelledby="rp-tab-network" tabindex="0" hidden>{{networks}}</div>
+    <div class="rp-panel" id="rp-panel-console" role="tabpanel" aria-labelledby="rp-tab-console" tabindex="0" hidden>{{consoles}}</div>
+  </div>
   <div class="rp-side">
     <div class="rp-controls" role="group" aria-label="{{controls}}">
       <button type="button" id="rp-prev">{{prev}}</button>
@@ -45,7 +59,15 @@
     <ol class="rp-events" id="rp-events">{{items}}</ol>
   </div>
 </div><!--/part-->
-<!--part:replay_item--><li id="rp-{{seq}}" class="{{class}}" data-t="{{t}}" data-frame="{{frame}}" data-caption="{{caption}}"><span class="rp-t mono">{{time}}</span> <span class="mono rp-op">{{op}}</span> {{badge}}<code class="rp-detail">{{detail}}</code></li><!--/part-->
+<!--part:replay_item--><li id="rp-{{seq}}" class="{{class}}" data-t="{{t}}" data-frame="{{frame}}" data-caption="{{caption}}" data-kind="{{kind}}" data-before="{{before}}" data-before-caption="{{before_caption}}" data-page="{{page}}" data-page-note="{{page_note}}" data-net="{{net}}" data-con="{{con}}"><span class="rp-t mono">{{time}}</span> <span class="mono rp-op">{{op}}</span> {{badge}}{{link}}<code class="rp-detail">{{detail}}</code></li><!--/part-->
+<!--part:replay_link--><a class="rp-link mono" id="paso-{{seq}}" href="#paso-{{seq}}" title="{{label}}" aria-label="{{label}} {{seq}}">#{{seq}}</a><!--/part-->
+<!--part:rp_block--><div class="rp-block" data-key="{{key}}" hidden>{{body}}</div><!--/part-->
+<!--part:rp_page--><p class="sub rp-where">{{where}}</p>{{notes}}<h4>{{text_label}}</h4>{{text}}<h4>{{ax_label}}</h4>{{ax}}<!--/part-->
+<!--part:rp_pre--><pre class="code {{class}}" tabindex="0">{{body}}</pre><!--/part-->
+<!--part:copy--><button type="button" class="copy" data-copy="{{target}}" data-done="{{done}}">{{label}}</button><!--/part-->
+<!--part:case_spec--><h3>{{label}}</h3>
+<p class="sub">{{intro}}</p>
+<div class="code-copy">{{copy}}<pre class="code" tabindex="0"><code id="case-spec">{{spec}}</code></pre></div><!--/part-->
 <!--part:case--><p class="notice info" role="note">{{intro}}</p>
 <p class="sub">{{source_label}}: #{{from}}–#{{until}}</p>
 {{notes}}
@@ -53,7 +75,8 @@
 <pre class="code" tabindex="0"><code>{{feature}}</code></pre>
 <details class="tv"><summary>{{plan_label}}</summary><pre class="code" tabindex="0"><code>{{plan}}</code></pre></details>
 <h3>{{run_label}}</h3>
-<pre class="code" tabindex="0"><code>{{run}}</code></pre><!--/part-->
+<pre class="code" tabindex="0"><code>{{run}}</code></pre>
+{{spec}}<!--/part-->
 <!--part:anchor--><a href="{{href}}">{{label}}</a><!--/part-->
 <!--part:notice_info--><p class="notice info" role="note">{{text}}</p><!--/part-->
 <!--part:class_row--><tr class="{{class}}">{{cells}}</tr><!--/part-->

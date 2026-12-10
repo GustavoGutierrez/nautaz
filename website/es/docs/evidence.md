@@ -19,8 +19,10 @@ nautaz cli evidence '{"space":"SP","action":"export"}'
 
 Mientras está activa, la evidencia registra cada orden sobre el espacio (con los argumentos
 redactados), los eventos de la página, los errores de consola y, con `captureFrames`, un
-fotograma tras cada cambio. El texto escrito, las respuestas a `prompt`, las variables de los
-planes, los tokens de *lease* y los valores sensibles de las URL nunca se guardan.
+fotograma tras cada cambio. Con `captureSnapshots:true` guarda además, tras cada cambio, el
+texto visible de la página y sus controles (rol y nombre accesible, nunca valores de
+formulario). El texto escrito, las respuestas a `prompt`, las variables de los planes, los
+tokens de *lease* y los valores sensibles de las URL nunca se guardan.
 
 `export` escribe `<artifacts>/evidence/<sesión>/`:
 
@@ -41,11 +43,16 @@ política de seguridad de contenido estricta y nunca vuelve a ejecutar la sesió
   fallidas.
 - **Hallazgos** de las auditorías, con sus referencias WCAG.
 - **Reproducción**: los pasos, los eventos de la página y los errores de consola en sus tiempos
-  grabados, con el fotograma de cada momento (anterior/siguiente, reproducir a 1–8×, una barra de
-  tiempo). Solo muestra la evidencia; nunca toca el sitio probado.
+  grabados, con los fotogramas de antes y después de cada momento (anterior/siguiente,
+  reproducir a 1–8×, una barra de tiempo) y tres pestañas por paso: **Página** (el texto y los
+  controles que guarda `captureSnapshots`), **Red** (las peticiones que empezó el paso) y
+  **Consola** (sus errores); una pestaña vacía dice por qué. ← y → pasan de un paso a otro, y
+  `report.html#paso-7` abre el informe en el paso 7. Solo muestra la evidencia; nunca toca el
+  sitio probado.
 - **Caso repetible**: la sesión como característica Gherkin y como plan tipado, hasta el primer
   fallo. El texto escrito siempre es un marcador `${secret_…}`. Escribe los archivos con
-  [`nautaz gherkin promote`](/es/docs/gherkin#convertir-una-sesion-grabada-en-una-prueba).
+  [`nautaz gherkin promote`](/es/docs/gherkin#convertir-una-sesion-grabada-en-una-prueba). El
+  mismo caso como `.spec.ts` de Playwright lleva un botón Copiar.
 - **Diagnóstico**: una cascada de red en un único eje de tiempo (fases de conexión, espera y
   descarga cuando el navegador las expone), cada petición y error de consola enlazados a su paso,
   y las métricas de laboratorio de la ejecución. `export` con `compare` y el id de una sesión

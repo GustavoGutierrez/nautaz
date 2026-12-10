@@ -1,6 +1,6 @@
 # 049 — Canopy para agentes: diagnóstico, medidas, cascada, anotaciones y referencia
 
-> **Estado:** in-progress — 2026-12-08 — P0 (R01–R07, R09) y P1 (R08) implementados y verificados en Linux con el motor real; R10 con prueba de modelo, sin E2E de ventana. Rama `canopy-agents`, sin fusionar. Para una versión posterior a la 0.7.0.
+> **Estado:** in-progress — 2026-12-08 — P0 (R01–R07, R09) y P1 (R08) implementados y verificados en Linux con el motor real; R10 con prueba de modelo, sin E2E de ventana. Fusionada en `develop` y publicada en la 0.8.0 (2026-12-09).
 
 ## Objetivo
 

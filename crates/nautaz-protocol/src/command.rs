@@ -620,6 +620,25 @@ pub enum Command {
         max_frames: Option<u32>,
         #[serde(rename = "maxFrameBytes", default)]
         max_frame_bytes: Option<u64>,
+        /// Spec 050 (V01): visible text + compact AX rows after each mutating command.
+        #[serde(
+            rename = "captureSnapshots",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        capture_snapshots: bool,
+        #[serde(
+            rename = "maxSnapshots",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        max_snapshots: Option<u32>,
+        #[serde(
+            rename = "maxSnapshotBytes",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        max_snapshot_bytes: Option<u64>,
         #[serde(default)]
         lease: Option<String>,
         /// Spec 044-A: `export`/`exportPreview` report options (absent = the 038 export).
@@ -1115,6 +1134,9 @@ impl Command {
                 max_entries,
                 max_frames,
                 max_frame_bytes,
+                capture_snapshots,
+                max_snapshots,
+                max_snapshot_bytes,
                 ..
             } => {
                 validate_evidence(
@@ -1123,6 +1145,12 @@ impl Command {
                     *max_entries,
                     *max_frames,
                     *max_frame_bytes,
+                )?;
+                validate_evidence_snapshots(
+                    action,
+                    *capture_snapshots,
+                    *max_snapshots,
+                    *max_snapshot_bytes,
                 )?;
                 let request = self.report_export_request().unwrap_or_default();
                 if !request.is_empty() && !matches!(action.as_str(), "export" | "exportPreview") {

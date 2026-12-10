@@ -438,6 +438,10 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
                 if entry["frame"].as_str().is_some_and(is_safe_bundle_path) && present(&frame_id) {
                     step["frame"] = json!(frame_id);
                 }
+                // Spec 050 (V01): the page after the step (or why it was not kept).
+                if entry["snapshot"].is_object() {
+                    step["snapshot"] = entry["snapshot"].clone();
+                }
                 let data = &entry["data"];
                 if let Some(assertion) = data.get("assertion") {
                     let mut expected = assertion["expected"].clone();
@@ -649,6 +653,7 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
     for (code, key) in [
         ("entriesDropped", "droppedEntries"),
         ("framesDropped", "droppedFrames"),
+        ("snapshotsDropped", "droppedSnapshots"),
         ("missedEvents", "missedEvents"),
     ] {
         if let Some(count) = counts[key].as_u64().filter(|n| *n > 0) {
@@ -693,6 +698,11 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
         },
         "environment": inputs.environment,
         "conditions": inputs.conditions,
+        // Spec 050 (V03): what the session kept, so an empty step tab can say why.
+        "capture": {
+            "frames": timeline["config"]["captureFrames"] == true,
+            "snapshots": timeline["config"]["captureSnapshots"] == true,
+        },
         "summary": {
             "steps": steps.len(),
             "failedSteps": steps.iter().filter(|s| s["status"] == "fail").count(),
@@ -861,6 +871,62 @@ fn redact_path_keys(value: &mut Value) {
     }
 }
 
+/// Spec 050 (V05): local file names of the session (values of [`PATH_KEYS`] in steps and
+/// events): each base name and, when it is distinctive (4+ characters), its stem. Longest
+/// first, so a name is redacted before its stem.
+fn local_file_names(report: &Value) -> Vec<String> {
+    fn collect(value: &Value, under_key: bool, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) if under_key => {
+                let base = text.rsplit(['/', '\\']).next().unwrap_or(text).trim();
+                let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+                for name in [base, stem] {
+                    if name.chars().count() >= 4 && name != REDACTED {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|i| collect(i, under_key, out)),
+            Value::Object(map) => {
+                for (key, child) in map {
+                    collect(child, PATH_KEYS.contains(&key.as_str()), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut names = Vec::new();
+    for section in ["steps", "events"] {
+        for row in report[section].as_array().into_iter().flatten() {
+            collect(&row["args"], false, &mut names);
+            collect(&row["data"], false, &mut names);
+        }
+    }
+    names.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    names.dedup();
+    names
+}
+
+/// Spec 050 (V05): share profile over what the page showed: local file names (plus the
+/// browser's `C:\fakepath\` prefix) out of every string — snapshot text and accessible
+/// names, `expect` actual values, event data.
+fn scrub_file_names(value: &mut Value, names: &[String]) {
+    match value {
+        Value::String(text) => {
+            if text.contains("C:\\fakepath\\") || names.iter().any(|n| text.contains(n.as_str())) {
+                let mut out = text.replace("C:\\fakepath\\", "");
+                for name in names {
+                    out = out.replace(name.as_str(), REDACTED);
+                }
+                *text = out;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| scrub_file_names(v, names)),
+        Value::Object(map) => map.values_mut().for_each(|v| scrub_file_names(v, names)),
+        _ => {}
+    }
+}
+
 /// Share profile: `upload` steps of the case lose their Gherkin form (the file name is a
 /// local name); the plan step keeps `files` redacted by [`redact_path_keys`].
 fn redact_case_uploads(case: &mut Value) {
@@ -897,6 +963,17 @@ pub fn apply_report_profile(report: &mut Value, profile: ReportProfile) {
     report["profile"] = json!(profile.code());
     let mut notes = vec![note("secretsRedacted", 0)];
     if profile == ReportProfile::Share {
+        // Spec 050 (V05): page snapshots show the names of the files the session handled
+        // (the page lists what was attached); they go before the keys that hold them do.
+        let names = local_file_names(report);
+        for step in report["steps"].as_array_mut().into_iter().flatten() {
+            if let Some(url) = step["snapshot"]["url"].as_str() {
+                step["snapshot"]["url"] = json!(redact_display_url(url));
+            }
+        }
+        for section in ["steps", "events", "assertions", "case"] {
+            scrub_file_names(&mut report[section], &names);
+        }
         for section in ["steps", "events", "assertions", "scenarios", "case"] {
             redact_path_keys(&mut report[section]);
         }
