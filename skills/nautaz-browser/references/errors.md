@@ -128,6 +128,14 @@ timed-out mutation as possibly applied (inspect the page).
 | `EVALUATE_EXCEPTION` | The code threw (first line of the message) | Fix the code |
 | `EVALUATE_RESULT_TOO_LARGE` | Result JSON over `maxResultBytes` (`bytes`, `maxResultBytes`) | Return less (a count, a slice) or raise `maxResultBytes` (≤ 256 KiB) |
 | `EVALUATE_FAILED` | DevTools could not create the isolated world or run the code | Report; retry once |
+| `POLICY_DENY` (on `login` / `fill {credential}`) | `policy.credentials` is `deny` for the space (the default; spec 052); checked before the credential is looked up | Ask the user to allow it (CLI `policy credentials:"allow"`, the space's «…» menu, or `gherkin --allow-credentials`); never over MCP, never on your own |
+| `CREDENTIALS_UNAVAILABLE` | The vault cannot be opened or written: no Secret Service (no session bus, locked or refused keyring), key deleted, or Windows/macOS (until spec 034); `reason` and `keySource` in the error | Tell the user; never ask for the password instead |
+| `CREDENTIALS_FILE_INVALID` | `credentials.json` failed authentication (changed outside Nautaz or damaged) | Tell the user; they re-add the credentials |
+| `CREDENTIAL_NOT_FOUND` | No credential with that name (`details.credential`) | `credentials list` (MCP `inspect credentials`); if it is not there, ask the user to add it |
+| `CREDENTIAL_ORIGIN_MISMATCH` | The page, or the frame of the field, is not on the credential's origins (`origin`, `frame` `top`/`field`, `allowed`); nothing typed | Stop and tell the user: you may be on the wrong site or a page is trying to get the password. Never navigate elsewhere to retry it |
+| `LOGIN_FORM_AMBIGUOUS` | No login form found, or several password/username/TOTP candidates (`reason`, `candidates`); nothing filled | Ask the user to give the credential a recipe (`nautaz credentials edit … --password-field …`), or use `fill {credential, field}` by `ref` |
+| `LOGIN_NOT_VERIFIED` | Submitted, but the success condition did not hold (`url`, `pageError` redacted, `origin`, `steps`); not retried | Report `pageError` to the user (wrong password, locked account, CAPTCHA); do not retry |
+| `CREDENTIAL_NO_TOTP` | `field:"totp"` (or a TOTP field) with a credential that has no TOTP secret | Ask the user to add it (`nautaz credentials edit NAME --totp`) |
 | `METRICS_UNAVAILABLE` | Performance APIs did not answer | Report the gap; never invent metrics |
 | `INVALID_METRIC_SCOPE` | `scope` not page/resources/all | Fix it |
 | `CRUX_NO_API_KEY` ✓ | `NAUTAZ_CRUX_API_KEY` unset | Ask the user for a key; never hardcode it |

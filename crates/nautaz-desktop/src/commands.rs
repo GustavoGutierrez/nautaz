@@ -805,6 +805,27 @@ impl Viewer {
                             None => {}
                         }
                     }
+                    // Spec 052: `ui.credentials` (vault work on its own thread; the policy
+                    // toggle as a task like the menu does).
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_credentials_command(ctx, line, Instant::now()) {
+                            Some(crate::credentials_ui::CredentialsHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::credentials_ui::CredentialsHook::Run(
+                                command,
+                                purpose,
+                                reply,
+                            )) => {
+                                print_reply(&reply);
+                                job = Job::Ui(UiJob::Supervision { command, purpose });
+                            }
+                            None => {}
+                        }
+                    }
                     // Spec 042-B: `ui.supervision` presses run as tasks like the buttons do.
                     if let Job::Stdin(line) = &job {
                         match self.ui_supervision_command(line, Instant::now()) {

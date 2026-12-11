@@ -51,11 +51,29 @@ pub enum PlanStep {
         as_var: Option<String>,
     },
     Fill {
-        text: String,
+        /// Absent when the value comes from a stored `credential` (spec 052).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Spec 052 (C11): write a value of this stored credential (never a raw one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<CredentialField>,
         #[serde(rename = "ref", default)]
         reference: Option<String>,
         #[serde(default)]
         revision: Option<u64>,
+        #[serde(rename = "as", default)]
+        as_var: Option<String>,
+    },
+    /// Spec 052 (C11): sign in with a stored credential by name, with the plan's space and
+    /// lease (`policy credentials` must be `allow`). The name is never interpolated.
+    Login {
+        credential: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verify: Option<bool>,
+        #[serde(rename = "timeoutMs", default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
@@ -243,6 +261,7 @@ impl PlanStep {
             Self::Click { .. } => "click",
             Self::Type { .. } => "type",
             Self::Fill { .. } => "fill",
+            Self::Login { .. } => "login",
             Self::Clear { .. } => "clear",
             Self::Press { .. } => "press",
             Self::Select { .. } => "select",
@@ -275,6 +294,7 @@ impl PlanStep {
             | Self::Click { as_var, .. }
             | Self::Type { as_var, .. }
             | Self::Fill { as_var, .. }
+            | Self::Login { as_var, .. }
             | Self::Clear { as_var, .. }
             | Self::Press { as_var, .. }
             | Self::Select { as_var, .. }
@@ -455,15 +475,20 @@ impl PlanStep {
             },
             Self::Fill {
                 text,
+                credential,
+                field,
                 reference: value,
                 revision,
                 as_var,
             } => Self::Fill {
                 text: text.clone(),
+                credential: credential.clone(),
+                field: *field,
                 reference: reference(value),
                 revision: *revision,
                 as_var: as_var.clone(),
             },
+            Self::Login { .. } => self.clone(),
             Self::Clear {
                 reference: value,
                 revision,
@@ -761,16 +786,32 @@ impl PlanStep {
             },
             Self::Fill {
                 text,
+                credential,
+                field,
                 reference,
                 revision,
                 ..
             } => Command::Fill {
                 space: space.to_string(),
                 text: text.clone(),
+                credential: credential.clone(),
+                field: *field,
                 reference: reference.clone(),
                 revision: *revision,
                 lease: lease(),
             },
+            Self::Login {
+                credential,
+                verify,
+                timeout_ms,
+                ..
+            } => Command::Login(Box::new(LoginQuery {
+                space: space.to_string(),
+                credential: credential.clone(),
+                lease: lease(),
+                verify: *verify,
+                timeout_ms: *timeout_ms,
+            })),
             Self::Clear {
                 reference,
                 revision,
@@ -1037,15 +1078,20 @@ impl PlanStep {
             },
             Self::Fill {
                 text: value,
+                credential,
+                field,
                 reference,
                 revision,
                 as_var,
             } => Self::Fill {
-                text: text(value)?,
+                text: value.as_ref().map(text).transpose()?,
+                credential: credential.clone(),
+                field: *field,
                 reference: optional(reference)?,
                 revision: *revision,
                 as_var: as_var.clone(),
             },
+            Self::Login { .. } => self.clone(),
             Self::Clear {
                 reference,
                 revision,

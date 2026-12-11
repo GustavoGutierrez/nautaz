@@ -3256,6 +3256,18 @@ fn perform_fill(
     reference: Option<&str>,
     revision: Option<u64>,
 ) -> Result<Value, CommandError> {
+    fill_into(page, text, reference, revision, false)
+}
+
+/// `fill`'s input path. `conceal` (spec 052: a value of a stored credential) shows the
+/// recording caption as `•••` whatever the field is; the caller tracked the secrets.
+fn fill_into(
+    page: &Page,
+    text: &str,
+    reference: Option<&str>,
+    revision: Option<u64>,
+    conceal: bool,
+) -> Result<Value, CommandError> {
     let host = page.browser.host().ok_or("Missing host")?;
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
     let (target, input_frame) = if let Some(reference) = reference {
@@ -3265,7 +3277,13 @@ fn perform_fill(
         (require_editable_focus(&page.shared, &frame)?, None)
     };
     remember_if_sensitive(page, &target, text);
-    mark_typing(page, &target, text);
+    if conceal {
+        let mut caption = target.clone();
+        caption["sensitive"] = json!(true);
+        mark_typing(page, &caption, text);
+    } else {
+        mark_typing(page, &target, text);
+    }
     select_all(&host);
     send_text(&host, text);
     let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
@@ -4727,7 +4745,11 @@ impl Engine {
             // Spec 051: insights and heap snapshots.
             commands.push(json!("insights"));
             commands.push(json!("heap"));
+            // Spec 052 (C04/C08): the vault's names and signing in by name.
+            commands.push(json!("credentials"));
+            commands.push(json!("login"));
         }
+        capabilities["credentials"] = nautaz_protocol::credentials_capability();
         capabilities["insights"] = nautaz_protocol::insights_capability();
         capabilities["heap"] = nautaz_protocol::heap_capability();
         capabilities["console"] = json!({
@@ -6274,6 +6296,7 @@ mod group;
 mod heap;
 mod insights;
 mod layout;
+mod login;
 mod network;
 mod report;
 mod source_maps;
@@ -7625,6 +7648,7 @@ impl Engine {
                 evaluate,
                 state,
                 heap,
+                credentials,
                 lease,
             } => {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
@@ -7672,6 +7696,11 @@ impl Engine {
                 // Spec 051 (H04): heap snapshots, deny by default (never over MCP).
                 if let Some(heap) = heap {
                     policies.heap = nautaz_protocol::HeapPolicy::parse(&heap)?;
+                }
+                // Spec 052 (C10): signing in with stored credentials, deny by default
+                // (never over MCP: the MCP adapter refuses the key).
+                if let Some(credentials) = credentials {
+                    policies.credentials = nautaz_protocol::CredentialsPolicy::parse(&credentials)?;
                 }
                 let policies = *policies;
                 // Spec 026: turning interception off drops every rule.
@@ -7846,6 +7875,26 @@ impl Engine {
             // Spec 051: the protocol model exists; the engine side is phase B.
             Command::Insights(query) => self.execute_insights(*query),
             Command::Heap(query) => self.execute_heap(*query),
+            // Spec 052 (C04): names and origins of the user's vault, never a value.
+            Command::Credentials(_) => login::credentials_list(),
+            // Spec 052 (C05–C10): sign in, or write one value, with a stored credential.
+            Command::Login(query) => self.execute_login(*query),
+            Command::Fill {
+                space,
+                credential: Some(credential),
+                field,
+                reference,
+                revision,
+                lease,
+                ..
+            } => self.execute_credential_fill(
+                &space,
+                &credential,
+                field,
+                reference.as_deref(),
+                revision,
+                lease.as_deref(),
+            ),
             // Spec 043-A: review groups are host state too.
             Command::Group(_) => Err(CommandError::new(
                 "UNSUPPORTED_ACTION",
@@ -8070,7 +8119,12 @@ impl Engine {
                         reference,
                         revision,
                         ..
-                    } => perform_fill(p, &text, reference.as_deref(), revision),
+                    } => perform_fill(
+                        p,
+                        text.as_deref().unwrap_or_default(),
+                        reference.as_deref(),
+                        revision,
+                    ),
                     Command::Clear {
                         reference,
                         revision,

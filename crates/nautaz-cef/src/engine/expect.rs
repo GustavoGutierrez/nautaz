@@ -338,7 +338,7 @@ fn observe(
 }
 
 /// DOM/URL/title assertions: observe and decide until it passes or the deadline expires.
-fn expect_dom(
+pub(super) fn expect_dom(
     page: &Page,
     query: &ExpectQuery,
     cancel: &CancelContext,

@@ -22,7 +22,7 @@ pub const MAX_ACTIVITY_EVENTS: usize = 200;
 pub const MAX_ACTIVITY_SPACES: usize = 32;
 pub const DEFAULT_ACTIVITY_LIMIT: u32 = 100;
 pub const MAX_ACTIVITY_LIMIT: u32 = 500;
-pub const ACTIVITY_KINDS: [&str; 7] = [
+pub const ACTIVITY_KINDS: [&str; 8] = [
     "command",
     "navigation",
     "dialog",
@@ -30,6 +30,7 @@ pub const ACTIVITY_KINDS: [&str; 7] = [
     "download",
     "fileChooser",
     "consent",
+    "login",
 ];
 /// Methods that are not recorded: reading the log must not grow it.
 pub const ACTIVITY_UNRECORDED: [&str; 1] = ["activity"];
@@ -129,6 +130,14 @@ pub enum ActivityDetail {
         target: String,
         result: String,
     },
+    /// Spec 052 (C13): a `login` with a stored credential: its name, the origin it was
+    /// used on and the result (`verified`, or the error code). Never a value.
+    Login {
+        credential: String,
+        origin: Option<String>,
+        verified: bool,
+        code: Option<String>,
+    },
 }
 
 impl ActivityDetail {
@@ -141,6 +150,7 @@ impl ActivityDetail {
             Self::Download { .. } => "download",
             Self::FileChooser { .. } => "fileChooser",
             Self::Consent { .. } => "consent",
+            Self::Login { .. } => "login",
         }
     }
 }
@@ -431,6 +441,34 @@ impl ActivityLog {
                 connection: provenance.connection.clone(),
             },
         );
+    }
+
+    /// Spec 052 (C13): the outcome of a `login` of `space` (from its result or error).
+    pub fn record_login(&mut self, space: &str, at_ms: u64, result: &Result<Value, CommandError>) {
+        let detail = match result {
+            Ok(value) => ActivityDetail::Login {
+                credential: text(&value["credential"]),
+                origin: opt_text(&value["origin"]),
+                verified: value["verified"] == true,
+                code: None,
+            },
+            Err(error) => {
+                let details = error.details.clone().unwrap_or(Value::Null);
+                ActivityDetail::Login {
+                    credential: text(&details["credential"]),
+                    origin: opt_text(&details["origin"]),
+                    verified: false,
+                    code: Some(error.code.clone()),
+                }
+            }
+        };
+        // A login refused before any credential was named in its answer (policy, lease,
+        // arguments) is only its command row.
+        if matches!(&detail, ActivityDetail::Login { credential, .. } if credential.is_empty()) {
+            return;
+        }
+        let seq = self.next();
+        self.space(space).push(seq, at_ms, detail);
     }
 
     fn next(&mut self) -> u64 {

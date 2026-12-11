@@ -216,6 +216,9 @@ pub struct GherkinOptions {
     pub viewport: Option<(u32, u32)>,
     /// Spec 044-C: `--artifacts-dir DIR`, over the profile's `artifactsDir` (a CI's output).
     pub artifacts_dir: Option<PathBuf>,
+    /// Spec 052 (C12): `--allow-credentials`: the run's spaces get `policy credentials:
+    /// "allow"`, so its `login`/credential steps may use the user's vault.
+    pub allow_credentials: bool,
 }
 
 fn parse_retries(raw: &str) -> Result<u32, CommandError> {
@@ -423,6 +426,7 @@ pub fn parse_invocation(
                 project: None,
                 viewport: None,
                 artifacts_dir: None,
+                allow_credentials: false,
             })))
         }
         Some("gherkin") if args.get(1).map(String::as_str) == Some("suggest") => {
@@ -471,6 +475,7 @@ pub fn parse_invocation(
                 project: None,
                 viewport: None,
                 artifacts_dir: None,
+                allow_credentials: false,
             })))
         }
         Some("gherkin") => {
@@ -493,6 +498,7 @@ pub fn parse_invocation(
             let mut report_locale = None;
             let mut project = None;
             let mut artifacts_dir = None;
+            let mut allow_credentials = false;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
@@ -563,6 +569,11 @@ pub fn parse_invocation(
                 }
                 if arg == "--evidence" {
                     evidence = true;
+                    index += 1;
+                    continue;
+                }
+                if arg == "--allow-credentials" {
+                    allow_credentials = true;
                     index += 1;
                     continue;
                 }
@@ -713,6 +724,7 @@ pub fn parse_invocation(
                 project,
                 viewport: None,
                 artifacts_dir,
+                allow_credentials,
             })))
         }
         Some("artifacts") => crate::artifacts::parse(&args[1..]).map(Invocation::Artifacts),

@@ -220,6 +220,7 @@ fn kind_key(kind: ActivityKind) -> Key {
         ActivityKind::Download => Key::KindDownload,
         ActivityKind::FileChooser => Key::KindFileChooser,
         ActivityKind::Consent => Key::KindConsent,
+        ActivityKind::Login => Key::KindLogin,
     }
 }
 
@@ -320,7 +321,11 @@ fn copy_activity(
     more: bool,
     locale: Locale,
 ) {
-    let sig = entries.last().map_or(0, |e| e.seq) ^ ((entries.len() as u64) << 40);
+    // The rows hold translated text (spec 052 sign-ins, file counts): a language change
+    // rebuilds them.
+    let sig = entries.last().map_or(0, |e| e.seq)
+        ^ ((entries.len() as u64) << 40)
+        ^ (u64::from(locale == Locale::En) << 63);
     if sig == data.activity_sig && data.tab.is_some() {
         return;
     }
@@ -464,6 +469,32 @@ fn copy_activity(
                     Some(result),
                     Outcome::Info,
                 ),
+                // Spec 052 (C13): a sign-in with a stored credential: its name, origin and
+                // result (never a value).
+                ActivityDetail::Login {
+                    credential,
+                    origin,
+                    verified,
+                    code,
+                } => {
+                    let (summary, detail) = crate::credentials_model::activity_row(
+                        locale,
+                        &credential,
+                        origin.as_deref(),
+                        verified,
+                        code.as_deref(),
+                    );
+                    (
+                        ActivityKind::Login,
+                        summary,
+                        Some(detail),
+                        if verified {
+                            Outcome::Ok
+                        } else {
+                            Outcome::Error
+                        },
+                    )
+                }
             };
             ActivityItem {
                 at_ms: entry.at_ms,

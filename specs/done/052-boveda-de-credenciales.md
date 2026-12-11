@@ -1,6 +1,8 @@
 # 052 — Bóveda de credenciales con inicio de sesión por nombre
 
-> **Estado:** backlog — 2026-12-09 — Propuesta tras el análisis competitivo de diciembre de 2026 (hueco frente a la bóveda de agent-browser). Pendiente de decidir el inicio y D1–D3.
+> **Estado:** done — 2026-12-11 — Todos los criterios con evidencia, incluida la prueba con el Secret Service real autorizada por el usuario. Iniciada por el usuario; decisiones tomadas con las propuestas de la propia spec (D1 sí con política y origen, D2 sin guardado automático, D3 fuera). Rama `credentials-052`.
+>
+> **Evidencia (2026-12-11).** Fases A y B (almacén, CLI, `login`/`fill {credential}`, TOTP, política, plan, MCP, Gherkin, evidencia y actividad): `e2e_s3_credentials052.py` 49/0/0 headless con el llavero de prueba; `e2e_s2_mcp.py --headless` 128/128. Fase C (C03, C13 en la ventana): sección «Credenciales» de Ajustes (lista sin valores con orígenes, TOTP, receta y último uso; alta y edición con contraseña y secreto TOTP enmascarados que la edición deja como estaban salvo que se escriba otro; «Quitar el TOTP»; receta solo por la CLI `--recipe-file`, con una nota; borrado con confirmación en línea; `CREDENTIALS_UNAVAILABLE` con su motivo), escrita en el proceso como la CLI (hilo `nautaz-credentials`, nunca por el socket ni MCP; el texto escrito se borra con `zeroize` al guardar o cancelar, junto con el estado de los campos de egui); «Permitir iniciar sesión con credenciales» en el menú «…» del espacio (`policy credentials`, `source:"ui"`); chip «Sesión: <nombre>» («Sin verificar: …» si no se verificó) y fila «Inicio de sesión» en «Actividad». `credentials_model.rs` puro con TDD; `e2e_s3_credentials_ui.py` 32/0 en DP-0 (alta, datos no válidos explicados, edición que conserva la contraseña —el `login` posterior lo prueba—, borrado con confirmación, permiso desde el menú, chip, actividad, bóveda sin clave, ningún valor en respuestas ni en el registro), capturas claro/oscuro ES/EN revisadas; regresiones `e2e_s3_session_ui.py` 33/0 y `e2e_s3_supervision_ui.py` 35/0 en DP-0. `cargo test --locked` 1239 + 248 `nautaz-desktop`; clippy `-D warnings` limpio (`--features desktop,recording` y crates tocados). Secret Service real (autorizado por el usuario, 2026-12-11): `NAUTAZ_E2E_REAL_KEYRING=1 e2e_s3_credentials052.py` 49/0/0; la clave de la bóveda se deriva (HKDF) de la clave de estado del usuario, que se lee y nunca se cambia ni se borra; la bóveda de prueba vive en la carpeta aislada.
 
 ## Problema
 
@@ -84,7 +86,15 @@ Fuera:
 | C12 | Gherkin: «Given I am logged in as {string}» / «Dado que inicié sesión como {string}» y «I fill {string} with credential {string}» en el registro (spec 025), con `--dry-run`, `--list-steps` y `suggest`. | `e2e` Gherkin con la fixture; `promote` (044-B) convierte un `login` de la sesión en ese paso. |
 | C13 | Evidencia y actividad registran `login` con el nombre de la credencial, el origen y el resultado, nunca valores. La ventana muestra un distintivo «Sesión: staging-admin» en el panel (como el chip de la spec 018) y el uso en «Actividad». | Capturas revisadas en claro y oscuro. |
 
-## Decisiones abiertas
+## Decisiones
+
+Tomadas al iniciar (2026-12-11), con la propuesta de cada una:
+
+- **D1**: un agente por MCP puede pedir `login`, solo con `policy credentials:"allow"` activada por el usuario y ligado al origen (C06); sin restricción por etiqueta de cliente.
+- **D2**: sin guardado automático en un perfil de QA; se documenta la receta de combinarlos.
+- **D3**: gestores externos fuera de esta spec.
+
+### Opciones consideradas
 
 - **D1. ¿Puede un agente por MCP pedir `login`?** Propuesta: sí, solo con la política C10 que activa
   el usuario y ligada al origen (C06). La etiqueta del cliente nunca es autoridad (spec 042-B), así

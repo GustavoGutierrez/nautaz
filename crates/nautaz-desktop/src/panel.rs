@@ -790,6 +790,7 @@ impl Viewer {
             None
         };
         let canopy_error = self.canopy_error_for(&space.id);
+        let credentials_error = self.credentials_policy_error(&space.id);
         let offset = self.clock_offset;
         let sessions = &mut self.sessions;
         let shown = egui::Popup::menu(&menu_button)
@@ -810,6 +811,7 @@ impl Viewer {
                             ui,
                             space,
                             canopy_error.as_deref(),
+                            credentials_error.as_deref(),
                             sessions,
                             offset,
                             locale,
@@ -967,6 +969,27 @@ impl Viewer {
             let response = crate::session_ui::paint_chip(
                 ui,
                 base.with("session-chip"),
+                right_limit,
+                mid,
+                &shown,
+                palette,
+            );
+            if response.clicked() {
+                self.view.menu_request = Some((space.id.clone(), true));
+            }
+            right_limit = response.rect.left() - 8.0;
+        }
+        // Spec 052 (C13): «Sesión: <name>» after a sign-in with a stored credential.
+        if let Some(chip) = self.credentials_chip(space, locale) {
+            let full = crate::session_ui::chip_width(ui, &chip.label);
+            let compact = right_limit - (row.left() + 34.0) - full < 120.0;
+            let shown = crate::session_model::SessionChip {
+                label: if compact { String::new() } else { chip.label },
+                tooltip: chip.tooltip,
+            };
+            let response = crate::session_ui::paint_chip(
+                ui,
+                base.with("credential-chip"),
                 right_limit,
                 mid,
                 &shown,
@@ -1218,10 +1241,12 @@ fn footer_line(
 
 /// Panel menu: full identity, copy actions, browser viewport (separate from "Vista") and
 /// memory details. Nothing here acts on the browser.
+#[allow(clippy::too_many_arguments)] // one call site; the menu's sections
 fn space_menu(
     ui: &mut Ui,
     space: &SpaceView,
     canopy_error: Option<&str>,
+    credentials_error: Option<&str>,
     sessions: &mut crate::session_ui::SessionUi,
     offset: i64,
     locale: Locale,
@@ -1281,6 +1306,33 @@ fn space_menu(
     if ui.button(tr(locale, Key::MenuCloseSpace)).clicked() {
         supervision = Some(crate::supervision_ui::MenuAction::Close);
         ui.close();
+    }
+    // Spec 052 (C10): only the person allows signing in with stored credentials here.
+    ui.separator();
+    if space.credentials_allowed {
+        ui.label(
+            RichText::new(crate::credentials_i18n::tr_cred(
+                locale,
+                crate::credentials_i18n::CredKey::MenuAllowed,
+            ))
+            .size(12.0)
+            .color(muted),
+        );
+    }
+    let (label, allow) = crate::credentials_model::menu_toggle(locale, space.credentials_allowed);
+    if ui
+        .button(label)
+        .on_hover_text(crate::credentials_i18n::tr_cred(
+            locale,
+            crate::credentials_i18n::CredKey::MenuHint,
+        ))
+        .clicked()
+    {
+        supervision = Some(crate::supervision_ui::MenuAction::Credentials(allow));
+        ui.close();
+    }
+    if let Some(error) = credentials_error {
+        crate::session_ui::warning_line(ui, error, palette);
     }
     // Spec 018: imported browser sessions of this space (through the engine, `source:"ui"`).
     ui.separator();

@@ -128,6 +128,13 @@ pub fn evidence_result_data(op: &str, result: &Value) -> Option<Value> {
             data["findings"] = json!(findings);
             Some(data)
         }
+        // Spec 052 (C13): which credential, on which origin, and whether it worked;
+        // never a value (the result has none).
+        "login" => Some(pick(&[
+            ("credential", "credential"),
+            ("origin", "origin"),
+            ("verified", "verified"),
+        ])),
         // Spec 044-B: the element an action reached (role, accessible name, tag; never its
         // value or ref), so a promoted case can name it with a persistent locator.
         "click" | "hover" | "fill" | "type" | "clear" | "select" | "drag" | "scrollTo" => {
@@ -231,6 +238,7 @@ pub fn evidence_op_has_effects(op: &str) -> bool {
             | "type"
             | "press"
             | "fill"
+            | "login"
             | "clear"
             | "select"
             | "hover"
@@ -1039,7 +1047,10 @@ fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
         "navigate" => &["url"],
         "wait" => &["condition", "timeoutMs", "pollMs"],
         "click" => &["x", "y", "ref", "button", "clickCount", "modifiers"],
-        "type" | "fill" => &["text", "ref"],
+        "type" => &["text", "ref"],
+        // Spec 052: a credential fill replays by name; its value was never recorded.
+        "fill" => &["text", "credential", "field", "ref"],
+        "login" => &["credential", "verify", "timeoutMs"],
         "clear" => &["ref"],
         "press" => &["key"],
         "select" => &["ref", "value", "label"],
@@ -1216,7 +1227,7 @@ impl PlanBuilder {
                 "sourceSeq": seq,
             }));
         };
-        if matches!(op, "type" | "fill") {
+        if matches!(op, "type" | "fill") && !step.contains_key("credential") {
             secret("text", &mut step, "text");
         }
         if op == "navigate"

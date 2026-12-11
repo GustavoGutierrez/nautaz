@@ -1179,6 +1179,10 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "files",
         "gesture",
         "locator",
+        "credential",
+        "field",
+        "verify",
+        "timeoutMs",
     ];
     ensure_allowed(args, ALL)?;
     let action = action(args)?;
@@ -1196,7 +1200,27 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             "modifiers",
             "locator",
         ],
-        "type" | "fill" => &["action", "space", "lease", "text", "ref", "revision"],
+        "type" => &["action", "space", "lease", "text", "ref", "revision"],
+        // Spec 052 (C11): `credential`+`field` instead of `text`; the daemon checks
+        // `policy credentials` (never settable over MCP) and the origin.
+        "fill" => &[
+            "action",
+            "space",
+            "lease",
+            "text",
+            "ref",
+            "revision",
+            "credential",
+            "field",
+        ],
+        "login" => &[
+            "action",
+            "space",
+            "lease",
+            "credential",
+            "verify",
+            "timeoutMs",
+        ],
         "clear" => &["action", "space", "lease", "ref", "revision"],
         "press" => &["action", "space", "lease", "key"],
         "select" => &[
@@ -1268,9 +1292,30 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             "type"
         }
         "fill" => {
-            let _ = require_str(args, "text")?;
-            copy(args, &mut params, &["text", "ref", "revision", "lease"]);
+            if args.contains_key("credential") {
+                let _ = require_str(args, "credential")?;
+                let _ = require_str(args, "field")?;
+                if args.contains_key("text") {
+                    return Err(invalid("fill takes text or credential, not both"));
+                }
+            } else {
+                let _ = require_str(args, "text")?;
+            }
+            copy(
+                args,
+                &mut params,
+                &["text", "credential", "field", "ref", "revision", "lease"],
+            );
             "fill"
+        }
+        "login" => {
+            let _ = require_str(args, "credential")?;
+            copy(
+                args,
+                &mut params,
+                &["credential", "verify", "timeoutMs", "lease"],
+            );
+            "login"
         }
         "clear" => {
             copy(args, &mut params, &["ref", "revision", "lease"]);
@@ -1484,6 +1529,15 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             return Ok(call);
         }
         "state" => return Err(state_not_over_mcp()),
+        // Spec 052 (C04, D1): names, origins and flags of the user's vault; never a value.
+        "credentials" => {
+            ensure_allowed(args, &["action"])?;
+            return Ok(DaemonCall {
+                method: "credentials",
+                params: Some(json!({"action": "list"})),
+                shape: Shape::Raw,
+            });
+        }
         // Spec 042-B: the connections of the daemon, list only. Pausing, resuming or
         // revoking a connection is the user's control: an agent never disables another agent.
         "connections" => {
@@ -2862,7 +2916,7 @@ mod tests {
         );
         // The agent cannot open the door itself: no policy.evaluate/state (spec 051: nor
         // heap) over MCP.
-        for key in ["evaluate", "state", "heap"] {
+        for key in ["evaluate", "state", "heap", "credentials"] {
             let error = map_tool_call(
                 "act",
                 &json!({"action":"policy","space":"s","policy":{key:"allow"}}),
@@ -3385,6 +3439,10 @@ mod tests {
         // the inspect description, run `insights` steps with `save`/`against`) adds 116:
         // 14 957 bytes, so the cap rises to 15 000. `crux`, `formFactor`, `rules`, `save`
         // and `against` of insights are top-level inspect fields left unlisted (described).
+        // Spec 052 (C11, D1: act `login` and `credential`, one clause in the act
+        // description, run `login` steps with `credential`/`field`/`verify`, inspect
+        // `credentials`) adds 162: 15 119 bytes, so the cap rises to 15 150. `field`,
+        // `verify` and `timeoutMs` of act are accepted but left unlisted (described).
         for tool in tool_definitions().as_array().unwrap() {
             println!(
                 "{} {}",
@@ -3393,7 +3451,7 @@ mod tests {
             );
         }
         println!("tools/list {legacy}");
-        assert!(legacy <= 15_000, "tools/list is {legacy} bytes");
+        assert!(legacy <= 15_150, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
@@ -3566,6 +3624,85 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(crate::connect::observed::enabled(None));
         assert!(!crate::connect::observed::enabled(Some("0")));
+    }
+
+    #[test]
+    fn c11_d1_login_fill_credential_and_credentials_list_over_mcp() {
+        let login = map_tool_call(
+            "act",
+            &json!({"action":"login","space":"s","credential":"staging-admin","lease":"L","verify":true}),
+        )
+        .unwrap();
+        assert_eq!(login.method, "login");
+        assert_eq!(
+            login.params.unwrap(),
+            json!({"space":"s","credential":"staging-admin","lease":"L","verify":true})
+        );
+        assert!(map_tool_call("act", &json!({"action":"login","space":"s"})).is_err());
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"login","space":"s","credential":"a","text":"x"})
+            )
+            .is_err()
+        );
+        let fill = map_tool_call(
+            "act",
+            &json!({"action":"fill","space":"s","ref":"r3","credential":"staging-admin","field":"password"}),
+        )
+        .unwrap();
+        assert_eq!(fill.method, "fill");
+        assert_eq!(fill.params.as_ref().unwrap()["field"], "password");
+        assert!(fill.params.as_ref().unwrap().get("text").is_none());
+        // One source only, and a credential always names its field.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"fill","space":"s","ref":"r3","credential":"a","field":"password","text":"x"})
+            )
+            .is_err()
+        );
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"fill","space":"s","ref":"r3","credential":"a"})
+            )
+            .is_err()
+        );
+        // `type` never takes a credential.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"type","space":"s","credential":"a","field":"password"})
+            )
+            .is_err()
+        );
+        let list = map_tool_call("inspect", &json!({"action":"credentials"})).unwrap();
+        assert_eq!(list.method, "credentials");
+        assert_eq!(list.params.unwrap(), json!({"action":"list"}));
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"credentials","credentialsAction":"add"})
+            )
+            .is_err()
+        );
+        // D1: the policy stays with the user.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"policy","space":"s","policy":{"credentials":"allow"}})
+            )
+            .is_err()
+        );
+        let plan = map_tool_call(
+            "run",
+            &json!({"space":"s","steps":[{"op":"login","credential":"staging-admin"}]}),
+        )
+        .unwrap();
+        assert_eq!(plan.method, "plan");
+        let catalog = serde_json::to_string(&tool_definitions()).unwrap();
+        assert!(catalog.contains("\"credentials\""));
     }
 
     #[test]

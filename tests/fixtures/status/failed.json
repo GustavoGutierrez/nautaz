@@ -54,6 +54,7 @@
   "openerSpace": null,
   "phase": "failed",
   "policies": {
+    "credentials": "deny",
     "dialogTimeoutMs": 30000,
     "dialogs": "manual",
     "downloadMaxBytes": 52428800,

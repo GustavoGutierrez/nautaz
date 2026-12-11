@@ -328,6 +328,11 @@ const en: Copy = {
             text: "Copy the cookies of explicit domains from an installed Chrome, Brave, Chromium, Edge or Vivaldi profile on Linux. Values never appear in any output; sensitive sites are skipped by default.",
           },
           {
+            code: ["login", "credentials"],
+            title: "Sign in to test accounts by name",
+            text: "You save a test or staging account once, from the CLI or Settings; an agent asks for it by name and never sees the password. Each credential is bound to its origins, so a foreign page or iframe gets nothing, and sign-in stays off in a space until you allow it. Optional TOTP. Linux for now.",
+          },
+          {
             code: ["canopy"],
             title: "Canopy design tools",
             text: "Measure distances, read the pixel Chromium painted and the font it really used, find overflowing elements and annotate for recordings. Overlays never reach the DOM the agent reads.",
@@ -684,6 +689,11 @@ const es: Copy = {
             code: ["cookies import", "state"],
             title: "Las sesiones que ya tienes",
             text: "Copia las cookies de dominios concretos desde un perfil de Chrome, Brave, Chromium, Edge o Vivaldi instalado en Linux. Los valores nunca aparecen en ninguna salida; los sitios sensibles se omiten por defecto.",
+          },
+          {
+            code: ["login", "credentials"],
+            title: "Inicia sesión en cuentas de prueba por nombre",
+            text: "Guardas una cuenta de prueba o de staging una vez, desde la CLI o Ajustes; el agente la pide por su nombre y nunca ve la contraseña. Cada credencial está ligada a sus orígenes, así que una página o un iframe ajeno no recibe nada, y el inicio de sesión sigue apagado en un espacio hasta que lo permites. TOTP opcional. Por ahora, en Linux.",
           },
           {
             code: ["canopy"],

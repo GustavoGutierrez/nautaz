@@ -50,6 +50,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Agents => Icon::Pointer,
         Section::Profiles => Icon::Globe,
         Section::Sessions => Icon::Key,
+        Section::Credentials => Icon::Lock,
         Section::Recordings => Icon::Camera,
         Section::Data => Icon::Folder,
         Section::Reports => Icon::Report,
@@ -937,6 +938,7 @@ impl Viewer {
             Section::Agents => self.agents_section(ui, locale, palette),
             Section::Profiles => self.profiles_section(ui, locale, palette),
             Section::Sessions => self.sessions_section(ui, locale, palette),
+            Section::Credentials => self.credentials_section(ui, locale, palette),
             Section::Recordings => self.recording_rows(ui, locale, palette),
             Section::Data => {
                 subheading(ui, tr(locale, Key::ArtifactsDataHeading), palette);

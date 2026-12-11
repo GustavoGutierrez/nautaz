@@ -57,6 +57,10 @@ pub struct StatusView {
     /// Spec 042-B: the QA profile the space was opened on (absent = ephemeral).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Spec 052 (C13): the latest `login` of the space with a stored credential (name,
+    /// origin, result; never a value). Absent until one ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_session: Option<CredentialSession>,
     pub cursor: Option<(i32, i32)>,
     pub dialog: Option<PendingDialog>,
     pub dialog_events: Vec<DialogEvent>,

@@ -16,6 +16,7 @@ recording-source-build = ["recording", "shiguredo_libvpx/source-build"]
 
 [dependencies]
 nautaz-protocol = { path = "../nautaz-protocol" }
+zeroize = "1"
 nautaz-runtime = { path = "../nautaz-runtime", features = ["crux"] }
 nautaz-theme = { path = "../nautaz-theme" }
 nautaz-import = { path = "../nautaz-import" }

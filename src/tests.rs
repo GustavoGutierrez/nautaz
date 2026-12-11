@@ -255,7 +255,7 @@ fn press_sends_expected_virtual_keys_and_characters() {
 fn f23_fill_and_clear_serde_and_validation() {
     let fill = command(r#"{"id":"1","method":"fill","params":{"space":"s","text":"hola"}}"#);
     assert!(
-        matches!(&fill.command, Command::Fill { space, text, .. } if space == "s" && text == "hola")
+        matches!(&fill.command, Command::Fill { space, text, .. } if space == "s" && text.as_deref() == Some("hola"))
     );
     fill.command.validate().unwrap();
 
@@ -273,7 +273,9 @@ fn f23_fill_and_clear_serde_and_validation() {
     let limit = "a".repeat(10_000);
     Command::Fill {
         space: "s".into(),
-        text: limit,
+        text: Some(limit),
+        credential: None,
+        field: None,
         reference: None,
         revision: None,
         lease: None,
@@ -282,7 +284,9 @@ fn f23_fill_and_clear_serde_and_validation() {
     .unwrap();
     let error = Command::Fill {
         space: "s".into(),
-        text: format!("{}b", "a".repeat(10_000)),
+        text: Some(format!("{}b", "a".repeat(10_000))),
+        credential: None,
+        field: None,
         reference: None,
         revision: None,
         lease: None,
@@ -1402,7 +1406,9 @@ fn f22_click_type_fill_clear_accept_refs_and_validate_conflicts() {
     type_by_ref.validate().unwrap();
     let fill_by_ref = Command::Fill {
         space: "s".into(),
-        text: "hola".into(),
+        text: Some("hola".into()),
+        credential: None,
+        field: None,
         reference: Some("r2".into()),
         revision: None,
         lease: None,
@@ -1892,7 +1898,7 @@ fn f19_variable_interpolation_is_single_pass_and_strict() {
             as_var,
             ..
         } => {
-            assert_eq!(text, "hola Ada");
+            assert_eq!(text.as_deref(), Some("hola Ada"));
             assert_eq!(reference.as_deref(), Some("r7"));
             assert_eq!(revision, Some(3));
             assert_eq!(as_var.as_deref(), Some("result"));
@@ -2982,7 +2988,8 @@ fn f36_page_events_are_bounded_and_visible_in_status() {
             "dialogs":"manual","dialogTimeoutMs":30000,"popups":"child",
             "downloads":"deny","downloadMaxBytes":DEFAULT_DOWNLOAD_MAX_BYTES,
             "downloadQuotaBytes":DEFAULT_DOWNLOAD_QUOTA_BYTES,
-            "routes":"deny","evaluate":"deny","state":"allow","heap":"deny"
+            "routes":"deny","evaluate":"deny","state":"allow","heap":"deny",
+            "credentials":"deny"
         })
     );
 }

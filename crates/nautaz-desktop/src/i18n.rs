@@ -706,10 +706,16 @@ pub enum Key {
     ReportsBrandsKeyword,
     ReportsLogoKeyword,
     ReportsLanguageKeyword,
+    // Spec 052: «Credenciales» settings section and the sign-in activity kind.
+    SettingsNavCredentials,
+    CredentialsKeywordPassword,
+    CredentialsKeywordTotp,
+    CredentialsKeywordSignIn,
+    KindLogin,
 }
 
 impl Key {
-    pub const ALL: [Key; 633] = [
+    pub const ALL: [Key; 638] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -1343,6 +1349,11 @@ impl Key {
         Key::ReportsBrandsKeyword,
         Key::ReportsLogoKeyword,
         Key::ReportsLanguageKeyword,
+        Key::SettingsNavCredentials,
+        Key::CredentialsKeywordPassword,
+        Key::CredentialsKeywordTotp,
+        Key::CredentialsKeywordSignIn,
+        Key::KindLogin,
     ];
 }
 
@@ -1396,6 +1407,11 @@ pub fn active_spaces(locale: Locale, count: usize) -> String {
 
 fn es(key: Key) -> &'static str {
     match key {
+        Key::SettingsNavCredentials => "Credenciales",
+        Key::CredentialsKeywordPassword => "Contraseña",
+        Key::CredentialsKeywordTotp => "TOTP segundo factor",
+        Key::CredentialsKeywordSignIn => "Iniciar sesión",
+        Key::KindLogin => "Inicio de sesión",
         Key::ConnectionsId => "Sesión {n}",
         Key::SettingsNavAgents => "Agentes",
         Key::SettingsNavProfiles => "Perfiles de QA",
@@ -2212,6 +2228,11 @@ fn es(key: Key) -> &'static str {
 
 fn en(key: Key) -> &'static str {
     match key {
+        Key::SettingsNavCredentials => "Credentials",
+        Key::CredentialsKeywordPassword => "Password",
+        Key::CredentialsKeywordTotp => "TOTP two-factor",
+        Key::CredentialsKeywordSignIn => "Sign in",
+        Key::KindLogin => "Sign-in",
         Key::ConnectionsId => "Session {n}",
         Key::SettingsNavAgents => "Agents",
         Key::SettingsNavProfiles => "QA profiles",

@@ -34,6 +34,9 @@ mod commands;
 pub mod connect_port;
 pub mod connect_wizard_model;
 mod connect_wizard_ui;
+pub mod credentials_i18n;
+pub mod credentials_model;
+mod credentials_ui;
 mod favicon_ui;
 mod file_chooser;
 pub mod file_chooser_model;
@@ -229,6 +232,8 @@ struct Viewer {
     brands: report_brands_ui::BrandsUi,
     /// Spec 042-A: the «Conectar mi agente» assistant and the «Agentes» summary.
     connect: connect_wizard_ui::ConnectUi,
+    /// Spec 052: the «Credenciales» section and the space menu's credentials toggle.
+    credentials: credentials_ui::CredentialsUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -741,6 +746,8 @@ impl Viewer {
                     (space.clone(), serde_json::json!(profile))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
                 "supervision": self.supervision_report(),
+                // Spec 052 (C10, C13): sign-in chip and credentials policy per drawn panel.
+                "credentials": self.credentials_view(locale),
                 "network": self.view.placed.iter().map(|(space, _)| {
                     let badge = self.engine_view.surfaces.iter().find_map(|shared| {
                         let surface = shared.lock().unwrap();
@@ -775,6 +782,8 @@ impl Viewer {
                     "console": {"all": counts.all, "errors": counts.errors, "warnings": counts.warnings, "dropped": data.console_dropped},
                     "network": {"total": network.total, "failed": network.failed, "pending": network.pending},
                     "activity": data.activity.len(),
+                    // The latest rows as the tab draws them (kind, text, outcome).
+                    "activityRows": inspector_model::recent_activity(&data.activity, 12),
                     "seo": self.insights_report(true),
                     "performance": self.insights_report(false),
                 },
@@ -1357,6 +1366,7 @@ impl eframe::App for Viewer {
                 self.pending_layout = Some(layout_ui::layout_command("restore", None));
             }
         }
+        self.poll_credentials(ctx);
         self.settings_modal(ctx, locale);
         self.connect_modal(ctx, locale);
         self.report_brands_overlays(ctx, locale);
@@ -1424,6 +1434,9 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
         profile: state.profile.clone(),
         actor: None,
         manual: false,
+        credential_session: state.credential_session.clone(),
+        credentials_allowed: state.policies.credentials
+            == nautaz_protocol::CredentialsPolicy::Allow,
     }
 }
 
@@ -1975,6 +1988,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 supervision: supervision_ui::SupervisionUi::default(),
                 brands: report_brands_ui::BrandsUi::with_parent(x11_window(cc)),
                 connect: connect_wizard_ui::ConnectUi::with_parent(x11_window(cc)),
+                credentials: credentials_ui::CredentialsUi::default(),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,

@@ -434,6 +434,7 @@ fn act() -> Value {
             "consent",
             "state",
             "group",
+            "login",
         ]),
     );
     for key in [
@@ -441,6 +442,7 @@ fn act() -> Value {
         "lease",
         "ref",
         "text",
+        "credential",
         "key",
         "value",
         "label",
@@ -453,6 +455,8 @@ fn act() -> Value {
         properties.insert(key.into(), integer());
     }
     properties.insert("revision".into(), json!({"type": "integer", "minimum": 0}));
+    // Spec 052 (C11): `field` (username|password|totp), `verify` and `timeoutMs` of
+    // login/fill {credential} are accepted but not listed (the description names them).
     properties.insert("button".into(), strings(&["left", "right", "middle"]));
     properties.insert(
         "clickCount".into(),
@@ -504,7 +508,7 @@ fn act() -> Value {
     }
     tool(
         "act",
-        "Change a space: input by ref (from snapshot), locator or x,y; navigate/back/forward/reload; dialog; arm an upload; canopy, cookies, emulation, policy, route, storage (set/remove/clear), evaluate, consent (reject only), state (save/load by name), group with params in an object of that name. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space; never ask for it. Needs the lease when one is active. May submit forms or change remote state.",
+        "Change a space: input by ref (from snapshot), locator or x,y; navigate/back/forward/reload; dialog; arm an upload; canopy, cookies, emulation, policy, route, storage (set/remove/clear), evaluate, consent (reject only), state (save/load by name), group with params in an object of that name. login/fill {credential, field} use saved credentials. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space; never ask for it. Needs the lease when one is active. May submit forms or change remote state.",
         Value::Object(properties),
         &["action"],
         Hints {
@@ -520,6 +524,9 @@ fn act() -> Value {
 /// and `clear`, `audit`, and `canopy style` with `expect`, the re-runnable checks).
 const STEP_FIELDS: &[&str] = &[
     "url",
+    "credential",
+    "field",
+    "verify",
     "assert",
     "not",
     "condition",
@@ -660,6 +667,7 @@ fn run() -> Value {
             "emulation",
             "audit",
             "insights",
+            "login",
         ]),
     );
     step.insert("as".into(), string());
@@ -718,6 +726,7 @@ fn inspect() -> Value {
             "trace",
             "storage",
             "connections",
+            "credentials",
         ]),
     );
     for key in ["space", "lease", "type", "urlContains"] {

@@ -303,7 +303,7 @@ def main():
             listed.returncode == 0 and len(aliases) == 3
             and aliases[0]["id"] == "login.as" and aliases[0]["source"].endswith("steps.nautaz.json:7")
             and aliases[0]["params"] == ["string", "secret"] and len(aliases[0]["steps"]) == 5
-            and len(steps["steps"]) == 65 + 3,
+            and len(steps["steps"]) == 65 + 8 + 3,  # spec 052: login and fill.credential.* (EN/ES)
             listed.stdout[-300:] + listed.stderr[-300:],
         )
         demo = assets / "demo_aliases.feature"

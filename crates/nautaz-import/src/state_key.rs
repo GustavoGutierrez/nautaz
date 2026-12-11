@@ -70,7 +70,9 @@ pub fn save_key_unavailable(reason: &str) -> CommandError {
             "cannot encrypt the state file: the system keyring (Secret Service) could not provide a key: {reason}. Unlock the keyring, or save without encrypt"
         ),
     )
-    .with_details(serde_json::json!({"keySource": nautaz_protocol::STATE_KEY_SOURCE}))
+    .with_details(
+        serde_json::json!({"keySource": nautaz_protocol::STATE_KEY_SOURCE, "reason": reason}),
+    )
 }
 
 /// Seal `plain` (a `nautaz.state/v1` document) into an envelope. `nonce` must be unique

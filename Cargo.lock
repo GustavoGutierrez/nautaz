@@ -2267,6 +2267,7 @@ dependencies = [
  "uuid",
  "webm",
  "yuv",
+ "zeroize",
 ]
 
 [[package]]
@@ -2276,6 +2277,7 @@ dependencies = [
  "eframe",
  "futures-core",
  "nautaz-cef",
+ "nautaz-import",
  "nautaz-protocol",
  "nautaz-theme",
  "png",
@@ -2284,6 +2286,7 @@ dependencies = [
  "wgpu",
  "x11rb",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -2313,6 +2316,8 @@ version = "0.1.0"
 dependencies = [
  "cucumber-expressions",
  "gherkin",
+ "libc",
+ "nautaz-import",
  "nautaz-protocol",
  "nautaz-runtime",
  "regex",
@@ -2320,6 +2325,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -2335,6 +2341,7 @@ dependencies = [
  "sourcemap",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -33,7 +33,7 @@ pub fn set_product_version(version: &str) {
     let _ = PRODUCT_VERSION.set(version.to_string());
 }
 
-fn product_version() -> &'static str {
+pub(crate) fn product_version() -> &'static str {
     PRODUCT_VERSION
         .get()
         .map_or(env!("CARGO_PKG_VERSION"), String::as_str)

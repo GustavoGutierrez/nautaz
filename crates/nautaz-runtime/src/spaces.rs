@@ -75,6 +75,8 @@ pub struct SpaceState {
     pub cookie_sessions: CookieSessions,
     /// Spec 042-B: QA profile of the space (persistent request context), if any.
     pub profile: Option<String>,
+    /// Spec 052 (C13): the latest `login` with a stored credential (never a value).
+    pub credential_session: Option<nautaz_protocol::CredentialSession>,
     /// Spec 024: the latest snapshot baselines for `delta` (memory only, never values).
     pub snapshot_baselines: nautaz_protocol::SnapshotBaselines,
     /// Spec 026: network interception rules (`policy.routes` must be `allow`).
@@ -139,6 +141,7 @@ impl SpaceState {
             memory: SpaceMemory::default(),
             cookie_sessions: CookieSessions::default(),
             profile: None,
+            credential_session: None,
             snapshot_baselines: nautaz_protocol::SnapshotBaselines::default(),
             routes: RouteTable::default(),
             route_events: EventTimeline::default(),
@@ -216,6 +219,7 @@ impl SpaceState {
             consent_events_dropped: self.consent.dropped(),
             cookie_sessions: self.cookie_sessions.sessions().to_vec(),
             profile: self.profile.clone(),
+            credential_session: self.credential_session.clone(),
             cursor: self.cursor,
             dialog,
             dialog_events,

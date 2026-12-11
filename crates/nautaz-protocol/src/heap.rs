@@ -632,9 +632,9 @@ pub fn compare_heap_summaries(before: &HeapSummary, after: &HeapSummary) -> Heap
     }
 }
 
-/// Policy keys an MCP agent can never set (spec 027 D5, spec 051 D4): they open doors the
-/// user must open.
-pub const MCP_FORBIDDEN_POLICY_KEYS: [&str; 3] = ["evaluate", "state", "heap"];
+/// Policy keys an MCP agent can never set (spec 027 D5, spec 051 D4, spec 052 C10): they
+/// open doors the user must open.
+pub const MCP_FORBIDDEN_POLICY_KEYS: [&str; 4] = ["evaluate", "state", "heap", "credentials"];
 
 pub fn policy_key_allowed_over_mcp(key: &str) -> bool {
     !MCP_FORBIDDEN_POLICY_KEYS.contains(&key)

@@ -38,10 +38,20 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
             "nautaz-theme",
         ],
     ),
-    ("nautaz-interfaces", &["nautaz-protocol", "nautaz-runtime"]),
+    // Spec 052 (C03): `nautaz credentials` opens the sealed vault of `nautaz-import`.
+    (
+        "nautaz-interfaces",
+        &["nautaz-import", "nautaz-protocol", "nautaz-runtime"],
+    ),
+    // Spec 052 (C03): the «Credenciales» settings section writes the sealed vault.
     (
         "nautaz-desktop",
-        &["nautaz-cef", "nautaz-protocol", "nautaz-theme"],
+        &[
+            "nautaz-cef",
+            "nautaz-import",
+            "nautaz-protocol",
+            "nautaz-theme",
+        ],
     ),
     // F46: leaf crate; verifies and installs local files only.
     ("nautaz-update", &[]),

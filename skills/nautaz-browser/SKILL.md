@@ -28,6 +28,13 @@ socket; never use OS mouse/keyboard or screen tools for it.
   Only if the user hands you a value for this task, pass it once as a plan `variables` entry with
   a sensitive name (`password`, `token`, `pin`…), never in step text, and never repeat it in your
   replies. Nautaz redacts these values; do not undo it.
+- Stored credentials (spec 052): the user keeps **test/staging accounts only** in Nautaz's
+  vault; you ask for one **by name** (`login {credential}`, `fill {credential, field}`) and never
+  see a value. Never add, edit or remove a credential (only the user, with `nautaz credentials`
+  or the window's Settings), never ask for a real personal account, never set
+  `policy credentials` yourself: the user allows it per space (CLI or the space's «…» menu).
+  A credential only works on its own origins; on `CREDENTIAL_ORIGIN_MISMATCH` or
+  `LOGIN_NOT_VERIFIED` stop and ask, never retry or navigate elsewhere to make it work.
 - Consent is opt-in: never accept cookie/marketing banners unless the user asked; prefer `reject`.
 - If other agents may share a space, `space.claim` it and send `lease` on every mutation.
 - Verify with `wait`/`snapshot`; never assume an action worked, never invent missing data.
@@ -67,6 +74,7 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | --- | --- |
 | Host supports MCP | `nautaz mcp` tools `workspace`/`observe`/`act`/`run`/`inspect` (`references/mcp.md`; MCP 2025-11-25 and 2026-07-28; snapshot/status compact by default, `detail:"full"` for the raw JSON; screenshot `inline:true` returns the image) |
 | Set up or repair the MCP connection of a host | `nautaz connect list`, then `nautaz connect <claude-code\|codex\|cursor\|generic>` (preview) and `--apply`; `nautaz doctor --json` says which stage fails and what to do (`references/mcp.md`). Never edit the user's client config by hand when `connect` can do it |
+| Sign in to a test/staging account the user saved | `credentials list` (MCP `inspect credentials`: names and origins, never values) → navigate to the login page → `login {credential}` (lease) → check `verified`; `fill {credential, field:"password"\|"username"\|"totp", ref}` for unusual forms. Needs the user's `policy credentials:"allow"` (else `POLICY_DENY`: ask). Plan/`run` step `{"op":"login","credential":…}`; Gherkin `I am logged in as "name"` + `--allow-credentials`. Recipe 36 |
 | Reuse a sign-in the user made in the window (QA account) | `space.create {"profile":"NAME"}` (QA profile from «Ajustes → Perfiles de QA»; MCP `workspace create {profile}`, `workspace profiles` lists them). One space per profile (`PROFILE_BUSY`); closing the space saves it. Never create a sign-in yourself or delete a profile |
 | `CONNECTION_PAUSED` / `CONNECTION_REVOKED` | the user paused or revoked your session in the window (`connections`; MCP `inspect connections` only lists): stop mutating and tell them; never reconnect to get around it, never pause or revoke another client. Your client name is shown to the user but grants nothing; leases stay the authority |
 | `consent accept`, `crux`, `cancel`, F54 `act` | not in MCP: `nautaz cli` on the same daemon (`policy`, `emulation`, `route` and `consent` **reject** are MCP `act`; leases are MCP `workspace` `claim`/`release`; `record`, `har`, `trace` and `route list` are MCP `inspect`, params in an object named after the command) |
@@ -181,6 +189,7 @@ default, isolated world, see Hard Rules): compose the commands above (`plan`/`ru
 | `EXPECT_FAILED` | read `reason`/`actual`/`candidates`; `ambiguous` → tighter locator |
 | `LEASE_REQUIRED`/`LEASE_BUSY` | send your lease / use another space |
 | `EVALUATE_DISABLED`, `POLICY_DENY` (evaluate) | do not enable it; use `find`/`text`/`html`/`storage`/`expect` |
+| `POLICY_DENY` (login), `CREDENTIAL_ORIGIN_MISMATCH`, `LOGIN_NOT_VERIFIED`, `LOGIN_FORM_AMBIGUOUS` | stop and tell the user (allow the space / wrong site / wrong password / needs a recipe); never retry blindly |
 | `STATE_SPACE_NOT_FRESH` | `space.create` a new space and `state load` before navigating |
 | `STATE_KEY_UNAVAILABLE`, `STATE_FILE_INVALID` | encrypted state file without its key (no Secret Service, another machine) or altered: tell the user; do not retry |
 | `SOCKET_CONNECT` | start `nautaz serve` (or open the Nautaz window) or fix `--socket` |
@@ -268,11 +277,11 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 
 ## References
 
-- `references/commands.md` — all 61 methods: params, defaults, limits, examples, results
+- `references/commands.md` — all 65 methods: params, defaults, limits, examples, results
 - `references/mcp.md` — MCP tools, mapping, client config (Claude Code and generic)
 - `references/cli-and-daemon.md` — serve/cli, sockets, headless, env vars, profiles, artifacts, update
 - `references/gherkin.md` — typed ES/EN step vocabulary (Cucumber Expressions), aliases (`--steps`), `@shared-space`, `--step-timeout`, DataTables/DocStrings, `--dry-run`/`--list-steps`/`suggest`, tags, secrets, JSON/JUnit/NDJSON reports, worked features
 - `references/testing.md` — E2E with waits/plans, evidence, repo E2E scripts and gates
 - `references/errors.md` — every error code and what to do
-- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression, shareable QA report, session → repeatable test, browser QA in CI, QA project profile (suites × viewports), slow page / source-mapped errors / heap leak (35)
+- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression, shareable QA report, session → repeatable test, browser QA in CI, QA project profile (suites × viewports), slow page / source-mapped errors / heap leak, sign in with a saved credential (36)
 - `scripts/` — `nautaz_client.py`, `demo_fixture.py`, `check_examples.py`; `assets/` — demo features and `steps.nautaz.json` (alias example)

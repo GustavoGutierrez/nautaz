@@ -830,3 +830,69 @@ every string of the page): `nautaz cli policy '{"space":"SP","heap":"allow"}'`.
 - Summaries never contain strings of the page; the `.heapsnapshot` file does, so it stays in
   the `heap` folder (0600) and never travels in a `share` report. Open it in Chrome DevTools >
   Memory > Load profile for retainers (Nautaz does not compute retainer chains yet).
+
+## 36. Sign in with a saved credential (test and staging accounts)
+
+For a site the agent must sign in to as a **test or staging account** (spec 052). Never use it
+for the user's personal or production accounts: for those, reuse their own session (recipes 21
+and 24) or ask.
+
+**The user, once** (the agent never runs these, and never sees the values):
+
+```bash
+nautaz credentials add staging-admin --origin https://staging.example.com --username qa@example.com
+#   (the password is asked without echo; --totp adds a second factor; a recipe for unusual forms:
+#    --username-field/--password-field/--submit-button <selector or locator> --success-url /dashboard)
+nautaz cli policy '{"space":"SP","credentials":"allow","lease":"L"}'   # per space, once it exists
+```
+
+Or in the window: Settings › «Credenciales» › add, and the space's «…» menu › «Permitir iniciar
+sesión con credenciales». The policy is per space and off by default; it is not settable over
+MCP.
+
+**The agent:**
+
+```json
+{"method":"credentials","params":{"action":"list"}}
+{"method":"navigate","params":{"space":"SP","url":"https://staging.example.com/login","lease":"L"}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"load"}}}
+{"method":"login","params":{"space":"SP","credential":"staging-admin","lease":"L"}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"text","text":"Dashboard"}}}
+```
+
+- `credentials list` says which names exist and on which `origins`; pick the one whose origin
+  is the page you are on. Ask for a name, never for a password.
+- `login` answers `{credential, origin, steps, verified, url}`. Read `verified`: `true` means the
+  success condition held (the recipe's, or no password field left on the page). The panel of
+  the window shows «Sesión: staging-admin».
+- Stop and tell the user, never retry blindly, on:
+  - `POLICY_DENY` — the user has not allowed sign-in in this space;
+  - `LOGIN_NOT_VERIFIED` — submitted but not signed in: report `pageError` (wrong password,
+    locked account, a CAPTCHA you must not solve);
+  - `CREDENTIAL_ORIGIN_MISMATCH` — the page or the field's iframe is not on the credential's
+    origins: you may be on the wrong site, or a page is trying to get the password. Do not
+    navigate elsewhere to make it work;
+  - `LOGIN_FORM_AMBIGUOUS` — Nautaz did not fill anything; read `candidates` and ask the user to
+    add a recipe, or fill field by field by `ref`:
+
+```json
+{"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true}}
+{"method":"fill","params":{"space":"SP","ref":"r3","credential":"staging-admin","field":"username","lease":"L"}}
+{"method":"fill","params":{"space":"SP","ref":"r5","credential":"staging-admin","field":"password","lease":"L"}}
+{"method":"click","params":{"space":"SP","locator":{"role":"button","name":"Sign in"},"lease":"L"}}
+```
+
+**Keep the session (D2).** Nautaz does not save the session by itself. To avoid filling the form
+on every run, combine the credential with a QA profile the user created («Ajustes › Perfiles de
+QA»): sign in once in a space opened on that profile; the cookies are saved when the space
+closes and the next space on the same profile starts signed in (check with `expect` before
+calling `login` again).
+
+```json
+{"method":"space.create","params":{"profile":"qa-staging"}}
+{"method":"navigate","params":{"space":"SP","url":"https://staging.example.com/dashboard"}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"url","url":"/dashboard","match":"contains"},"timeoutMs":3000}}
+```
+
+On `EXPECT_FAILED` (the session expired), go to the login page and `login` as above; the new
+space needs the user's `policy credentials:"allow"` again.

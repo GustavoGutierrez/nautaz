@@ -107,7 +107,15 @@ pub enum Command {
     #[serde(rename = "fill")]
     Fill {
         space: String,
-        text: String,
+        /// The text to write; absent when the value comes from a `credential` (spec 052).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Spec 052 (C06/C07): write a value of this stored credential (never a raw one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        /// Spec 052: which value of `credential`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<CredentialField>,
         #[serde(rename = "ref", default)]
         reference: Option<String>,
         #[serde(default)]
@@ -394,6 +402,10 @@ pub enum Command {
         /// Spec 051 (H04): `deny` (default) | `allow` heap snapshots. Never over MCP.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         heap: Option<String>,
+        /// Spec 052 (C10): `deny` (default) | `allow` signing in with stored credentials.
+        /// Never over MCP.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credentials: Option<String>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -621,6 +633,12 @@ pub enum Command {
     /// Spec 051 (H01/H02): JavaScript heap snapshots (`snapshot` needs `policy heap`).
     #[serde(rename = "heap")]
     Heap(Box<HeapQuery>),
+    /// Spec 052 (C05–C10): sign in with a stored credential by name (`policy credentials`).
+    #[serde(rename = "login")]
+    Login(Box<LoginQuery>),
+    /// Spec 052 (C03/C04): `credentials {action:"list"}`, names and origins only.
+    #[serde(rename = "credentials")]
+    Credentials(CredentialsQuery),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -785,14 +803,24 @@ impl Command {
                 reference,
                 revision,
                 ..
+            } => {
+                validate_text(text)?;
+                validate_optional_reference(reference, *revision)?;
             }
-            | Self::Fill {
+            Self::Fill {
                 text,
+                credential,
+                field,
                 reference,
                 revision,
                 ..
             } => {
-                validate_text(text)?;
+                validate_fill_source(
+                    text.as_deref(),
+                    credential.as_deref(),
+                    *field,
+                    reference.as_deref(),
+                )?;
                 validate_optional_reference(reference, *revision)?;
             }
             Self::Clear {
@@ -985,6 +1013,8 @@ impl Command {
             }
             Self::Insights(query) => query.validate()?,
             Self::Heap(query) => query.validate()?,
+            Self::Login(query) => query.validate()?,
+            Self::Credentials(query) => query.validate()?,
             Self::Wait {
                 condition,
                 timeout_ms,
@@ -1118,10 +1148,14 @@ impl Command {
                 evaluate,
                 state,
                 heap,
+                credentials,
                 ..
             } => {
                 if let Some(heap) = heap {
                     HeapPolicy::parse(heap)?;
+                }
+                if let Some(credentials) = credentials {
+                    CredentialsPolicy::parse(credentials)?;
                 }
                 if let Some(routes) = routes {
                     RoutePolicy::parse(routes)?;
@@ -1132,14 +1166,17 @@ impl Command {
                 if let Some(state) = state {
                     StatePolicy::parse(state)?;
                 }
-                let only_routes =
-                    (routes.is_some() || evaluate.is_some() || state.is_some() || heap.is_some())
-                        && dialogs.is_none()
-                        && dialog_timeout_ms.is_none()
-                        && popups.is_none()
-                        && downloads.is_none()
-                        && download_max_bytes.is_none()
-                        && download_quota_bytes.is_none();
+                let only_routes = (routes.is_some()
+                    || evaluate.is_some()
+                    || state.is_some()
+                    || heap.is_some()
+                    || credentials.is_some())
+                    && dialogs.is_none()
+                    && dialog_timeout_ms.is_none()
+                    && popups.is_none()
+                    && downloads.is_none()
+                    && download_max_bytes.is_none()
+                    && download_quota_bytes.is_none();
                 if !only_routes {
                     validate_policy_patch(
                         dialogs.as_deref(),
@@ -1484,6 +1521,7 @@ impl Command {
                 | Self::Find(_)
                 | Self::Audit(_)
                 | Self::Insights(_)
+                | Self::Credentials(_)
                 | Self::Group(_)
                 | Self::Text(_)
                 | Self::Html(_)
@@ -1577,6 +1615,7 @@ impl Command {
             Self::State(query) => query.lease.as_deref(),
             Self::Evaluate(query) => query.lease.as_deref(),
             Self::Heap(query) => query.lease.as_deref(),
+            Self::Login(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1641,6 +1680,7 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Evaluate(query) => Some(&query.space),
         Command::Insights(query) => Some(&query.space),
         Command::Heap(query) => Some(&query.space),
+        Command::Login(query) => Some(&query.space),
         _ => None,
     }
 }

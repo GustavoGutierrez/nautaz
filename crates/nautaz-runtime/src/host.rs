@@ -410,6 +410,10 @@ impl<E: BrowserEngine> HostEngine<E> {
             code,
             duration_ms,
         );
+        // Spec 052 (C13): which credential, where and with what result (never a value).
+        if method == "login" {
+            self.activity.record_login(space, now, result);
+        }
         if method == "space.close" && result.is_ok() {
             self.activity.remove(space);
             if let Ok(mut connections) = self.connections.lock() {

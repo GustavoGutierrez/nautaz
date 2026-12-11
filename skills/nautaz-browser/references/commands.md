@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 63 methods)
+# Command reference (protocol 1, 65 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -653,7 +653,7 @@ held, `false` when sent at the bound.
 | --- | --- | --- |
 | `click` | `ref` (+`revision?`) **or** `x`+`y` **or** `locator`; `button` `left`/`right`/`middle` (left); `clickCount` 1–3 (1); `modifiers` {shift,control,alt,meta} | `{accepted, point, button, clickCount, target, focus:{before,after}}` |
 | `type` | `text`; `ref?`+`revision?` (else the focused field) | `{accepted, target, focus}`; inserts at the caret, does not clear |
-| `fill` | `text`; `ref?`+`revision?` | replaces the whole value |
+| `fill` | `text`; `ref?`+`revision?`; **or** `credential`+`field` (`username`/`password`/`totp`) + `ref` (spec 052, below) | replaces the whole value |
 | `clear` | `ref?`+`revision?` | empties the field |
 | `press` | `key`: `Enter`/`Return`, `Tab`, `Escape`/`Esc`, `Backspace`, `Delete`/`Del`, `ArrowLeft/Up/Right/Down` (or `Left`…), `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Space`, `F1`–`F12`, one ASCII letter/digit; modifiers `Shift`, `Ctrl`/`Control`, `Alt`, `Meta`/`Cmd`/`Command` joined with `+` | `{accepted, focus}`; works without focus |
 | `select` | `ref` (+`revision?`), exactly one of `value` or `label` (≤ 1000 bytes) | `{accepted, selectedValue, selectedLabel, revision, target, focus}`; DOM `input`/`change`, no native popup; unknown → `OPTION_NOT_FOUND` |
@@ -672,6 +672,7 @@ held, `false` when sent at the bound.
 {"method":"click","params":{"space":"SP","x":157,"y":90,"clickCount":2,"modifiers":{"shift":true}}}
 {"method":"type","params":{"space":"SP","text":"hello"}}
 {"method":"fill","params":{"space":"SP","ref":"r3","text":"agent@example.test"}}
+{"method":"fill","params":{"space":"SP","ref":"r5","credential":"staging-admin","field":"password","lease":"L"}}
 {"method":"clear","params":{"space":"SP","ref":"r3"}}
 {"method":"press","params":{"space":"SP","key":"Enter"}}
 {"method":"press","params":{"space":"SP","key":"Ctrl+Shift+A"}}
@@ -768,7 +769,8 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `navigate` | `url` |
 | `wait` | `condition`, `timeoutMs?` (default 5000, capped by the remaining deadline), `pollMs?` |
 | `click` | `ref`/`revision` or `x`/`y`, `button`, `clickCount`, `modifiers` |
-| `type` / `fill` | `text`, `ref?`, `revision?` |
+| `type` / `fill` | `text`, `ref?`, `revision?`; `fill` also `credential` + `field` + `ref` instead of `text` (spec 052) |
+| `login` | `credential`, `verify?`, `timeoutMs?` (spec 052; the name is never interpolated; needs `policy credentials:"allow"`) |
 | `clear` | `ref?`, `revision?` |
 | `press` | `key` |
 | `select` | `ref`, `revision?`, `value`/`label` |
@@ -826,7 +828,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`/`main`, default deny; `allow` only in a process started with `--allow-evaluate`, `main` only with `--allow-evaluate-main-world` too, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP), `heap` (`deny`/`allow`, default deny; heap snapshots, spec 051; never over MCP) | yes | `{policies}` |
+| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`/`main`, default deny; `allow` only in a process started with `--allow-evaluate`, `main` only with `--allow-evaluate-main-world` too, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP), `heap` (`deny`/`allow`, default deny; heap snapshots, spec 051; never over MCP), `credentials` (`deny`/`allow`, default deny; sign in with stored credentials, spec 052; only the user sets it, never over MCP) | yes | `{policies}` |
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
@@ -1453,6 +1455,97 @@ world instead, behind a third key.
 {"method":"policy","params":{"space":"SP","evaluate":"main","lease":"TOKEN"}}
 {"method":"evaluate","params":{"space":"SP","world":"main","expression":"window.app.version()","lease":"TOKEN"}}
 {"method":"plan","params":{"space":"SP","allowEvaluate":true,"steps":[{"op":"evaluate","expression":"document.title","as":"title"}]}}
+```
+
+## Stored credentials (spec 052)
+
+The user keeps **test and staging accounts** in an encrypted vault and an agent signs in by
+the credential's **name**, without ever seeing a value. Only the user manages the vault:
+`nautaz credentials add|edit|remove|list` (an offline CLI on the sealed file, not a daemon
+command; the password and the TOTP secret are typed without echo or read with
+`--password-stdin`/`--totp-stdin`, never given as arguments) or the window's Settings
+«Credenciales». No socket, MCP or plan request can add, change or read a credential.
+
+```bash
+printf '%s\n' "$PW" | nautaz credentials add staging-admin --origin https://staging.example.com \
+  --username qa@example.com --password-stdin      # the user, in their own shell
+nautaz credentials edit staging-admin --totp      # add a TOTP secret (asked without echo)
+nautaz credentials edit staging-admin --submit-button '{"role":"button","name":"Sign in"}' --success-url /dashboard
+nautaz credentials list                           # names, origins, TOTP/recipe, note, last use
+nautaz credentials remove staging-admin           # asks; --yes to skip
+```
+
+- **Credential**: `name` (`[a-z0-9-]`, ≤ 64), 1–16 `origins` (`https://host[:port]`,
+  `http://localhost:4200`, or one wildcard label `https://*.example.com`; never `*`), username,
+  password (≥ 4 bytes so it can be redacted), optional TOTP (base32 secret, `sha1` 6 digits
+  30 s by default; `--totp-algorithm`, `--totp-digits` 6–8, `--totp-period` 15–300), optional
+  recipe, note. ≤ 256 credentials. One file `<config>/credentials.json` (0600, AES-256-GCM with a
+  key derived from the user's state key in the Secret Service); without a keyring →
+  `CREDENTIALS_UNAVAILABLE` with `reason`, never plain text. Windows/macOS: unavailable until
+  spec 034.
+- **Recipe** (optional, by flags or `--recipe-file` with this JSON; locators as in `find`, never
+  a `ref`): `{"username":L, "next":L, "password":L, "submit":L, "totp":L, "success":{"url"|"text"|"expect"}}`
+  (`password` required; `next` = the button between a username step and a password step;
+  `success` exactly one of a URL substring, a visible text or an `expect` assertion other than
+  `screenshot`). Without a recipe the form is detected: one visible password field and the
+  username field before it (`autocomplete="username"`, `email`, then the nearest text input),
+  a username-only page as the first of two steps, a TOTP field after the password when the
+  credential has TOTP. Any doubt → `LOGIN_FORM_AMBIGUOUS` with `candidates`, nothing filled.
+
+### `policy credentials` (lease; the user only)
+
+Off by default in every space. The user turns it on per space with
+`nautaz cli policy '{"space":"SP","credentials":"allow","lease":"L"}'` or the space's «…» menu
+in the window («Permitir iniciar sesión con credenciales»); `nautaz gherkin --allow-credentials`
+does it for the run's own spaces. Refused over MCP. An agent never sets it: on `POLICY_DENY`
+ask the user.
+
+### `login` (lease) — sign in with a stored credential
+
+`space`, `credential`, `verify` (true), `timeoutMs` 1000–60000 (15000), `lease`.
+Order of checks: policy (`POLICY_DENY`, before the name is even looked up) → vault
+(`CREDENTIALS_UNAVAILABLE`, `CREDENTIAL_NOT_FOUND`) → origin of the page **and** of the frame
+of each field (`CREDENTIAL_ORIGIN_MISMATCH`, nothing typed; a foreign iframe inside an allowed
+page is refused too) → form (recipe or detection). The values are registered as secrets of the
+space before they are written, so any later echo (console, network, text, html, evidence frames)
+is redacted.
+
+Result: `{credential, origin, steps:[{action:"fill"|"click"|"press", ref, field?}], verified, url}`.
+`verified:true` when the recipe's `success` holds, or (without one) when no password field is
+visible after submitting. Otherwise `LOGIN_NOT_VERIFIED` (`url`, `pageError` = the page's visible
+error, redacted, ≤ 300 chars, `origin`, `steps`); it is **never retried**. `verify:false` returns after
+submitting. The latest login of the space is `status.credentialSession`
+`{credential, origin, verified, atMs}`; `activity` kind `login` and the evidence record the name,
+origin and result, never a value (the re-execution plan replays `login` by name).
+
+### `fill {credential, field}` (lease)
+
+Writes one value of a credential into a known field: `ref` is required (never the focused
+element), `field` `username`/`password`/`totp` (the code of the moment, RFC 6238), never
+together with `text`. Same policy and origin checks as `login`. Result: the `fill` result plus
+`credential`, `field` and `origin`, never the value. `totp` on a credential without TOTP →
+`CREDENTIAL_NO_TOTP`. `type` never takes a credential.
+
+### `credentials` (no space, no lease) — list only
+
+`{"action":"list"}` → `{count, credentials:[{name, origins, totp, recipe, lastUsedMs}]}`: what an
+agent may ask for. Never the username, password, TOTP secret or note. Any other action →
+`INVALID_ARGUMENT` (managing is the user's CLI or the window).
+
+```json
+{"method":"credentials","params":{"action":"list"}}
+{"method":"policy","params":{"space":"SP","credentials":"allow","lease":"L"}}
+{"method":"login","params":{"space":"SP","credential":"staging-admin","lease":"L"}}
+{"method":"login","params":{"space":"SP","credential":"staging-admin","verify":false,"timeoutMs":30000,"lease":"L"}}
+{"method":"fill","params":{"space":"SP","ref":"r9","credential":"mfa-admin","field":"totp","lease":"L"}}
+{"method":"plan","params":{"space":"SP","lease":"L","steps":[{"op":"navigate","url":"https://staging.example.com/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"login","credential":"staging-admin","as":"who"},{"op":"expect","assert":{"kind":"url","url":"/dashboard","match":"contains"}}]}}
+```
+
+```jsonc
+{"credential":"staging-admin","origin":"https://staging.example.com","verified":true,"url":"https://staging.example.com/dashboard",
+ "steps":[{"action":"fill","ref":"r3","field":"username"},{"action":"fill","ref":"r5","field":"password"},{"action":"press","ref":"r5"}]}
+{"code":"LOGIN_NOT_VERIFIED","message":"the login with staging-admin was submitted but its success condition did not hold; not retried",
+ "details":{"credential":"staging-admin","url":"https://staging.example.com/login","pageError":"Invalid email or password"}}
 ```
 
 ## Evidence and recording

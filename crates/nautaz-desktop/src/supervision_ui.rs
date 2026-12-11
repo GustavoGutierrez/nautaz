@@ -29,12 +29,16 @@ pub(crate) enum Purpose {
     Input(String),
     /// `space.close` from the space menu.
     CloseSpace(String),
+    /// Spec 052 (C10): `policy {credentials}` from the space menu.
+    CredentialsPolicy(String),
 }
 
 impl Purpose {
     pub(crate) fn space(&self) -> Option<&str> {
         match self {
-            Purpose::Input(space) | Purpose::CloseSpace(space) => Some(space),
+            Purpose::Input(space)
+            | Purpose::CloseSpace(space)
+            | Purpose::CredentialsPolicy(space) => Some(space),
             Purpose::Profiles | Purpose::OpenSpace(_) => None,
         }
     }
@@ -45,6 +49,7 @@ impl Purpose {
             Purpose::OpenSpace(_) => "ui.space.create",
             Purpose::Input(_) => "ui.input",
             Purpose::CloseSpace(_) => "ui.space.close",
+            Purpose::CredentialsPolicy(_) => "ui.policy",
         }
     }
 }
@@ -54,6 +59,8 @@ impl Purpose {
 pub(crate) enum MenuAction {
     ToggleControl,
     Close,
+    /// Spec 052 (C10): allow (`true`) or stop allowing stored credentials.
+    Credentials(bool),
 }
 
 /// State of the supervision UI (memory only).
@@ -296,6 +303,7 @@ impl Viewer {
                 }
                 self.supervision.profiles_loaded = None;
             }
+            Purpose::CredentialsPolicy(space) => self.finish_credentials_policy(space, &result),
         }
     }
 
@@ -315,6 +323,7 @@ impl Viewer {
                     self.submit_supervision(command, Purpose::CloseSpace(space));
                 }
             }
+            MenuAction::Credentials(allow) => self.submit_credentials_policy(space, allow),
         }
     }
 

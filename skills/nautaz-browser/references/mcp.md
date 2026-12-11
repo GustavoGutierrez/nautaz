@@ -217,7 +217,8 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `action` | Arguments (+ `space`, `lease?`) | Daemon command |
 | --- | --- | --- |
 | `click` | `x`, `y`, `ref`, `revision`, `button`, `clickCount`, `modifiers` | `click` |
-| `type`, `fill` | `text` (required), `ref`, `revision` | `type`, `fill` |
+| `type`, `fill` | `text` (required), `ref`, `revision`; `fill` takes `credential` + `field` (`username`/`password`/`totp`) + `ref` instead of `text` (spec 052, never both) | `type`, `fill` |
+| `login` | `credential` (required: a name from `inspect credentials`), `verify?`, `timeoutMs?` (spec 052). Works only after the user allowed the space (`policy credentials:"allow"` from the CLI or the window), otherwise `POLICY_DENY`; bound to the credential's origins (`CREDENTIAL_ORIGIN_MISMATCH`). Answer `{credential, origin, steps, verified, url}`, never a value | `login` |
 | `clear` | `ref`, `revision` | `clear` |
 | `press` | `key` (required) | `press` |
 | `select` | `ref` (required), `revision`, `value`, `label` | `select` |
@@ -236,7 +237,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 | `canopy` | `canopy` (object: Canopy `action` + its parameters, without `space`/`lease`) — only overlay changes (`enable`, `disable`, `reset`, `grid`, `pageRulers`, `xray`, `ruler add/remove/clear`, `draw add/remove/undo/clear`, `highlight`, `laser`, `annotate add/remove/clear`, `reference` with an `overlay` or `clear`, and `inspect`/`find`/`measure`/`breakpoints`/`diagnose`/`spacing`/`reference` with `highlight`/`draw`; `screenshot` inside any of them) | `canopy` |
 | `cookies` | `space?`, `lease?`, `cookies` (object: cookies `action` + its parameters, without `space`/`lease`) — only changes (`import`, `clear`, `setDefault`); `import` takes `include` (`cookies`/`localStorage`/`sessionStorage`) and `origins` (spec 040, fresh space); sensitive sites need `allowSensitive` (only on the user's explicit request), `cf_clearance`/`__cf_bm` never imported; values never returned | `cookies` |
 | `emulation` | `emulation` (object: the `emulation` fields, without `space`/`lease`): `network`, `cpuThrottling`, `geolocation`, `permissions`, `timezone`, `acceptLanguage`, the review simulations `forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency` (spec 043), `clear:[field…]` (removes those simulations, keeps the rest), … or `reset:true` | `emulation` |
-| `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate` and `state` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI) | `policy` |
+| `policy` | `policy` (object: `routes`, `downloads`, `dialogs`, `popups`, …; `evaluate`, `state`, `heap` and `credentials` are refused with `-32602`: only the user sets them, with the `policy` command from the CLI or the window) | `policy` |
 | `route` | `route` (object: `action` `add` + `rule`, `remove` + `id`, or `clear`) — `list` goes to `inspect` | `route` |
 | `consent` | `consent` (object: `action:"reject"` + one target `selector`/`text`/`ref`) — **reject only** (spec 032). `accept` (or `acceptMarketing`) is refused with `CONSENT_REJECT_ONLY` (`-32602` in 2025-11-25): accepting cookies is the user's decision, with the CLI `consent` command | `consent` |
 | `storage` | `storage` (object: `action` `set` + `items`, `remove` + `keys`, or `clear`; `origin?`, `area?`) — `list`/`get`/`indexedDb` go to `inspect` | `storage` |
@@ -254,7 +255,8 @@ are rejected inside it. The arguments are validated like the daemon does before 
 `space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
 only) → `plan`. Same step ops as `commands.md` § plan (including `expect`, `route`/`emulation`
 since spec 032 — with the simulations and `clear` since spec 043 —, `audit` with `assert` and
-`insights` with `rules`/`save`/`against`/`limit` since spec 051),
+`insights` with `rules`/`save`/`against`/`limit` since spec 051, `login` and `fill` with
+`credential`/`field` since spec 052),
 except `evaluate`: a `run` with an `evaluate` step (or `allowEvaluate`) is rejected with `-32602`.
 The `check` of an audit finding (`{"op":"audit","rules":[…],"scope":{…},"assert":true}`) and of a
 `canopy style` read (`{"op":"canopy","action":"style",…,"expect":{…}}`) is a step as returned:
@@ -277,6 +279,7 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `heap` | `space`, `lease`, `heap` (object: `action` `list`, `compare` + `before`/`after`/`top`, or `snapshot` + `name`/`top`) | `heap` (spec 051: answer reduced to summary + path; `snapshot` only works if the user already set `policy {"heap":"allow"}` with the CLI, otherwise `POLICY_DENY`) |
 | `memory` | `space?` | `memory` (app total + per-space process RAM) |
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
+| `credentials` | — | `credentials` `action:"list"` (spec 052: `name`, `origins`, `totp`, `recipe`, `lastUsedMs` of the user's vault; never a username, password, TOTP secret or note). List only |
 | `connections` | — | `connections` `action:"list"` (spec 042-B: the daemon's clients with `client`, `via`, `state`, counters; this session is the row whose `client` is your host's name). List only |
 | `evidence` | `space`, `evidenceAction` (sent as `action`: `start`/`stop`/`status`/`export`/`exportPreview`), `captureFrames`, `maxEntries`, `maxFrames`, `maxFrameBytes`, `captureSnapshots`, `maxSnapshots`, `maxSnapshotBytes` (spec 050; the last two are accepted but not in the schema), `lease`, `report` (object, spec 044-A: `format`, `profile`, `locale`, `exclude`, `sections`, `expect`, `maxHtmlBytes`, `brand` — over MCP `brand` is only a saved brand id; an inline brand object is refused with `-32602`). `sections` hides sections by name, `replay` and `case` included (spec 044-B: `{"replay":false,"case":false}`); the options are checked before the daemon, so an unknown or unhideable section is `-32602` | `evidence` |
 | `canopy` | `space`, `canopy` (object: Canopy `action` + parameters) — only reads (`status`, `inspect`, `measure`, `color`, `font`, `find`, `cssGrid`, `breakpoints`, `viewport`, `page`, `style` (also with `expect`: `EXPECT_FAILED` `reason:"styleMismatch"`), `align` (also with `assert`), `compare`, `diagnose`, `spacing`, `cascade` (spec 049; `save`/`against` included), `reference` without `overlay`/`draw`, `annotate list`, `ruler list`, `draw list`) | `canopy` (no lease) |
@@ -297,7 +300,9 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 
 `state` with a `path` (only `name` inside the state folder, spec 033), `state` in `inspect` and
 in `run` plans, `policy.evaluate`/`policy.state`/`policy.heap` (spec 051: heap snapshots hold
-every string of the page) and `evaluate` plan steps (the agent
+every string of the page)/`policy.credentials` (spec 052: the user opens sign-in per space),
+`credentials` `add`/`edit`/`remove` (spec 052: only the user's CLI `nautaz credentials` or the
+window's Settings; no daemon command exists for them) and `evaluate` plan steps (the agent
 cannot open evaluate for itself), `act` (F54 composite), `consent accept` (accepting cookies and
 marketing is the user's decision; `reject` is available), `crux` (needs a key from the environment
 and external network), `connections` `pause`/`resume`/`revoke` (spec 042-B: an agent must never
@@ -367,6 +372,10 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":54,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"profiles"}}}
 {"jsonrpc":"2.0","id":55,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"create","profile":"qa-shop"}}}
 {"jsonrpc":"2.0","id":56,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"connections"}}}
+{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"credentials"}}}
+{"jsonrpc":"2.0","id":62,"method":"tools/call","params":{"name":"act","arguments":{"action":"login","space":"SP","credential":"staging-admin"}}}
+{"jsonrpc":"2.0","id":63,"method":"tools/call","params":{"name":"act","arguments":{"action":"fill","space":"SP","ref":"r9","credential":"mfa-admin","field":"totp"}}}
+{"jsonrpc":"2.0","id":64,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","steps":[{"op":"login","credential":"staging-admin","as":"who"},{"op":"expect","assert":{"kind":"url","url":"/dashboard","match":"contains"}}]}}}
 {"jsonrpc":"2.0","id":57,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"group","group":{"action":"create","presets":["mobile","tablet","desktop"],"url":"http://127.0.0.1:8765/search"}}}}
 {"jsonrpc":"2.0","id":58,"method":"tools/call","params":{"name":"act","arguments":{"action":"group","group":{"action":"sync","group":"g1","scroll":true}}}}
 {"jsonrpc":"2.0","id":59,"method":"tools/call","params":{"name":"act","arguments":{"action":"group","group":{"action":"navigate","group":"g1","url":"http://127.0.0.1:8765/cart","leases":{"SP2":"LEASE"}}}}}
