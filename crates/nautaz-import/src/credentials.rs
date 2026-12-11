@@ -713,13 +713,18 @@ mod tests {
             config_dir(&env(&[("NAUTAZ_CONFIG_DIR", "/c"), ("HOME", "/h")])),
             Some(PathBuf::from("/c"))
         );
+        // `XDG_CONFIG_HOME` must be absolute for the platform (`/x` is not on Windows).
+        #[cfg(windows)]
+        const XDG: &str = r"C:\x";
+        #[cfg(not(windows))]
+        const XDG: &str = "/x";
         assert_eq!(
-            config_dir(&env(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")])),
-            Some(PathBuf::from("/x/nautaz"))
+            config_dir(&env(&[("XDG_CONFIG_HOME", XDG), ("HOME", "/h")])),
+            Some(PathBuf::from(XDG).join("nautaz"))
         );
         assert_eq!(
             config_dir(&env(&[("HOME", "/h")])),
-            Some(PathBuf::from("/h/.config/nautaz"))
+            Some(PathBuf::from("/h").join(".config/nautaz"))
         );
         assert_eq!(config_dir(&env(&[])), None);
     }
