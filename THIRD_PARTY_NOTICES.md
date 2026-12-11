@@ -8,7 +8,7 @@ Este fichero acompaña a los binarios de Nautaz compilados con la feature `recor
 | libwebm (WebM Project), incluido en `webm-sys` 2.2.1 | la copia que trae `webm-sys` 2.2.1 | Muxer WebM | BSD-3-Clause + concesión de patentes de Google (abajo) |
 | `webm` / `webm-sys` | 2.2.1, sin modificar | Wrapper Rust/C++ de libwebm | MPL-2.0, copyleft por fichero. No modificamos sus ficheros; el código fuente está publicado en crates.io (`webm`, `webm-sys`) |
 | `yuv` | 0.8.20 | Conversión BGRA→I420 | BSD-3-Clause OR Apache-2.0 |
-| `ab_glyph` / `ab_glyph_rasterizer` / `owned_ttf_parser` / `ttf-parser` | 0.2.32 / 0.1.10 / 0.25.1 / 0.25.1 | Spec 019: rótulos de la capa de acciones de las grabaciones (con Manrope, OFL-1.1, ya incluida para la ventana) | Apache-2.0 (ab_glyph*), Apache-2.0 (owned_ttf_parser), MIT OR Apache-2.0 (ttf-parser) |
+| `ab_glyph` / `ab_glyph_rasterizer` / `owned_ttf_parser` / `ttf-parser` | 0.2.33 / 0.1.10 / 0.25.3 / 0.25.1 | Spec 019: rótulos de la capa de acciones de las grabaciones (con Manrope, OFL-1.1, ya incluida para la ventana) | Apache-2.0 (ab_glyph*), Apache-2.0 (owned_ttf_parser), MIT OR Apache-2.0 (ttf-parser) |
 
 Notas:
 
