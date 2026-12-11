@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "nautaz"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "nautaz-cef",
  "nautaz-desktop",
