@@ -629,6 +629,8 @@ impl Viewer {
                         Color32::WHITE,
                     );
                     self.eyedropper_probe(ui, image.intersect(surface), image, shared);
+                    // Spec 054: over the page, under the agent cursor; window only.
+                    self.paint_glow(ui, image.intersect(surface), &space.id);
                     if let Some(cursor) = space.cursor {
                         crate::paint_agent_cursor(
                             ui,
@@ -671,6 +673,8 @@ impl Viewer {
                                 Color32::WHITE,
                             );
                             self.eyedropper_probe(ui, image, image, shared);
+                            // Spec 054: the visible part of the page (clip of the scroll view).
+                            self.paint_glow(ui, image, &space.id);
                             if let Some(cursor) = space.cursor {
                                 crate::paint_agent_cursor(
                                     ui,

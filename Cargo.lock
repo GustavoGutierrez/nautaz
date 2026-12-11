@@ -2276,6 +2276,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "futures-core",
+ "naga",
  "nautaz-cef",
  "nautaz-import",
  "nautaz-protocol",

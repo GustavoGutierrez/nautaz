@@ -48,6 +48,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Window => Icon::Window,
         Section::Viewports => Icon::Devices,
         Section::Agents => Icon::Pointer,
+        Section::AgentGlow => Icon::Eye,
         Section::Profiles => Icon::Globe,
         Section::Sessions => Icon::Key,
         Section::Credentials => Icon::Lock,
@@ -58,7 +59,7 @@ fn section_icon(section: Section) -> Icon {
     }
 }
 
-fn note(ui: &mut Ui, text: &str, palette: &theme::Theme) {
+pub(crate) fn note(ui: &mut Ui, text: &str, palette: &theme::Theme) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(text)
@@ -92,7 +93,7 @@ pub(crate) fn subheading(ui: &mut Ui, text: &str, palette: &theme::Theme) {
 /// One settings row: label (600) and an optional muted description on the left, the
 /// control right-aligned and vertically centered. When the content is too narrow for
 /// both, the control goes under the text. `control` is the control's size.
-fn setting_row(
+pub(crate) fn setting_row(
     ui: &mut Ui,
     label: &str,
     description: Option<&str>,
@@ -399,7 +400,13 @@ fn choice_row(
 }
 
 /// On/off switch (checkbox semantics) in a 44 × 32 target; `label` is its accessible name.
-fn switch(ui: &mut Ui, id: egui::Id, label: &str, on: bool, palette: &theme::Theme) -> Response {
+pub(crate) fn switch(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    on: bool,
+    palette: &theme::Theme,
+) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(44.0, 32.0), Sense::hover());
     let response = ui.interact(rect, id, Sense::click());
     response
@@ -936,6 +943,7 @@ impl Viewer {
             Section::Window => self.window_section(ctx, ui, locale, palette),
             Section::Viewports => self.viewports_section(ui, locale, palette),
             Section::Agents => self.agents_section(ui, locale, palette),
+            Section::AgentGlow => self.agent_glow_section(ui, locale, palette),
             Section::Profiles => self.profiles_section(ui, locale, palette),
             Section::Sessions => self.sessions_section(ui, locale, palette),
             Section::Credentials => self.credentials_section(ui, locale, palette),
