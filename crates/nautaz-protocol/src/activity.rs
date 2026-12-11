@@ -22,7 +22,7 @@ pub const MAX_ACTIVITY_EVENTS: usize = 200;
 pub const MAX_ACTIVITY_SPACES: usize = 32;
 pub const DEFAULT_ACTIVITY_LIMIT: u32 = 100;
 pub const MAX_ACTIVITY_LIMIT: u32 = 500;
-pub const ACTIVITY_KINDS: [&str; 8] = [
+pub const ACTIVITY_KINDS: [&str; 9] = [
     "command",
     "navigation",
     "dialog",
@@ -31,6 +31,7 @@ pub const ACTIVITY_KINDS: [&str; 8] = [
     "fileChooser",
     "consent",
     "login",
+    "handoff",
 ];
 /// Methods that are not recorded: reading the log must not grow it.
 pub const ACTIVITY_UNRECORDED: [&str; 1] = ["activity"];
@@ -138,6 +139,16 @@ pub enum ActivityDetail {
         verified: bool,
         code: Option<String>,
     },
+    /// Spec 053: a handoff transition: the state, the agent's reason, who made it
+    /// (`client`/`via`) and, once ended, how long the person had control.
+    Handoff {
+        state: String,
+        reason: String,
+        client: String,
+        via: String,
+        duration_ms: Option<u64>,
+        withdrawn_reason: Option<String>,
+    },
 }
 
 impl ActivityDetail {
@@ -151,6 +162,7 @@ impl ActivityDetail {
             Self::FileChooser { .. } => "fileChooser",
             Self::Consent { .. } => "consent",
             Self::Login { .. } => "login",
+            Self::Handoff { .. } => "handoff",
         }
     }
 }
@@ -247,8 +259,9 @@ impl ActivityQuery {
 pub const MAX_ACTIVITY_FROM: usize = 16;
 
 /// Page event streams of the `status` view: (array key, dropped key).
-const EVENT_STREAMS: [(&str, &str); 4] = [
+const EVENT_STREAMS: [(&str, &str); 5] = [
     ("dialogEvents", "dialogEventsDropped"),
+    ("handoffEvents", "handoffEventsDropped"),
     ("popupEvents", "popupEventsDropped"),
     ("fileChooserEvents", "fileChooserEventsDropped"),
     ("consentEvents", "consentEventsDropped"),
@@ -294,6 +307,26 @@ fn event_detail(stream: &str, item: &Value, mono_now: u64, unix_now: u64) -> (u6
                 reason: opt_text(&item["reason"]),
             },
         ),
+        "handoffEvents" => {
+            let state = text(&item["state"]);
+            let by = match state.as_str() {
+                "requested" => &item["requestedBy"],
+                "taken" => &item["takenBy"],
+                "returned" => &item["returnedBy"],
+                _ => &item["endedBy"],
+            };
+            (
+                at,
+                ActivityDetail::Handoff {
+                    state,
+                    reason: text(&item["reason"]),
+                    client: by["client"].as_str().unwrap_or("nautaz").to_owned(),
+                    via: by["via"].as_str().unwrap_or("host").to_owned(),
+                    duration_ms: item["durationMs"].as_u64(),
+                    withdrawn_reason: opt_text(&item["withdrawnReason"]),
+                },
+            )
+        }
         "fileChooserEvents" => (
             at,
             ActivityDetail::FileChooser {

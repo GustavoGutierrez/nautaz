@@ -210,6 +210,8 @@ pub fn is_mutation(command: &Command) -> bool {
         Command::Connections(_) | Command::Release { .. } | Command::Cancel { .. } => false,
         Command::Create { .. } | Command::Claim { .. } | Command::Shutdown => true,
         Command::Profiles(query) => query.action != "list",
+        // Spec 053: every handoff action but `status` changes the space's state.
+        Command::Handoff(query) => query.action != HandoffAction::Status,
         // Spec 043-A: `group` has no lease of its own, but creating, navigating, syncing or
         // closing members (and editing presets) are side effects.
         Command::Group(query) => !matches!(query.action.as_str(), "list" | "status" | "presets"),

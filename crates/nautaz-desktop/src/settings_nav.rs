@@ -150,6 +150,7 @@ impl Section {
                 Key::AgentsRevoke,
                 Key::ViaMcp,
                 Key::ViaCli,
+                Key::HandoffKeyword,
             ],
             Section::AgentGlow => &[
                 Key::GlowEnabled,
@@ -349,6 +350,9 @@ mod tests {
         assert_eq!(visible(Locale::Es, "perfil"), [Profiles, Sessions]);
         assert_eq!(visible(Locale::Es, "revocar"), [Agents]);
         assert_eq!(visible(Locale::En, "agents"), [Agents]);
+        // Spec 053: the handoff notification switch lives in «Agentes».
+        assert_eq!(visible(Locale::Es, "notificacion"), [Agents]);
+        assert_eq!(visible(Locale::En, "handoff"), [Agents]);
         assert_eq!(visible(Locale::Es, "har"), [Data]);
         assert_eq!(visible(Locale::Es, "inspector"), [Shortcuts]);
         // Spec 044-A: report brands.

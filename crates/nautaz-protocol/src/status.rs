@@ -73,6 +73,12 @@ pub struct StatusView {
     pub file_chooser_events: Vec<FileChooserEvent>,
     pub file_chooser_events_dropped: u64,
     pub frame_generation: u64,
+    /// Spec 053: handoff transitions of the space (pushed by the host; absent until one),
+    /// harvested into the evidence timeline as `handoff` events.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handoff_events: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub handoff_events_dropped: u64,
     pub id: String,
     pub lease_expires_at: Option<u64>,
     pub lease_owner: Option<String>,
@@ -98,6 +104,10 @@ pub struct StatusView {
     pub upload_armed: Vec<String>,
     pub url: String,
     pub viewport: Viewport,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// One latest BGRA frame, never an unbounded video queue. Input buffer is copied

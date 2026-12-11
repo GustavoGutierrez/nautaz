@@ -122,7 +122,7 @@ pub const PLAYWRIGHT_MAPPINGS: [PlaywrightMapping; 17] = [
     },
 ];
 
-pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 25] = [
+pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 26] = [
     gap("snapshot", "readOnly", READ_ONLY, false),
     gap("text", "readOnly", READ_ONLY, false),
     gap("find", "readOnly", READ_ONLY, false),
@@ -186,6 +186,12 @@ pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 25] = [
         "dialog",
         "dialog",
         "answer to a dialog: use page.on('dialog')",
+        true,
+    ),
+    gap(
+        "handoff",
+        "personHandoff",
+        "a person takes over the page (Nautaz handoff): page.pause() is the closest, for a local run",
         true,
     ),
     gap(
@@ -898,6 +904,13 @@ impl Gen<'_> {
                 for condition in conditions {
                     self.wait(condition, timeout_ms, lines)?;
                 }
+            }
+            WaitCondition::Handoff => {
+                return Err(Gap::new(
+                    "handoffWait",
+                    "a wait for a person (handoff): page.pause() is the closest, for a local run",
+                    true,
+                ));
             }
             WaitCondition::Response { .. } => {
                 return Err(Gap::new(

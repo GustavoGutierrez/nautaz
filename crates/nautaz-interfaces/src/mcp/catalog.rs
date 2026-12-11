@@ -76,6 +76,7 @@ fn condition_schema() -> Value {
             "all",
             "response",
             "networkQuiet",
+            "handoff",
         ]),
     );
     for key in ["selector", "text", "role", "name", "url"] {
@@ -249,11 +250,13 @@ fn params_schema() -> Value {
 fn workspace() -> Value {
     tool(
         "workspace",
-        "Spaces: create (returns the id; profile opens a QA profile the user signed in to, listed by profiles), list, close, status. claim returns a lease token (pass it as lease) when agents share the daemon; release frees it. maximize/restore/layout drive the desktop mosaic (no-op without a window; fitViewport resizes the page, needs the lease). group: 2-4 spaces with viewport presets.",
+        "Spaces: create (returns the id; profile opens a QA profile the user signed in to, listed by profiles; name: space \"@name\"), list, close, status. claim returns a lease token (pass it as lease) when agents share the daemon; release frees it. maximize/restore/layout drive the desktop mosaic (no-op without a window; fitViewport resizes the page, needs the lease). group: 2-4 spaces with viewport presets.",
         json!({
             "action": strings(&["create", "list", "close", "status", "claim", "release", "maximize", "restore", "layout", "profiles", "group"]),
             "space": string(),
             "profile": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
+            "name": string(),
+            "reuse": boolean(),
             "group": command_schema(
                 "{action, ...its params}: commands.md#group; navigate/sync/update via act",
                 &nautaz_protocol::GROUP_MCP_WORKSPACE,
@@ -355,7 +358,7 @@ fn observe() -> Value {
     );
     properties.insert(
         "timeoutMs".into(),
-        json!({"type": "integer", "minimum": 0, "maximum": 30000}),
+        json!({"type": "integer", "minimum": 0, "maximum": 1800000}),
     );
     properties.insert(
         "pollMs".into(),
@@ -435,6 +438,7 @@ fn act() -> Value {
             "state",
             "group",
             "login",
+            "handoff",
         ]),
     );
     for key in [
@@ -503,12 +507,13 @@ fn act() -> Value {
         "evaluate",
         "consent",
         "state",
+        "handoff",
     ] {
         properties.insert(key.into(), params_schema());
     }
     tool(
         "act",
-        "Change a space: input by ref (from snapshot), locator or x,y; navigate/back/forward/reload; dialog; arm an upload; canopy, cookies, emulation, policy, route, storage (set/remove/clear), evaluate, consent (reject only), state (save/load by name), group with params in an object of that name. login/fill {credential, field} use saved credentials. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space; never ask for it. Needs the lease when one is active. May submit forms or change remote state.",
+        "Change a space: input by ref (from snapshot), locator or x,y; navigate/back/forward/reload; dialog; arm an upload; canopy, cookies, emulation, policy, route, storage (set/remove/clear), evaluate, consent (reject only), state (save/load by name), group with params in an object of that name. login/fill {credential, field} use saved credentials. handoff {reason}: a person takes over (CAPTCHA, 2FA) until they return it. evaluate is off unless the user started Nautaz with --allow-evaluate and allowed the space; never ask for it. Needs the lease when one is active. May submit forms or change remote state.",
         Value::Object(properties),
         &["action"],
         Hints {
@@ -524,6 +529,7 @@ fn act() -> Value {
 /// and `clear`, `audit`, and `canopy style` with `expect`, the re-runnable checks).
 const STEP_FIELDS: &[&str] = &[
     "url",
+    "reason",
     "credential",
     "field",
     "verify",
@@ -668,6 +674,7 @@ fn run() -> Value {
             "audit",
             "insights",
             "login",
+            "handoff",
         ]),
     );
     step.insert("as".into(), string());

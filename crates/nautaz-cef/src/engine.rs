@@ -5966,6 +5966,10 @@ fn condition_matches(
     cancel: Option<&CancelContext>,
 ) -> Result<bool, CommandError> {
     match condition {
+        // Spec 053: the host answers handoff waits; the engine never sees one.
+        WaitCondition::Handoff => Err(CommandError::unsupported_condition(
+            "a handoff wait is answered by the Nautaz host",
+        )),
         // E4: `load` also implies that the first frame was painted, so an immediate
         // screenshot does not race the first OSR paint.
         WaitCondition::Load => {
@@ -6721,6 +6725,10 @@ impl Engine {
                 Ok(step) => {
                     let remaining = deadline.saturating_sub(started.elapsed()).as_millis() as u64;
                     match step.to_command(&space, lease.as_deref(), remaining) {
+                        // Spec 053: the host splits a plan at its handoff step.
+                        Ok(Command::Handoff(_)) => Err(CommandError::unsupported_action(
+                            "a handoff step is run by the Nautaz host",
+                        )),
                         Ok(command) => self.execute(command),
                         Err(error) => Err(error),
                     }
@@ -7513,7 +7521,9 @@ impl Engine {
                     })
                     .collect::<Vec<_>>()
             )),
-            Command::Create { viewport, profile } => {
+            Command::Create {
+                viewport, profile, ..
+            } => {
                 let id = self.create_space_on(viewport, profile.as_deref())?;
                 Ok(json!({"space":id}))
             }
@@ -7895,6 +7905,22 @@ impl Engine {
                 revision,
                 lease.as_deref(),
             ),
+            // Spec 053: the handoff state is the host's; the engine checks the lease of
+            // the agent side and reports it with the navigation.
+            Command::Handoff(query) => {
+                let page = self.pages.get(&query.space).ok_or("Unknown space")?;
+                let mut surface = page.shared.lock().unwrap();
+                let now = unix_time_ms();
+                if query.requires_lease() {
+                    surface.state.check_lease(query.lease.as_deref(), now)?;
+                }
+                let (owner, expires) = surface.state.lease_status(now);
+                Ok(json!({
+                    "leaseOwner": owner,
+                    "leaseExpiresAt": expires,
+                    "navigationId": surface.state.navigation_id,
+                }))
+            }
             // Spec 043-A: review groups are host state too.
             Command::Group(_) => Err(CommandError::new(
                 "UNSUPPORTED_ACTION",
@@ -8270,6 +8296,23 @@ impl Engine {
 impl nautaz_runtime::BrowserEngine for Engine {
     fn tick(&mut self) {
         Engine::tick(self)
+    }
+
+    /// Spec 053: a handoff transition joins `status.handoffEvents` and, with an active
+    /// evidence session, the timeline right away.
+    fn record_handoff_event(&mut self, space: &str, event: Value) {
+        let Some(page) = self.pages.get(space) else {
+            return;
+        };
+        page.shared.lock().unwrap().state.handoff_events.push(event);
+        self.harvest_evidence(space);
+    }
+
+    /// Spec 053 (H07): the live lease of a space, lent by the host to the person.
+    fn handoff_lease(&mut self, space: &str) -> Option<String> {
+        let page = self.pages.get(space)?;
+        let surface = page.shared.lock().unwrap();
+        surface.state.lease_token(unix_time_ms()).map(str::to_owned)
     }
 
     fn execute(&mut self, command: Command) -> Result<Value, CommandError> {

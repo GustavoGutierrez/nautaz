@@ -19,6 +19,8 @@ timed-out mutation as possibly applied (inspect the page).
 | `USE_PRESS` ✓ | Control character (`\n`, `\t`…) in `type`/`fill` text | Split text and send `press` `Enter`/`Tab` |
 | `INVALID_KEY` ✓ | Unknown key or chord | Use the key names in `commands.md` § Input |
 | `AX_UNAVAILABLE` | `snapshot`/`find` `mode:"ax"`: a DevTools step on the page failed (`step`, `retry:"mode:dom"`); never replaced silently by the DOM probe. A cross-origin frame whose own session fails is not an error: its nodes come from the DOM probe and say `derivation:"dom-js"` | Retry once, or use `mode:"dom"` |
+| `UNKNOWN_SPACE` ✓ | `spaceName` / `space:"@name"` names no open space (spec 053) | `space.list` (each has `name`), or `space.create {name, reuse:true}` |
+| `SPACE_NAME_TAKEN` ✓ | `space.create {name}` with a name an open space already has (`details.name`, `details.space`) | Pass `reuse:true` to get that space, or pick another name |
 
 ## Targets, refs and focus (nothing sent)
 
@@ -59,6 +61,12 @@ timed-out mutation as possibly applied (inspect the page).
 | `CONNECTION_PAUSED` | The user paused this client (spec 042-B): the mutation was refused before reaching the page (nothing sent); reads still work | Stop mutating and tell the user; only they resume it (`connections resume`) |
 | `CONNECTION_REVOKED` | The user revoked this client: every request is refused until it reconnects | Stop; tell the user. Do not reconnect to get around it |
 | `CONNECTION_NOT_FOUND` | `connections` with an unknown id | `connections list` |
+| `HANDOFF_PENDING` ✓ | The space waits for a person (spec 053): the mutation was refused, nothing sent; details `reason`, `state` (`requested`/`taken`), `elapsedMs`, `requestedBy`. Reads still work | `wait {condition:{kind:"handoff"}}`; never retry the mutation in a loop |
+| `HANDOFF_STATE` ✓ | Invalid handoff transition: a second `request` while one is pending, `cancel` after the person took it, `take`/`return` without a pending one, or a handoff `wait` on a space with none | `handoff {action:"status"}` / `status.handoff` |
+| `HANDOFF_RETURN_FORBIDDEN` ✓ | `take`/`return` from MCP, Gherkin or group sync: giving control back is the person's (window or local CLI), whatever client name is sent | Do not work around it: wait for the person |
+| `HANDOFF_CANCELLED` ✓ | A handoff `wait` ended because the handoff was cancelled | Check `status.handoff`; decide with the user before acting |
+| `HANDOFF_WITHDRAWN` | A handoff `wait` ended because the handoff was withdrawn (`withdrawnReason`: `lease ended`, `space closed`) | Re-claim the space if needed and ask again only if still blocked |
+| `PLAN_HANDOFF` ✓ | The plan reached a `handoff` step: the steps before it ran, the handoff was requested; details `stoppedAt`, `handoff`, `steps`, `remainingSteps` | `wait {kind:"handoff"}`, then run `remainingSteps` as a new plan (fresh refs if `navigated`) |
 | `PROFILE_EXISTS` / `PROFILE_NOT_FOUND` / `PROFILE_LIMIT` | `profiles create` of an existing name, an unknown name, or past 32 profiles | `profiles list` |
 | `PROFILE_CONFIRM_REQUIRED` | `profiles delete` without `confirm:true` (erases its sign-in) | Never add `confirm` on your own: only the user deletes a profile |
 | `PROFILE_UNAVAILABLE` | The QA profile's browser context did not start (10 s) | Retry once; check the store folder |
@@ -173,6 +181,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `CLI_INVALID_RESPONSE` | Empty/non-JSON daemon reply | Check daemon stderr (`NAUTAZ_LOG=info`) |
 | `DAEMON_ERROR` | Error without a code (fallback) | Read the message |
 | `DISPLAY_REQUIRED` | Display mode or desktop window without `DISPLAY` | Use `--headless` / `serve` |
+| `NO_DESKTOP` ✓ | `handoff` request without a Nautaz window (nobody could take control) (`layout` only reports it as `reason`, never an error) | Ask the user to open the window, or (only if they will use the CLI) `allowHeadless:true`: they return it with `nautaz cli handoff '{"space":"SP","action":"return"}'` |
 | `PROFILE_BUSY` | Persistent profile locked by a live process, or (spec 042-B) a QA profile already open in another space of this or another Nautaz process | Close that space, or use another profile or the running daemon |
 | `PROFILE_INVALID` | Bad profile directory | Fix `--profile`/`NAUTAZ_PROFILE` |
 
@@ -208,6 +217,7 @@ daemon). Each failing step in the JSON report has `code` and redacted `details`.
 | `SECRET_NOT_FOUND` ✓ | 1 | Secret not given by flag or env (also a `${secret_NAME}` of a `plan.run` DocString) |
 | `SHARED_BACKGROUND_FAILED` ✓ | 1 | `@shared-space` Rule: the first scenario failed before its Background completed, so this one did not run |
 | `JAVASCRIPT_ERROR` | 1 | Console error not in the allowlist |
+| `HANDOFF_NO_PERSON` ✓ | 3 | «a person "…"» / «una persona "…"» step with `--ci`: no one can take over, so it fails at once (class `infrastructure`) |
 | `WAIT_TIMEOUT` | 1 | Navigation/load wait failed |
 | `GHERKIN_REGISTRY` | 1 | Internal: two step definitions overlap; every step fails with it (a build defect, never a feature problem) |
 | `GHERKIN_IO` ✓, `GHERKIN_PARSE`, `INVALID_FEATURE` ✓, `INVALID_TAG` ✓, `INVALID_SECRET` ✓, `GHERKIN_DAEMON`, `GHERKIN_REPORT` | 2 | Cannot read/parse the feature, bad Examples or `@shared-space` outside a `Rule`, bad tag or secret flag, daemon problem, report not written |

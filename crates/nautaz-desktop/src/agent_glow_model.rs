@@ -441,6 +441,8 @@ pub struct SpaceSignal {
     pub stopped: bool,
     /// The person holds the manual control of the space.
     pub manual: bool,
+    /// Spec 053: the person took control in a handoff (the agent waits for them).
+    pub handoff_taken: bool,
 }
 
 /// A provenance label that is an agent: everything but the window's person and a review
@@ -454,7 +456,7 @@ pub fn is_agent_label(client: &str) -> bool {
 /// by acting on the space from the window (the actor becomes `user`), or by pausing or
 /// revoking the connection.
 pub fn agent_in_control(signal: &SpaceSignal, now_ms: u64) -> bool {
-    if signal.manual || signal.stopped {
+    if signal.manual || signal.stopped || signal.handoff_taken {
         return false;
     }
     if signal.in_flight {
@@ -873,6 +875,13 @@ mod tests {
             ..agent(10_000)
         };
         assert!(!agent_in_control(&paused, 10_000));
+        // Spec 053: while the person holds a handoff, even an agent's wait is not control.
+        let handoff = SpaceSignal {
+            handoff_taken: true,
+            in_flight: true,
+            ..agent(10_000)
+        };
+        assert!(!agent_in_control(&handoff, 10_000));
         // Clock skew (actor in the future) still counts as recent.
         assert!(agent_in_control(&agent(20_000), 10_000));
     }

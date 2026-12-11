@@ -549,8 +549,10 @@ pub struct EvidenceRecorder {
 }
 
 /// Page event streams harvested from the status view: (array key, dropped key, kind).
-const EVENT_STREAMS: [(&str, &str, &str); 5] = [
+const EVENT_STREAMS: [(&str, &str, &str); 6] = [
     ("routeEvents", "routeEventsDropped", "route"),
+    // Spec 053: requested, taken, returned, cancelled, withdrawn (reason, who, duration).
+    ("handoffEvents", "handoffEventsDropped", "handoff"),
     ("dialogEvents", "dialogEventsDropped", "dialog"),
     ("popupEvents", "popupEventsDropped", "popup"),
     ("consentEvents", "consentEventsDropped", "consent"),

@@ -405,6 +405,7 @@ impl Viewer {
         for id in ids {
             let mut signal = SpaceSignal {
                 manual: self.supervision.control.as_deref() == Some(id.as_str()),
+                handoff_taken: self.handoff_taken(id),
                 ..Default::default()
             };
             if let Some(registry) = registry.as_ref() {

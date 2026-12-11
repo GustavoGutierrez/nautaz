@@ -896,3 +896,63 @@ calling `login` again).
 
 On `EXPECT_FAILED` (the session expired), go to the login page and `login` as above; the new
 space needs the user's `policy credentials:"allow"` again.
+
+## 37. Ask a person for help (CAPTCHA, 2FA) and wait
+
+When the task reaches something only a person may do (spec 053) — a CAPTCHA or bot check, an
+SMS/e-mail/2FA code that no stored TOTP credential covers, a legal consent, a payment
+confirmation — do not try to solve it, guess it or look for a way around it: hand the space to
+the person with a clear reason and wait. Needs the Nautaz window open (the person sees a strip
+above the page with your reason, and a system notification if the window is not focused).
+Unlike the recipes above, this one needs a person and the window: its flow is verified by
+`examples/e2e_s3_handoff_ui.py` (window) and `examples/e2e_s3_handoff053.py` (headless), not run
+as written on CEF headless.
+
+Give the space a name so you (or a later session) find it again without keeping the id:
+
+```json
+{"method":"space.create","params":{"name":"signup","reuse":true}}
+{"method":"navigate","params":{"spaceName":"signup","url":"http://127.0.0.1:8765/login"}}
+{"method":"handoff","params":{"spaceName":"signup","reason":"Solve the CAPTCHA on the sign-in form, then return control"}}
+{"method":"wait","params":{"spaceName":"signup","condition":{"kind":"handoff"},"timeoutMs":1800000}}
+{"method":"snapshot","params":{"spaceName":"signup","mode":"ax","interactiveOnly":true}}
+```
+
+- Say in `reason` exactly what the person should do and that they return control when done; it
+  is shown as your quoted text, ≤ 280 characters. Never put a secret in it.
+- While the handoff is pending, your mutations answer `HANDOFF_PENDING` and change nothing;
+  reads (`status`, `snapshot`, `text`) still work. Do not poll with mutations: the `wait` is the
+  way. The person clicks «Tomar el control» and works in the page, then «Devolver al agente».
+- The `wait` answers `{returnedBy, durationMs, navigated, url}`. If `navigated` is true the page
+  changed: take a fresh snapshot, never reuse old refs. `WAIT_TIMEOUT` leaves the request
+  pending (wait again or `handoff {action:"cancel"}`); `HANDOFF_WITHDRAWN` means your lease ended
+  or the space closed.
+- If you hold a lease, send it with `request`/`cancel`. The request is withdrawn when that lease
+  ends, unless the handoff `wait` is running: start the wait right after the request.
+- **Never call `handoff {action:"take"}` or `{action:"return"}` yourself**, not even with a
+  shell: they are the person's. Over MCP they are refused (`HANDOFF_RETURN_FORBIDDEN`), but a
+  process on the local socket or `nautaz cli` counts as the user, so Nautaz cannot stop an agent
+  with shell access from returning control on its own. Doing so defeats the point; don't.
+- No window (`NO_DESKTOP`): ask the user to open it. Only if the user agrees to answer from a
+  terminal, request with `allowHeadless:true`; the user then gives control back with
+  `nautaz cli handoff '{"space":"SP","action":"return"}'` (you never run that line).
+
+In a plan, put the handoff where the person is needed; the plan stops there with
+`PLAN_HANDOFF` and gives back the rest:
+
+```json
+{"method":"plan","params":{"spaceName":"signup","steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"handoff","reason":"Enter the SMS code sent to your phone, then return control"},{"op":"expect","assert":{"kind":"url","url":"/welcome","match":"contains"}}]}}
+```
+
+Then `wait {kind:"handoff"}` and send `error.remainingSteps` as a new `plan`.
+
+MCP (the host's call stays open up to `timeoutMs`; `take`/`return` are not available):
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"create","name":"signup","reuse":true}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"act","arguments":{"action":"handoff","space":"@signup","handoff":{"reason":"Solve the CAPTCHA, then return control"}}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"observe","arguments":{"action":"wait","space":"@signup","condition":{"kind":"handoff"},"timeoutMs":1800000}}}
+```
+
+Gherkin: `When a person "solves the CAPTCHA"` / `Cuando una persona "resuelve el CAPTCHA"`
+(waits up to 30 min; with `--ci` it fails at once with `HANDOFF_NO_PERSON`, exit 3).

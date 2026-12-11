@@ -712,6 +712,8 @@ pub enum Key {
     CredentialsKeywordTotp,
     CredentialsKeywordSignIn,
     KindLogin,
+    KindHandoff,
+    HandoffKeyword,
     SettingsNavAgentGlow,
     GlowIntro,
     GlowEnabled,
@@ -751,7 +753,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 674] = [
+    pub const ALL: [Key; 676] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -1390,6 +1392,8 @@ impl Key {
         Key::CredentialsKeywordTotp,
         Key::CredentialsKeywordSignIn,
         Key::KindLogin,
+        Key::KindHandoff,
+        Key::HandoffKeyword,
         Key::SettingsNavAgentGlow,
         Key::GlowIntro,
         Key::GlowEnabled,
@@ -1484,6 +1488,8 @@ fn es(key: Key) -> &'static str {
         Key::CredentialsKeywordTotp => "TOTP segundo factor",
         Key::CredentialsKeywordSignIn => "Iniciar sesión",
         Key::KindLogin => "Inicio de sesión",
+        Key::KindHandoff => "Cesión",
+        Key::HandoffKeyword => "Cesión de control notificación",
         Key::ConnectionsId => "Sesión {n}",
         Key::SettingsNavAgents => "Agentes",
         Key::SettingsNavProfiles => "Perfiles de QA",
@@ -2351,6 +2357,8 @@ fn en(key: Key) -> &'static str {
         Key::CredentialsKeywordTotp => "TOTP two-factor",
         Key::CredentialsKeywordSignIn => "Sign in",
         Key::KindLogin => "Sign-in",
+        Key::KindHandoff => "Handoff",
+        Key::HandoffKeyword => "Handoff system notification",
         Key::ConnectionsId => "Session {n}",
         Key::SettingsNavAgents => "Agents",
         Key::SettingsNavProfiles => "QA profiles",

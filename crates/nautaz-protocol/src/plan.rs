@@ -223,6 +223,13 @@ pub enum PlanStep {
     Route(Box<RouteQuery>),
     /// Spec 032 (D5 of 026): `emulation` with the plan's space and lease.
     Emulation(Box<EmulationStep>),
+    /// Spec 053 (H09): hand the space to a person. The host makes the request and stops
+    /// the plan here with `PLAN_HANDOFF` and the remaining steps, to run after the wait.
+    Handoff {
+        reason: String,
+        #[serde(rename = "allowHeadless", default)]
+        allow_headless: bool,
+    },
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -283,6 +290,7 @@ impl PlanStep {
             Self::Evaluate(_) => "evaluate",
             Self::Route(_) => "route",
             Self::Emulation(_) => "emulation",
+            Self::Handoff { .. } => "handoff",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -316,13 +324,20 @@ impl PlanStep {
             Self::Audit(query) => query.as_var.as_deref(),
             Self::Insights(query) => query.as_var.as_deref(),
             Self::Evaluate(query) => query.as_var.as_deref(),
-            Self::Route(_) => None,
+            Self::Route(_) | Self::Handoff { .. } => None,
             Self::Emulation(step) => step.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
         if let Some(name) = self.as_var() {
             validate_variable_name(name)?;
+        }
+        // Spec 053: a plan never waits for a person; its `handoff` step ends it instead.
+        if matches!(self, Self::Wait { condition, .. } if matches!(condition, WaitCondition::Handoff))
+        {
+            return Err(CommandError::invalid_argument(
+                "a plan cannot wait for a handoff: use a handoff step, which ends the plan with PLAN_HANDOFF",
+            ));
         }
         let step_space = match self {
             Self::Text(query) => Some(&query.space),
@@ -631,7 +646,7 @@ impl PlanStep {
                 poll_ms: *poll_ms,
                 as_var: as_var.clone(),
             },
-            Self::Layout { .. } => self.clone(),
+            Self::Layout { .. } | Self::Handoff { .. } => self.clone(),
         }
     }
     pub fn to_command(
@@ -968,6 +983,16 @@ impl PlanStep {
                 fit_viewport: *fit_viewport,
                 lease: lease(),
             },
+            Self::Handoff {
+                reason,
+                allow_headless,
+            } => Command::Handoff(Box::new(HandoffQuery {
+                space: space.to_string(),
+                action: HandoffAction::Request,
+                reason: Some(reason.clone()),
+                allow_headless: *allow_headless,
+                lease: lease(),
+            })),
         })
     }
     pub fn interpolate(&self, variables: &BTreeMap<String, String>) -> Result<Self, CommandError> {
@@ -1233,6 +1258,13 @@ impl PlanStep {
                 as_var: as_var.clone(),
             },
             Self::Layout { .. } => self.clone(),
+            Self::Handoff {
+                reason,
+                allow_headless,
+            } => Self::Handoff {
+                reason: text(reason)?,
+                allow_headless: *allow_headless,
+            },
         })
     }
 }
@@ -1529,6 +1561,7 @@ fn interpolate_condition(
     Ok(match condition {
         WaitCondition::Load => WaitCondition::Load,
         WaitCondition::DomReady => WaitCondition::DomReady,
+        WaitCondition::Handoff => WaitCondition::Handoff,
         WaitCondition::Selector { selector } => WaitCondition::Selector {
             selector: interpolate(selector, variables)?,
         },

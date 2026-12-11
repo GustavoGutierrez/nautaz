@@ -537,7 +537,15 @@ impl Viewer {
         );
         let surface = Rect::from_min_max(url_row.left_bottom(), footer.right_top());
 
+        // Spec 053 (H07): the handoff strip takes a band above the page (never covering
+        // it: the person must reach the whole page), in the frame's own styling.
+        let band = self.paint_handoff(ui, surface, &space.id, locale, palette);
+        let surface = Rect::from_min_max(
+            pos2(surface.left(), (surface.top() + band).min(surface.bottom())),
+            surface.max,
+        );
         let scale = self.panel_surface(ctx, ui, surface, space, shared, locale, palette);
+        self.paint_handoff_notice(ui, surface, &space.id, locale, palette);
         self.identity_row(
             ui, title_row, space, focused, base, locale, palette, actions,
         );
@@ -631,7 +639,8 @@ impl Viewer {
                     self.eyedropper_probe(ui, image.intersect(surface), image, shared);
                     // Spec 054: over the page, under the agent cursor; window only.
                     self.paint_glow(ui, image.intersect(surface), &space.id);
-                    if let Some(cursor) = space.cursor {
+                    // Spec 053: while the person holds a handoff, the pointer is theirs.
+                    if let Some(cursor) = space.cursor.filter(|_| !self.handoff_taken(&space.id)) {
                         crate::paint_agent_cursor(
                             ui,
                             image,

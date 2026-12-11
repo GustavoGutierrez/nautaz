@@ -32,8 +32,9 @@ pub mod transport;
 pub mod crux;
 
 pub use daemon::{
-    ListenerHandle, SocketRequest, answer_socket_request, read_request, serve, service,
-    spawn_listener,
+    ListenerHandle, ParkedRequest, SocketRequest, answer_or_park, answer_socket_request,
+    drop_parked_requests, park_socket_request, poll_parked_requests, read_request,
+    response_timeout, serve, service, spawn_listener,
 };
 pub use engine::{BrowserEngine, ScrollFollow, SyncSample};
 pub use logging::init_logging;

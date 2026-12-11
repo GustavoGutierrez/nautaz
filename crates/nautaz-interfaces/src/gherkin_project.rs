@@ -633,6 +633,7 @@ fn feature_options(
         viewport: viewport.map(|v| (v.width, v.height)),
         artifacts_dir: None,
         allow_credentials: cli.allow_credentials,
+        ci: cli.ci,
     }
 }
 

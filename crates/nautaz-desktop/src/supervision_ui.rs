@@ -581,6 +581,9 @@ impl Viewer {
                 eprintln!("nautaz desktop: connections: {}", error.message);
             }
         }
+        // Spec 053 (H08): the handoff notification switch.
+        ui.add_space(12.0);
+        self.handoff_settings(ui, locale, palette);
     }
 
     /// Settings «Perfiles de QA».

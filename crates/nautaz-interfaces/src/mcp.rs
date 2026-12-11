@@ -406,8 +406,11 @@ fn daemon_call(
             .to_string();
         // Spec 023: assertion failures keep their details (already redacted). The daemon
         // flattens object details next to `code`/`message`.
-        let details = code
-            .starts_with("EXPECT_")
+        // Spec 053: a handoff error says why and since when; PLAN_HANDOFF carries the
+        // remaining steps to run after the person returns control.
+        let keeps_details =
+            code.starts_with("EXPECT_") || code.starts_with("HANDOFF_") || code == "PLAN_HANDOFF";
+        let details = keeps_details
             .then(|| error.as_object())
             .flatten()
             .map(|fields| {
@@ -513,6 +516,25 @@ pub fn map_tool_call(name: &str, arguments: &Value) -> Result<DaemonCall, Comman
     let args = arguments
         .as_object()
         .ok_or_else(|| invalid("arguments must be an object"))?;
+    // Spec 053 (N03): `spaceName` is `space:"@name"` (resolved by the daemon).
+    let renamed;
+    let args = match args.get("spaceName") {
+        Some(name) => {
+            if args.contains_key("space") {
+                return Err(invalid("give space or spaceName, not both"));
+            }
+            let name = name
+                .as_str()
+                .ok_or_else(|| invalid("spaceName must be a string"))?;
+            nautaz_protocol::validate_space_name(name)?;
+            let mut copy = args.clone();
+            copy.remove("spaceName");
+            copy.insert("space".into(), json!(format!("@{name}")));
+            renamed = copy;
+            &renamed
+        }
+        None => args,
+    };
     match name {
         "workspace" => map_workspace(args),
         "observe" => map_observe(args),
@@ -529,7 +551,17 @@ fn map_workspace(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> 
     let mut shape = Shape::Raw;
     let method = match action {
         "create" => {
-            ensure_allowed(args, &["action", "viewport", "profile"])?;
+            ensure_allowed(args, &["action", "viewport", "profile", "name", "reuse"])?;
+            // Spec 053 (N01): a name to find the space again (`space:"@name"`); never
+            // authority (the lease still decides who acts).
+            if let Some(name) = args.get("name") {
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| invalid("name must be a string"))?;
+                nautaz_protocol::validate_space_name(name)?;
+                params.insert("name".into(), json!(name));
+            }
+            copy(args, &mut params, &["reuse"]);
             if let Some(viewport) = args.get("viewport") {
                 if !viewport.is_object() {
                     return Err(invalid("viewport must be an object"));
@@ -1142,6 +1174,9 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         Some("state") => return map_environment(args, "state", true),
         Some("consent") => return map_consent(args),
         Some("group") => return map_group(args, true),
+        // Spec 053 (H09): request or cancel a handoff; take and return are the person's
+        // (the host refuses them for any MCP connection, whatever its label).
+        Some("handoff") => return map_environment(args, "handoff", true),
         _ => {}
     }
     if args.get("action").and_then(Value::as_str) == Some("canopy") {
@@ -2376,6 +2411,54 @@ mod tests {
     }
 
     #[test]
+    fn h09_n01_handoff_names_and_space_name_over_mcp() {
+        let call = map_tool_call(
+            "act",
+            &json!({"action": "handoff", "space": "s1", "lease": "t", "handoff": {"reason": "CAPTCHA"}}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "handoff");
+        assert_eq!(
+            call.params.unwrap(),
+            json!({"space": "s1", "lease": "t", "reason": "CAPTCHA"})
+        );
+        let call = map_tool_call(
+            "observe",
+            &json!({"action": "wait", "spaceName": "shop", "condition": {"kind": "handoff"}, "timeoutMs": 600000}),
+        )
+        .unwrap();
+        assert_eq!(call.params.unwrap()["space"], "@shop");
+        let call = map_tool_call(
+            "workspace",
+            &json!({"action": "create", "name": "shop", "reuse": true}),
+        )
+        .unwrap();
+        assert_eq!(call.params.unwrap(), json!({"name": "shop", "reuse": true}));
+        let bad =
+            map_tool_call("workspace", &json!({"action": "create", "name": "Shop!"})).unwrap_err();
+        assert_eq!(bad.code, "INVALID_ARGUMENT");
+        let both = map_tool_call(
+            "observe",
+            &json!({"action": "status", "space": "s1", "spaceName": "shop"}),
+        )
+        .unwrap_err();
+        assert_eq!(both.code, "INVALID_ARGUMENT");
+        let tools = tool_definitions();
+        let act = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "act")
+            .unwrap();
+        assert!(
+            act["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("handoff"))
+        );
+    }
+
+    #[test]
     fn s042b_workspace_create_on_a_qa_profile_and_profiles_list_only() {
         let create = map_tool_call(
             "workspace",
@@ -3443,6 +3526,10 @@ mod tests {
         // description, run `login` steps with `credential`/`field`/`verify`, inspect
         // `credentials`) adds 162: 15 119 bytes, so the cap rises to 15 150. `field`,
         // `verify` and `timeoutMs` of act are accepted but left unlisted (described).
+        // Spec 053 (H09, N01: act `handoff` with its object and one clause, observe wait
+        // kind `handoff` with `timeoutMs` up to 30 min, run `handoff` steps with `reason`,
+        // workspace create `name`/`reuse` and `space:"@name"`) adds 232: 15 351 bytes, so
+        // the cap rises to 15 360. `spaceName` and `allowHeadless` are accepted, unlisted.
         for tool in tool_definitions().as_array().unwrap() {
             println!(
                 "{} {}",
@@ -3451,7 +3538,7 @@ mod tests {
             );
         }
         println!("tools/list {legacy}");
-        assert!(legacy <= 15_150, "tools/list is {legacy} bytes");
+        assert!(legacy <= 15_360, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();

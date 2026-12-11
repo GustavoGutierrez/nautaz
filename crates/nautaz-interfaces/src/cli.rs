@@ -219,6 +219,9 @@ pub struct GherkinOptions {
     /// Spec 052 (C12): `--allow-credentials`: the run's spaces get `policy credentials:
     /// "allow"`, so its `login`/credential steps may use the user's vault.
     pub allow_credentials: bool,
+    /// Spec 053 (H10): `--ci`: no person is there, so a «a person …» step fails at once
+    /// (`HANDOFF_NO_PERSON`, class `infrastructure`) instead of waiting.
+    pub ci: bool,
 }
 
 fn parse_retries(raw: &str) -> Result<u32, CommandError> {
@@ -427,6 +430,7 @@ pub fn parse_invocation(
                 viewport: None,
                 artifacts_dir: None,
                 allow_credentials: false,
+                ci: false,
             })))
         }
         Some("gherkin") if args.get(1).map(String::as_str) == Some("suggest") => {
@@ -476,6 +480,7 @@ pub fn parse_invocation(
                 viewport: None,
                 artifacts_dir: None,
                 allow_credentials: false,
+                ci: false,
             })))
         }
         Some("gherkin") => {
@@ -499,6 +504,7 @@ pub fn parse_invocation(
             let mut project = None;
             let mut artifacts_dir = None;
             let mut allow_credentials = false;
+            let mut ci = false;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
@@ -574,6 +580,11 @@ pub fn parse_invocation(
                 }
                 if arg == "--allow-credentials" {
                     allow_credentials = true;
+                    index += 1;
+                    continue;
+                }
+                if arg == "--ci" {
+                    ci = true;
                     index += 1;
                     continue;
                 }
@@ -725,6 +736,7 @@ pub fn parse_invocation(
                 viewport: None,
                 artifacts_dir,
                 allow_credentials,
+                ci,
             })))
         }
         Some("artifacts") => crate::artifacts::parse(&args[1..]).map(Invocation::Artifacts),

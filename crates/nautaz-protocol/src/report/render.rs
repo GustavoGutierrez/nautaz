@@ -658,6 +658,50 @@ impl Page<'_> {
                     "step",
                     cells,
                 )?);
+            } else if value["kind"] == "handoff" {
+                // Spec 053 (H11): the agent's reason, who answered and how long it took.
+                let data = &value["data"];
+                let state = data["state"].as_str().unwrap_or("");
+                let by = ["returnedBy", "takenBy", "endedBy", "requestedBy"]
+                    .iter()
+                    .map(|key| &data[*key])
+                    .find(|party| party.is_object())
+                    .map(|party| {
+                        format!(
+                            "{} · {}",
+                            party["client"].as_str().unwrap_or(""),
+                            party["via"].as_str().unwrap_or("")
+                        )
+                    })
+                    .unwrap_or_default();
+                let duration = data["durationMs"]
+                    .as_u64()
+                    .map(|ms| self.l.ms(ms))
+                    .unwrap_or_default();
+                let cells = SafeHtml::join([
+                    td("num", SafeHtml::text(&seq.to_string()))?,
+                    td(
+                        "num",
+                        SafeHtml::text(&self.l.ms(value["tMs"].as_u64().unwrap_or(0))),
+                    )?,
+                    td("mono", SafeHtml::text(&format!("handoff · {state}")))?,
+                    td(
+                        "detail",
+                        SafeHtml::text(data["reason"].as_str().unwrap_or("")),
+                    )?,
+                    td("", SafeHtml::text(&by))?,
+                    td("num", SafeHtml::text(&duration))?,
+                    td("num", SafeHtml::text(&nav))?,
+                    td("", SafeHtml::default())?,
+                ]);
+                rows.push(&self.row(
+                    &format!("event-{seq}"),
+                    "event handoff",
+                    space,
+                    "info",
+                    "event",
+                    cells,
+                )?);
             } else {
                 let cells = SafeHtml::join([
                     td("num", SafeHtml::text(&seq.to_string()))?,

@@ -259,6 +259,11 @@ const en: Copy = {
             title: "Plans and priority cancel",
             text: "1 to 64 typed steps with variables and a deadline in one round trip. cancel answers from any process, even while a wait is running.",
           },
+          {
+            code: ["handoff", "spaceName"],
+            title: "Hand the page to a person",
+            text: "When only you can do a step (a CAPTCHA, an SMS code, a payment), the agent asks with a reason and waits. The window shows the request above the page; you take control and give it back, and meanwhile the agent cannot change anything in that space. Spaces can have a name, so an agent finds its own again.",
+          },
         ],
       },
       {
@@ -621,6 +626,11 @@ const es: Copy = {
             code: ["plan", "cancel"],
             title: "Planes y cancelación prioritaria",
             text: "De 1 a 64 pasos tipados con variables y plazo en una sola ida y vuelta. cancel responde desde cualquier proceso, incluso durante una espera.",
+          },
+          {
+            code: ["handoff", "spaceName"],
+            title: "Pásale la página a una persona",
+            text: "Cuando un paso solo puedes hacerlo tú (un CAPTCHA, un código por SMS, un pago), el agente te lo pide con un motivo y espera. La ventana muestra la petición sobre la página; tomas el control y lo devuelves, y mientras tanto el agente no puede cambiar nada en ese espacio. Los espacios pueden tener nombre, así un agente vuelve a encontrar el suyo.",
           },
         ],
       },

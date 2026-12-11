@@ -101,7 +101,12 @@ pub(crate) fn timeline() -> Value {
                   "element": {"role": "img", "name": "Hero"},
                   "evidence": {"natural": [3000, 2000], "displayed": [600, 400]},
                   "estimatedSavingsBytes": 412000,
-                  "hint": "The image is larger than its box: serve a size close to the displayed one (srcset/sizes) in a modern format."}]}}
+                  "hint": "The image is larger than its box: serve a size close to the displayed one (srcset/sizes) in a modern format."}]}},
+            {"seq": 11, "tMs": 2_300, "atMs": START_MS + 2_300, "kind": "handoff",
+             "data": {"id": 1, "state": "returned", "reason": "Solve the CAPTCHA and press «Devolver al agente»",
+               "requestedBy": {"client": "claude-code", "via": "mcp"}, "requestedAt": START_MS + 2_250,
+               "returnedBy": {"client": "user", "via": "ui"}, "endedAt": START_MS + 2_300,
+               "durationMs": 42_000, "allowHeadless": false, "timestampMs": START_MS + 2_300}}
         ]
     })
 }

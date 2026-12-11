@@ -315,6 +315,8 @@ pub enum ActivityKind {
     Consent,
     /// Spec 052 (C13): a `login` with a stored credential (name, origin, result).
     Login,
+    /// Spec 053: a handoff transition (requested, taken, returned, cancelled, withdrawn).
+    Handoff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

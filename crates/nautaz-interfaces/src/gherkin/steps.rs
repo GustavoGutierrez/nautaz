@@ -148,6 +148,11 @@ pub enum StepAction {
         credential: String,
         value: CredentialField,
     },
+    /// Spec 053 (H10): a person takes over the page (CAPTCHA, 2FA, payment) and returns
+    /// it; the runner requests a handoff and waits. In CI (`--ci`) it fails at once.
+    Handoff {
+        reason: String,
+    },
     /// Spec 031 R1: a declarative alias, already expanded into built-in steps.
     Alias {
         id: String,
@@ -289,6 +294,12 @@ fn alias_build(_: &Args) -> Result<StepAction, CommandError> {
         "GHERKIN_REGISTRY",
         "alias definitions are expanded by the registry",
     ))
+}
+
+/// Spec 053 (H01): the reason a person reads, checked at load time (`--dry-run`).
+fn handoff_reason(text: &str) -> Result<String, CommandError> {
+    nautaz_protocol::sanitize_handoff_reason(text)
+        .map_err(|error| invalid_param(format!("handoff reason: {}", error.message)))
 }
 
 fn fill_credential(a: &Args<'_>, value: CredentialField) -> StepAction {
@@ -666,6 +677,16 @@ pub fn definitions() -> Vec<StepDef> {
         def("type.doc", Es, "escribo:", DocString, |a| {
             Ok(StepAction::TypeDoc {
                 text: args::typed_text(a.docstring().0)?,
+            })
+        }),
+        def("handoff", En, "a person {string}", NoArg, |a| {
+            Ok(StepAction::Handoff {
+                reason: handoff_reason(&a.text(0))?,
+            })
+        }),
+        def("handoff", Es, "una persona {string}", NoArg, |a| {
+            Ok(StepAction::Handoff {
+                reason: handoff_reason(&a.text(0))?,
             })
         }),
         def("login", En, "I am logged in as {string}", NoArg, |a| {
@@ -1194,6 +1215,24 @@ pub fn parse_step(text: &str) -> Result<StepAction, CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h10_a_person_step_in_both_languages() {
+        assert_eq!(
+            parse_step("a person \"solves the CAPTCHA\"").unwrap(),
+            StepAction::Handoff {
+                reason: "solves the CAPTCHA".into()
+            }
+        );
+        assert_eq!(
+            parse_step("una persona \"resuelve el CAPTCHA\"").unwrap(),
+            StepAction::Handoff {
+                reason: "resuelve el CAPTCHA".into()
+            }
+        );
+        let empty = parse_step("a person \"  \"").unwrap_err();
+        assert_eq!(empty.code, "INVALID_STEP_PARAMETER");
+    }
 
     #[test]
     fn c12_credential_steps_are_in_the_registry_in_both_languages() {

@@ -40,6 +40,12 @@ pub enum Command {
         /// Spec 042-B (C05): open the space on a named persistent QA profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
+        /// Spec 053 (N01): a readable name, unique among open spaces (host-level).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Spec 053 (N02): return the open space with that name instead of a new one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reuse: bool,
     },
     #[serde(rename = "space.close")]
     Close {
@@ -594,6 +600,10 @@ pub enum Command {
     /// Host-level: answered by `HostEngine`, never by the engine.
     #[serde(rename = "group")]
     Group(Box<GroupQuery>),
+    /// Spec 053: hand the space to a person and get it back (host-level state; the engine
+    /// only checks the lease of the agent side).
+    #[serde(rename = "handoff")]
+    Handoff(Box<HandoffQuery>),
     /// Spec 017: import cookies from an installed Chromium-based browser; list/clear the
     /// space's cookies (never values) and manage the default source.
     #[serde(rename = "cookies")]
@@ -790,12 +800,25 @@ impl Command {
 
     pub fn validate(&self) -> Result<(), CommandError> {
         match self {
-            Self::Create { viewport, profile } => {
+            Self::Create {
+                viewport,
+                profile,
+                name,
+                reuse,
+            } => {
                 viewport.validate()?;
                 if let Some(profile) = profile {
                     validate_qa_profile_name(profile)?;
                 }
+                match name {
+                    Some(name) => validate_space_name(name)?,
+                    None if *reuse => {
+                        return Err(CommandError::invalid_argument("reuse needs a name"));
+                    }
+                    None => {}
+                }
             }
+            Self::Handoff(query) => query.validate()?,
             Self::Resize { viewport, .. } => viewport.validate()?,
             Self::Navigate { url, .. } => validate_navigation_url(url)?,
             Self::Type {
@@ -1021,7 +1044,12 @@ impl Command {
                 poll_ms,
                 ..
             } => {
-                validate_timeout(*timeout_ms)?;
+                // Spec 053 (H04): a person may take up to 30 minutes.
+                if matches!(condition, WaitCondition::Handoff) {
+                    validate_handoff_wait_timeout(*timeout_ms)?;
+                } else {
+                    validate_timeout(*timeout_ms)?;
+                }
                 if let Some(poll) = poll_ms
                     && !(10..=2_000).contains(poll)
                 {
@@ -1542,6 +1570,7 @@ impl Command {
             && !matches!(self, Self::Storage(query) if !query.requires_lease())
             && !matches!(self, Self::State(query) if !query.requires_lease())
             && !matches!(self, Self::Heap(query) if !query.requires_lease())
+            && !matches!(self, Self::Handoff(query) if !query.requires_lease())
     }
     /// Spec 019: the wire options of a `record` command (`None` for other commands).
     pub fn record_params(&self) -> RecordParams<'_> {
@@ -1616,6 +1645,7 @@ impl Command {
             Self::Evaluate(query) => query.lease.as_deref(),
             Self::Heap(query) => query.lease.as_deref(),
             Self::Login(query) => query.lease.as_deref(),
+            Self::Handoff(query) => query.lease.as_deref(),
             _ => None,
         }
     }

@@ -142,8 +142,9 @@ fn e03_replay_lists_every_event_in_order_with_the_last_frame_and_never_fetches()
         replay
             .contains("id=\"rp-9\" class=\"rp-event\" data-t=\"2100\" data-frame=\"frame-000001\"")
     );
-    // The end of the scrubber covers the last step's duration.
-    assert!(replay.contains("data-end=\"2240\""), "{replay}");
+    // The end of the scrubber covers the last item (spec 053: the handoff event at 2300,
+    // after the last step's 2200 + 40 ms).
+    assert!(replay.contains("data-end=\"2300\""), "{replay}");
     // Controls, localized; the script only reads the page (no fetch, no navigation).
     assert!(replay.contains(">Play</button>") && replay.contains("data-pause=\"Pause\""));
     for forbidden in [
@@ -490,4 +491,23 @@ fn s051_diagnostics_show_insights_and_console_shows_the_original_frame_without_s
         assert!(html.contains(&anonymous), "{anonymous}");
         assert!(!html.contains("PRIVATE-SOURCE"), "share drops source lines");
     }
+}
+
+#[test]
+fn h11_steps_show_a_handoff_with_its_reason_who_returned_it_and_its_duration() {
+    let images = images();
+    let html = render(ReportLocale::En, ReportAssets::Inline(&images));
+    let row = html
+        .split("id=\"event-11\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .expect("handoff row");
+    assert!(row.contains("handoff · returned"), "{row}");
+    assert!(
+        row.contains("Solve the CAPTCHA and press «Devolver al agente»"),
+        "{row}"
+    );
+    assert!(row.contains("user · ui"), "{row}");
+    assert!(row.contains("42"), "{row}");
+    assert!(html.contains("class=\"event handoff\""));
 }

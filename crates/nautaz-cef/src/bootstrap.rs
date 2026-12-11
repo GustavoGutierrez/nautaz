@@ -379,6 +379,7 @@ use `nautaz serve` or `--service`."
         });
         let host = |engine, window: serde_json::Value| {
             HostEngine::new(engine, quotas, artifacts.clone())
+                .with_cancel(cancel.clone())
                 .with_live_dirs()
                 .with_saved_presets()
                 .with_fact("window", window)

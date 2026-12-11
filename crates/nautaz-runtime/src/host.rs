@@ -93,7 +93,23 @@ pub struct HostEngine<E> {
     browser_root: Option<PathBuf>,
     /// Spec 042-B: `shutdown` or `close_all` ran; open QA profiles are saved once closed.
     shutting_down: bool,
+    /// Spec 053: handoffs of the open spaces. Shared with the window, which takes and
+    /// returns control on it even while a command task holds the host.
+    handoffs: Arc<Mutex<nautaz_protocol::HandoffBoard>>,
+    /// Spec 053 (N01): names of the open spaces.
+    names: nautaz_protocol::SpaceNames,
+    /// Spec 053 (H04): `cancel` generations, so a handoff wait stops on `cancel`.
+    cancel: Option<Arc<crate::cancel::CancelRegistry>>,
+    /// Spec 053 (H04): handoff waits parked by the transports, by ticket.
+    parked: BTreeMap<u64, handoff::ParkedWait>,
+    next_parked: u64,
+    /// Spec 053 (D3): handoff waits running per space (a waiting agent keeps its request).
+    waiting: BTreeMap<String, usize>,
+    last_lease_check_ms: u64,
 }
+
+#[path = "host_handoff.rs"]
+mod handoff;
 
 /// Wire method and target space of a command (`navigate` + `params.space`).
 fn method_and_space(command: &Command) -> (String, Option<String>) {
@@ -119,6 +135,13 @@ impl<E: BrowserEngine> HostEngine<E> {
             qa_store: None,
             browser_root: None,
             shutting_down: false,
+            handoffs: Arc::new(Mutex::new(nautaz_protocol::HandoffBoard::default())),
+            names: nautaz_protocol::SpaceNames::default(),
+            cancel: None,
+            parked: BTreeMap::new(),
+            next_parked: 0,
+            waiting: BTreeMap::new(),
+            last_lease_check_ms: 0,
         }
     }
 
@@ -476,7 +499,16 @@ impl<E: BrowserEngine> HostEngine<E> {
                 commands.push(json!("group"));
                 commands.push(json!("connections"));
                 commands.push(json!("profiles"));
+                commands.push(json!("handoff"));
             }
+            object.insert(
+                "handoff".into(),
+                nautaz_protocol::handoff_capability(self.window_present()),
+            );
+            object.insert(
+                "spaceNames".into(),
+                nautaz_protocol::space_names_capability(),
+            );
             object.insert("activity".into(), activity_capability());
             object.insert("group".into(), group_capability());
             object.insert(
@@ -1000,6 +1032,9 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
     fn tick(&mut self) {
         self.inner.tick();
         self.sync_groups();
+        // Spec 053 (D3): requests whose lease ended are withdrawn; transitions made on the
+        // shared board (the window) reach the activity log and the evidence.
+        self.refresh_handoffs();
         // Spec 042-B: once every space is closed (shutdown, SIGTERM, window closed), the
         // QA profiles still open are saved and unlocked before the process exits.
         if self.shutting_down && !self.open_profiles.is_empty() && self.inner.closing_done() {
@@ -1032,32 +1067,37 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
         // never grants.
         let client = client.map(ClientTag::sanitize).transpose()?;
         let provenance = nautaz_protocol::provenance(source, client.as_ref());
+        // Spec 053 (N03): a `@name` reference becomes the id before admission or leases.
+        let command = self.names.resolve_command(command)?;
         let (method, space) = method_and_space(&command);
         if matches!(command, Command::Shutdown) {
             self.shutting_down = true;
         }
-        if let Some(client) = &client {
-            let admitted = self
-                .connections
-                .lock()
-                .map_err(|_| CommandError::new("INTERNAL", "connection registry poisoned"))?
-                .admit(client, &command, nautaz_protocol::unix_time_ms());
-            if let Err(error) = admitted {
-                let refused = Err(error);
-                if let Some(space) = &space {
-                    self.record(
-                        space,
-                        &method,
-                        source,
-                        &provenance,
-                        false,
-                        &refused,
-                        0.0,
-                        false,
-                    );
-                }
-                return refused;
-            }
+        self.admit(client.as_ref(), &command, source, &provenance)?;
+        // Spec 053: withdraw requests whose lease ended, then H02: a space waiting for a
+        // person refuses what would act on it (`HANDOFF_PENDING`), reads still answer.
+        self.refresh_handoffs();
+        if let Some(space) = &space {
+            self.handoff_guard(space, &command, &method, source, &provenance)?;
+        }
+        // H07: the person who took control acts under the agent's lease.
+        let command = self.lend_lease(command, &provenance)?;
+        if let Command::Handoff(query) = &command {
+            command.validate()?;
+            return self.execute_handoff(query, source, &provenance);
+        }
+        if nautaz_protocol::handoff_wait_timeout(&command).is_some() {
+            return self.wait_handoff_blocking(command, source, &provenance);
+        }
+        if let Command::Plan { steps, .. } = &command
+            && nautaz_protocol::first_handoff_step(steps).is_some()
+        {
+            command.validate()?;
+            return self.execute_plan_handoff(command, source, &provenance);
+        }
+        if let Command::Create { name: Some(_), .. } = &command {
+            command.validate()?;
+            return self.execute_named_create(command, source, &provenance);
         }
         if let Command::Activity {
             space,
@@ -1109,10 +1149,19 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
             Command::Navigate { space, url, .. } => Some((space.clone(), url.clone())),
             _ => None,
         };
+        let listing = matches!(command, Command::List);
         let mut result = self.execute_plain(command, source, &provenance);
         if let (Some(space), Ok(_)) = (&closed, &result) {
             // R02: a closed leader promotes the next member; one member left dissolves.
             self.groups.registry.remove_space(space);
+            // Spec 053: the name is free again; a pending handoff is withdrawn.
+            self.forget_space_handoff(space);
+        }
+        if let (Some(space), Ok(value)) = (&status_of, &mut result) {
+            self.decorate_status(space, value);
+        }
+        if let (true, Ok(value)) = (listing, &mut result) {
+            self.decorate_list(value);
         }
         if let (Some(space), Ok(value)) = (&status_of, &mut result)
             && let Some(group) = self.groups.registry.group_of(space)
@@ -1143,7 +1192,31 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
     }
 
     fn observe_status(&mut self, space: &str) -> Result<Value, CommandError> {
-        self.inner.observe_status(space)
+        let mut status = self.inner.observe_status(space)?;
+        self.decorate_status(space, &mut status);
+        Ok(status)
+    }
+
+    fn record_handoff_event(&mut self, space: &str, event: Value) {
+        self.inner.record_handoff_event(space, event);
+    }
+
+    fn try_park(
+        &mut self,
+        command: &Command,
+        source: ActivitySource,
+        client: Option<&ClientTag>,
+    ) -> Option<Result<u64, CommandError>> {
+        nautaz_protocol::handoff_wait_timeout(command)?;
+        Some(self.park_handoff_wait(command.clone(), source, client))
+    }
+
+    fn poll_parked(&mut self, id: u64) -> Option<Result<Value, CommandError>> {
+        self.poll_parked_wait(id)
+    }
+
+    fn drop_parked(&mut self) -> Vec<(u64, CommandError)> {
+        self.drop_parked_waits()
     }
 
     fn sync_sample(&mut self, space: &str, scroll: bool) -> Result<SyncSample, CommandError> {

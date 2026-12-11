@@ -221,6 +221,7 @@ fn kind_key(kind: ActivityKind) -> Key {
         ActivityKind::FileChooser => Key::KindFileChooser,
         ActivityKind::Consent => Key::KindConsent,
         ActivityKind::Login => Key::KindLogin,
+        ActivityKind::Handoff => Key::KindHandoff,
     }
 }
 
@@ -494,6 +495,31 @@ fn copy_activity(
                             Outcome::Error
                         },
                     )
+                }
+                // Spec 053: a handoff transition with its own row kind; the agent's reason
+                // is shown quoted as its text, never as page text.
+                ActivityDetail::Handoff {
+                    state,
+                    reason,
+                    client,
+                    duration_ms,
+                    withdrawn_reason,
+                    ..
+                } => {
+                    let (summary, detail) = crate::handoff_model::activity_row(
+                        locale,
+                        &state,
+                        &reason,
+                        &client,
+                        duration_ms,
+                        withdrawn_reason.as_deref(),
+                    );
+                    let outcome = match state.as_str() {
+                        "returned" => Outcome::Ok,
+                        "withdrawn" => Outcome::Error,
+                        _ => Outcome::Info,
+                    };
+                    (ActivityKind::Handoff, summary, Some(detail), outcome)
                 }
             };
             ActivityItem {

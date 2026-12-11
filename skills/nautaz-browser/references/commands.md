@@ -65,7 +65,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
 | `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `window` (`present`, `control`, `socket.{path,status,error}`; status `listening`/`busy`/`disabled`/`error` in the desktop window; desktop also `monitors[]` `{name,x,y,width,height,primary}` and `monitor` `{requested,source:flag\|env\|saved\|cursor,saved,placed,placement,fallback,backend,detectError,focus}`), `maxSpaces`, `protocol` |
-| `space.create` | `viewport` {width,height} (default 1280×800), `profile?` (QA profile name, spec 042-B) | no | `{space}` (`status.profile` names the profile) |
+| `space.create` | `viewport` {width,height} (default 1280×800), `profile?` (QA profile name, spec 042-B), `name?` (`[a-z0-9-]`, 1–48, unique among open spaces; spec 053), `reuse?` (with `name`: return the open space of that name) | no | `{space}` (`status.profile` names the profile); with `name` also `name` and `reused` |
 | `space.list` | none | no | array of status objects |
 | `space.close` | `space`, `lease?` | yes | `{closing:true}` |
 | `status` | `space` | no | see below |
@@ -79,6 +79,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 {"method":"capabilities"}
 {"method":"space.create","params":{}}
 {"method":"space.create","params":{"viewport":{"width":390,"height":844}}}
+{"method":"space.create","params":{"name":"checkout","reuse":true}}
 {"method":"space.list"}
 {"method":"status","params":{"space":"SP"}}
 {"method":"viewport","params":{"space":"SP","viewport":{"width":1024,"height":700}}}
@@ -96,7 +97,9 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 `canGoForward`, `frameGeneration`, `viewport`, `cursor`, `error`, `emulation`, `policies`,
 `dialog` (pending dialog or null), `dialogEvents`, `popupEvents`, `openerSpace`, `consentEvents`,
 `downloads` (≤ 32), `downloadBytesUsed`, `uploadArmed`, `fileChooserEvents`, `recording`,
-`layout`, `memory` (see `memory` below), `leaseOwner`, `leaseExpiresAt` (never the token), each event list
+`layout`, `memory` (see `memory` below), `leaseOwner`, `leaseExpiresAt` (never the token), `name`
+(spec 053, when the space has one), `handoff` (null or the latest handoff, see below),
+`handoffEvents` (transitions), each event list
 with a `*Dropped` counter.
 URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
 
@@ -146,6 +149,80 @@ busy; in `--service` stdin mode it is best-effort.
 - MCP (least privilege): `inspect` `connections` lists, `workspace` `profiles` lists and
   `workspace create {profile}` opens one. Pausing, resuming or revoking a connection and
   creating or deleting a profile stay with the user (CLI, socket, window).
+
+## Hand control to a person, named spaces (spec 053)
+
+### `handoff` (`request`/`cancel`: lease; `status`/`take`/`return`: no lease)
+
+When something only a person may do blocks the task (a CAPTCHA, an SMS/2FA code, a payment
+or legal confirmation), the agent asks for a person and waits; it never tries to solve it.
+
+| Param | Meaning |
+| --- | --- |
+| `space` (or `spaceName`) | the space |
+| `action` | `request` (default), `status`, `take`, `return`, `cancel` |
+| `reason` | `request` only, required: what the person should do. Control characters become spaces, bidi overrides are dropped, cut at 280 characters |
+| `allowHeadless` | `request` only: allow it without a Nautaz window; then only the CLI `return` gives control back |
+| `lease` | the space lease, for `request`/`cancel` when one is held |
+
+```json
+{"method":"handoff","params":{"space":"SP","reason":"Solve the CAPTCHA on the sign-up form, then return control"}}
+{"method":"handoff","params":{"space":"SP","action":"status"}}
+{"method":"handoff","params":{"space":"SP","action":"cancel"}}
+{"method":"handoff","params":{"spaceName":"checkout","reason":"Confirm the payment in the bank app","allowHeadless":true}}
+```
+
+Result `{space, handoff}`; the same `handoff` object is `status.handoff` (null without one):
+`{id, state, reason, requestedBy:{client,via}, requestedAt, allowHeadless}` + `elapsedMs` and
+`returnVia` (`["window","cli"]`, or `["cli"]` with `allowHeadless`) while pending, `takenBy`/`takenAt`
+once taken, `endedAt`/`durationMs` and `returnedBy` (or `endedBy`) once ended, `withdrawnReason`
+(`"lease ended"` / `"space closed"`). States: `requested` → `taken` (the person took it in the
+window) → `returned`; or `cancelled` (the agent, only while `requested`) or `withdrawn`.
+
+- While `requested`/`taken`, every command with side effects on the space (the same list a paused
+  connection gets) answers `HANDOFF_PENDING` and does nothing; reads (`status`, `snapshot`,
+  `screenshot`, `text`, …) still work. The person's input in the window is never blocked and acts
+  under the agent's lease.
+- **Only the person** takes or returns control: the window («Tomar el control», «Devolver al
+  agente») or the local CLI: `nautaz cli handoff '{"space":"SP","action":"return"}'`. MCP, Gherkin
+  and group sync get `HANDOFF_RETURN_FORBIDDEN`, whatever client name they send (the rule is the
+  channel, never the label). Honest limit: a process using the local socket or `nautaz cli`
+  counts as the user, so an agent with a shell could return it itself. **Agents never call
+  `take` or `return`.**
+- Without a window, `request` is `NO_DESKTOP` unless `allowHeadless:true`.
+- No expiry of its own. A request made under a lease is withdrawn when that lease ends (expired or
+  released) unless a handoff `wait` is running; closing the space withdraws it too. A second
+  request while one is pending, `cancel` after `take`, or any other invalid transition →
+  `HANDOFF_STATE`.
+- Recorded in `status.handoffEvents`, the evidence timeline and report, and `activity` (kind
+  `handoff`). The window shows a strip above the page with the quoted reason, who asked and the
+  elapsed time, and can send a system notification.
+
+`wait {condition:{kind:"handoff"}, timeoutMs}` (≤ 30 min) ends when control comes back:
+
+```jsonc
+{"space":"SP","condition":"handoff","returnedBy":{"client":"user","via":"ui"},"durationMs":48210,"navigated":true,"url":"https://shop.example.test/account","elapsedMs":48190}
+```
+
+`navigated` says whether the page navigated during the handoff: take a fresh `snapshot` before
+acting. `cancel` stops the wait (`CANCELLED`); `WAIT_TIMEOUT` leaves the handoff pending;
+`HANDOFF_CANCELLED`/`HANDOFF_WITHDRAWN` if it ended otherwise; `HANDOFF_STATE` without a
+handoff. The daemon and the window keep serving other requests (the person's `return`
+included) while it waits; `nautaz cli`/`mcp` read the reply for the wait's own `timeoutMs`.
+
+### Named spaces
+
+`space.create {name, reuse?}` gives the space a readable name (`[a-z0-9-]`, ≤ 48, unique among
+open spaces: `SPACE_NAME_TAKEN` with the holder's id; `reuse:true` returns it with
+`reused:true`). Every command that takes `space` also takes `spaceName` (or `space:"@name"`),
+resolved before leases; an unknown name is `UNKNOWN_SPACE`. The name grants nothing: leases
+and provenance work as with the id. The window shows «name · title» in the panel header.
+
+```json
+{"method":"space.create","params":{"name":"checkout"}}
+{"method":"status","params":{"spaceName":"checkout"}}
+{"method":"navigate","params":{"space":"@checkout","url":"http://127.0.0.1:8765/cart"}}
+```
 
 ## Navigation
 
@@ -472,6 +549,7 @@ cross-origin refs with `UNSUPPORTED_FRAME`.
 | `url` | `url`, `mode` `contains` (default) or `equals` |
 | `networkQuiet` | `idleMs?`, `maxInflight?`: no request started/answered/finished for `idleMs`, at most `maxInflight` still waiting for headers |
 | `all` | `conditions` (1–8, nesting ≤ 3) |
+| `handoff` | (spec 053) ends when the person gives control back; `timeoutMs` up to 1,800,000 (30 min). Not inside `all` or a plan |
 | `response` | parsed but always `UNSUPPORTED_CONDITION` |
 
 ```json
@@ -482,6 +560,7 @@ cross-origin refs with `UNSUPPORTED_FRAME`.
 {"method":"wait","params":{"space":"SP","condition":{"kind":"url","url":"/welcome","mode":"contains"}}}
 {"method":"wait","params":{"space":"SP","condition":{"kind":"networkQuiet","idleMs":500,"maxInflight":1}}}
 {"method":"wait","params":{"space":"SP","condition":{"kind":"all","conditions":[{"kind":"load"},{"kind":"text","text":"Ready"}]},"timeoutMs":8000}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"handoff"},"timeoutMs":1800000}}
 ```
 
 Result `{matched:true, kind, elapsedMs, navigationId, url, title}` (+ `network` for
@@ -790,6 +869,7 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency`, `clear`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032, 043) |
 | `audit` | the `audit` params (no `space`): `rules`, `scope`, `limit`, `includePasses`, `crossOriginFrames`, `assert` (spec 043; a finding's `check` is this step) |
 | `insights` | the `insights` params (no `space`): `rules`, `crux`, `formFactor`, `save`, `against`, `limit` (spec 051; a read). No `heap` step: snapshots stay an explicit command |
+| `handoff` | `reason`, `allowHeadless?` (spec 053): the plan runs the steps before it, requests the handoff and stops with `PLAN_HANDOFF` (details `stoppedAt`, `handoff`, `steps`, `remainingSteps`). Wait with `wait {kind:"handoff"}`, then send `remainingSteps` as a new plan |
 | `evaluate` | `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?` (spec 027). Only with `allowEvaluate:true` on the plan (otherwise `INVALID_ARGUMENT`) **and** both evaluate keys on; the code is never interpolated (`${…}` is JavaScript). Not available in MCP `run` |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,

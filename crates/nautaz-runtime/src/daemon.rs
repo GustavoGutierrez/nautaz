@@ -157,6 +157,8 @@ fn handle_socket_connection<C: Connection>(
         return;
     }
 
+    // Spec 053: a handoff wait may take up to 30 minutes; keep the connection that long.
+    let reply_timeout = response_timeout(&request.command);
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     if request_tx.send((request, reply_tx)).is_err() {
         let reply = respond(
@@ -167,7 +169,7 @@ fn handle_socket_connection<C: Connection>(
         write_socket_response(writer, &reply);
         return;
     }
-    match reply_rx.recv_timeout(Duration::from_secs(180)) {
+    match reply_rx.recv_timeout(reply_timeout) {
         Ok(reply) => write_socket_response(writer, &reply),
         Err(_) => {
             let reply = respond(
@@ -182,6 +184,112 @@ fn handle_socket_connection<C: Connection>(
 
 /// One socket request and the channel its single response goes back on.
 pub type SocketRequest = (Request, mpsc::SyncSender<Response>);
+
+/// How long the listener waits for the engine's answer: 180 s, or a handoff wait's own
+/// `timeoutMs` plus a margin (spec 053).
+pub fn response_timeout(command: &Command) -> Duration {
+    let base = Duration::from_secs(180);
+    match nautaz_protocol::handoff_wait_timeout(command) {
+        Some(ms) => base.max(Duration::from_millis(ms) + Duration::from_secs(30)),
+        None => base,
+    }
+}
+
+/// Spec 053: a socket request the engine parked (a handoff wait), answered when ready.
+pub struct ParkedRequest {
+    ticket: u64,
+    id: String,
+    method: String,
+    space: Option<String>,
+    start: Instant,
+    reply_tx: mpsc::SyncSender<Response>,
+}
+
+/// [`answer_socket_request`], or park the request when the engine only waits for a person
+/// (`wait {condition:{kind:"handoff"}}`), so the engine thread keeps serving the others.
+/// Answer parked requests with [`poll_parked_requests`].
+pub fn answer_or_park<E: BrowserEngine>(
+    engine: &mut E,
+    request: Request,
+    reply_tx: mpsc::SyncSender<Response>,
+    parked: &mut Vec<ParkedRequest>,
+) -> bool {
+    match park_socket_request(engine, request, reply_tx, parked) {
+        Some((request, reply_tx)) => answer_socket_request(engine, request, reply_tx),
+        None => false,
+    }
+}
+
+/// Spec 053: park `request` when the engine only waits for a person (or answer its
+/// refusal right away). Gives the request back when it is not parkable, for the caller to
+/// run as usual (the desktop window runs it as a cooperative task).
+pub fn park_socket_request<E: BrowserEngine>(
+    engine: &mut E,
+    request: Request,
+    reply_tx: mpsc::SyncSender<Response>,
+    parked: &mut Vec<ParkedRequest>,
+) -> Option<(Request, mpsc::SyncSender<Response>)> {
+    let start = Instant::now();
+    match engine.try_park(
+        &request.command,
+        ActivitySource::Socket,
+        request.client.as_ref(),
+    ) {
+        None => Some((request, reply_tx)),
+        Some(Ok(ticket)) => {
+            parked.push(ParkedRequest {
+                ticket,
+                method: command_method(&request.command),
+                space: command_space(&request.command),
+                id: request.id,
+                start,
+                reply_tx,
+            });
+            None
+        }
+        Some(Err(error)) => {
+            let method = command_method(&request.command);
+            let space = command_space(&request.command);
+            let id = request.id.clone();
+            let reply = respond(request.id, start, Err::<Value, _>(error));
+            log_request(&id, &method, space.as_deref(), &reply);
+            let _ = reply_tx.send(reply);
+            None
+        }
+    }
+}
+
+/// Answer the parked requests that are ready (call it on every loop turn).
+pub fn poll_parked_requests<E: BrowserEngine>(engine: &mut E, parked: &mut Vec<ParkedRequest>) {
+    parked.retain(|request| match engine.poll_parked(request.ticket) {
+        None => true,
+        Some(result) => {
+            let reply = respond(request.id.clone(), request.start, result);
+            log_request(
+                &request.id,
+                &request.method,
+                request.space.as_deref(),
+                &reply,
+            );
+            let _ = request.reply_tx.send(reply);
+            false
+        }
+    });
+}
+
+/// Shutting down: every parked request is answered with the engine's error.
+pub fn drop_parked_requests<E: BrowserEngine>(engine: &mut E, parked: &mut Vec<ParkedRequest>) {
+    let errors = engine.drop_parked();
+    for request in parked.drain(..) {
+        let error = errors
+            .iter()
+            .find(|(ticket, _)| *ticket == request.ticket)
+            .map(|(_, error)| error.clone())
+            .unwrap_or_else(|| CommandError::new("CANCELLED", "Nautaz is shutting down"));
+        let reply = respond(request.id.clone(), request.start, Err::<Value, _>(error));
+        let _ = request.reply_tx.send(reply);
+    }
+}
 
 /// Stops and joins the accept thread of [`spawn_listener`] (also on drop).
 pub struct ListenerHandle {
@@ -290,9 +398,12 @@ pub fn serve<E: BrowserEngine, L: Listener>(
 
     let mut closing = false;
     let mut deadline = None;
+    let mut parked: Vec<ParkedRequest> = Vec::new();
     loop {
         engine.tick();
+        poll_parked_requests(&mut engine, &mut parked);
         if closing {
+            drop_parked_requests(&mut engine, &mut parked);
             if engine.closing_done() {
                 break;
             }
@@ -318,7 +429,7 @@ pub fn serve<E: BrowserEngine, L: Listener>(
         }
         match request_rx.recv_timeout(Duration::from_millis(10)) {
             Ok((request, reply_tx)) => {
-                if answer_socket_request(&mut engine, request, reply_tx) {
+                if answer_or_park(&mut engine, request, reply_tx, &mut parked) {
                     closing = true;
                     deadline = Some(Instant::now() + Duration::from_secs(5));
                     stop.store(true, Ordering::Relaxed);
@@ -345,9 +456,31 @@ pub fn service<E: BrowserEngine>(
 ) {
     let mut closing = false;
     let mut deadline = None;
+    // Spec 053: handoff waits parked by the engine (ticket, id, method, space, start).
+    let mut parked: Vec<(u64, String, String, Option<String>, Instant)> = Vec::new();
     loop {
         engine.tick();
+        parked.retain(
+            |(ticket, id, method, space, start)| match engine.poll_parked(*ticket) {
+                None => true,
+                Some(result) => {
+                    let response = respond(id.clone(), *start, result);
+                    log_request(id, method, space.as_deref(), &response);
+                    output(&response);
+                    false
+                }
+            },
+        );
         if closing {
+            let errors = engine.drop_parked();
+            for (ticket, id, _, _, start) in parked.drain(..) {
+                let error = errors
+                    .iter()
+                    .find(|(t, _)| *t == ticket)
+                    .map(|(_, e)| e.clone())
+                    .unwrap_or_else(|| CommandError::new("CANCELLED", "Nautaz is shutting down"));
+                output(&respond(id, start, Err::<Value, _>(error)));
+            }
             if engine.closing_done() {
                 break;
             }
@@ -376,16 +509,28 @@ pub fn service<E: BrowserEngine>(
                         let space = command_space(&request.command);
                         let id = request.id.clone();
                         closing = matches!(request.command, Command::Shutdown);
-                        (
-                            respond(
-                                request.id,
-                                start,
-                                engine.execute_from(request.command, ActivitySource::Stdin),
+                        match engine.try_park(&request.command, ActivitySource::Stdin, None) {
+                            Some(Ok(ticket)) => {
+                                parked.push((ticket, id, method, space, start));
+                                continue;
+                            }
+                            Some(Err(error)) => (
+                                respond(request.id, start, Err::<Value, _>(error)),
+                                method,
+                                space,
+                                id,
                             ),
-                            method,
-                            space,
-                            id,
-                        )
+                            None => (
+                                respond(
+                                    request.id,
+                                    start,
+                                    engine.execute_from(request.command, ActivitySource::Stdin),
+                                ),
+                                method,
+                                space,
+                                id,
+                            ),
+                        }
                     }
                     Err(error) => (
                         respond("invalid".into(), start, Err(error.to_string())),

@@ -1,6 +1,6 @@
 # 053 — Ceder el control a la persona y espacios con nombre
 
-> **Estado:** backlog — 2026-12-11 — Propuesta tras comparar con ego(lite) (`handOff`/`takeOver`, Spaces con nombre). Pendiente de decidir el inicio y D1–D3.
+> **Estado:** done — 2026-12-11 — D1–D3 según la propuesta (solo ventana o CLI devuelven el control; `NO_DESKTOP` salvo `allowHeadless`; sin caducidad propia, atada al lease). Fase C: franja por panel con motivo, quién lo pide, tiempo, «Tomar el control»/«Devolver al agente», aviso que se desvanece, nombres en cabecera y lista, filas «Cesión» en Actividad, brillo apagado mientras la persona tiene el control, notificación del sistema opcional (interruptor en Ajustes › Agentes, `handoffNotifications` en `desktop.json`). Durante una cesión la entrada de la ventana actúa con el lease del agente y la ventana aparca las esperas `wait handoff` del socket. Evidencia: `e2e_s3_handoff_ui.py` 35/0 en DP-0 (bus de sesión privado con `examples/fake_notifications.py`; capturas claro/oscuro ES/EN revisadas), `e2e_s3_handoff053.py` 58/0 headless, `e2e_s2_mcp.py --headless` 128/128, `e2e_s3_supervision042b.py` 64/0, `e2e_s3_supervision_ui.py` 35/0, `e2e_s3_agent_glow.py` 33/0, `e2e_s3_layout.py` 34/34; 1278 tests + 279 `nautaz-desktop`, clippy `-D warnings` limpio. Límite: la regla de devolución es por canal; un proceso con acceso al socket local o a `nautaz cli` cuenta como la persona. La notificación no se probó contra el demonio de notificaciones real del escritorio.
 
 ## Problema
 
@@ -89,7 +89,15 @@ Fuera:
 | H10 | Gherkin: «When a person {string}» / «Cuando una persona {string}» pide la cesión y espera; con `--ci` falla de inmediato con la clase `infrastructure` (no hay nadie). | `--dry-run`, `--list-steps` y el E2E de Gherkin con la ventana. |
 | H11 | El informe portátil muestra las cesiones en la línea de tiempo con el motivo y la duración. | Golden del informe actualizado a propósito. |
 
-## Decisiones abiertas
+## Decisiones
+
+Tomadas al iniciar (2026-12-11), con la propuesta de cada una:
+
+- **D1**: solo la ventana y la CLI local devuelven el control, nunca MCP.
+- **D2**: sin ventana, `handoff` da `NO_DESKTOP` salvo `allowHeadless:true`, que solo permite devolverlo por la CLI.
+- **D3**: la cesión no caduca sola; si caduca el lease del agente, se retira y la ventana lo indica.
+
+### Opciones consideradas
 
 - **D1. ¿Quién puede devolver el control?** Propuesta: solo la ventana y la CLI local, nunca MCP.
   La persona es quien decide que terminó.

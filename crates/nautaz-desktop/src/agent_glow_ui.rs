@@ -47,7 +47,7 @@ fn swatch(ui: &mut Ui, color: Rgb, palette: &theme::Theme) {
 }
 
 impl Viewer {
-    fn glow_switch(
+    pub(crate) fn glow_switch(
         ui: &mut Ui,
         label: &str,
         hint: Option<&str>,

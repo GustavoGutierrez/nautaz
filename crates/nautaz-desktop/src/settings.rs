@@ -329,7 +329,10 @@ fn parse_splits(value: Value, warnings: &mut Vec<String>) -> SplitPrefs {
     splits
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+/// Spec 053 (H08): key of the handoff notification switch in `desktop.json`.
+pub const HANDOFF_NOTIFICATIONS: &str = "handoffNotifications";
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub theme: ThemePref,
     pub locale: LocalePref,
@@ -343,8 +346,17 @@ pub struct Settings {
     pub splits: SplitPrefs,
     /// Spec 054: the agent activity glow.
     pub agent_glow: crate::agent_glow_model::GlowConfig,
+    /// Spec 053 (H08): a system notification when a handoff arrives unfocused
+    /// (`"handoffNotifications": false` turns it off; omitted while on).
+    pub handoff_notifications: bool,
     /// Fields this version does not know, kept verbatim on save.
     extra: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings::new(ThemePref::default(), LocalePref::default())
+    }
 }
 
 impl Settings {
@@ -357,6 +369,7 @@ impl Settings {
             inspector: InspectorPrefs::default(),
             splits: SplitPrefs::new(),
             agent_glow: Default::default(),
+            handoff_notifications: true,
             extra: Map::new(),
         }
     }
@@ -421,6 +434,16 @@ impl Settings {
             None => Default::default(),
             Some(value) => crate::agent_glow_model::GlowConfig::parse(&value, &mut warnings),
         };
+        let handoff_notifications = match object.remove(HANDOFF_NOTIFICATIONS) {
+            None => true,
+            Some(Value::Bool(on)) => on,
+            Some(other) => {
+                warnings.push(format!(
+                    "unknown {HANDOFF_NOTIFICATIONS} {other}; using true"
+                ));
+                true
+            }
+        };
         Ok((
             Settings {
                 theme,
@@ -430,6 +453,7 @@ impl Settings {
                 inspector,
                 splits,
                 agent_glow,
+                handoff_notifications,
                 extra: object,
             },
             warnings,
@@ -471,6 +495,9 @@ impl Settings {
                 crate::agent_glow_model::CONFIG_KEY.into(),
                 self.agent_glow.to_json(),
             );
+        }
+        if !self.handoff_notifications {
+            object.insert(HANDOFF_NOTIFICATIONS.into(), Value::from(false));
         }
         for (key, value) in &self.extra {
             object.entry(key.clone()).or_insert_with(|| value.clone());
@@ -831,6 +858,15 @@ impl Prefs {
             return Ok(());
         }
         self.settings.inspector = inspector;
+        self.persist()
+    }
+
+    /// Spec 053 (H08): the handoff notification switch.
+    pub fn set_handoff_notifications(&mut self, on: bool) -> io::Result<()> {
+        if self.settings.handoff_notifications == on && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.handoff_notifications = on;
         self.persist()
     }
 
@@ -1498,5 +1534,20 @@ mod tests {
         let prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
         assert_eq!(prefs.settings().inspector, inspector);
         assert_eq!(prefs.settings().splits, splits);
+    }
+
+    #[test]
+    fn spec053_handoff_notifications_default_on_saved_only_when_off() {
+        let mut settings = Settings::default();
+        assert!(settings.handoff_notifications);
+        let plain: Value = serde_json::from_str(&settings.to_json()).unwrap();
+        assert!(plain.get(HANDOFF_NOTIFICATIONS).is_none());
+        settings.handoff_notifications = false;
+        let (loaded, warnings) = Settings::parse(settings.to_json().as_bytes()).unwrap();
+        assert!(!loaded.handoff_notifications && warnings.is_empty());
+        let (bad, warnings) =
+            Settings::parse(br#"{"version":1,"handoffNotifications":"no"}"#).unwrap();
+        assert!(bad.handoff_notifications);
+        assert_eq!(warnings.len(), 1);
     }
 }
