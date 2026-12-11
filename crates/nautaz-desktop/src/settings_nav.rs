@@ -29,6 +29,8 @@ pub enum Section {
     Viewports,
     /// Spec 042-B: connected clients (pause, resume, revoke).
     Agents,
+    /// Spec 054: the agent activity glow over the page panels.
+    AgentGlow,
     /// Spec 042-B: named persistent QA profiles.
     Profiles,
     Sessions,
@@ -41,11 +43,12 @@ pub enum Section {
 
 impl Section {
     /// Navigation order (groups are contiguous).
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 11] = [
         Section::Appearance,
         Section::Window,
         Section::Viewports,
         Section::Agents,
+        Section::AgentGlow,
         Section::Profiles,
         Section::Sessions,
         Section::Recordings,
@@ -61,6 +64,7 @@ impl Section {
             Section::Window => "window",
             Section::Viewports => "viewports",
             Section::Agents => "agents",
+            Section::AgentGlow => "agentActivity",
             Section::Profiles => "profiles",
             Section::Sessions => "sessions",
             Section::Recordings => "recordings",
@@ -79,6 +83,7 @@ impl Section {
         match self {
             Section::Appearance | Section::Window | Section::Viewports => 0,
             Section::Agents
+            | Section::AgentGlow
             | Section::Profiles
             | Section::Sessions
             | Section::Recordings
@@ -94,6 +99,7 @@ impl Section {
             Section::Window => Key::SettingsNavWindow,
             Section::Viewports => Key::SettingsNavViewports,
             Section::Agents => Key::SettingsNavAgents,
+            Section::AgentGlow => Key::SettingsNavAgentGlow,
             Section::Profiles => Key::SettingsNavProfiles,
             Section::Sessions => Key::SettingsNavSessions,
             Section::Recordings => Key::ArtifactsSection,
@@ -138,6 +144,14 @@ impl Section {
                 Key::AgentsRevoke,
                 Key::ViaMcp,
                 Key::ViaCli,
+            ],
+            Section::AgentGlow => &[
+                Key::GlowEnabled,
+                Key::GlowHalo,
+                Key::GlowDots,
+                Key::GlowOrganic,
+                Key::GlowMotionHeading,
+                Key::GlowColorsHeading,
             ],
             Section::Profiles => &[Key::ProfilesCreate, Key::ProfilesOpen, Key::ProfilesDelete],
             Section::Sessions => &[
@@ -271,6 +285,7 @@ mod tests {
                 "window",
                 "viewports",
                 "agents",
+                "agentActivity",
                 "profiles",
                 "sessions",
                 "recordings",
@@ -285,7 +300,7 @@ mod tests {
         assert_eq!(Section::parse("agents"), Some(Section::Agents));
         assert_eq!(Section::parse("connections"), None);
         let groups: Vec<u8> = Section::ALL.iter().map(|s| s.group()).collect();
-        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 1, 1, 1, 2]);
+        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2]);
         // Groups are contiguous (one divider between consecutive groups).
         assert!(groups.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(Section::default(), Section::Appearance);
@@ -328,6 +343,11 @@ mod tests {
         assert_eq!(visible(Locale::Es, "marca logo color"), [Reports]);
         assert_eq!(visible(Locale::Es, "informe"), [Reports]);
         assert_eq!(visible(Locale::En, "report brand"), [Reports]);
+        // Spec 054: the agent activity glow.
+        assert_eq!(visible(Locale::Es, "halo"), [AgentGlow]);
+        assert_eq!(visible(Locale::Es, "micropuntos"), [AgentGlow]);
+        assert_eq!(visible(Locale::En, "organic motion"), [AgentGlow]);
+        assert_eq!(visible(Locale::Es, "actividad del agente"), [AgentGlow]);
         // Every word must match (in any label of the section).
         assert_eq!(visible(Locale::Es, "abrir carpeta capturas"), [Recordings]);
         assert!(visible(Locale::Es, "zzz").is_empty());

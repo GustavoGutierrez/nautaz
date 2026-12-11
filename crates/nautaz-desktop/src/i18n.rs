@@ -706,10 +706,46 @@ pub enum Key {
     ReportsBrandsKeyword,
     ReportsLogoKeyword,
     ReportsLanguageKeyword,
+    SettingsNavAgentGlow,
+    GlowIntro,
+    GlowEnabled,
+    GlowEnabledHint,
+    GlowComponentsHeading,
+    GlowHalo,
+    GlowIntensity,
+    GlowBlur,
+    GlowSpread,
+    GlowDots,
+    GlowDotSize,
+    GlowDotSpacing,
+    GlowDotOpacity,
+    GlowAdaptive,
+    GlowAdaptiveHint,
+    GlowLightThreshold,
+    GlowMotionHeading,
+    GlowOrganic,
+    GlowOrganicHint,
+    GlowFlow,
+    GlowBreathing,
+    GlowFadeIn,
+    GlowFadeOut,
+    GlowReducedMotion,
+    GlowReducedActive,
+    GlowColorsHeading,
+    GlowColorPrimary,
+    GlowColorSecondary,
+    GlowColorAmbient,
+    GlowColorDots,
+    GlowColorHighlight,
+    GlowColorDotsOnLight,
+    GlowColorInvalid,
+    GlowReset,
+    GlowFileHint,
+    GlowUnavailable,
 }
 
 impl Key {
-    pub const ALL: [Key; 633] = [
+    pub const ALL: [Key; 669] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -1343,6 +1379,42 @@ impl Key {
         Key::ReportsBrandsKeyword,
         Key::ReportsLogoKeyword,
         Key::ReportsLanguageKeyword,
+        Key::SettingsNavAgentGlow,
+        Key::GlowIntro,
+        Key::GlowEnabled,
+        Key::GlowEnabledHint,
+        Key::GlowComponentsHeading,
+        Key::GlowHalo,
+        Key::GlowIntensity,
+        Key::GlowBlur,
+        Key::GlowSpread,
+        Key::GlowDots,
+        Key::GlowDotSize,
+        Key::GlowDotSpacing,
+        Key::GlowDotOpacity,
+        Key::GlowAdaptive,
+        Key::GlowAdaptiveHint,
+        Key::GlowLightThreshold,
+        Key::GlowMotionHeading,
+        Key::GlowOrganic,
+        Key::GlowOrganicHint,
+        Key::GlowFlow,
+        Key::GlowBreathing,
+        Key::GlowFadeIn,
+        Key::GlowFadeOut,
+        Key::GlowReducedMotion,
+        Key::GlowReducedActive,
+        Key::GlowColorsHeading,
+        Key::GlowColorPrimary,
+        Key::GlowColorSecondary,
+        Key::GlowColorAmbient,
+        Key::GlowColorDots,
+        Key::GlowColorHighlight,
+        Key::GlowColorDotsOnLight,
+        Key::GlowColorInvalid,
+        Key::GlowReset,
+        Key::GlowFileHint,
+        Key::GlowUnavailable,
     ];
 }
 
@@ -2207,6 +2279,52 @@ fn es(key: Key) -> &'static str {
         Key::ReportsBrandsKeyword => "Marcas de informe",
         Key::ReportsLogoKeyword => "Logotipo y colores",
         Key::ReportsLanguageKeyword => "Idioma del informe",
+        Key::SettingsNavAgentGlow => "Actividad del agente",
+        Key::GlowIntro => {
+            "Un halo animado rodea la página mientras un agente controla el espacio. Solo se ve en esta ventana: nunca aparece en capturas, grabaciones ni evidencias."
+        }
+        Key::GlowEnabled => "Mostrar actividad del agente",
+        Key::GlowEnabledHint => {
+            "Se enciende cuando un agente actúa sobre el espacio y se apaga al recuperar el control."
+        }
+        Key::GlowComponentsHeading => "Componentes",
+        Key::GlowHalo => "Halo luminoso",
+        Key::GlowIntensity => "Intensidad",
+        Key::GlowBlur => "Radio de desenfoque",
+        Key::GlowSpread => "Extensión hacia el interior",
+        Key::GlowDots => "Matriz de micropuntos",
+        Key::GlowDotSize => "Tamaño de los puntos",
+        Key::GlowDotSpacing => "Separación de los puntos",
+        Key::GlowDotOpacity => "Opacidad de los puntos",
+        Key::GlowAdaptive => "Contraste según la página",
+        Key::GlowAdaptiveHint => {
+            "Sobre páginas claras, los puntos y las crestas del halo usan colores más oscuros."
+        }
+        Key::GlowLightThreshold => "Umbral de página clara",
+        Key::GlowMotionHeading => "Movimiento",
+        Key::GlowOrganic => "Movimiento orgánico",
+        Key::GlowOrganicHint => "Desactivado: una sola onda regular a velocidad constante.",
+        Key::GlowFlow => "Duración del recorrido",
+        Key::GlowBreathing => "Duración de la respiración",
+        Key::GlowFadeIn => "Transición de entrada",
+        Key::GlowFadeOut => "Transición de salida",
+        Key::GlowReducedMotion => "Respetar «Reducir movimiento» del sistema",
+        Key::GlowReducedActive => {
+            "El sistema pide reducir el movimiento: el halo queda quieto y solo se funde al entrar y salir."
+        }
+        Key::GlowColorsHeading => "Colores",
+        Key::GlowColorPrimary => "Principal",
+        Key::GlowColorSecondary => "Luminoso",
+        Key::GlowColorAmbient => "Ambiental",
+        Key::GlowColorDots => "Micropuntos",
+        Key::GlowColorHighlight => "Máxima luminosidad",
+        Key::GlowColorDotsOnLight => "Puntos sobre páginas claras",
+        Key::GlowColorInvalid => "Escribe un color #RRGGBB",
+        Key::GlowReset => "Restablecer valores",
+        Key::GlowFileHint => {
+            "También se edita en {n}, objeto agent_activity_glow: los cambios se aplican al guardar el archivo."
+        }
+        Key::GlowUnavailable => "No disponible en este equipo: {n}",
     }
 }
 
@@ -2979,6 +3097,50 @@ fn en(key: Key) -> &'static str {
         Key::ReportsBrandsKeyword => "Report brands",
         Key::ReportsLogoKeyword => "Logo and colors",
         Key::ReportsLanguageKeyword => "Report language",
+        Key::SettingsNavAgentGlow => "Agent activity",
+        Key::GlowIntro => {
+            "An animated halo surrounds the page while an agent controls the space. It only shows in this window: never in screenshots, recordings or evidence."
+        }
+        Key::GlowEnabled => "Show agent activity",
+        Key::GlowEnabledHint => {
+            "Turns on when an agent acts on the space and fades out when you take control back."
+        }
+        Key::GlowComponentsHeading => "Components",
+        Key::GlowHalo => "Glowing halo",
+        Key::GlowIntensity => "Intensity",
+        Key::GlowBlur => "Blur radius",
+        Key::GlowSpread => "Inward reach",
+        Key::GlowDots => "Micro-dot matrix",
+        Key::GlowDotSize => "Dot size",
+        Key::GlowDotSpacing => "Dot spacing",
+        Key::GlowDotOpacity => "Dot opacity",
+        Key::GlowAdaptive => "Contrast follows the page",
+        Key::GlowAdaptiveHint => "On light pages the dots and the halo crests use darker colors.",
+        Key::GlowLightThreshold => "Light page threshold",
+        Key::GlowMotionHeading => "Motion",
+        Key::GlowOrganic => "Organic motion",
+        Key::GlowOrganicHint => "Off: a single regular wave at constant speed.",
+        Key::GlowFlow => "Flow duration",
+        Key::GlowBreathing => "Breathing duration",
+        Key::GlowFadeIn => "Fade in",
+        Key::GlowFadeOut => "Fade out",
+        Key::GlowReducedMotion => "Respect the system's reduced motion",
+        Key::GlowReducedActive => {
+            "The system asks for reduced motion: the halo stays still and only fades in and out."
+        }
+        Key::GlowColorsHeading => "Colors",
+        Key::GlowColorPrimary => "Primary",
+        Key::GlowColorSecondary => "Luminous",
+        Key::GlowColorAmbient => "Ambient",
+        Key::GlowColorDots => "Micro-dots",
+        Key::GlowColorHighlight => "Highlight",
+        Key::GlowColorDotsOnLight => "Dots on light pages",
+        Key::GlowColorInvalid => "Enter a #RRGGBB color",
+        Key::GlowReset => "Reset to defaults",
+        Key::GlowFileHint => {
+            "Also editable in {n}, object agent_activity_glow: changes apply when the file is saved."
+        }
+        Key::GlowUnavailable => "Unavailable on this device: {n}",
     }
 }
 

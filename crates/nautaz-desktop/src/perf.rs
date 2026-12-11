@@ -104,6 +104,9 @@ struct Window {
     command_worst: std::collections::BTreeMap<String, f64>,
     /// Why egui repainted (`file:line` of the request), counted per frame.
     causes: std::collections::BTreeMap<String, u64>,
+    /// Spec 054: UI-thread time of the agent glow per frame, and frames that drew one.
+    glow_ms: Vec<f64>,
+    glow_frames: u64,
 }
 
 pub struct Perf {
@@ -210,6 +213,16 @@ impl Perf {
         }
     }
 
+    /// Spec 054: the agent glow took `took` on the UI thread this frame over `panels`.
+    pub fn glow(&mut self, took: Duration, panels: usize) {
+        if self.enabled {
+            self.window.glow_ms.push(ms(took));
+            if panels > 0 {
+                self.window.glow_frames += 1;
+            }
+        }
+    }
+
     /// Prints the wgpu adapter once (which GPU and backend draw the window).
     pub fn adapter(&mut self, info: &str) {
         if self.enabled && !self.adapter_reported {
@@ -275,6 +288,8 @@ impl Perf {
             "commandBlockMs": json(summarize(&mut w.command_blocks)),
             "commandTotalMs": json(summarize(&mut w.command_totals)),
             "commandBlockByMethodMs": w.command_worst,
+            "glowMs": json(summarize(&mut w.glow_ms)),
+            "glowFrames": w.glow_frames,
         });
         eprintln!("{line}");
         self.started = Instant::now();

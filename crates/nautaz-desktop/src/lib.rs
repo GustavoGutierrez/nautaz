@@ -25,6 +25,9 @@ use std::{
 };
 
 pub mod about_ui;
+mod agent_glow;
+pub mod agent_glow_model;
+mod agent_glow_ui;
 mod agent_icons;
 pub mod agent_identity;
 pub mod artifacts_model;
@@ -229,6 +232,8 @@ struct Viewer {
     brands: report_brands_ui::BrandsUi,
     /// Spec 042-A: the «Conectar mi agente» assistant and the «Agentes» summary.
     connect: connect_wizard_ui::ConnectUi,
+    /// Spec 054: the agent activity glow over the page panels (window only).
+    glow: agent_glow::GlowUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -749,6 +754,8 @@ impl Viewer {
                     }).and_then(|routes| network_ui::badge(locale, &routes));
                     (space.clone(), badge.map_or(serde_json::Value::Null, |b| serde_json::json!({"label": b.label, "tooltip": b.tooltip, "icon": network_ui::BADGE_ICON})))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
+                // Spec 054: the agent activity glow per drawn panel.
+                "glow": self.glow_report()["panels"].clone(),
                 "prefs": {
                     "open": self.view.prefs_open,
                     "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect),
@@ -1128,6 +1135,8 @@ impl eframe::App for Viewer {
             pairs.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()
         };
         let ids: Vec<String> = spaces.iter().map(|s| s.id.clone()).collect();
+        // Spec 054: who an agent controls now and the fades (no work while disabled).
+        self.glow_begin(&ids);
         self.textures.retain(&ids);
         self.favicons.retain(|id, _| ids.contains(id));
         let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
@@ -1365,6 +1374,7 @@ impl eframe::App for Viewer {
         self.run_pending_canopy(locale);
         self.save_touched_splits(ctx);
         self.apply_frame_rates();
+        self.perf.glow(self.glow.cpu, self.glow.panel_count_drawn());
         let size = ctx.content_rect().size();
         self.perf.frame_end(ctx, (size.x, size.y));
         repaint_after(ctx, MAX_PUMP_INTERVAL);
@@ -1975,6 +1985,19 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 supervision: supervision_ui::SupervisionUi::default(),
                 brands: report_brands_ui::BrandsUi::with_parent(x11_window(cc)),
                 connect: connect_wizard_ui::ConnectUi::with_parent(x11_window(cc)),
+                glow: agent_glow::GlowUi::new(
+                    match cc.wgpu_render_state.as_ref() {
+                        Some(state) => match agent_glow::install(state) {
+                            Ok(linear) => agent_glow::Gpu::Ready { linear },
+                            Err(e) => {
+                                eprintln!("nautaz desktop: warning: agent glow disabled: {e}");
+                                agent_glow::Gpu::Unavailable(e)
+                            }
+                        },
+                        None => agent_glow::Gpu::Unavailable("no wgpu renderer".into()),
+                    },
+                    reduced_motion(),
+                ),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,
