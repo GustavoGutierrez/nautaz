@@ -1,0 +1,1 @@
+{"version": 3, "file": "app.min.js", "sourceRoot": "", "sources": ["cart/total.ts"], "names": ["total", "items", "sum", "item", "price"], "mappings": "AAAA,SAAgBA,EAAMC,GACpB,IAAIC,IACJ,iBACEA,GAAOE,KAET,SAEF,SAASA,KACP,YAAiB,4BACjB"}

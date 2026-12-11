@@ -771,3 +771,62 @@ ran, which errors appeared), record the page content too:
 - Point the user at a step with its link: `report.html#paso-7` (also inside the ZIP, opened
   from `file://`). ← / → move between steps.
 - The «Repeatable case» section carries the Playwright `.spec.ts` with a Copy button.
+
+## 35. Find why the page is slow, which source line threw, and whether it leaks
+
+Nautaz answers with **causes and measured evidence**, not a Lighthouse score (there is no 0–100
+grade). Everything here is read-only and needs no lease, except heap snapshots.
+
+**Slow page.** Load it, read the findings, fix the biggest one, read again against the first
+reading:
+
+```json
+{"method":"navigate","params":{"space":"SP","url":"http://127.0.0.1:8765/shop"}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"load"}}}
+{"method":"insights","params":{"space":"SP","save":"before"}}
+{"method":"reload","params":{"space":"SP"}}
+{"method":"insights","params":{"space":"SP","against":"before"}}
+```
+
+- Findings come biggest `estimatedSavingsMs` first; each names the `element` (selector or
+  role + name) and the measured `evidence`, with a `hint`. No savings field = the data do not
+  give one; never read it as 0.
+- `attribution.lcp` says which element is the LCP and which phase (`ttfb`, `loadDelay`,
+  `loadTime`, `renderDelay`) dominates; `attribution.cls` lists the elements that moved;
+  `attribution.inp` needs a real interaction first (`click` the slow control, then read).
+- Long tasks by script and function need a trace of the page: `trace start` → `reload` →
+  `trace stop`, then `insights` (`traced:true`).
+- `against.verdict` `fixed`/`improved`/`regressed`/`unchanged` per finding; `fixed` means the
+  finding is gone. Lab data: compare under the same `emulation` (network/CPU) only.
+- `crux:true` adds field data next to the lab values (needs `NAUTAZ_CRUX_API_KEY`).
+
+**Which line threw.** Uncaught errors carry a stack resolved by the script's source map
+(same origin or inline only):
+
+```json
+{"method":"console","params":{"space":"SP","level":"error","limit":20}}
+```
+
+- Read `records[].stack.frames[0].original` (`source`, `line`, `column`, `name`, `snippet`) to
+  open the original file. `unresolved` says why a frame has no original position (`notFound`,
+  `crossOrigin`, `tooLarge`, `invalid`, `unmapped`).
+- Maps not published by the server: the user can point the CLI at the build output with
+  `nautaz cli console '{"space":"SP","level":"error","sourceMaps":{"dir":"/abs/path/dist"}}'`
+  (not available over MCP: it reads local files).
+
+**Is there a leak.** Only after the user allowed heap snapshots for the space (a snapshot holds
+every string of the page): `nautaz cli policy '{"space":"SP","heap":"allow"}'`.
+
+```json
+{"method":"heap","params":{"space":"SP","action":"snapshot","name":"before","lease":"L"}}
+{"method":"click","params":{"space":"SP","ref":"r7","lease":"L"}}
+{"method":"heap","params":{"space":"SP","action":"snapshot","name":"after","lease":"L"}}
+{"method":"heap","params":{"space":"SP","action":"compare","before":"before","after":"after","top":10}}
+```
+
+- Repeat the suspected action several times between the two snapshots so the growth stands
+  out. `comparison.growth[0]` (objects and bytes) is the first suspect; `newDetached` counts
+  DOM nodes removed from the page but still retained.
+- Summaries never contain strings of the page; the `.heapsnapshot` file does, so it stays in
+  the `heap` folder (0600) and never travels in a `share` report. Open it in Chrome DevTools >
+  Memory > Load profile for retainers (Nautaz does not compute retainer chains yet).

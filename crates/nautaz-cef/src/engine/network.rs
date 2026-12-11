@@ -571,7 +571,7 @@ fn write_artifact(
     Ok(path)
 }
 
-fn private_file(path: &Path) -> Result<std::fs::File, CommandError> {
+pub(super) fn private_file(path: &Path) -> Result<std::fs::File, CommandError> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -940,6 +940,10 @@ impl Engine {
         let (bytes, sha256) = sha256_file(&path)
             .map_err(|error| CommandError::new("TRACE_FAILED", error.to_string()))?;
         let throttling = throttling_view(&page.shared.lock().unwrap().state.emulation);
+        // Spec 051 (I04): `insights longTaskAttribution` reads the last trace's tasks.
+        if !summary.is_null() {
+            self.remember_trace_long_tasks(space, &summary);
+        }
         Ok(json!({
             "path": path.display().to_string(),
             "bytes": bytes,

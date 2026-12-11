@@ -402,6 +402,7 @@ The mapping, generated from the list the exporter uses:
 | `meta` | no equivalent: comment | read-only observation, not replayed |
 | `pdf` | no equivalent: comment | read-only observation, not replayed |
 | `screenshot` | no equivalent: comment | read-only observation, not replayed |
+| `insights` | no equivalent: comment | read-only observation, not replayed |
 | `layout` | no equivalent: comment | layout of the Nautaz window |
 | `canopy` | no equivalent: comment | Canopy design tools draw and measure, nothing to replay |
 | `record` | no equivalent: comment | Nautaz screen recording |

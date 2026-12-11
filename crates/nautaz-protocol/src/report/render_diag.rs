@@ -79,6 +79,55 @@ fn signed(l: ReportLocale, value: &Value, unit: &str) -> String {
 }
 
 /// Path of a URL for the waterfall labels (`/slow.js`); the full URL is in the table.
+/// Spec 051: how a finding or an attribution names its element (selector, else role and
+/// accessible name; never the session ref).
+fn element_label(element: &Value) -> String {
+    if let Some(selector) = element["selector"].as_str() {
+        return selector.to_string();
+    }
+    match (element["role"].as_str(), element["name"].as_str()) {
+        (Some(role), Some(name)) if !name.is_empty() => format!("{role} \u{201c}{name}\u{201d}"),
+        (Some(role), _) => role.to_string(),
+        (None, Some(name)) => name.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Spec 051: `file:line:column` of a stack frame (original position first when resolved).
+fn frame_text(locale: ReportLocale, frame: &Value) -> String {
+    let at = |url: &Value, line: &Value, column: &Value| {
+        format!(
+            "{}:{}:{}",
+            url.as_str().unwrap_or(""),
+            line.as_u64().unwrap_or(0),
+            column.as_u64().unwrap_or(0)
+        )
+    };
+    let function = frame["function"]
+        .as_str()
+        // The protocol writes `(anonymous)` (stack_trace.rs); the report says it in its language.
+        .filter(|f| !f.is_empty() && *f != "(anonymous)")
+        .unwrap_or(locale.text(ReportKey::AnonymousFunction));
+    let original = &frame["original"];
+    if original.is_object() {
+        let name = original["name"].as_str().unwrap_or(function);
+        format!(
+            "{name} \u{2014} {} ({})",
+            at(&original["source"], &original["line"], &original["column"]),
+            at(&frame["url"], &frame["line"], &frame["column"])
+        )
+    } else {
+        let mut text = format!(
+            "{function} \u{2014} {}",
+            at(&frame["url"], &frame["line"], &frame["column"])
+        );
+        if let Some(reason) = frame["unresolved"].as_str() {
+            text.push_str(&format!(" [{reason}]"));
+        }
+        text
+    }
+}
+
 fn short_url(url: &str) -> String {
     match url.split_once("://") {
         Some((_, rest)) => match rest.find('/') {
@@ -105,6 +154,200 @@ impl Page<'_> {
 
     pub(super) fn console_step(&self, row: &Value) -> Result<SafeHtml, CommandError> {
         self.step_link(&row["stepSeq"])
+    }
+
+    /// Spec 051 (E01–E03): a console message with its stack, one frame per line (original
+    /// position first) and, in the `full` profile, the source lines around the throw.
+    pub(super) fn console_message(&self, row: &Value) -> Result<SafeHtml, CommandError> {
+        let mut out = SafeHtml::text(&json_text(&row["message"]));
+        let stack = &row["stack"];
+        for frame in stack["frames"].as_array().into_iter().flatten().take(12) {
+            out.push(&SafeHtml::trusted("<br>\u{2003}"));
+            out.push(&SafeHtml::text(&frame_text(self.l, frame)));
+        }
+        if let Some(snippet) = stack["frames"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|f| f["original"]["snippet"].as_object())
+        {
+            let start = snippet
+                .get("startLine")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let highlight = snippet
+                .get("highlight")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            for (i, line) in snippet
+                .get("lines")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let number = start + i as u64;
+                let mark = if number == highlight { "\u{203a}" } else { " " };
+                out.push(&SafeHtml::trusted("<br>"));
+                out.push(&SafeHtml::text(&format!(
+                    "{mark} {number:>4} | {}",
+                    line.as_str().unwrap_or("")
+                )));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Spec 051 (I01–I04): the last `insights` reading of the run: LCP/CLS/INP
+    /// attribution and the findings with evidence, estimated savings and hint.
+    fn insights(&self, d: &Value) -> Result<SafeHtml, CommandError> {
+        let reading = &d["insights"];
+        if !reading.is_object() {
+            return Ok(SafeHtml::default());
+        }
+        let attribution = &reading["attribution"];
+        let mut rows = SafeHtml::default();
+        for metric in ["lcp", "cls", "inp"] {
+            let a = &attribution[metric];
+            if !a.is_object() {
+                continue;
+            }
+            let (value, element, detail) = if a["available"] == false {
+                (
+                    "\u{2014}".to_string(),
+                    String::new(),
+                    a["reason"]
+                        .as_str()
+                        .map_or(String::new(), |r| reason_text(self.l, r)),
+                )
+            } else {
+                match metric {
+                    "lcp" => {
+                        let p = &a["phases"];
+                        (
+                            metric_value(self.l, &a["lcpMs"], "ms"),
+                            element_label(&a["element"]),
+                            format!(
+                                "TTFB {} \u{b7} {} {} \u{b7} {} {} \u{b7} {} {}",
+                                metric_value(self.l, &p["ttfbMs"], "ms"),
+                                self.t(ReportKey::PhaseLoadDelay),
+                                metric_value(self.l, &p["loadDelayMs"], "ms"),
+                                self.t(ReportKey::PhaseLoadTime),
+                                metric_value(self.l, &p["loadTimeMs"], "ms"),
+                                self.t(ReportKey::PhaseRenderDelay),
+                                metric_value(self.l, &p["renderDelayMs"], "ms"),
+                            ),
+                        )
+                    }
+                    "cls" => {
+                        let first = &a["elements"][0];
+                        (
+                            metric_value(self.l, &a["value"], "score"),
+                            element_label(&first["element"]),
+                            self.t(ReportKey::ShiftCount)
+                                .replace("{n}", &self.l.int(a["shiftCount"].as_u64().unwrap_or(0))),
+                        )
+                    }
+                    _ => (
+                        metric_value(self.l, &a["valueMs"], "ms"),
+                        element_label(&a["target"]),
+                        format!(
+                            "{} \u{b7} {} {} \u{b7} {} {} \u{b7} {} {}",
+                            a["event"].as_str().unwrap_or(""),
+                            self.t(ReportKey::PhaseInputDelay),
+                            metric_value(self.l, &a["inputDelayMs"], "ms"),
+                            self.t(ReportKey::PhaseProcessing),
+                            metric_value(self.l, &a["processingMs"], "ms"),
+                            self.t(ReportKey::PhasePresentation),
+                            metric_value(self.l, &a["presentationMs"], "ms"),
+                        ),
+                    ),
+                }
+            };
+            let cells = SafeHtml::join([
+                td("", SafeHtml::text(&metric_label(self.l, metric)))?,
+                td("num", SafeHtml::text(&value))?,
+                td("mono detail", SafeHtml::text(&element))?,
+                td("detail", SafeHtml::text(&detail))?,
+            ]);
+            rows.push(&fill("plain_row", &[("cells", html(cells))])?);
+        }
+        let mut out = SafeHtml::join([
+            SafeHtml::trusted("<h3>"),
+            SafeHtml::text(self.t(ReportKey::InsightsTitle)),
+            SafeHtml::trusted("</h3>"),
+            fill("empty", &[("text", text(self.t(ReportKey::InsightsNote)))])?,
+            SafeHtml::trusted("<h4>"),
+            SafeHtml::text(self.t(ReportKey::AttributionTitle)),
+            SafeHtml::trusted("</h4>"),
+            table(
+                &[
+                    (self.t(ReportKey::ColMetric), ""),
+                    (self.t(ReportKey::ColValue), "num"),
+                    (self.t(ReportKey::ColElement), ""),
+                    (self.t(ReportKey::ColDetails), ""),
+                ],
+                rows,
+            )?,
+        ]);
+        let findings = reading["findings"].as_array().cloned().unwrap_or_default();
+        if findings.is_empty() {
+            out.push(&fill(
+                "empty",
+                &[("text", text(self.t(ReportKey::NoInsightFindings)))],
+            )?);
+            return Ok(out);
+        }
+        let mut rows = SafeHtml::default();
+        for f in &findings {
+            let mut savings = Vec::new();
+            if f["estimatedSavingsMs"].is_number() {
+                savings.push(metric_value(self.l, &f["estimatedSavingsMs"], "ms"));
+            }
+            if let Some(bytes) = f["estimatedSavingsBytes"].as_u64() {
+                savings.push(self.l.bytes(bytes));
+            }
+            let cells = SafeHtml::join([
+                td("", {
+                    let rule = f["rule"].as_str().unwrap_or("");
+                    SafeHtml::text(report_insight_rule_label(self.l, rule).unwrap_or(rule))
+                })?,
+                td(
+                    "",
+                    SafeHtml::text(&metric_label(self.l, f["metric"].as_str().unwrap_or(""))),
+                )?,
+                td("mono detail", SafeHtml::text(&element_label(&f["element"])))?,
+                td("mono detail", SafeHtml::text(&json_text(&f["evidence"])))?,
+                td(
+                    "num",
+                    SafeHtml::text(&if savings.is_empty() {
+                        "\u{2014}".to_string()
+                    } else {
+                        savings.join(" \u{b7} ")
+                    }),
+                )?,
+                td(
+                    "detail",
+                    SafeHtml::text(
+                        report_insight_hint(self.l, f)
+                            .unwrap_or_else(|| f["hint"].as_str().unwrap_or("")),
+                    ),
+                )?,
+            ]);
+            rows.push(&fill("plain_row", &[("cells", html(cells))])?);
+        }
+        out.push(&table(
+            &[
+                (self.t(ReportKey::ColRule), ""),
+                (self.t(ReportKey::ColMetric), ""),
+                (self.t(ReportKey::ColElement), ""),
+                (self.t(ReportKey::ColEvidence), ""),
+                (self.t(ReportKey::ColSavings), "num"),
+                (self.t(ReportKey::ColHint), ""),
+            ],
+            rows,
+        )?);
+        Ok(out)
     }
 
     fn waterfall(&self, d: &Value) -> Result<SafeHtml, CommandError> {
@@ -509,6 +752,7 @@ impl Page<'_> {
         }
         body.push(&self.correlation(d)?);
         body.push(&self.lab(d)?);
+        body.push(&self.insights(d)?);
         body.push(&self.comparison(&d["comparison"])?);
         section("diagnostics", self.t(ReportKey::DiagnosticsTitle), body)
     }

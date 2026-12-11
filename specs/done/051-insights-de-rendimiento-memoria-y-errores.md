@@ -1,6 +1,6 @@
 # 051 — Insights de rendimiento, heap snapshots y errores con source maps
 
-> **Estado:** backlog — 2026-12-09 — Propuesta tras el análisis competitivo de diciembre de 2026 (hueco frente a Chrome DevTools MCP). Pendiente de decidir el inicio y D1.
+> **Estado:** done — 2026-12-11 — Iniciada por el usuario; decisiones tomadas con las propuestas de la propia spec (D1-A, D2 crate si pasa `scripts/audit.sh`, D3 medido antes de H03, D4 como se propone). Rama `insights-051`. Fase C (2026-12-10): MCP (`inspect` `insights` y `heap` con respuesta reducida a resumen + ruta, `console` con un solo fragmento por pila y `sourceMaps` solo por CLI; `policy heap` nunca por MCP; catálogo 14 841 → 14 957 B, tope 15 000), paso de plan `insights` (sin paso `heap`), evidencia (hallazgos, atribución y veredictos, ≤ 50 hallazgos; sin reejecución), informe portátil («Diagnóstico» con atribución y hallazgos, pilas de consola con posición original; `share` sin fragmentos de código ni nombres de archivos del heap), pestaña «Rendimiento» de la ventana (hallazgos primero y «Dónde se va el tiempo» con la barra de fases; `e2e_s3_insights_ui.py` 9/9 en `:1`, capturas en claro y oscuro revisadas) y documentación (skill: `commands.md`, `mcp.md`, receta 35, `SKILL.md`). Cierre (2026-12-11): pistas y títulos de los hallazgos traducidos por regla en la ventana y en el informe (el protocolo mantiene la pista en inglés para los agentes; `InsightHint` en `insights_rules.rs`), «(anónima)» en las pilas del informe; comparación con Chrome DevTools por CDP (Chrome 158 frente a CEF 154, `examples/compare_devtools051.py` 8/8, `docs/comparacion-devtools-051.md`): mismo elemento de LCP, mismos culpables de CLS, `Listener` y `<div>` desconectados con el mismo recuento exacto y el resumen del heap igual a las reglas de «Summary» de DevTools sobre el mismo archivo (el resumidor se alineó: `Function`/`RegExp`, sin nodos de tamaño 0, `<tag>` sin atributos). Es una comparación automática por CDP, no una sesión manual en la interfaz de DevTools. `e2e_s3_insights051.py` 44/0 headless, `e2e_s3_insights_ui.py` 11/11 en `:1` (pistas en español revisadas en captura), 1173 tests + 236 `nautaz-desktop`, clippy limpio; web con la capacidad nueva (EN/ES).
 
 ## Problema
 
@@ -77,7 +77,16 @@ Fuera:
 | H03 | Tamaño retenido y cadena de retención del principal sospechoso. | Prioridad 2: se implementa si el cálculo del árbol de dominadores cabe en el presupuesto de tiempo medido (D3). |
 | H04 | Política: un *heap snapshot* contiene cualquier cadena de la página, incluidos secretos. Requiere `policy heap:"allow"` (apagada por defecto, con lease), nunca viaja en el informe con perfil `share` y por MCP solo devuelve el resumen y la ruta. | TDD de la política; E2E: un secreto escrito con `fill` no aparece en el resumen ni en ninguna respuesta. |
 
-## Decisiones abiertas
+## Decisiones
+
+Tomadas al iniciar (2026-12-10), con la propuesta de cada una:
+
+- **D1 = A**: solo hallazgos propios en Rust; sin Lighthouse ni Node.
+- **D2**: crate maduro para source maps si pasa `scripts/audit.sh`; si no, lector propio de VLQ.
+- **D3**: H03 solo si el árbol de dominadores cabe en el presupuesto medido; se registra la medida.
+- **D4**: `insights` y el resumen del heap por `inspect`; `policy heap` nunca por MCP.
+
+### Opciones consideradas
 
 - **D1. Lighthouse.** Opciones:
   - **A.** Solo los hallazgos propios de I04 en Rust. Sin dependencias nuevas.
@@ -118,8 +127,9 @@ Casos que deben fallar primero (lógica pura en `nautaz-protocol`):
 - E2E `examples/e2e_s3_insights051.py` headless con una fixture local por hallazgo (imagen LCP
   pesada, CSS que bloquea el render, banner que provoca CLS, manejador de clic lento, bundle
   minificado con mapa, fuga de memoria), cada uno corregido después con `against` → `fixed`.
-- Comparación manual registrada con Chrome DevTools sobre las mismas fixtures: elemento de LCP,
-  culpables de CLS y constructores del heap coinciden.
+- Comparación registrada con Chrome DevTools sobre las mismas fixtures: elemento de LCP,
+  culpables de CLS y constructores del heap coinciden (hecha por CDP de forma automática:
+  `docs/comparacion-devtools-051.md`).
 - Ventana: la pestaña «Rendimiento» muestra los hallazgos (capturas en claro y oscuro).
 - Catálogo MCP dentro del tope vigente (spec 021) o tope nuevo justificado.
 

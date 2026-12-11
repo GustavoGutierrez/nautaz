@@ -10,13 +10,17 @@
 
 use crate::i18n::{Key, Locale, tr, tr_n};
 use crate::insights::{
-    self, FetchStamp, PerfSummary, SeoSummary, Severity, fetch_due, format_vital, thresholds_hint,
+    self, Attribution, FetchStamp, InsightRow, InsightsSummary, ObserveKind, PerfSummary, Phase,
+    SeoSummary, Severity, fetch_due, format_vital, insights_due, phase_shares, savings_text,
+    thresholds_hint,
 };
 use crate::inspector_model::{self as model, ConsoleLevel, InspectorTab};
 use crate::shell::{Icon, SpaceView, elided, tool_button};
 use crate::{FAMILY_BOLD, FAMILY_SEMIBOLD, Viewer, family, fill};
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Sense, Stroke, Ui, vec2};
-use nautaz_protocol::{Command, CommandError, MetaQuery, Rating, Vital, VitalReading};
+use nautaz_protocol::{
+    Command, CommandError, InsightsQuery, MetaQuery, Rating, Vital, VitalReading,
+};
 use nautaz_theme as theme;
 use serde_json::Value;
 use std::sync::mpsc;
@@ -61,6 +65,8 @@ pub(crate) struct InsightsData {
     pub space: Option<String>,
     pub seo: Option<Fetched<SeoSummary>>,
     pub perf: Option<Fetched<PerfSummary>>,
+    /// Spec 051: findings and LCP/CLS/INP attribution, read after each `metrics` read.
+    pub findings: Option<Fetched<InsightsSummary>>,
     pub field: FieldState,
     pub seo_refresh: bool,
     pub perf_refresh: bool,
@@ -177,13 +183,32 @@ impl Viewer {
                 json!({"navigationId": f.stamp.navigation_id, "atMs": f.stamp.at_ms, "tookMs": f.took_ms, "data": data})
             })
         };
+        // Spec 051: what the findings list and the attribution rows showed.
+        let findings = self.insights.findings.as_ref().map(|f| match &f.result {
+            Ok(s) => json!({
+                "navigationId": f.stamp.navigation_id,
+                "findings": s.findings.iter().map(|r| json!({
+                    "rule": r.rule, "metric": r.metric, "element": r.element,
+                    "savingsMs": r.savings_ms, "savingsBytes": r.savings_bytes,
+                    "hint": crate::insights::hint_text(self.prefs.locale(), r),
+                })).collect::<Vec<_>>(),
+                "more": s.more,
+                "attribution": s.attribution.iter().map(|a| json!({
+                    "vital": vital_name(a.vital), "value": a.value.as_ref().ok(),
+                    "reason": a.value.as_ref().err(), "element": a.element,
+                    "phases": a.phases.len(), "dominant": a.dominant.map(|p| format!("{p:?}")),
+                })).collect::<Vec<_>>(),
+            }),
+            Err((code, _)) => json!({"error": code}),
+        });
         let field = match &self.insights.field {
             FieldState::Idle => json!("idle"),
             FieldState::Pending { .. } => json!("pending"),
             FieldState::Done { vitals, .. } => json!({"vitals": vitals}),
             FieldState::Failed { code, .. } => json!({"error": code}),
         };
-        json!({"fetches": fetches, "last": last, "field": if seo { Value::Null } else { field }})
+        json!({"fetches": fetches, "last": last, "field": if seo { Value::Null } else { field },
+               "insights": if seo { Value::Null } else { json!(findings) }})
     }
 
     /// Runs the visible tab's read when due (see [`fetch_due`]) and collects a CrUX answer.
@@ -256,7 +281,7 @@ impl Viewer {
                     navigation_id,
                     at_ms: now,
                 };
-                self.observe(true, space, command, stamp);
+                self.observe(ObserveKind::Seo, space, command, stamp);
             }
         } else {
             let last = self.insights.perf.as_ref().map(|f| f.stamp);
@@ -283,17 +308,23 @@ impl Viewer {
                     navigation_id,
                     at_ms: now,
                 };
-                self.observe(false, space, command, stamp);
+                self.observe(ObserveKind::Metrics, space, command, stamp);
+            } else if let Some(stamp) = last
+                && insights_due(last, self.insights.findings.as_ref().map(|f| f.stamp))
+            {
+                // Spec 051: the findings of the page just measured (same stamp).
+                let command = Command::Insights(Box::new(InsightsQuery::for_space(&space)));
+                self.observe(ObserveKind::Insights, space, command, stamp);
             }
         }
     }
 
     /// Queues a read-only engine command for the inspector (spec 016: a task; the result
     /// arrives in [`Viewer::finish_observe`]).
-    fn observe(&mut self, seo: bool, space: String, command: Command, stamp: FetchStamp) {
+    fn observe(&mut self, kind: ObserveKind, space: String, command: Command, stamp: FetchStamp) {
         self.insights.observing = true;
         self.submit_ui(crate::commands::UiJob::Observe {
-            seo,
+            kind,
             space,
             command,
             stamp,
@@ -303,7 +334,7 @@ impl Viewer {
     /// Stores a finished inspector read, unless the inspected space changed meanwhile.
     pub(crate) fn finish_observe(
         &mut self,
-        seo: bool,
+        kind: ObserveKind,
         space: &str,
         stamp: FetchStamp,
         took_ms: f64,
@@ -314,7 +345,13 @@ impl Viewer {
         }
         self.insights.observing = false;
         let result = result.map_err(|e| (e.code, e.message));
-        if seo {
+        if kind == ObserveKind::Insights {
+            self.insights.findings = Some(Fetched {
+                stamp,
+                took_ms,
+                result: result.map(|v| insights::insights_summary(&v)),
+            });
+        } else if kind == ObserveKind::Seo {
             self.view.inspector.seo_fetches += 1;
             self.insights.seo = Some(Fetched {
                 stamp,
@@ -445,6 +482,19 @@ impl Viewer {
                         muted(ui, tr(locale, Key::LabNote), palette);
                         vital_cards(ui, &perf.vitals, locale, palette);
                         ui.add_space(8.0);
+                        // Spec 051: causes (findings, then where the time goes) before the raw
+                        // navigation numbers.
+                        if let Some(findings) = &self.insights.findings {
+                            match &findings.result {
+                                Ok(summary) => {
+                                    findings_section(ui, summary, locale, palette);
+                                    ui.add_space(8.0);
+                                    attribution_section(ui, summary, locale, palette);
+                                }
+                                Err((code, message)) => error_line(ui, code, message, palette),
+                            }
+                            ui.add_space(8.0);
+                        }
                         perf_details(ui, perf, locale, palette);
                     }
                     Err((code, message)) => {
@@ -1004,4 +1054,242 @@ fn perf_details(ui: &mut Ui, perf: &PerfSummary, locale: Locale, palette: &theme
         }
         None => field_row(ui, tr(locale, Key::PerfResourcesTotal), None, none, palette),
     }
+}
+
+// ---------- spec 051: findings and attribution ----------
+
+fn phase_label(locale: Locale, phase: Phase) -> &'static str {
+    match phase {
+        Phase::Ttfb => "TTFB",
+        Phase::LoadDelay => tr(locale, Key::PhaseLoadDelay),
+        Phase::LoadTime => tr(locale, Key::PhaseLoadTime),
+        Phase::RenderDelay => tr(locale, Key::PhaseRenderDelay),
+        Phase::InputDelay => tr(locale, Key::PhaseInputDelay),
+        Phase::Processing => tr(locale, Key::PhaseProcessing),
+        Phase::Presentation => tr(locale, Key::PhasePresentation),
+    }
+}
+
+/// Phase colors: the dominant phase in the brand action color, the others in muted
+/// tones (the label next to the bar names every phase, never color alone).
+fn phase_color(dominant: bool, index: usize, palette: &theme::Theme) -> Color32 {
+    if dominant {
+        return fill(palette.action);
+    }
+    let muted = fill(palette.text_muted);
+    let alpha = [150u8, 105, 70, 45][index % 4];
+    Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), alpha)
+}
+
+fn rule_title(locale: Locale, rule: &str) -> Option<&'static str> {
+    Some(tr(
+        locale,
+        match rule {
+            "lcpBreakdown" => Key::RuleLcpBreakdown,
+            "renderBlocking" => Key::RuleRenderBlocking,
+            "documentLatency" => Key::RuleDocumentLatency,
+            "imageDelivery" => Key::RuleImageDelivery,
+            "clsCulprits" => Key::RuleClsCulprits,
+            "longTaskAttribution" => Key::RuleLongTasks,
+            "thirdParties" => Key::RuleThirdParties,
+            "cacheHeaders" => Key::RuleCacheHeaders,
+            _ => return None,
+        },
+    ))
+}
+
+fn metric_name(metric: &str) -> String {
+    match metric {
+        "lcp" | "cls" | "inp" | "fcp" | "ttfb" | "tbt" => metric.to_uppercase(),
+        other => other.to_owned(),
+    }
+}
+
+/// A line of monospace text (an element or an evidence summary), elided with the full
+/// text on hover. Page strings are untrusted: plain text only.
+fn mono_line(ui: &mut Ui, text: &str, color: Color32) {
+    let width = ui.available_width().max(40.0);
+    let galley = elided(
+        ui,
+        text,
+        FontId::new(12.0, FontFamily::Monospace),
+        color,
+        width,
+    );
+    let (rect, response) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    response.on_hover_text(text);
+}
+
+fn attribution_section(
+    ui: &mut Ui,
+    summary: &InsightsSummary,
+    locale: Locale,
+    palette: &theme::Theme,
+) {
+    section(ui, tr(locale, Key::AttributionHeading), palette);
+    for a in &summary.attribution {
+        attribution_row(ui, a, locale, palette);
+    }
+}
+
+fn attribution_row(ui: &mut Ui, a: &Attribution, locale: Locale, palette: &theme::Theme) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.set_min_height(20.0);
+        ui.add_sized(
+            vec2(44.0, 20.0),
+            egui::Label::new(
+                RichText::new(vital_name(a.vital))
+                    .size(13.0)
+                    .family(family(FAMILY_SEMIBOLD))
+                    .color(fill(palette.text)),
+            ),
+        );
+        match &a.value {
+            Ok(value) => {
+                ui.label(
+                    RichText::new(format_vital(locale, a.vital, *value))
+                        .size(13.0)
+                        .family(family(FAMILY_BOLD))
+                        .color(fill(palette.text)),
+                );
+                let mut extra = Vec::new();
+                if let Some(event) = &a.event {
+                    extra.push(event.clone());
+                }
+                if let Some(shifts) = a.shifts {
+                    extra.push(if shifts == 1 {
+                        tr(locale, Key::ShiftsOne).to_owned()
+                    } else {
+                        tr_n(locale, Key::ShiftsCount, shifts)
+                    });
+                }
+                if !extra.is_empty() {
+                    ui.label(
+                        RichText::new(extra.join(" · "))
+                            .size(12.0)
+                            .color(fill(palette.text_muted)),
+                    );
+                }
+                if let Some(element) = &a.element {
+                    mono_line(ui, element, fill(palette.text));
+                }
+            }
+            Err(reason) => {
+                ui.label(
+                    RichText::new(reason_text(locale, reason))
+                        .size(12.0)
+                        .color(fill(palette.text_muted)),
+                );
+            }
+        }
+    });
+    let shares = phase_shares(&a.phases);
+    if shares.is_empty() {
+        return;
+    }
+    // Stacked bar: one segment per phase, the dominant one in the action color.
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+    let mut x = rect.left();
+    for (index, (phase, share)) in shares.iter().enumerate() {
+        let width = rect.width() * share;
+        let segment =
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), vec2(width, rect.height()));
+        ui.painter().rect_filled(
+            segment.shrink2(vec2(0.5, 0.0)),
+            egui::CornerRadius::same(2),
+            phase_color(a.dominant == Some(*phase), index, palette),
+        );
+        x += width;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        for (phase, ms) in &a.phases {
+            let dominant = a.dominant == Some(*phase);
+            let text = format!(
+                "{} {}",
+                phase_label(locale, *phase),
+                model::format_duration(locale, ms.round().max(0.0) as u64)
+            );
+            let mut rich = RichText::new(text).size(12.0);
+            rich = if dominant {
+                rich.family(family(FAMILY_SEMIBOLD))
+                    .color(fill(palette.text))
+            } else {
+                rich.color(fill(palette.text_muted))
+            };
+            ui.label(rich);
+        }
+    });
+}
+
+fn findings_section(
+    ui: &mut Ui,
+    summary: &InsightsSummary,
+    locale: Locale,
+    palette: &theme::Theme,
+) {
+    section(ui, tr(locale, Key::InsightsHeading), palette);
+    muted(ui, tr(locale, Key::InsightsNote), palette);
+    if summary.findings.is_empty() {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(tr(locale, Key::InsightsNone))
+                .size(13.0)
+                .color(fill(palette.text)),
+        );
+        return;
+    }
+    for row in &summary.findings {
+        finding_row(ui, row, locale, palette);
+    }
+    if summary.more > 0 {
+        ui.add_space(4.0);
+        muted(ui, &tr_n(locale, Key::InsightsMore, summary.more), palette);
+    }
+}
+
+fn finding_row(ui: &mut Ui, row: &InsightRow, locale: Locale, palette: &theme::Theme) {
+    ui.add_space(6.0);
+    let frame = egui::Frame::new()
+        .fill(fill(palette.surface))
+        .stroke(Stroke::new(1.0_f32, fill(palette.border)))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(egui::Margin::symmetric(10, 8));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let title = rule_title(locale, &row.rule).unwrap_or(&row.rule);
+            ui.label(
+                RichText::new(title)
+                    .size(13.0)
+                    .family(family(FAMILY_SEMIBOLD))
+                    .color(fill(palette.text)),
+            );
+            badge(ui, &metric_name(&row.metric), palette);
+            if let Some(savings) = savings_text(locale, row) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(tr_n(locale, Key::InsightSaves, savings))
+                            .size(12.0)
+                            .family(family(FAMILY_SEMIBOLD))
+                            .color(fill(palette.text)),
+                    );
+                });
+            }
+        });
+        if let Some(element) = &row.element {
+            mono_line(ui, element, fill(palette.text));
+        }
+        if !row.evidence.is_empty() {
+            mono_line(ui, &row.evidence, fill(palette.text_muted));
+        }
+        let hint = crate::insights::hint_text(locale, row);
+        if !hint.is_empty() {
+            ui.add(
+                egui::Label::new(RichText::new(hint).size(12.0).color(fill(palette.text))).wrap(),
+            );
+        }
+    });
 }

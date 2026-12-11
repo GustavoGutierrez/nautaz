@@ -10,6 +10,7 @@ mod mac;
 mod memory;
 mod pump;
 mod recording;
+mod renderer_errors;
 
 pub use bootstrap::{
     CEF_VERSION, DesktopInputs, DesktopRunner, run, run_serve, run_with_desktop, set_sandbox_info,

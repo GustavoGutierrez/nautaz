@@ -122,7 +122,7 @@ pub const PLAYWRIGHT_MAPPINGS: [PlaywrightMapping; 17] = [
     },
 ];
 
-pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 22] = [
+pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 23] = [
     gap("snapshot", "readOnly", READ_ONLY, false),
     gap("text", "readOnly", READ_ONLY, false),
     gap("find", "readOnly", READ_ONLY, false),
@@ -130,6 +130,7 @@ pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 22] = [
     gap("meta", "readOnly", READ_ONLY, false),
     gap("pdf", "readOnly", READ_ONLY, false),
     gap("screenshot", "readOnly", READ_ONLY, false),
+    gap("insights", "readOnly", READ_ONLY, false),
     gap(
         "layout",
         "desktopLayout",

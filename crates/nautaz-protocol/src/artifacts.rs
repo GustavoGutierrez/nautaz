@@ -33,9 +33,11 @@ pub enum ArtifactKind {
     /// Spec 033 (R3): state files saved or loaded by `name` (the only form over MCP).
     /// Credentials: never pruned; default `<artifacts>/state`.
     State,
+    /// Spec 051 (H01): `heap snapshot` files (`.heapsnapshot`, 0600; own quota).
+    Heap,
 }
 impl ArtifactKind {
-    pub const ALL: [ArtifactKind; 8] = [
+    pub const ALL: [ArtifactKind; 9] = [
         ArtifactKind::Screenshots,
         ArtifactKind::Recordings,
         ArtifactKind::Pdf,
@@ -44,6 +46,7 @@ impl ArtifactKind {
         ArtifactKind::Har,
         ArtifactKind::Traces,
         ArtifactKind::State,
+        ArtifactKind::Heap,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -55,6 +58,7 @@ impl ArtifactKind {
             Self::Har => "har",
             Self::Traces => "traces",
             Self::State => "state",
+            Self::Heap => "heap",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -71,6 +75,7 @@ impl ArtifactKind {
             Self::Har => "--har-dir",
             Self::Traces => "--traces-dir",
             Self::State => "--state-dir",
+            Self::Heap => "--heap-dir",
         }
     }
     /// Environment variable (`NAUTAZ_RECORDINGS_DIR`).
@@ -84,6 +89,7 @@ impl ArtifactKind {
             Self::Har => "NAUTAZ_HAR_DIR",
             Self::Traces => "NAUTAZ_TRACES_DIR",
             Self::State => "NAUTAZ_STATE_DIR",
+            Self::Heap => "NAUTAZ_HEAP_DIR",
         }
     }
     /// Sub-folder of the artifacts base in the preconfigured layout (`""` = the base), or
@@ -98,6 +104,7 @@ impl ArtifactKind {
             Self::Har => "har",
             Self::Traces => "traces",
             Self::State => "state",
+            Self::Heap => "heap",
         }
     }
     /// The kind whose effective folder holds this kind's default (baselines follow the
@@ -226,6 +233,9 @@ pub struct ArtifactsQuery {
     /// Spec 033: folder of the state files (`state` by `name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// Spec 051: folder of the heap snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heap: Option<String>,
     /// `reset`: kinds to forget (default all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<ArtifactKind>>,
@@ -271,6 +281,7 @@ impl ArtifactsQuery {
             har: None,
             traces: None,
             state: None,
+            heap: None,
             kinds: None,
             format: None,
             codec: None,
@@ -304,6 +315,7 @@ impl ArtifactsQuery {
             (ArtifactKind::Har, &self.har),
             (ArtifactKind::Traces, &self.traces),
             (ArtifactKind::State, &self.state),
+            (ArtifactKind::Heap, &self.heap),
         ] {
             if let Some(value) = value {
                 dirs.push((kind, value.as_str()));
@@ -348,7 +360,7 @@ impl ArtifactsQuery {
         }
         if has_dirs && self.action != ArtifactsAction::SetDirs {
             return refuse(
-                "folders (screenshots/recordings/pdf/evidence/baselines/har/traces/state)",
+                "folders (screenshots/recordings/pdf/evidence/baselines/har/traces/state/heap)",
             );
         }
         if self.kinds.is_some() && self.action != ArtifactsAction::Reset {
@@ -378,7 +390,7 @@ impl ArtifactsQuery {
             ArtifactsAction::SetDirs => {
                 if !has_dirs {
                     return Err(CommandError::invalid_argument(
-                        "artifacts setDirs needs at least one of screenshots, recordings, pdf, evidence, baselines, har, traces, state",
+                        "artifacts setDirs needs at least one of screenshots, recordings, pdf, evidence, baselines, har, traces, state, heap",
                     ));
                 }
                 for (kind, dir) in self.dirs() {
@@ -595,7 +607,7 @@ mod tests {
                 .unwrap()
                 .reset_kinds()
                 .len()
-                == 8
+                == ArtifactKind::ALL.len()
         );
         let some = query(json!({"action":"reset","kinds":["recordings","recordings"]})).unwrap();
         assert_eq!(some.reset_kinds(), vec![ArtifactKind::Recordings]);

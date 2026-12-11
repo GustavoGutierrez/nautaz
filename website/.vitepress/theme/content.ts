@@ -280,6 +280,11 @@ const en: Copy = {
             title: "Diagnose",
             text: "Console errors, network inventory, lab Core Web Vitals rated with web.dev thresholds and real RAM per space read from /proc.",
           },
+          {
+            code: ["insights", "console", "heap"],
+            title: "Performance insights, errors and heap",
+            text: "Findings that name the cause: the LCP element and the phase where its time goes, the elements behind layout shifts and the slowest interaction behind INP, each with measured evidence. JavaScript errors carry stack traces resolved to your original source through source maps. Heap snapshots, off until a policy allows them, list the top constructors and what grew between two. No Lighthouse score: causes, not a grade.",
+          },
         ],
       },
       {
@@ -632,6 +637,11 @@ const es: Copy = {
             code: ["console", "resources", "metrics", "memory"],
             title: "Diagnosticar",
             text: "Errores de consola, inventario de red, Core Web Vitals de laboratorio con los umbrales de web.dev y la RAM real de cada espacio leída de /proc.",
+          },
+          {
+            code: ["insights", "console", "heap"],
+            title: "Insights de rendimiento, errores y heap",
+            text: "Hallazgos que señalan la causa: el elemento del LCP y la fase en la que se le va el tiempo, los elementos que provocan los desplazamientos y la interacción más lenta detrás del INP, cada uno con su evidencia medida. Los errores de JavaScript traen la pila resuelta a tu código original con source maps. Los heap snapshots, apagados hasta que una política los permite, listan los constructores principales y lo que creció entre dos. Sin nota de Lighthouse: causas, no una puntuación.",
           },
         ],
       },

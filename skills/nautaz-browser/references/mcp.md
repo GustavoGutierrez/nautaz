@@ -142,8 +142,8 @@ client sends no handshake: every request carries its version and capabilities in
 - Sequential: one call at a time, client timeout 20 s per call, no streaming. It cannot read
   `notifications/cancelled` while a call is running; cancel with `nautaz cli cancel '{"space":"SP"}'` from another
   process. Unix-first.
-- The catalog (`tools/list`) is 14 472 B of JSON (~3.6k tokens; 21.7 KB before spec 021, cap
-  14 850 B), much smaller than loading every reference here. Plan steps list their field names
+- The catalog (`tools/list`) is 14 957 B of JSON (~3.7k tokens; 21.7 KB before spec 021, cap
+  15 000 B), much smaller than loading every reference here. Plan steps list their field names
   only: they take the fields of the `act`/`observe` action of the same name. The `canopy`,
   `cookies` and `group` objects list only the actions that tool may send.
 
@@ -166,6 +166,12 @@ client sends no handshake: every request carries its version and capabilities in
   and `…Dropped: 0` counters.
 - `detail:"full"` (MCP-only argument, never sent to the daemon) returns the daemon JSON
   unchanged; use it when a script needs `path` or `rect.x`.
+- `inspect console` (spec 051): a `stack` keeps every frame's URL, line, column, function and
+  original position, but the source `snippet` only on the first frame that has one (the line
+  that threw). `detail` does not apply; the CLI gives every snippet.
+- `inspect heap` (spec 051 D4): only `space`, `action`, `id`, `name`, `path`, `bytes`,
+  `takenAtMs`, `summary`, `comparison`, `snapshots`, `before`, `after` — the summary and the
+  file path, never the snapshot.
 - `observe screenshot` returns the PNG path; `inline:true` also returns the image as MCP
   `image` content (`image/png`, ≤ 2 MiB; above that `inlineSkipped` says why: use `clip`/`element`).
 
@@ -247,7 +253,8 @@ are rejected inside it. The arguments are validated like the daemon does before 
 
 `space`, `steps` (required), `lease`, `deadlineMs`, `stopOnError`, `variables` (string values
 only) → `plan`. Same step ops as `commands.md` § plan (including `expect`, `route`/`emulation`
-since spec 032 — with the simulations and `clear` since spec 043 — and `audit` with `assert`),
+since spec 032 — with the simulations and `clear` since spec 043 —, `audit` with `assert` and
+`insights` with `rules`/`save`/`against`/`limit` since spec 051),
 except `evaluate`: a `run` with an `evaluate` step (or `allowEvaluate`) is rejected with `-32602`.
 The `check` of an audit finding (`{"op":"audit","rules":[…],"scope":{…},"assert":true}`) and of a
 `canopy style` read (`{"op":"canopy","action":"style",…,"expect":{…}}`) is a step as returned:
@@ -263,9 +270,11 @@ the details: `{"error":{"code","message","details":{"reason","expected","actual"
 | `capabilities` | — | `capabilities` (`profile` is an old alias, not in the schema) |
 | `status`, `navigation` | `space`, `detail` | `status` |
 | `resources` | `space`, `since`, `limit`, `type`, `status`, `urlContains` | `resources` with `summaryOnly:true` forced (no records, no `cursor`) |
-| `console` | `space`, `since`, `limit`, `level`, `clear` | `console` |
+| `console` | `space`, `since`, `limit`, `level`, `clear` | `console` (stacks compacted; `sourceMaps.dir` is CLI-only, refused with `-32602`: it reads local files) |
 | `assets`, `frames` | `space` | `assets`, `frames` |
 | `metrics` | `space`, `scope` (default `all`), `since`, `limit` | `metrics` |
+| `insights` | `space`, `rules`, `save`, `against`, `crux`, `formFactor`, `limit` (flat; the last five are accepted but not in the schema) | `insights` (spec 051: findings with evidence, savings, hint; LCP/CLS/INP attribution; no lease) |
+| `heap` | `space`, `lease`, `heap` (object: `action` `list`, `compare` + `before`/`after`/`top`, or `snapshot` + `name`/`top`) | `heap` (spec 051: answer reduced to summary + path; `snapshot` only works if the user already set `policy {"heap":"allow"}` with the CLI, otherwise `POLICY_DENY`) |
 | `memory` | `space?` | `memory` (app total + per-space process RAM) |
 | `activity` | `space`, `limit`, `since`, `kinds` | `activity` (commands answered + page events, never parameters) |
 | `connections` | — | `connections` `action:"list"` (spec 042-B: the daemon's clients with `client`, `via`, `state`, counters; this session is the row whose `client` is your host's name). List only |
@@ -287,7 +296,8 @@ before the daemon is called; `space`/`lease` inside the `canopy` object are reje
 ### Not exposed over MCP
 
 `state` with a `path` (only `name` inside the state folder, spec 033), `state` in `inspect` and
-in `run` plans, `policy.evaluate`/`policy.state` and `evaluate` plan steps (the agent
+in `run` plans, `policy.evaluate`/`policy.state`/`policy.heap` (spec 051: heap snapshots hold
+every string of the page) and `evaluate` plan steps (the agent
 cannot open evaluate for itself), `act` (F54 composite), `consent accept` (accepting cookies and
 marketing is the user's decision; `reject` is available), `crux` (needs a key from the environment
 and external network), `connections` `pause`/`resume`/`revoke` (spec 042-B: an agent must never
@@ -328,6 +338,10 @@ returned by id 10); 19 and 20 show the shape of other calls.
 {"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"act","arguments":{"action":"touch","space":"SP","gesture":{"kind":"tap","x":100,"y":150}}}}
 {"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"console","space":"SP","level":"error"}}}
 {"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"metrics","space":"SP","scope":"page"}}}
+{"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"insights","space":"SP","save":"before"}}}
+{"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"insights","space":"SP","against":"before"}}}
+{"jsonrpc":"2.0","id":53,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"heap","space":"SP","heap":{"action":"compare","before":"before","after":"after"}}}}
+{"jsonrpc":"2.0","id":54,"method":"tools/call","params":{"name":"run","arguments":{"space":"SP","steps":[{"op":"insights","rules":["lcpBreakdown"],"as":"perf"}]}}}
 {"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"memory"}}}
 {"jsonrpc":"2.0","id":37,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"artifacts"}}}
 {"jsonrpc":"2.0","id":38,"method":"tools/call","params":{"name":"inspect","arguments":{"action":"artifacts","brand":"*"}}}

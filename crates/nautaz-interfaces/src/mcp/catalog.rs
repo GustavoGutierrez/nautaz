@@ -627,6 +627,8 @@ const STEP_FIELDS: &[&str] = &[
     "state",
     "properties",
     "expect",
+    "save",
+    "against",
 ];
 
 fn run() -> Value {
@@ -657,6 +659,7 @@ fn run() -> Value {
             "route",
             "emulation",
             "audit",
+            "insights",
         ]),
     );
     step.insert("as".into(), string());
@@ -700,9 +703,11 @@ fn inspect() -> Value {
             "console",
             "assets",
             "metrics",
+            "insights",
             "frames",
             "evidence",
             "memory",
+            "heap",
             "activity",
             "canopy",
             "cookies",
@@ -760,12 +765,12 @@ fn inspect() -> Value {
             &["sources", "default", "list"],
         ),
     );
-    for key in ["route", "record", "har", "trace", "storage"] {
+    for key in ["route", "record", "har", "trace", "storage", "heap"] {
         properties.insert(key.into(), params_schema());
     }
     tool(
         "inspect",
-        "Diagnostics: capabilities, status, resources, console (clear:true empties it), assets, frames, lab metrics, memory, activity, connections (clients of the daemon), evidence (evidenceAction), artifacts (folders; brand \"*\" or an id: report brands) and reads of canopy, cookies, route, record, har, trace, storage (object of that name; values redacted).",
+        "Diagnostics: capabilities, status, resources, console (clear:true empties it), assets, frames, lab metrics, insights (causes and fixes; rules, save, against, crux), memory, activity, connections, evidence (evidenceAction), artifacts (folders; brand \"*\" or an id: report brands) and reads of canopy, cookies, route, record, har, trace, storage, heap (object of that name; values redacted).",
         Value::Object(properties),
         &["action"],
         Hints {

@@ -37,7 +37,14 @@ pub(crate) fn timeline() -> Value {
              "effects": true, "navigationId": 1, "snapshot": {"dropped": "maxSnapshotBytes"}},
             {"seq": 5, "tMs": 700, "atMs": 0, "kind": "console", "data": {"level": "error",
              "message": "Uncaught <b>TypeError</b>: x is undefined", "source": "http://127.0.0.1:8080/app.js?key=abc",
-             "line": 12, "monotonicMs": 99, "truncated": false}},
+             "line": 12, "monotonicMs": 99, "truncated": false,
+             "stack": {"kind": "exception", "message": "TypeError: x is undefined", "frames": [
+               {"url": "http://127.0.0.1:8080/app.js", "line": 1, "column": 812, "function": "t",
+                "original": {"source": "src/cart/total.ts", "line": 42, "column": 9, "name": "cartTotal",
+                  "snippet": {"startLine": 41, "highlight": 42,
+                    "lines": ["const items = cart.items;", "return x.price * items.length; // PRIVATE-SOURCE", "}"]}}},
+               {"url": "http://127.0.0.1:8080/vendor.js", "line": 3, "column": 5, "function": "",
+                "unresolved": "notFound"}]}}},
             {"seq": 6, "tMs": 800, "atMs": START_MS + 800, "kind": "command", "op": "expect",
              "args": {"assert": {"kind": "screenshot", "baseline": "home"}}, "ok": false,
              "code": "EXPECT_FAILED", "durationMs": 900, "effects": false, "navigationId": 1,
@@ -70,7 +77,31 @@ pub(crate) fn timeline() -> Value {
              "args": {"x": 10, "y": 20}, "ok": false, "code": "TARGET_OBSCURED", "durationMs": 30,
              "effects": true, "navigationId": 2, "frame": "../../etc/passwd"},
             {"seq": 9, "tMs": 2_100, "atMs": START_MS + 2_100, "kind": "fileChooser",
-             "data": {"files": ["contrato-secreto.pdf"], "result": "accepted"}}
+             "data": {"files": ["contrato-secreto.pdf"], "result": "accepted"}},
+            {"seq": 10, "tMs": 2_200, "atMs": START_MS + 2_200, "kind": "command", "op": "insights",
+             "args": {"save": "before"}, "ok": true, "code": "OK", "durationMs": 40, "effects": false,
+             "navigationId": 2,
+             "data": {"traced": false, "findingsOmitted": 0,
+               "attribution": {
+                 "lcp": {"available": true, "lcpMs": 2610.0, "kind": "image", "cached": false,
+                   "element": {"ref": "r5", "role": "img", "name": "Hero", "selector": "img.hero"},
+                   "url": "http://127.0.0.1:8080/hero.jpg",
+                   "phases": {"ttfbMs": 300.0, "loadDelayMs": 110.0, "loadTimeMs": 1800.0, "renderDelayMs": 400.0},
+                   "dominantPhase": "loadTime"},
+                 "cls": {"available": true, "value": 0.21, "shiftCount": 2, "unattributed": 0.0,
+                   "elements": [{"element": {"selector": "div.promo"}, "score": 0.21, "shifts": 2}]},
+                 "inp": {"available": false, "reason": "no interaction"}},
+               "findings": [
+                 {"id": "lcpBreakdown:0123456789ab", "rule": "lcpBreakdown", "metric": "lcp",
+                  "element": {"selector": "img.hero"},
+                  "evidence": {"lcpMs": 2610, "dominantPhase": "loadTime", "loadTimeMs": 1800},
+                  "estimatedSavingsMs": 1200.0,
+                  "hint": "The LCP resource takes long to download: serve a smaller or better compressed image (responsive sizes, AVIF/WebP) from a closer origin."},
+                 {"id": "imageDelivery:ba9876543210", "rule": "imageDelivery", "metric": "lcp",
+                  "element": {"role": "img", "name": "Hero"},
+                  "evidence": {"natural": [3000, 2000], "displayed": [600, 400]},
+                  "estimatedSavingsBytes": 412000,
+                  "hint": "The image is larger than its box: serve a size close to the displayed one (srcset/sizes) in a modern format."}]}}
         ]
     })
 }

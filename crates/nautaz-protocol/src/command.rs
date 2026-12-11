@@ -391,6 +391,9 @@ pub enum Command {
         /// Spec 027: `allow` (default) | `deny` `state save/load`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<String>,
+        /// Spec 051 (H04): `deny` (default) | `allow` heap snapshots. Never over MCP.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heap: Option<String>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -506,6 +509,14 @@ pub enum Command {
         limit: u32,
         #[serde(default)]
         clear: bool,
+        /// Spec 051 (E02/E03): a local folder to read source maps and original sources
+        /// from for the stacks of this reading (absolute; files directly in it).
+        #[serde(
+            rename = "sourceMaps",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        source_maps: Option<SourceMapOptions>,
     },
     #[serde(rename = "assets")]
     Assets { space: String },
@@ -604,6 +615,12 @@ pub enum Command {
     /// Spec 027: restricted JavaScript in an isolated world (double key, deny by default).
     #[serde(rename = "evaluate")]
     Evaluate(Box<EvaluateQuery>),
+    /// Spec 051 (I04): performance insights of one space (read-only, no lease).
+    #[serde(rename = "insights")]
+    Insights(Box<InsightsQuery>),
+    /// Spec 051 (H01/H02): JavaScript heap snapshots (`snapshot` needs `policy heap`).
+    #[serde(rename = "heap")]
+    Heap(Box<HeapQuery>),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -966,6 +983,8 @@ impl Command {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
+            Self::Insights(query) => query.validate()?,
+            Self::Heap(query) => query.validate()?,
             Self::Wait {
                 condition,
                 timeout_ms,
@@ -1098,8 +1117,12 @@ impl Command {
                 routes,
                 evaluate,
                 state,
+                heap,
                 ..
             } => {
+                if let Some(heap) = heap {
+                    HeapPolicy::parse(heap)?;
+                }
                 if let Some(routes) = routes {
                     RoutePolicy::parse(routes)?;
                 }
@@ -1109,13 +1132,14 @@ impl Command {
                 if let Some(state) = state {
                     StatePolicy::parse(state)?;
                 }
-                let only_routes = (routes.is_some() || evaluate.is_some() || state.is_some())
-                    && dialogs.is_none()
-                    && dialog_timeout_ms.is_none()
-                    && popups.is_none()
-                    && downloads.is_none()
-                    && download_max_bytes.is_none()
-                    && download_quota_bytes.is_none();
+                let only_routes =
+                    (routes.is_some() || evaluate.is_some() || state.is_some() || heap.is_some())
+                        && dialogs.is_none()
+                        && dialog_timeout_ms.is_none()
+                        && popups.is_none()
+                        && downloads.is_none()
+                        && download_max_bytes.is_none()
+                        && download_quota_bytes.is_none();
                 if !only_routes {
                     validate_policy_patch(
                         dialogs.as_deref(),
@@ -1240,7 +1264,15 @@ impl Command {
                     ));
                 }
             }
-            Self::Console { level, limit, .. } => {
+            Self::Console {
+                level,
+                limit,
+                source_maps,
+                ..
+            } => {
+                if let Some(options) = source_maps {
+                    options.validate()?;
+                }
                 if !(1..=MAX_CONSOLE_MESSAGES as u32).contains(limit) {
                     return Err(CommandError::invalid_argument(format!(
                         "console limit must be 1..={MAX_CONSOLE_MESSAGES}"
@@ -1451,6 +1483,7 @@ impl Command {
                 | Self::Snapshot { .. }
                 | Self::Find(_)
                 | Self::Audit(_)
+                | Self::Insights(_)
                 | Self::Group(_)
                 | Self::Text(_)
                 | Self::Html(_)
@@ -1470,6 +1503,7 @@ impl Command {
             && !matches!(self, Self::Har(_))
             && !matches!(self, Self::Storage(query) if !query.requires_lease())
             && !matches!(self, Self::State(query) if !query.requires_lease())
+            && !matches!(self, Self::Heap(query) if !query.requires_lease())
     }
     /// Spec 019: the wire options of a `record` command (`None` for other commands).
     pub fn record_params(&self) -> RecordParams<'_> {
@@ -1542,6 +1576,7 @@ impl Command {
             Self::Storage(query) => query.lease.as_deref(),
             Self::State(query) => query.lease.as_deref(),
             Self::Evaluate(query) => query.lease.as_deref(),
+            Self::Heap(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1604,6 +1639,8 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Storage(query) => Some(&query.space),
         Command::State(query) => query.space(),
         Command::Evaluate(query) => Some(&query.space),
+        Command::Insights(query) => Some(&query.space),
+        Command::Heap(query) => Some(&query.space),
         _ => None,
     }
 }

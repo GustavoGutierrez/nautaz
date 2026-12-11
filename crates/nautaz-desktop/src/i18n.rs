@@ -314,6 +314,39 @@ pub enum Key {
     InsightsWaiting,
     LabHeading,
     LabNote,
+    InsightsHeading,
+    InsightsNote,
+    InsightsNone,
+    InsightsMore,
+    AttributionHeading,
+    InsightSaves,
+    ShiftsCount,
+    ShiftsOne,
+    PhaseLoadDelay,
+    PhaseLoadTime,
+    PhaseRenderDelay,
+    PhaseInputDelay,
+    PhaseProcessing,
+    PhasePresentation,
+    RuleLcpBreakdown,
+    RuleRenderBlocking,
+    RuleDocumentLatency,
+    RuleImageDelivery,
+    RuleClsCulprits,
+    RuleLongTasks,
+    RuleThirdParties,
+    RuleCacheHeaders,
+    HintLcpTtfb,
+    HintLcpLoadDelay,
+    HintLcpLoadTime,
+    HintLcpRenderDelay,
+    HintRenderBlocking,
+    HintDocumentLatency,
+    HintImageDelivery,
+    HintClsCulprits,
+    HintLongTask,
+    HintThirdParties,
+    HintCacheHeaders,
     FieldHeading,
     FieldNoKey,
     FieldInternal,
@@ -515,6 +548,8 @@ pub enum Key {
     ArtifactsHar,
     ArtifactsTraces,
     ArtifactsState,
+    /// Spec 051: heap snapshot folder (no row in Settings yet).
+    ArtifactsHeap,
     ArtifactsStateNote,
     ArtifactsDataHeading,
     ArtifactsViaFlag,
@@ -674,7 +709,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 599] = [
+    pub const ALL: [Key; 633] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -922,6 +957,39 @@ impl Key {
         Key::InsightsWaiting,
         Key::LabHeading,
         Key::LabNote,
+        Key::InsightsHeading,
+        Key::InsightsNote,
+        Key::InsightsNone,
+        Key::InsightsMore,
+        Key::AttributionHeading,
+        Key::InsightSaves,
+        Key::ShiftsCount,
+        Key::ShiftsOne,
+        Key::PhaseLoadDelay,
+        Key::PhaseLoadTime,
+        Key::PhaseRenderDelay,
+        Key::PhaseInputDelay,
+        Key::PhaseProcessing,
+        Key::PhasePresentation,
+        Key::RuleLcpBreakdown,
+        Key::RuleRenderBlocking,
+        Key::RuleDocumentLatency,
+        Key::RuleImageDelivery,
+        Key::RuleClsCulprits,
+        Key::RuleLongTasks,
+        Key::RuleThirdParties,
+        Key::RuleCacheHeaders,
+        Key::HintLcpTtfb,
+        Key::HintLcpLoadDelay,
+        Key::HintLcpLoadTime,
+        Key::HintLcpRenderDelay,
+        Key::HintRenderBlocking,
+        Key::HintDocumentLatency,
+        Key::HintImageDelivery,
+        Key::HintClsCulprits,
+        Key::HintLongTask,
+        Key::HintThirdParties,
+        Key::HintCacheHeaders,
         Key::FieldHeading,
         Key::FieldNoKey,
         Key::FieldInternal,
@@ -1120,6 +1188,7 @@ impl Key {
         Key::ArtifactsHar,
         Key::ArtifactsTraces,
         Key::ArtifactsState,
+        Key::ArtifactsHeap,
         Key::ArtifactsStateNote,
         Key::ArtifactsDataHeading,
         Key::ArtifactsViaFlag,
@@ -1700,6 +1769,63 @@ fn es(key: Key) -> &'static str {
         Key::LabNote => {
             "Medidos en esta sesión por el comando metrics; umbrales de web.dev. No son datos de usuarios reales."
         }
+        Key::InsightsHeading => "Hallazgos",
+        Key::InsightsNote => {
+            "Causas medidas en esta sesión por el comando insights, con el ahorro estimado solo cuando los datos lo permiten. No es una nota de Lighthouse: Nautaz señala causas, no puntúa la página."
+        }
+        Key::InsightsNone => "Ninguna regla salta en esta página.",
+        Key::InsightsMore => "{n} hallazgos más: nautaz cli insights los lista todos.",
+        Key::AttributionHeading => "Dónde se va el tiempo",
+        Key::InsightSaves => "ahorro estimado {n}",
+        Key::ShiftsCount => "{n} desplazamientos",
+        Key::ShiftsOne => "1 desplazamiento",
+        Key::PhaseLoadDelay => "Retraso de carga",
+        Key::PhaseLoadTime => "Carga",
+        Key::PhaseRenderDelay => "Retraso de render",
+        Key::PhaseInputDelay => "Retraso de entrada",
+        Key::PhaseProcessing => "Procesamiento",
+        Key::PhasePresentation => "Presentación",
+        Key::RuleLcpBreakdown => "Desglose del LCP",
+        Key::RuleRenderBlocking => "Recursos que bloquean el render",
+        Key::RuleDocumentLatency => "Latencia del documento",
+        Key::RuleImageDelivery => "Imagen mayor que su caja",
+        Key::RuleClsCulprits => "Elementos que desplazan el contenido",
+        Key::RuleLongTasks => "Tareas largas por script",
+        Key::RuleThirdParties => "Coste de terceros",
+        Key::RuleCacheHeaders => "Caché corta en recursos estáticos",
+        Key::HintLcpTtfb => {
+            "Casi todo el LCP es esperar al documento: acelera la respuesta del servidor, cachea el HTML o quita redirecciones."
+        }
+        Key::HintLcpLoadDelay => {
+            "El recurso del LCP empieza tarde: hazlo visible en el HTML, precárgalo o dale fetchpriority=\"high\", y no lo cargues en diferido."
+        }
+        Key::HintLcpLoadTime => {
+            "El recurso del LCP tarda en descargarse: sirve una imagen más pequeña o mejor comprimida (tamaños adaptables, AVIF/WebP) desde un origen más cercano."
+        }
+        Key::HintLcpRenderDelay => {
+            "El elemento del LCP se pinta tarde tras su recurso: reduce el CSS y los scripts que bloquean el render y las tareas largas del hilo principal."
+        }
+        Key::HintRenderBlocking => {
+            "Este recurso bloquea el primer pintado: incrusta el CSS crítico y carga el resto con media/preload, o añade async/defer al script."
+        }
+        Key::HintDocumentLatency => {
+            "El documento llega tarde: evita redirecciones, cachea o acelera la respuesta del servidor y comprime el HTML (gzip/br)."
+        }
+        Key::HintImageDelivery => {
+            "La imagen es mayor que su caja: sirve un tamaño cercano al mostrado (srcset/sizes) en un formato moderno."
+        }
+        Key::HintClsCulprits => {
+            "Este elemento se mueve después de mostrarse: resérvale el espacio (width/height, aspect-ratio, min-height) y no insertes contenido encima."
+        }
+        Key::HintLongTask => {
+            "Este script mantiene ocupado el hilo principal: divide el trabajo (cede con scheduler.yield/setTimeout), aplázalo o pásalo a un worker."
+        }
+        Key::HintThirdParties => {
+            "Un tercero cuesta bytes y tiempo del hilo principal: cárgalo cuando la página ya sea interactiva, usa una fachada o quítalo."
+        }
+        Key::HintCacheHeaders => {
+            "Este archivo estático se vuelve a descargar en la próxima visita: sírvelo con un Cache-Control max-age largo (y un nombre de archivo versionado)."
+        }
         Key::FieldHeading => "Datos de campo (CrUX)",
         Key::FieldNoKey => {
             "Sin NAUTAZ_CRUX_API_KEY configurada: no se consulta CrUX. Nunca se consulta automáticamente."
@@ -1960,6 +2086,7 @@ fn es(key: Key) -> &'static str {
         Key::ArtifactsHar => "Archivos HAR",
         Key::ArtifactsTraces => "Trazas",
         Key::ArtifactsState => "Archivos de estado",
+        Key::ArtifactsHeap => "Instantáneas del heap",
         Key::ArtifactsStateNote => "Guarda sesiones (cookies): nunca se borra sola.",
         Key::ArtifactsDataHeading => "Otros datos",
         Key::ArtifactsViaFlag => "Opción {n}",
@@ -2444,6 +2571,41 @@ fn en(key: Key) -> &'static str {
         Key::LabNote => {
             "Measured in this session by the metrics command; web.dev thresholds. Not real-user data."
         }
+        Key::InsightsHeading => "Findings",
+        Key::InsightsNote => {
+            "Causes measured in this session by the insights command, with an estimated saving only when the data give one. Not a Lighthouse score: Nautaz names causes, it does not grade the page."
+        }
+        Key::InsightsNone => "No rule fires on this page.",
+        Key::InsightsMore => "{n} more findings: nautaz cli insights lists them all.",
+        Key::AttributionHeading => "Where the time goes",
+        Key::InsightSaves => "estimated saving {n}",
+        Key::ShiftsCount => "{n} shifts",
+        Key::ShiftsOne => "1 shift",
+        Key::PhaseLoadDelay => "Load delay",
+        Key::PhaseLoadTime => "Load",
+        Key::PhaseRenderDelay => "Render delay",
+        Key::PhaseInputDelay => "Input delay",
+        Key::PhaseProcessing => "Processing",
+        Key::PhasePresentation => "Presentation",
+        Key::RuleLcpBreakdown => "LCP breakdown",
+        Key::RuleRenderBlocking => "Render-blocking resources",
+        Key::RuleDocumentLatency => "Document latency",
+        Key::RuleImageDelivery => "Oversized image",
+        Key::RuleClsCulprits => "Layout shift culprits",
+        Key::RuleLongTasks => "Long tasks by script",
+        Key::RuleThirdParties => "Third-party cost",
+        Key::RuleCacheHeaders => "Short cache lifetime",
+        Key::HintLcpTtfb => nautaz_protocol::InsightHint::LcpTtfb.en(),
+        Key::HintLcpLoadDelay => nautaz_protocol::InsightHint::LcpLoadDelay.en(),
+        Key::HintLcpLoadTime => nautaz_protocol::InsightHint::LcpLoadTime.en(),
+        Key::HintLcpRenderDelay => nautaz_protocol::InsightHint::LcpRenderDelay.en(),
+        Key::HintRenderBlocking => nautaz_protocol::InsightHint::RenderBlocking.en(),
+        Key::HintDocumentLatency => nautaz_protocol::InsightHint::DocumentLatency.en(),
+        Key::HintImageDelivery => nautaz_protocol::InsightHint::ImageDelivery.en(),
+        Key::HintClsCulprits => nautaz_protocol::InsightHint::ClsCulprits.en(),
+        Key::HintLongTask => nautaz_protocol::InsightHint::LongTask.en(),
+        Key::HintThirdParties => nautaz_protocol::InsightHint::ThirdParties.en(),
+        Key::HintCacheHeaders => nautaz_protocol::InsightHint::CacheHeaders.en(),
         Key::FieldHeading => "Field data (CrUX)",
         Key::FieldNoKey => {
             "NAUTAZ_CRUX_API_KEY is not set: CrUX is not queried. It is never queried automatically."
@@ -2698,6 +2860,7 @@ fn en(key: Key) -> &'static str {
         Key::ArtifactsHar => "HAR files",
         Key::ArtifactsTraces => "Traces",
         Key::ArtifactsState => "State files",
+        Key::ArtifactsHeap => "Heap snapshots",
         Key::ArtifactsStateNote => "Holds sessions (cookies); never pruned.",
         Key::ArtifactsDataHeading => "Other data",
         Key::ArtifactsViaFlag => "Option {n}",

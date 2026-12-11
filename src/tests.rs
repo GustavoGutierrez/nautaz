@@ -2982,7 +2982,7 @@ fn f36_page_events_are_bounded_and_visible_in_status() {
             "dialogs":"manual","dialogTimeoutMs":30000,"popups":"child",
             "downloads":"deny","downloadMaxBytes":DEFAULT_DOWNLOAD_MAX_BYTES,
             "downloadQuotaBytes":DEFAULT_DOWNLOAD_QUOTA_BYTES,
-            "routes":"deny","evaluate":"deny","state":"allow"
+            "routes":"deny","evaluate":"deny","state":"allow","heap":"deny"
         })
     );
 }
@@ -3605,6 +3605,7 @@ fn f38_harvest_appends_only_new_events_and_counts_misses() {
             message: "hi".into(),
             timestamp_ms: 7,
             truncated: false,
+            ..ConsoleMessage::default()
         },
         ConsoleMessage {
             level: "error".into(),
@@ -3613,6 +3614,7 @@ fn f38_harvest_appends_only_new_events_and_counts_misses() {
             message: "boom".into(),
             timestamp_ms: 8,
             truncated: false,
+            ..ConsoleMessage::default()
         },
     ];
     let status = json!({

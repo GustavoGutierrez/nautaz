@@ -116,6 +116,8 @@ fn finish_call(era: Era, shape: Shape, result: Result<Value, ToolError>) -> Valu
         Shape::Snapshot => compact::compact_snapshot(value),
         Shape::Status => compact::compact_status(value),
         Shape::Find => compact::compact_find(value),
+        Shape::Console => compact::compact_console(value),
+        Shape::Heap => nautaz_protocol::heap_mcp_view(&value),
         Shape::Screenshot { inline } => {
             if inline {
                 image = compact::screenshot_image(&mut value);
@@ -1061,9 +1063,10 @@ fn map_environment(
     }
     params.insert("space".into(), json!(require_str(args, "space")?));
     copy(args, &mut params, &["lease"]);
-    // Spec 027 (D5): the agent cannot open evaluate or change the state policy itself.
+    // Spec 027 (D5): the agent cannot open evaluate or change the state policy itself;
+    // spec 051 (D4): nor allow heap snapshots.
     if command == "policy" {
-        for key in ["evaluate", "state"] {
+        for key in nautaz_protocol::MCP_FORBIDDEN_POLICY_KEYS {
             if params.contains_key(key) {
                 return Err(invalid(format!(
                     "policy.{key} is not available over MCP; only the user sets it with `nautaz cli policy`"
@@ -1472,6 +1475,14 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "har" => return map_environment(args, "har", false),
         "trace" => return map_environment(args, "trace", false),
         "storage" => return map_environment(args, "storage", false),
+        // Spec 051 (D4): heap list/compare, and snapshot only when the user already set
+        // `policy heap:"allow"` (the daemon checks it and the lease); the answer is the
+        // summary and the file path, never the snapshot.
+        "heap" => {
+            let mut call = map_environment(args, "heap", false)?;
+            call.shape = Shape::Heap;
+            return Ok(call);
+        }
         "state" => return Err(state_not_over_mcp()),
         // Spec 042-B: the connections of the daemon, list only. Pausing, resuming or
         // revoking a connection is the user's control: an agent never disables another agent.
@@ -1538,7 +1549,23 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             )?;
             params.insert("space".into(), json!(require_str(args, "space")?));
             copy(args, &mut params, &["since", "limit", "level", "clear"]);
+            // Spec 051: stacks resolved by same-origin/inline source maps; a local
+            // `sourceMaps.dir` reads the user's files and stays with the CLI.
+            shape = Shape::Console;
             "console"
+        }
+        // Spec 051 (I04–I06, D4): performance findings with their cause; read-only.
+        "insights" => {
+            const KEYS: [&str; 6] = ["crux", "formFactor", "rules", "save", "against", "limit"];
+            let mut allowed = vec!["action", "space"];
+            allowed.extend(KEYS);
+            ensure_allowed(args, &allowed)?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            copy(args, &mut params, &KEYS);
+            serde_json::from_value::<nautaz_protocol::InsightsQuery>(Value::Object(params.clone()))
+                .map_err(|error| invalid(format!("insights: {error}")))?
+                .validate()?;
+            "insights"
         }
         "assets" | "frames" => {
             ensure_allowed(args, &["action", "space"])?;
@@ -2833,8 +2860,9 @@ mod tests {
             )
             .is_err()
         );
-        // The agent cannot open the door itself: no policy.evaluate/state over MCP.
-        for key in ["evaluate", "state"] {
+        // The agent cannot open the door itself: no policy.evaluate/state (spec 051: nor
+        // heap) over MCP.
+        for key in ["evaluate", "state", "heap"] {
             let error = map_tool_call(
                 "act",
                 &json!({"action":"policy","space":"s","policy":{key:"allow"}}),
@@ -3353,6 +3381,10 @@ mod tests {
         // canopy action enums) adds 98: 14 803 bytes, so the cap rises to 14 850.
         // Spec 050 (inspect `captureSnapshots`) adds 38: 14 841 bytes, under the same cap;
         // `maxSnapshots`/`maxSnapshotBytes` are accepted but not listed (defaults fit).
+        // Spec 051 (D4: inspect `insights` and `heap` with its `heap` object, one clause in
+        // the inspect description, run `insights` steps with `save`/`against`) adds 116:
+        // 14 957 bytes, so the cap rises to 15 000. `crux`, `formFactor`, `rules`, `save`
+        // and `against` of insights are top-level inspect fields left unlisted (described).
         for tool in tool_definitions().as_array().unwrap() {
             println!(
                 "{} {}",
@@ -3361,7 +3393,7 @@ mod tests {
             );
         }
         println!("tools/list {legacy}");
-        assert!(legacy <= 14_850, "tools/list is {legacy} bytes");
+        assert!(legacy <= 15_000, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
@@ -3534,5 +3566,109 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(crate::connect::observed::enabled(None));
         assert!(!crate::connect::observed::enabled(Some("0")));
+    }
+
+    #[test]
+    fn s051_insights_and_heap_over_inspect() {
+        let call = map_tool_call(
+            "inspect",
+            &json!({"action":"insights","space":"s","rules":["lcpBreakdown"],"save":"before"}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "insights");
+        assert_eq!(
+            call.params.unwrap(),
+            json!({"space":"s","rules":["lcpBreakdown"],"save":"before"})
+        );
+        for bad in [
+            json!({"action":"insights"}),
+            json!({"action":"insights","space":"s","rules":["nope"]}),
+            json!({"action":"insights","space":"s","formFactor":"PHONE"}),
+            json!({"action":"insights","space":"s","lease":"L"}),
+        ] {
+            assert!(map_tool_call("inspect", &bad).is_err(), "{bad}");
+        }
+        let list = map_tool_call(
+            "inspect",
+            &json!({"action":"heap","space":"s","heap":{"action":"list"}}),
+        )
+        .unwrap();
+        assert_eq!(list.method, "heap");
+        assert_eq!(list.shape, Shape::Heap);
+        let compare = map_tool_call(
+            "inspect",
+            &json!({"action":"heap","space":"s","heap":{"action":"compare","before":"a","after":"b"}}),
+        )
+        .unwrap();
+        assert_eq!(compare.params.unwrap()["before"], "a");
+        // A snapshot goes to the daemon (policy and lease are checked there).
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"heap","space":"s","lease":"L","heap":{"action":"snapshot"}}),
+            )
+            .is_ok()
+        );
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"heap","space":"s","heap":{"action":"compare","before":"a"}}),
+            )
+            .is_err()
+        );
+        // The policy that allows snapshots is never set by an agent.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"policy","space":"s","policy":{"heap":"allow"}}),
+            )
+            .is_err()
+        );
+        assert!(action_enum("inspect").contains(&json!("insights")));
+        assert!(action_enum("inspect").contains(&json!("heap")));
+        // The MCP view keeps the summary and the path, nothing else of the answer.
+        let view = finish_call(
+            Era::Modern,
+            Shape::Heap,
+            Ok(
+                json!({"space":"s","action":"snapshot","id":"h1","path":"/a/h1.heapsnapshot",
+                      "summary":{"nodeCount":3},"strings":["SECRET"]}),
+            ),
+        );
+        let text = view.to_string();
+        assert!(text.contains("nodeCount") && text.contains("h1.heapsnapshot"));
+        assert!(!text.contains("SECRET"), "{text}");
+    }
+
+    #[test]
+    fn s051_console_keeps_one_snippet_per_stack_and_no_local_maps() {
+        let call = map_tool_call("inspect", &json!({"action":"console","space":"s"})).unwrap();
+        assert_eq!(call.shape, Shape::Console);
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"console","space":"s","sourceMaps":{"dir":"/home/u/src"}}),
+            )
+            .is_err()
+        );
+        let snippet = json!({"startLine": 40, "highlight": 42, "lines": ["a", "b", "c"]});
+        let frame = |line: u32| {
+            json!({"url": "https://shop.test/app.min.js", "line": 1, "column": line,
+                   "function": "f", "original": {"source": "src/cart.ts", "line": line,
+                   "column": 3, "snippet": snippet}})
+        };
+        let value = compact::compact_console(json!({"records": [
+            {"level": "error", "message": "Uncaught Error: x",
+             "stack": {"kind": "exception", "message": "Error: x",
+                       "frames": [frame(42), frame(10), {"url": "u", "line": 1, "column": 1,
+                                  "function": "g", "unresolved": "notFound"}]}},
+            {"level": "log", "message": "hola"}
+        ]}));
+        let frames = &value["records"][0]["stack"]["frames"];
+        assert_eq!(frames[0]["original"]["snippet"]["highlight"], 42);
+        assert!(frames[1]["original"].get("snippet").is_none());
+        assert_eq!(frames[1]["original"]["line"], 10);
+        assert_eq!(frames[2]["unresolved"], "notFound");
+        assert_eq!(value["records"][1]["message"], "hola");
     }
 }

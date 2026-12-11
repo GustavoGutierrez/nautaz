@@ -28,6 +28,11 @@ pub enum Shape {
     Find,
     /// Screenshot; `inline` attaches the PNG as `image` content.
     Screenshot { inline: bool },
+    /// Spec 051 (E01–E03): console records; a stack keeps the source snippet of its
+    /// first resolved frame only (where it threw), the other frames their positions.
+    Console,
+    /// Spec 051 (D4/H04): a `heap` answer reduced to the summary and the file path.
+    Heap,
 }
 
 /// Compact view of a `snapshot` result.
@@ -296,6 +301,35 @@ pub fn base64(bytes: &[u8]) -> String {
         });
     }
     out
+}
+
+/// Spec 051: compact view of a `console` result. Every frame keeps its URL, line, column,
+/// function and original position; only the first frame with an original snippet keeps
+/// it (the line that threw), so a deep stack does not repeat seven lines per frame.
+pub fn compact_console(mut value: Value) -> Value {
+    let Some(records) = value.get_mut("records").and_then(Value::as_array_mut) else {
+        return value;
+    };
+    for record in records {
+        let Some(frames) = record
+            .pointer_mut("/stack/frames")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let mut kept = false;
+        for frame in frames {
+            if let Some(original) = frame.get_mut("original").and_then(Value::as_object_mut)
+                && original.contains_key("snippet")
+            {
+                if kept {
+                    original.remove("snippet");
+                }
+                kept = true;
+            }
+        }
+    }
+    value
 }
 
 #[cfg(test)]

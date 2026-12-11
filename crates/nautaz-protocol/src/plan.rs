@@ -193,6 +193,10 @@ pub enum PlanStep {
     /// Spec 043 R06 (043-C): read-only `audit`; with `assert:true` a failing rule fails the
     /// step (`EXPECT_FAILED`). The scope's role/name/text/selector accept `${name}`.
     Audit(Box<AuditQuery>),
+    /// Spec 051 (I04/I06): read-only `insights`; `save`/`against` compare two readings
+    /// of the same run (before/after a fix). No `heap` step: a snapshot holds every string
+    /// of the page and needs the user's policy, so it stays an explicit command.
+    Insights(Box<InsightsQuery>),
     /// Spec 027: restricted `evaluate` with the plan's space and lease. Only with the plan's
     /// `allowEvaluate:true`; the code is never interpolated (`${}` is JavaScript syntax).
     Evaluate(Box<EvaluateQuery>),
@@ -256,6 +260,7 @@ impl PlanStep {
             Self::Canopy(_) => "canopy",
             Self::Expect(_) => "expect",
             Self::Audit(_) => "audit",
+            Self::Insights(_) => "insights",
             Self::Evaluate(_) => "evaluate",
             Self::Route(_) => "route",
             Self::Emulation(_) => "emulation",
@@ -289,6 +294,7 @@ impl PlanStep {
             Self::Canopy(query) => query.as_var.as_deref(),
             Self::Expect(query) => query.as_var.as_deref(),
             Self::Audit(query) => query.as_var.as_deref(),
+            Self::Insights(query) => query.as_var.as_deref(),
             Self::Evaluate(query) => query.as_var.as_deref(),
             Self::Route(_) => None,
             Self::Emulation(step) => step.as_var.as_deref(),
@@ -307,6 +313,7 @@ impl PlanStep {
             Self::Canopy(query) => Some(&query.space),
             Self::Expect(query) => Some(&query.space),
             Self::Audit(query) => Some(&query.space),
+            Self::Insights(query) => Some(&query.space),
             Self::Evaluate(query) => Some(&query.space),
             Self::Route(query) => Some(&query.space),
             _ => None,
@@ -389,6 +396,7 @@ impl PlanStep {
                 }
                 Self::Audit(query)
             }
+            Self::Insights(query) => Self::Insights(query.clone()),
             Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Route(query) => Self::Route(Box::new(
                 map_route_strings(
@@ -620,6 +628,11 @@ impl PlanStep {
                 ..query.clone()
             }),
             Self::Audit(query) => Command::Audit(Box::new(AuditQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..(**query).clone()
+            })),
+            Self::Insights(query) => Command::Insights(Box::new(InsightsQuery {
                 space: space.to_string(),
                 as_var: None,
                 ..(**query).clone()
@@ -964,6 +977,7 @@ impl PlanStep {
                 }
                 Self::Audit(query)
             }
+            Self::Insights(query) => Self::Insights(query.clone()),
             Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Route(query) => Self::Route(Box::new(map_route_strings(
                 query,
@@ -1405,6 +1419,7 @@ pub fn plan_step_has_effects(step: &PlanStep) -> bool {
             | PlanStep::Screenshot { .. }
             | PlanStep::Expect(_)
             | PlanStep::Audit(_)
+            | PlanStep::Insights(_)
     ) && !matches!(step, PlanStep::Canopy(query) if !query.requires_lease())
 }
 

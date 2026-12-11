@@ -9,6 +9,8 @@
 //!   assertion (`expect kind:"screenshot"`), counted as screenshots.
 //! - `<artifacts>/har/*.har` and `<artifacts>/traces/*.json`: spec 032 `har` exports and
 //!   `trace` files (one unit per file, own quotas).
+//! - `<artifacts>/heap/<uuid>.heapsnapshot`: spec 051 heap snapshots (one unit per file,
+//!   own quota).
 //!
 //! Visual references (`<screenshots>/baselines/` or the configured baselines folder) are
 //! never measured or pruned: they are the user's, versioned with the project
@@ -32,6 +34,7 @@ pub const ENV_QUOTA_RECORDINGS: &str = "NAUTAZ_QUOTA_RECORDINGS_BYTES";
 pub const ENV_QUOTA_EVIDENCE: &str = "NAUTAZ_QUOTA_EVIDENCE_BYTES";
 pub const ENV_QUOTA_HAR: &str = "NAUTAZ_QUOTA_HAR_BYTES";
 pub const ENV_QUOTA_TRACES: &str = "NAUTAZ_QUOTA_TRACES_BYTES";
+pub const ENV_QUOTA_HEAP: &str = "NAUTAZ_QUOTA_HEAP_BYTES";
 
 /// Spec 019: room for one maximum-length recording (4 GiB) plus other artifacts.
 pub const DEFAULT_QUOTA_ARTIFACTS: u64 = 6 * 1024 * 1024 * 1024;
@@ -45,6 +48,8 @@ pub const DEFAULT_BASELINES_SUBDIR: &str = "baselines";
 pub const DEFAULT_QUOTA_HAR: u64 = 256 * 1024 * 1024;
 /// Spec 032: room for five maximum-size (200 MiB) traces.
 pub const DEFAULT_QUOTA_TRACES: u64 = 1024 * 1024 * 1024;
+/// Spec 051: room for four maximum-size (512 MiB) heap snapshots.
+pub const DEFAULT_QUOTA_HEAP: u64 = 2 * 1024 * 1024 * 1024;
 /// Units modified this recently are never pruned: they may still be written.
 pub const IN_USE_GUARD: Duration = Duration::from_secs(60);
 
@@ -59,6 +64,8 @@ pub enum Category {
     Har,
     /// Spec 032: `trace stop` files (own quota).
     Traces,
+    /// Spec 051: `heap snapshot` files (own quota).
+    Heap,
 }
 
 impl Category {
@@ -70,16 +77,18 @@ impl Category {
             Self::Pdf => "pdf",
             Self::Har => "har",
             Self::Traces => "traces",
+            Self::Heap => "heap",
         }
     }
 
-    pub const ALL: [Category; 6] = [
+    pub const ALL: [Category; 7] = [
         Category::Screenshots,
         Category::Recordings,
         Category::Evidence,
         Category::Pdf,
         Category::Har,
         Category::Traces,
+        Category::Heap,
     ];
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -108,11 +117,18 @@ pub struct Usage {
     pub pdf: u64,
     pub har: u64,
     pub traces: u64,
+    pub heap: u64,
 }
 
 impl Usage {
     pub fn total(&self) -> u64 {
-        self.screenshots + self.recordings + self.evidence + self.pdf + self.har + self.traces
+        self.screenshots
+            + self.recordings
+            + self.evidence
+            + self.pdf
+            + self.har
+            + self.traces
+            + self.heap
     }
 
     pub fn of(units: &[Unit]) -> Self {
@@ -125,6 +141,7 @@ impl Usage {
                 Category::Pdf => usage.pdf += unit.bytes,
                 Category::Har => usage.har += unit.bytes,
                 Category::Traces => usage.traces += unit.bytes,
+                Category::Heap => usage.heap += unit.bytes,
             }
         }
         usage
@@ -138,6 +155,7 @@ impl Usage {
             "pdf": self.pdf,
             "har": self.har,
             "traces": self.traces,
+            "heap": self.heap,
             "total": self.total(),
         })
     }
@@ -151,6 +169,8 @@ pub struct QuotaPolicy {
     pub evidence: u64,
     pub har: u64,
     pub traces: u64,
+    /// Spec 051 (`NAUTAZ_QUOTA_HEAP_BYTES`, read by [`QuotaPolicy::with_heap_env`]).
+    pub heap: u64,
 }
 
 impl Default for QuotaPolicy {
@@ -161,6 +181,7 @@ impl Default for QuotaPolicy {
             evidence: DEFAULT_QUOTA_EVIDENCE,
             har: DEFAULT_QUOTA_HAR,
             traces: DEFAULT_QUOTA_TRACES,
+            heap: DEFAULT_QUOTA_HEAP,
         }
     }
 }
@@ -188,7 +209,21 @@ impl QuotaPolicy {
             evidence: parse(ENV_QUOTA_EVIDENCE, evidence, DEFAULT_QUOTA_EVIDENCE)?,
             har: parse(ENV_QUOTA_HAR, har, DEFAULT_QUOTA_HAR)?,
             traces: parse(ENV_QUOTA_TRACES, traces, DEFAULT_QUOTA_TRACES)?,
+            heap: DEFAULT_QUOTA_HEAP,
         })
+    }
+
+    /// Spec 051: the heap snapshot quota from `NAUTAZ_QUOTA_HEAP_BYTES` (absent = default).
+    pub fn with_heap_env(mut self, heap: Option<&str>) -> Result<Self, String> {
+        self.heap = match heap.map(str::trim) {
+            None | Some("") => DEFAULT_QUOTA_HEAP,
+            Some(raw) => raw.parse::<u64>().map_err(|_| {
+                format!(
+                    "INVALID_ARGUMENT: {ENV_QUOTA_HEAP}={raw:?} must be a byte count (0 = unlimited)"
+                )
+            })?,
+        };
+        Ok(self)
     }
 
     pub fn from_env() -> Result<Self, String> {
@@ -199,7 +234,8 @@ impl QuotaPolicy {
             read(ENV_QUOTA_EVIDENCE).as_deref(),
             read(ENV_QUOTA_HAR).as_deref(),
             read(ENV_QUOTA_TRACES).as_deref(),
-        )
+        )?
+        .with_heap_env(read(ENV_QUOTA_HEAP).as_deref())
     }
 
     pub fn to_json(&self) -> Value {
@@ -209,6 +245,7 @@ impl QuotaPolicy {
             "evidenceBytes": self.evidence,
             "harBytes": self.har,
             "tracesBytes": self.traces,
+            "heapBytes": self.heap,
             "unlimitedValue": 0,
         })
     }
@@ -229,6 +266,7 @@ pub fn check_quota(
         Category::Evidence => Some((usage.evidence, policy.evidence)),
         Category::Har => Some((usage.har, policy.har)),
         Category::Traces => Some((usage.traces, policy.traces)),
+        Category::Heap => Some((usage.heap, policy.heap)),
     };
     // Without a reservation the write is refused once usage reached the limit;
     // with one, it is refused when the reservation would overflow it.
@@ -518,6 +556,7 @@ impl Layout {
                 (Category::Evidence, root.join("evidence"), false),
                 (Category::Har, root.join("har"), false),
                 (Category::Traces, root.join("traces"), false),
+                (Category::Heap, root.join("heap"), false),
             ],
             protected: vec![root.join(DEFAULT_BASELINES_SUBDIR)],
         }
@@ -570,6 +609,7 @@ pub fn scan_layout(layout: &Layout) -> Vec<Unit> {
             Category::Evidence => scan_evidence(dir, *strict, &mut units),
             Category::Har => scan_files(dir, *strict, &["har"], *category, &mut units),
             Category::Traces => scan_files(dir, *strict, &["json"], *category, &mut units),
+            Category::Heap => scan_files(dir, *strict, &["heapsnapshot"], *category, &mut units),
         }
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -861,6 +901,7 @@ mod tests {
             evidence: 0,
             har: 0,
             traces: 0,
+            heap: 0,
         };
         let usage = |recordings: u64, screenshots: u64| Usage {
             recordings,
@@ -896,6 +937,7 @@ mod tests {
             evidence: 0,
             har: 0,
             traces: 0,
+            heap: 0,
         };
         assert_eq!(
             record_budget(&unlimited, &usage(100 * GIB, 0), None).unwrap(),
@@ -911,6 +953,7 @@ mod tests {
             evidence: 300,
             har: 0,
             traces: 0,
+            heap: 0,
         };
         let usage = Usage {
             screenshots: 100,
@@ -919,6 +962,7 @@ mod tests {
             pdf: 0,
             har: 0,
             traces: 0,
+            heap: 0,
         };
         assert!(check_quota(&policy, &usage, Category::Screenshots, 0).is_ok());
         let full = Usage {
@@ -953,6 +997,7 @@ mod tests {
             evidence: 300,
             har: 0,
             traces: 0,
+            heap: 0,
         };
         let usage = Usage {
             screenshots: 0,
@@ -961,6 +1006,7 @@ mod tests {
             pdf: 0,
             har: 0,
             traces: 0,
+            heap: 0,
         };
         assert!(check_quota(&policy, &usage, Category::Recordings, 200).is_ok());
         let error = check_quota(&policy, &usage, Category::Recordings, 201).unwrap_err();
@@ -972,6 +1018,7 @@ mod tests {
             evidence: 0,
             har: 0,
             traces: 0,
+            heap: 0,
         };
         let huge = Usage {
             screenshots: u64::MAX / 4,
@@ -980,6 +1027,7 @@ mod tests {
             pdf: u64::MAX / 8,
             har: 0,
             traces: 0,
+            heap: 0,
         };
         assert!(check_quota(&unlimited, &huge, Category::Recordings, GIB).is_ok());
     }

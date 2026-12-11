@@ -52,6 +52,7 @@ pub fn kind_label(locale: Locale, kind: ArtifactKind) -> &'static str {
             ArtifactKind::Har => Key::ArtifactsHar,
             ArtifactKind::Traces => Key::ArtifactsTraces,
             ArtifactKind::State => Key::ArtifactsState,
+            ArtifactKind::Heap => Key::ArtifactsHeap,
         },
     )
 }
@@ -214,6 +215,7 @@ pub fn apply_input(locale: Locale, kind: ArtifactKind, text: &str) -> ApplyInput
         ArtifactKind::Har => query.har = dir,
         ArtifactKind::Traces => query.traces = dir,
         ArtifactKind::State => query.state = dir,
+        ArtifactKind::Heap => query.heap = dir,
     }
     ApplyInput::Ready(Box::new(query))
 }

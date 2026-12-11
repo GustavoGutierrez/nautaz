@@ -224,6 +224,18 @@ impl DevTools {
         Ok(out.into_iter().map(Option::unwrap).collect())
     }
 
+    /// Spec 051: send without waiting; the answer is read later with [`DevTools::poll`]
+    /// (a long call whose events the caller drains meanwhile).
+    pub(super) fn start(&mut self, method: &str, params: Value) -> Result<i32, String> {
+        self.send(method, &params)
+    }
+
+    /// Spec 051: the answer of a [`DevTools::start`] call, if it arrived.
+    pub(super) fn poll(&mut self, method: &str, id: i32) -> Option<Result<Value, String>> {
+        let answer = self.results.lock().unwrap().remove(&id);
+        answer.map(|(success, bytes)| Self::outcome(method, success, &bytes))
+    }
+
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.call_for(method, params, DEVTOOLS_TIMEOUT)
     }

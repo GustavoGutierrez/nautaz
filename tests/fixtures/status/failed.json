@@ -60,6 +60,7 @@
     "downloadQuotaBytes": 209715200,
     "downloads": "deny",
     "evaluate": "deny",
+    "heap": "deny",
     "popups": "child",
     "routes": "deny",
     "state": "allow"

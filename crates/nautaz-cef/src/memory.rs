@@ -26,6 +26,26 @@ wrap_render_process_handler! {
         fn on_web_kit_initialized(&self) {
             mark_renderer();
         }
+        // Spec 051 (E01): unhandled rejections of each main-world context.
+        fn on_context_created(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            _frame: Option<&mut cef::Frame>,
+            context: Option<&mut cef::V8Context>,
+        ) {
+            crate::renderer_errors::watch_rejections(context);
+        }
+        // Spec 051 (E01): forward uncaught exceptions with their stack to the browser.
+        fn on_uncaught_exception(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            frame: Option<&mut cef::Frame>,
+            _context: Option<&mut cef::V8Context>,
+            exception: Option<&mut cef::V8Exception>,
+            stack_trace: Option<&mut cef::V8StackTrace>,
+        ) {
+            crate::renderer_errors::forward_uncaught_exception(frame, exception, stack_trace);
+        }
     }
 }
 

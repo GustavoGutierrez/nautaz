@@ -143,7 +143,7 @@ fn e03_replay_lists_every_event_in_order_with_the_last_frame_and_never_fetches()
             .contains("id=\"rp-9\" class=\"rp-event\" data-t=\"2100\" data-frame=\"frame-000001\"")
     );
     // The end of the scrubber covers the last step's duration.
-    assert!(replay.contains("data-end=\"2100\""), "{replay}");
+    assert!(replay.contains("data-end=\"2240\""), "{replay}");
     // Controls, localized; the script only reads the page (no fetch, no navigation).
     assert!(replay.contains(">Play</button>") && replay.contains("data-pause=\"Pause\""));
     for forbidden in [
@@ -467,4 +467,27 @@ fn d3_case_section_shows_the_playwright_file_with_copy_or_says_why_not() {
     assert!(!es.contains("id=\"case-spec\""));
     assert!(es.contains("El archivo de Playwright se omitió"));
     assert!(es.contains("id=\"replay\""));
+}
+
+#[test]
+fn s051_diagnostics_show_insights_and_console_shows_the_original_frame_without_source_in_share() {
+    for locale in ReportLocale::ALL {
+        let html = render(locale, ReportAssets::Relative);
+        // Rule titles and hints in the report language, keyed by rule (spec 051).
+        assert!(html.contains(locale.text(ReportKey::InsightRuleLcpBreakdown)));
+        assert!(html.contains(locale.text(ReportKey::InsightRuleImageDelivery)));
+        assert!(html.contains(locale.text(ReportKey::HintLcpLoadTime)));
+        assert!(html.contains(locale.text(ReportKey::HintImageDelivery)));
+        assert!(html.contains("img.hero") && html.contains("div.promo"));
+        assert!(html.contains(locale.text(ReportKey::InsightsTitle)));
+        assert!(
+            html.contains("Lighthouse"),
+            "the note says it is not a Lighthouse score"
+        );
+        assert!(html.contains("cartTotal \u{2014} src/cart/total.ts:42:9"));
+        assert!(html.contains("[notFound]"));
+        let anonymous = format!("{} \u{2014} ", locale.text(ReportKey::AnonymousFunction));
+        assert!(html.contains(&anonymous), "{anonymous}");
+        assert!(!html.contains("PRIVATE-SOURCE"), "share drops source lines");
+    }
 }

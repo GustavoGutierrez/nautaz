@@ -354,6 +354,41 @@ report_keys!(
     ColMedian,
     ColRange,
     ColNote,
+    InsightsTitle,
+    InsightsNote,
+    NoInsightFindings,
+    AttributionTitle,
+    ColSavings,
+    ColHint,
+    ColEvidence,
+    ColValue,
+    PhaseLoadDelay,
+    PhaseLoadTime,
+    PhaseRenderDelay,
+    PhaseInputDelay,
+    PhaseProcessing,
+    PhasePresentation,
+    ShiftCount,
+    AnonymousFunction,
+    InsightRuleLcpBreakdown,
+    InsightRuleRenderBlocking,
+    InsightRuleDocumentLatency,
+    InsightRuleImageDelivery,
+    InsightRuleClsCulprits,
+    InsightRuleLongTasks,
+    InsightRuleThirdParties,
+    InsightRuleCacheHeaders,
+    HintLcpTtfb,
+    HintLcpLoadDelay,
+    HintLcpLoadTime,
+    HintLcpRenderDelay,
+    HintRenderBlocking,
+    HintDocumentLatency,
+    HintImageDelivery,
+    HintClsCulprits,
+    HintLongTask,
+    HintThirdParties,
+    HintCacheHeaders,
     CompareTitle,
     CompareIntro,
     ColBase,
@@ -646,6 +681,43 @@ fn en(key: ReportKey) -> &'static str {
         ColMedian => "Median",
         ColRange => "Min – max",
         ColNote => "Note",
+        InsightsTitle => "Performance insights (last reading)",
+        InsightsNote => {
+            "Findings computed from this run's lab data, each with its measured evidence and, when the data gives it, an estimated saving. Not a Lighthouse score: Nautaz names causes, it does not grade the page 0–100."
+        }
+        NoInsightFindings => "No insight rule fired in the last reading.",
+        AttributionTitle => "Where the time goes",
+        ColSavings => "Estimated saving",
+        ColHint => "What to do",
+        ColEvidence => "Evidence",
+        ColValue => "Value",
+        PhaseLoadDelay => "load delay",
+        PhaseLoadTime => "load",
+        PhaseRenderDelay => "render delay",
+        PhaseInputDelay => "input delay",
+        PhaseProcessing => "processing",
+        PhasePresentation => "presentation",
+        ShiftCount => "{n} shifts",
+        AnonymousFunction => "(anonymous)",
+        InsightRuleLcpBreakdown => "LCP breakdown",
+        InsightRuleRenderBlocking => "Render-blocking resources",
+        InsightRuleDocumentLatency => "Document latency",
+        InsightRuleImageDelivery => "Oversized image",
+        InsightRuleClsCulprits => "Layout shift culprits",
+        InsightRuleLongTasks => "Long tasks by script",
+        InsightRuleThirdParties => "Third-party cost",
+        InsightRuleCacheHeaders => "Short cache lifetime",
+        HintLcpTtfb => InsightHint::LcpTtfb.en(),
+        HintLcpLoadDelay => InsightHint::LcpLoadDelay.en(),
+        HintLcpLoadTime => InsightHint::LcpLoadTime.en(),
+        HintLcpRenderDelay => InsightHint::LcpRenderDelay.en(),
+        HintRenderBlocking => InsightHint::RenderBlocking.en(),
+        HintDocumentLatency => InsightHint::DocumentLatency.en(),
+        HintImageDelivery => InsightHint::ImageDelivery.en(),
+        HintClsCulprits => InsightHint::ClsCulprits.en(),
+        HintLongTask => InsightHint::LongTask.en(),
+        HintThirdParties => InsightHint::ThirdParties.en(),
+        HintCacheHeaders => InsightHint::CacheHeaders.en(),
         CompareTitle => "Comparison with another run",
         CompareIntro => {
             "Base run {base} against this run {change}: the median of each run's samples and the difference. A metric without data on either side is marked partial, with the reason."
@@ -965,6 +1037,65 @@ fn es(key: ReportKey) -> &'static str {
         ColMedian => "Mediana",
         ColRange => "Mín. – máx.",
         ColNote => "Nota",
+        InsightsTitle => "Insights de rendimiento (última lectura)",
+        InsightsNote => {
+            "Hallazgos calculados con los datos de laboratorio de esta ejecución, cada uno con su evidencia medida y, cuando los datos lo permiten, un ahorro estimado. No es una nota de Lighthouse: Nautaz señala causas, no puntúa la página de 0 a 100."
+        }
+        NoInsightFindings => "Ninguna regla de insights saltó en la última lectura.",
+        AttributionTitle => "Dónde se va el tiempo",
+        ColSavings => "Ahorro estimado",
+        ColHint => "Qué hacer",
+        ColEvidence => "Evidencia",
+        ColValue => "Valor",
+        PhaseLoadDelay => "retraso de carga",
+        PhaseLoadTime => "carga",
+        PhaseRenderDelay => "retraso de render",
+        PhaseInputDelay => "retraso de entrada",
+        PhaseProcessing => "procesamiento",
+        PhasePresentation => "presentación",
+        ShiftCount => "{n} desplazamientos",
+        AnonymousFunction => "(anónima)",
+        InsightRuleLcpBreakdown => "Desglose del LCP",
+        InsightRuleRenderBlocking => "Recursos que bloquean el render",
+        InsightRuleDocumentLatency => "Latencia del documento",
+        InsightRuleImageDelivery => "Imagen mayor que su caja",
+        InsightRuleClsCulprits => "Elementos que desplazan el contenido",
+        InsightRuleLongTasks => "Tareas largas por script",
+        InsightRuleThirdParties => "Coste de terceros",
+        InsightRuleCacheHeaders => "Caché corta en recursos estáticos",
+        HintLcpTtfb => {
+            "Casi todo el LCP es esperar al documento: acelera la respuesta del servidor, cachea el HTML o quita redirecciones."
+        }
+        HintLcpLoadDelay => {
+            "El recurso del LCP empieza tarde: hazlo visible en el HTML, precárgalo o dale fetchpriority=\"high\", y no lo cargues en diferido."
+        }
+        HintLcpLoadTime => {
+            "El recurso del LCP tarda en descargarse: sirve una imagen más pequeña o mejor comprimida (tamaños adaptables, AVIF/WebP) desde un origen más cercano."
+        }
+        HintLcpRenderDelay => {
+            "El elemento del LCP se pinta tarde tras su recurso: reduce el CSS y los scripts que bloquean el render y las tareas largas del hilo principal."
+        }
+        HintRenderBlocking => {
+            "Este recurso bloquea el primer pintado: incrusta el CSS crítico y carga el resto con media/preload, o añade async/defer al script."
+        }
+        HintDocumentLatency => {
+            "El documento llega tarde: evita redirecciones, cachea o acelera la respuesta del servidor y comprime el HTML (gzip/br)."
+        }
+        HintImageDelivery => {
+            "La imagen es mayor que su caja: sirve un tamaño cercano al mostrado (srcset/sizes) en un formato moderno."
+        }
+        HintClsCulprits => {
+            "Este elemento se mueve después de mostrarse: resérvale el espacio (width/height, aspect-ratio, min-height) y no insertes contenido encima."
+        }
+        HintLongTask => {
+            "Este script mantiene ocupado el hilo principal: divide el trabajo (cede con scheduler.yield/setTimeout), aplázalo o pásalo a un worker."
+        }
+        HintThirdParties => {
+            "Un tercero cuesta bytes y tiempo del hilo principal: cárgalo cuando la página ya sea interactiva, usa una fachada o quítalo."
+        }
+        HintCacheHeaders => {
+            "Este archivo estático se vuelve a descargar en la próxima visita: sírvelo con un Cache-Control max-age largo (y un nombre de archivo versionado)."
+        }
         CompareTitle => "Comparación con otra ejecución",
         CompareIntro => {
             "Ejecución base {base} frente a esta {change}: la mediana de las muestras de cada una y la diferencia. Una métrica sin datos en alguno de los lados queda como parcial, con el motivo."
@@ -1086,6 +1217,48 @@ pub fn report_rule_label(locale: ReportLocale, rule_id: &str) -> Option<&'static
     Some(locale.text(key))
 }
 
+/// Spec 051: translated title of an insights rule; `None` for other ids (shown as they are).
+pub fn report_insight_rule_label(locale: ReportLocale, rule: &str) -> Option<&'static str> {
+    let key = match rule {
+        "lcpBreakdown" => ReportKey::InsightRuleLcpBreakdown,
+        "renderBlocking" => ReportKey::InsightRuleRenderBlocking,
+        "documentLatency" => ReportKey::InsightRuleDocumentLatency,
+        "imageDelivery" => ReportKey::InsightRuleImageDelivery,
+        "clsCulprits" => ReportKey::InsightRuleClsCulprits,
+        "longTaskAttribution" => ReportKey::InsightRuleLongTasks,
+        "thirdParties" => ReportKey::InsightRuleThirdParties,
+        "cacheHeaders" => ReportKey::InsightRuleCacheHeaders,
+        _ => return None,
+    };
+    Some(locale.text(key))
+}
+
+/// Spec 051: the hint of an insights finding in the report language, keyed by its rule
+/// (and LCP phase); `None` for an unknown rule, whose engine hint is shown as it is.
+pub fn report_insight_hint(
+    locale: ReportLocale,
+    finding: &serde_json::Value,
+) -> Option<&'static str> {
+    let hint = insight_hint(
+        finding["rule"].as_str()?,
+        finding["evidence"]["dominantPhase"].as_str(),
+    )?;
+    let key = match hint {
+        InsightHint::LcpTtfb => ReportKey::HintLcpTtfb,
+        InsightHint::LcpLoadDelay => ReportKey::HintLcpLoadDelay,
+        InsightHint::LcpLoadTime => ReportKey::HintLcpLoadTime,
+        InsightHint::LcpRenderDelay => ReportKey::HintLcpRenderDelay,
+        InsightHint::RenderBlocking => ReportKey::HintRenderBlocking,
+        InsightHint::DocumentLatency => ReportKey::HintDocumentLatency,
+        InsightHint::ImageDelivery => ReportKey::HintImageDelivery,
+        InsightHint::ClsCulprits => ReportKey::HintClsCulprits,
+        InsightHint::LongTask => ReportKey::HintLongTask,
+        InsightHint::ThirdParties => ReportKey::HintThirdParties,
+        InsightHint::CacheHeaders => ReportKey::HintCacheHeaders,
+    };
+    Some(locale.text(key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,5 +1335,33 @@ mod tests {
             );
         }
         assert_eq!(report_rule_label(ReportLocale::En, "align.edges"), None);
+    }
+
+    #[test]
+    fn s051_insight_hints_and_titles_are_translated_by_rule() {
+        let finding = serde_json::json!({"rule": "lcpBreakdown", "hint": "x",
+            "evidence": {"dominantPhase": "loadTime"}});
+        assert_eq!(
+            report_insight_hint(ReportLocale::En, &finding),
+            Some(InsightHint::LcpLoadTime.en())
+        );
+        assert!(
+            report_insight_hint(ReportLocale::Es, &finding)
+                .unwrap()
+                .starts_with("El recurso del LCP tarda")
+        );
+        assert_eq!(
+            report_insight_hint(ReportLocale::Es, &serde_json::json!({"rule": "future"})),
+            None
+        );
+        assert_eq!(
+            report_insight_rule_label(ReportLocale::Es, "cacheHeaders"),
+            Some("Caché corta en recursos estáticos")
+        );
+        assert_eq!(report_insight_rule_label(ReportLocale::Es, "future"), None);
+        assert_eq!(
+            ReportLocale::Es.text(ReportKey::AnonymousFunction),
+            "(anónima)"
+        );
     }
 }

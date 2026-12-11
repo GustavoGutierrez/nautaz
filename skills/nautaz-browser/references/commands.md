@@ -787,6 +787,7 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `route` | `action` (`add`/`remove`/`clear`; not `list`), `rule`, `id` (spec 032). `${name}` only in `rule.url`/`urlRegex` and header values, never in bodies. Needs `policy {routes:"allow"}` first (otherwise the step fails with `POLICY_DENY`) |
 | `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency`, `clear`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032, 043) |
 | `audit` | the `audit` params (no `space`): `rules`, `scope`, `limit`, `includePasses`, `crossOriginFrames`, `assert` (spec 043; a finding's `check` is this step) |
+| `insights` | the `insights` params (no `space`): `rules`, `crux`, `formFactor`, `save`, `against`, `limit` (spec 051; a read). No `heap` step: snapshots stay an explicit command |
 | `evaluate` | `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?` (spec 027). Only with `allowEvaluate:true` on the plan (otherwise `INVALID_ARGUMENT`) **and** both evaluate keys on; the code is never interpolated (`${…}` is JavaScript). Not available in MCP `run` |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
@@ -825,7 +826,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`/`main`, default deny; `allow` only in a process started with `--allow-evaluate`, `main` only with `--allow-evaluate-main-world` too, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP) | yes | `{policies}` |
+| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`/`main`, default deny; `allow` only in a process started with `--allow-evaluate`, `main` only with `--allow-evaluate-main-world` too, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP), `heap` (`deny`/`allow`, default deny; heap snapshots, spec 051; never over MCP) | yes | `{policies}` |
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
@@ -1015,9 +1016,9 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 | Method | Params (defaults) | Result |
 | --- | --- | --- |
 | `resources` | `since?` (ms), `cursor` (0), `limit` 1–500 (100), `type?`, `status?`, `urlContains?` (≤ 500), `summaryOnly` (false) | `{records?, summary, count, total, uniqueUrls, dropped, nextCursor, truncated}` |
-| `console` | `level?` (`debug`/`log`/`info`/`warning`/`error`/`verbose`/`fatal`), `since?`, `limit` 1–500 (100), `clear` (false) | `{records:[{level,source,line,message,timestampMs,truncated}], count, total, dropped, truncated, cleared?}` |
+| `console` | `level?` (`debug`/`log`/`info`/`warning`/`error`/`verbose`/`fatal`), `since?`, `limit` 1–500 (100), `clear` (false), `sourceMaps?` `{dir}` (absolute local folder; CLI only, spec 051) | `{records:[{level,source,line,message,timestampMs,truncated,stack?}], count, total, dropped, truncated, cleared?}` |
 | `assets` | `space` | `{inlineScripts{count,bytes,types}, inlineStyles, stylesheetLinks, inlineCssImports, totalInlineBytes, derivation}` |
-| `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?, emulation:{throttled, network, cpuThrottling}}` |
+| `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], attribution?:{lcp,cls,inp}, resources?, emulation:{throttled, network, cpuThrottling}}` |
 | `memory` | `space?` (1–128; unknown space → error) | `{app, spaces:[{space, memory}], intervalMs, staleAfterMs}` |
 | `activity` | `space`, `limit` 1–500 (100), `since?` (cursor = `seq`), `kinds?` (`command`, `navigation`, `dialog`, `popup`, `download`, `fileChooser`, `consent`), `from?` (provenance labels, e.g. `["claude-code","user"]`; spec 042-B) | `{space, entries:[{seq, atMs, kind, …}], nextCursor, more, total, commandsDropped, eventsDropped, eventsMissed, capacity, kinds, redaction}` |
 | `crux` | exactly one of `url`/`origin`; `formFactor` `PHONE`/`DESKTOP`/`TABLET` (PHONE); `metrics` (≤ 20 snake_case names); `allowInternal` (false) | `{fieldData:true, source:"crux", cached, collectionPeriod, record:{metrics}}` |
@@ -1043,10 +1044,25 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 - `resources` is a CEF request inventory (redacted URLs, method, type, MIME, status, bytes,
   duration, cache headers, redirects), never bodies or cookies; cumulative per space across
   navigations. CEF may miss XHR completion and redirects: report gaps, never invent values.
-- `console` redacts obvious secrets; uncaught JS errors may not arrive. `clear` empties the buffer.
+- `console` redacts obvious secrets. `clear` empties the buffer. Spec 051: an uncaught exception
+  or unhandled rejection carries `stack` `{kind:"exception"|"unhandledRejection", message,
+  frames:[{url, line, column, function, original?:{source, line, column, name?, snippet?},
+  unresolved?}], framesTruncated}` (≤ 32 frames, URLs redacted). `original` comes from the
+  script's source map, read only from the script's own origin or inline (`data:`), ≤ 32 MiB;
+  otherwise `unresolved` says why: `notFound`, `tooLarge`, `crossOrigin`, `invalid`, `unmapped`.
+  `sourceMaps:{dir}` (absolute, no `..`) also reads `<file>.map` and the original sources from
+  a local folder the user names. `snippet` (`{startLine, highlight, lines}`, ±3 lines) only
+  when the map has `sourcesContent` or the source is in that folder: original files are never
+  downloaded separately.
 - `metrics` is **local lab data**: TTFB, DCL, load, sizes, protocol, first paint, FCP, LCP, CLS,
-  heap (Chrome-only), environment, bounded resource timings. `inp` is always
-  `available:false, reason:"no interaction"`. Unobserved metrics are `valid:false` with a reason.
+  INP (Event Timing, spec 051), heap (Chrome-only), environment, bounded resource timings.
+  Without an interaction in the session `inp` is `available:false, reason:"no interaction"`.
+  Unobserved metrics are `valid:false` with a reason. `attribution` (spec 051) names the cause:
+  `lcp` `{available, lcpMs, kind, element{ref,role,name,selector}, url?, cached,
+  phases{ttfbMs,loadDelayMs,loadTimeMs,renderDelayMs}, dominantPhase}` (the four phases sum to
+  the LCP), `cls` `{value, shiftCount, elements:[{element, score, shifts}], unattributed}`,
+  `inp` `{valueMs, event, target, inputDelayMs, processingMs, presentationMs, dominantPhase,
+  interactions}` or `{available:false, reason}`. See `insights` for what to fix.
 - `memory` is **process RAM** like Chrome's task manager (Linux; other platforms
   `available:false, reason:"unsupported-platform"`). Source `/proc/<pid>/smaps_rollup` PSS
   (RSS fallback: `metric:"rss"`, sums with both are `"mixed"`), sampled every 2 s off the UI
@@ -1077,6 +1093,86 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
   Local/internal targets → `CRUX_INTERNAL_URL` unless `allowInternal:true` (the URL is sent to
   Google). Errors `CRUX_NO_API_KEY`, `CRUX_NO_DATA`, `CRUX_QUOTA`, `CRUX_UNAVAILABLE`,
   `CRUX_INVALID_RESPONSE`. In-memory cache 1 h. Never mix it with `metrics`.
+
+## Performance insights and JS heap (spec 051)
+
+Nautaz gives **findings with measured evidence**, not a Lighthouse score: there is no 0–100
+grade, no Lighthouse run and no Node (decision D1-A). Each threshold is documented below.
+
+### `insights` (no lease) — what to fix, from lab data
+
+| Param | Default | Notes |
+| --- | --- | --- |
+| `space` | required | |
+| `rules` | all | subset of the eight rule ids below; unknown → `INVALID_ARGUMENT` |
+| `crux` | false | add the field data of `crux` for the page URL in a `crux` block (`kind:"field"`); without a key the block says `CRUX_NO_API_KEY` and the rest stays |
+| `formFactor` | `PHONE` | `DESKTOP`/`TABLET`; only with `crux:true` |
+| `save` | — | remember this reading under a name (≤ 8 per space) |
+| `against` | — | compare with a saved reading; unknown name → `INSIGHTS_NOT_FOUND` |
+| `limit` | 50 | 1–200 findings listed |
+
+Result: `{space, lab:true, url, findings:[{id, rule, metric, element?, evidence, hint,
+estimatedSavingsMs?, estimatedSavingsBytes?}], findingsTotal, truncated, coverage:[{rule,
+checked, reason?}], attribution:{lcp, cls, inp}, saved?, against?, crux?, emulation, traced}`.
+`id` = `<rule>:<12 hex>`, stable across readings (rule + element identity, never a ref).
+`estimatedSavings*` appear only when the data give them, never an invented 0. `element` names
+the cause by `selector` or `role`+`name` (plus the session `ref`). `against` has the shape of
+Canopy `against`: `{name, verdict, fixed, new, remaining, findings:[{id, rule, verdict,
+before, after}]}`, per finding `fixed`/`improved`/`regressed`/`unchanged` (5 % tolerance),
+overall also `clean`. `traced:true` when the space has a `trace` of the current page (needed by
+`longTaskAttribution`; take one with `trace start` → reload → `trace stop`).
+
+| Rule | Metric | Fires when |
+| --- | --- | --- |
+| `lcpBreakdown` | `lcp` | LCP above 2500 ms (web.dev good bound); evidence = the four phases |
+| `renderBlocking` | `fcp` | a stylesheet or sync script with `renderBlockingStatus=blocking` and ≥ 50 ms of load |
+| `documentLatency` | `ttfb` | redirects, TTFB above 600 ms, or an uncompressed document above 1400 bytes |
+| `imageDelivery` | `lcp` | natural pixels above 1.5× the displayed pixels at the DPR, wasting ≥ 4096 bytes when the size is known |
+| `clsCulprits` | `cls` | an element's share of layout shifts ≥ 0.05 |
+| `longTaskAttribution` | `tbt` | main-thread tasks ≥ 50 ms in the trace, by script and function |
+| `thirdParties` | `tbt` | another registrable domain with ≥ 51200 bytes or ≥ 50 ms of long tasks |
+| `cacheHeaders` | `repeatVisit` | a static resource downloaded with a cache lifetime under 30 days (headers known) |
+
+```json
+{"method":"insights","params":{"space":"SP"}}
+{"method":"insights","params":{"space":"SP","rules":["lcpBreakdown","imageDelivery"],"save":"before"}}
+{"method":"insights","params":{"space":"SP","against":"before"}}
+{"method":"insights","params":{"space":"SP","crux":true,"formFactor":"DESKTOP"}}
+{"method":"plan","params":{"space":"SP","steps":[{"op":"navigate","url":"https://example.com/"},{"op":"insights","rules":["renderBlocking"],"save":"before","as":"perf"}]}}
+```
+
+As a plan step `insights` is a read (`save`/`against`/`as` allowed, no `space`). It is recorded
+in the evidence (findings, attribution, verdicts; bounded to 50 findings) and the portable
+report shows the last reading in «Diagnostics»; re-execution plans skip it.
+
+### `heap` (`snapshot`: lease + user policy; `list`/`compare`: no lease) — JS heap snapshots
+
+A heap snapshot holds **every string of the page, secrets included**. `snapshot` needs the
+space lease and `policy {"heap":"allow"}` set by the user through the CLI or socket (default
+`deny` → `POLICY_DENY`; `policy heap` is never settable over MCP).
+
+| Action | Params | Result |
+| --- | --- | --- |
+| `snapshot` | `name?` (1–40 of letters, digits, `-`, `_`, `.`), `top` 1–100 (20), `lease` | `{space, action, id, name, path, bytes, takenAtMs, captureMs, summaryMs, summary, viewer}` |
+| `list` | — | `{space, action, snapshots:[{id, name, path, bytes, takenAtMs, nodeCount, reachableSize, detached}]}` |
+| `compare` | `before`, `after` (id or name), `top` | `{space, action, before:{id,name}, after:{id,name}, comparison}` |
+
+`summary` = `{nodeCount, edgeCount, totalSize, reachableCount, reachableSize, constructors:[{name,
+count, selfSize}], constructorsTotal, detached:{count, groups:[{name, count, selfSize}],
+groupsTotal}, retainers:{available:false}}`: constructor names, counts and sizes only, never a
+string value. `comparison` = `{sizeDelta, countDelta, growth:[{name, objects, bytes}], shrink,
+newDetached}` (largest growth first: the leak suspect). The file is `<heap>/<uuid>.heapsnapshot`
+(0600, artifact folder `heap` with its own quota and retention) and opens in Chrome DevTools >
+Memory > Load profile. Above 512 MiB → `HEAP_TOO_LARGE` (partial file deleted); unknown id or
+name → `HEAP_NOT_FOUND`; ≤ 8 snapshots remembered per space. The `share` report profile never
+carries snapshot files; `heap` is never a plan step nor re-executed.
+
+```json
+{"method":"policy","params":{"space":"SP","heap":"allow","lease":"L"}}
+{"method":"heap","params":{"space":"SP","action":"snapshot","name":"before","lease":"L"}}
+{"method":"heap","params":{"space":"SP","action":"list"}}
+{"method":"heap","params":{"space":"SP","action":"compare","before":"before","after":"after","top":10}}
+```
 
 ## Session cookies (spec 017)
 

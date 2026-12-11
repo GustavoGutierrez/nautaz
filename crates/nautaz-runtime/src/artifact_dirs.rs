@@ -46,6 +46,7 @@ pub fn category(kind: ArtifactKind) -> Option<Category> {
         ArtifactKind::Traces => Some(Category::Traces),
         // Spec 033: state files are credentials the user keeps; never pruned.
         ArtifactKind::State => None,
+        ArtifactKind::Heap => Some(Category::Heap),
     }
 }
 
@@ -1390,6 +1391,55 @@ mod tests {
         assert!(QuotaPolicy::from_env_values(None, None, None, Some("x"), None).is_err());
         let defaults = QuotaPolicy::default().to_json();
         assert!(defaults["harBytes"].is_u64() && defaults["tracesBytes"].is_u64());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Unix paths; on Windows they are not absolute (spec 034).
+    #[cfg(unix)]
+    #[test]
+    fn s051_h01_heap_folder_category_and_quota() {
+        use crate::retention::{ENV_QUOTA_HEAP, QuotaPolicy, Usage, check_quota, scan_layout};
+        assert_eq!(category(ArtifactKind::Heap), Some(Category::Heap));
+        assert_eq!(Category::parse("heap"), Some(Category::Heap));
+        let root = temp("s051");
+        let config = root.join("cfg/artifacts.json");
+        let base = root.join("artifacts");
+        let registry = ArtifactRegistry::new(
+            BTreeMap::new(),
+            None,
+            Some(config.clone()),
+            base.clone(),
+            env_of(&[]),
+        );
+        assert_eq!(
+            registry.resolve(ArtifactKind::Heap),
+            (base.join("heap"), DirVia::Default)
+        );
+        let layout = registry.layout();
+        assert!(
+            layout
+                .dirs
+                .contains(&(Category::Heap, base.join("heap"), false))
+        );
+        std::fs::create_dir_all(base.join("heap")).unwrap();
+        let id = uuid::Uuid::new_v4();
+        std::fs::write(
+            base.join("heap")
+                .join(nautaz_protocol::heap_snapshot_file_name(&id.to_string())),
+            [0u8; 40],
+        )
+        .unwrap();
+        let usage = Usage::of(&scan_layout(&layout));
+        assert_eq!(usage.heap, 40);
+        assert_eq!(usage.to_json()["heap"], 40);
+        assert_eq!(usage.total(), 40);
+        let policy = QuotaPolicy::default().with_heap_env(Some("40")).unwrap();
+        assert_eq!(policy.heap, 40);
+        let error = check_quota(&policy, &usage, Category::Heap, 0).unwrap_err();
+        assert_eq!(error.details.unwrap()["scope"], "heap");
+        assert!(QuotaPolicy::default().with_heap_env(Some("x")).is_err());
+        assert!(QuotaPolicy::default().to_json()["heapBytes"].is_u64());
+        assert_eq!(ENV_QUOTA_HEAP, "NAUTAZ_QUOTA_HEAP_BYTES");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

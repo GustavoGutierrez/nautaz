@@ -53,7 +53,8 @@ fn e01_report_view_correlates_rows_by_run_space_navigation_and_time() {
     assert_eq!(report["spaces"], json!(["s1"]));
     assert_eq!(report["time"]["durationMs"], 9_000);
     let steps = report["steps"].as_array().unwrap();
-    assert_eq!(steps.len(), 6);
+    // Spec 051: the insights reading (seq 10) is a step too.
+    assert_eq!(steps.len(), 7);
     assert_eq!(steps[0]["frame"], "frame-000001");
     assert_eq!(steps[0]["status"], "pass");
     // The unsafe frame path is dropped, the click failed.
@@ -488,4 +489,60 @@ fn v05_share_profile_redacts_snapshot_content() {
     let text = full.to_string();
     assert!(text.contains("contrato-secreto.pdf"));
     assert!(!text.contains(secret));
+}
+
+#[test]
+fn s051_report_carries_the_last_insights_reading_and_console_stacks() {
+    let report = build_report(&inputs());
+    let insights = &report["diagnostics"]["insights"];
+    assert_eq!(insights["seq"], 10);
+    assert_eq!(insights["findings"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        insights["attribution"]["lcp"]["element"]["selector"],
+        "img.hero"
+    );
+    // The insights step itself carries no data copy (the diagnostics section has it).
+    let step = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["op"] == "insights")
+        .unwrap();
+    assert!(step.get("data").is_none());
+    let console = &report["console"][0];
+    assert_eq!(
+        console["stack"]["frames"][0]["original"]["source"],
+        "src/cart/total.ts"
+    );
+
+    // Full keeps the source lines; share drops them, keeps the original position.
+    let mut full = report.clone();
+    apply_report_profile(&mut full, ReportProfile::Full);
+    assert!(full.to_string().contains("PRIVATE-SOURCE"));
+    let mut share = report.clone();
+    apply_report_profile(&mut share, ReportProfile::Share);
+    let text = share.to_string();
+    assert!(!text.contains("PRIVATE-SOURCE"), "{text}");
+    assert_eq!(
+        share["console"][0]["stack"]["frames"][0]["original"]["line"],
+        42
+    );
+}
+
+#[test]
+fn s051_share_profile_never_names_a_heap_snapshot_file() {
+    let mut timeline = timeline();
+    timeline["entries"].as_array_mut().unwrap().push(json!(
+        {"seq": 11, "tMs": 2_300, "atMs": 1_000, "kind": "command", "op": "heap",
+         "args": {"action": "snapshot", "name": "a"}, "ok": true, "code": "OK", "durationMs": 900,
+         "effects": false, "navigationId": 2,
+         "data": {"path": "/home/u/.local/share/nautaz/artifacts/heap/0f.heapsnapshot"}}
+    ));
+    let mut report = build_report(&ReportInputs {
+        timeline,
+        ..inputs()
+    });
+    apply_report_profile(&mut report, ReportProfile::Share);
+    let text = report.to_string();
+    assert!(!text.contains(".heapsnapshot"), "{text}");
 }

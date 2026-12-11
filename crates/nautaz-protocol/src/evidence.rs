@@ -108,6 +108,26 @@ pub fn evidence_result_data(op: &str, result: &Value) -> Option<Value> {
             data["findings"] = json!(findings);
             Some(data)
         }
+        // Spec 051: insights feed the report's performance section: rule, metric, element
+        // (role/name/selector, never a value), evidence, savings and hint; the attribution
+        // of LCP/CLS/INP and the `against` verdicts. Bounded like audit findings.
+        "insights" => {
+            let mut data = pick(&[
+                ("attribution", "attribution"),
+                ("against", "against"),
+                ("coverage", "coverage"),
+                ("traced", "traced"),
+            ]);
+            let all = result["findings"].as_array().map_or(&[][..], Vec::as_slice);
+            let findings: Vec<Value> = all
+                .iter()
+                .take(MAX_EVIDENCE_AUDIT_FINDINGS)
+                .cloned()
+                .collect();
+            data["findingsOmitted"] = json!(all.len().saturating_sub(findings.len()));
+            data["findings"] = json!(findings);
+            Some(data)
+        }
         // Spec 044-B: the element an action reached (role, accessible name, tag; never its
         // value or ref), so a promoted case can name it with a persistent locator.
         "click" | "hover" | "fill" | "type" | "clear" | "select" | "drag" | "scrollTo" => {
@@ -1321,13 +1341,19 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
                 }
             }
             // Read-only observation is not replayed.
-            "status" | "snapshot" | "find" | "audit" | "text" | "html" | "meta" | "screenshot"
+            "status" | "snapshot" | "find" | "audit" | "insights" | "text" | "html" | "meta"
+            | "screenshot"
             | "pdf"
             | "resources" | "console" | "assets" | "frames" | "metrics" | "space.claim"
             | "space.release" => {}
             // Spec 017: a cookie import reads the user's browser secrets; it is never part
             // of a re-execution plan (the user imports again explicitly).
             "cookies" => {}
+            // Spec 051 (H04): a heap snapshot holds every string of the page and needs the
+            // user's policy; never part of a re-execution plan.
+            "heap" => builder.skipped.push(
+                json!({"sourceSeq": entry.seq, "op": op, "reason": "heap snapshots are taken explicitly"}),
+            ),
             // Spec 027: a state file holds credentials; never part of a re-execution plan.
             "state" => builder.skipped.push(
                 json!({"sourceSeq": entry.seq, "op": op, "reason": "state files are loaded explicitly"}),

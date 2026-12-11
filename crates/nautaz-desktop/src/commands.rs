@@ -97,9 +97,10 @@ pub(crate) enum UiJob {
         purpose: crate::review_ui::Purpose,
         reply: Option<String>,
     },
-    /// A read-only inspector read (`meta` for SEO, `metrics` for Rendimiento).
+    /// A read-only inspector read (`meta` for SEO, `metrics` and `insights` for
+    /// Rendimiento).
     Observe {
-        seo: bool,
+        kind: crate::insights::ObserveKind,
         space: String,
         command: Command,
         stamp: FetchStamp,
@@ -486,9 +487,7 @@ fn job_method(job: &Job) -> String {
         Job::Ui(UiJob::Brands { query, .. }) => {
             return format!("ui.artifacts.{}", query.action.as_str());
         }
-        Job::Ui(UiJob::Observe { seo, .. }) => {
-            return if *seo { "ui.meta" } else { "ui.metrics" }.into();
-        }
+        Job::Ui(UiJob::Observe { kind, .. }) => return kind.task_name().into(),
         Job::Ui(UiJob::Supervision { purpose, .. }) => return purpose.method().into(),
         Job::Ui(UiJob::Review { purpose, .. }) => return purpose.method().into(),
     };
@@ -951,8 +950,8 @@ impl Viewer {
                 ..
             } => self.finish_review(space, purpose, reply, result, took_ms),
             UiJob::Observe {
-                seo, space, stamp, ..
-            } => self.finish_observe(seo, &space, stamp, took_ms, result),
+                kind, space, stamp, ..
+            } => self.finish_observe(kind, &space, stamp, took_ms, result),
         }
     }
 

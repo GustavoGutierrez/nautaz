@@ -95,6 +95,8 @@ socket; never use OS mouse/keyboard or screen tools for it.
 | Mock an API, force an error, block a request | `policy {routes:"allow"}` then `route add` (`fulfill` status/body, `abort` reason, `continue` + headers; glob `url` or `urlRegex`, `times`); `route list`/`clear`; MCP `act` `action:"route"`; plan/`run` steps `route` and `emulation`. A mock file: `fulfill.bodyFile` relative to the uploads folder (≤ 1 MiB). The window shows «Red simulada». Service-worker fetches are routed too; WebSocket handshakes are not |
 | Slow network, offline, slow CPU | `emulation` `network:"slow3g"`/`"fast3g"`/`"offline"`/`{latencyMs,downloadKbps,uploadKbps}`, `cpuThrottling` 1–20; `"none"`/`1`/`reset:true` undo. `metrics`/`trace` then say `throttled:true`: never report those timings as real |
 | Pretend to be somewhere (location, timezone, language) | `emulation` `geolocation{latitude,longitude}` + `permissions:{geolocation:"grant"}` + matching `timezone` + `acceptLanguage` (recipe "Pretend to be in another city"). Only the coordinates you set ever reach the page; never the user's real location |
+| Why the page is slow, what to fix first | `insights` (no lease; MCP `inspect` `action:"insights"`; plan step): findings with measured `evidence`, `element`, `hint` and savings only when known; `attribution` names the LCP element and dominant phase, the CLS culprits and the INP phases. `save` then `against` after a fix (`fixed`/`improved`/`regressed`). Long tasks by script need `trace start`→`reload`→`trace stop` first. Never quote a Lighthouse score: Nautaz has none (recipe 35) |
+| Which source line threw, is there a JS leak | `console` `level:"error"`: `records[].stack.frames[].original` (source map of the script's origin or inline; `unresolved` says why not). Leak: `heap` `snapshot` before/after + `compare` (`growth`, `newDetached`) only if the user set `policy {heap:"allow"}` with the CLI; a snapshot holds every page string (recipe 35) |
 | Grant or deny a site permission (notifications, camera, microphone, clipboard, geolocation) | `emulation` `permissions:{name:"grant"|"deny"}` (per space; default denied) |
 | Export the network as HAR | `har` (`urlContains?`, `resourceType?`) → file path, no bodies, redacted URLs; MCP `inspect` `action:"har"` |
 | Profile performance (long tasks, main-thread time) | `trace` `start` → do the thing → `stop` (summary: `longTasks`, `totalBlockingTimeMs`, `mainThreadMs`; file for DevTools/Perfetto); one trace per process; MCP `inspect` `action:"trace"` |
@@ -198,6 +200,7 @@ When a page "does not work", read before acting, cheapest first (all read-only, 
 5. `metrics` `{"space":SP,"scope":"page"}` — lab LCP/CLS/FCP/TTFB (web.dev thresholds: LCP
    2.5/4 s, CLS 0.1/0.25, INP 200/500 ms, FCP 1.8/3 s, TTFB 0.8/1.8 s); `inp` stays
    unavailable until a real interaction. `crux` only if the user asks for field data.
+6. `insights` `{"space":SP}` — what to fix for those numbers, with the element and evidence.
 
 Report the codes and values as returned; a missing metric is "not available", never 0.
 
@@ -271,5 +274,5 @@ reports), and any gap or error code exactly as returned. Never paste secrets or 
 - `references/gherkin.md` — typed ES/EN step vocabulary (Cucumber Expressions), aliases (`--steps`), `@shared-space`, `--step-timeout`, DataTables/DocStrings, `--dry-run`/`--list-steps`/`suggest`, tags, secrets, JSON/JUnit/NDJSON reports, worked features
 - `references/testing.md` — E2E with waits/plans, evidence, repo E2E scripts and gates
 - `references/errors.md` — every error code and what to do
-- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression, shareable QA report, session → repeatable test, browser QA in CI, QA project profile (suites × viewports)
+- `references/recipes.md` — login, search, forms, frames, dialogs, files, touch, metrics, CrUX, recording, `find`+AX+`delta` loop, `expect` and visual regression, shareable QA report, session → repeatable test, browser QA in CI, QA project profile (suites × viewports), slow page / source-mapped errors / heap leak (35)
 - `scripts/` — `nautaz_client.py`, `demo_fixture.py`, `check_examples.py`; `assets/` — demo features and `steps.nautaz.json` (alias example)

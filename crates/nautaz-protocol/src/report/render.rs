@@ -962,7 +962,7 @@ impl Page<'_> {
                     SafeHtml::text(&self.l.ms(c["tMs"].as_u64().unwrap_or(0))),
                 )?,
                 td("", SafeHtml::text(c["level"].as_str().unwrap_or("")))?,
-                td("mono detail", SafeHtml::text(&json_text(&c["message"])))?,
+                td("mono detail", self.console_message(c)?)?,
                 td("mono detail", SafeHtml::text(&source))?,
                 td("", self.console_step(c)?)?,
             ]);
