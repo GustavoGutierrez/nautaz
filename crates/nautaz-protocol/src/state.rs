@@ -576,7 +576,7 @@ pub fn state_key_unavailable(key_id: &str, reason: &str) -> CommandError {
             "the key {key_id} of this encrypted state file is not available: {reason}. An encrypted state file only opens on the machine and user account that saved it; save it again without encrypt to move it"
         ),
     )
-    .with_details(json!({"keyId": key_id, "keySource": STATE_KEY_SOURCE}))
+    .with_details(json!({"keyId": key_id, "keySource": STATE_KEY_SOURCE, "reason": reason}))
 }
 
 /// Spec 039 (R2): label of the key item in the user's keyring (Seahorse shows it).

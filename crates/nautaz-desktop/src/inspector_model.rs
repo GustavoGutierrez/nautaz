@@ -313,6 +313,10 @@ pub enum ActivityKind {
     Download,
     FileChooser,
     Consent,
+    /// Spec 052 (C13): a `login` with a stored credential (name, origin, result).
+    Login,
+    /// Spec 053: a handoff transition (requested, taken, returned, cancelled, withdrawn).
+    Handoff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,6 +364,25 @@ pub fn activity_sources(items: &[ActivityItem]) -> Vec<String> {
 pub fn merge_activity(mut items: Vec<ActivityItem>) -> Vec<ActivityItem> {
     items.sort_by_key(|item| item.at_ms);
     items
+}
+
+/// The latest `limit` rows, newest first, as the Activity tab draws them (test hook).
+pub fn recent_activity(items: &[ActivityItem], limit: usize) -> serde_json::Value {
+    serde_json::Value::Array(
+        items
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|item| {
+                serde_json::json!({
+                    "kind": format!("{:?}", item.kind),
+                    "summary": item.summary,
+                    "detail": item.detail,
+                    "outcome": format!("{:?}", item.outcome),
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Rows matching `text`; with `from`, only commands with that provenance label

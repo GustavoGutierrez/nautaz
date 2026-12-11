@@ -97,9 +97,10 @@ pub(crate) enum UiJob {
         purpose: crate::review_ui::Purpose,
         reply: Option<String>,
     },
-    /// A read-only inspector read (`meta` for SEO, `metrics` for Rendimiento).
+    /// A read-only inspector read (`meta` for SEO, `metrics` and `insights` for
+    /// Rendimiento).
     Observe {
-        seo: bool,
+        kind: crate::insights::ObserveKind,
         space: String,
         command: Command,
         stamp: FetchStamp,
@@ -157,6 +158,9 @@ pub(crate) struct Runner {
     close_cancel_sent: bool,
     /// Side-lane activity entries waiting for the engine to be free.
     activity: Vec<PendingActivity>,
+    /// Spec 053 (H04): socket `wait {kind:"handoff"}` requests parked on the host, so the
+    /// main lane keeps serving (the person's input, other agents) while they wait.
+    parked: Vec<nautaz_cef::ParkedRequest>,
 }
 
 impl Runner {
@@ -168,6 +172,7 @@ impl Runner {
             cancel,
             close_cancel_sent: false,
             activity: Vec::new(),
+            parked: Vec::new(),
         }
     }
 
@@ -273,6 +278,10 @@ pub(crate) struct EngineView {
     /// Spec 042-B: the host's connection registry (pause/revoke checked in the side
     /// lane too; read by the space chips and the «Agentes» section).
     pub connections: Option<Arc<Mutex<ConnectionRegistry>>>,
+    /// Spec 053: the host's handoff board (H02 is checked in the side lane too).
+    pub handoffs: Option<Arc<Mutex<nautaz_protocol::HandoffBoard>>>,
+    /// Spec 053 (N01): names of the named spaces.
+    pub names: HashMap<String, String>,
     /// Spec 042-B: who last changed each space and the QA profile it runs on.
     pub actors: HashMap<String, SpaceActor>,
     pub profiles: HashMap<String, String>,
@@ -300,6 +309,12 @@ impl EngineView {
             .filter_map(|id| Some((id.clone(), inner.input_lane(id)?)))
             .collect();
         self.connections = Some(engine.connections_handle());
+        self.handoffs = Some(engine.handoffs_handle());
+        self.names = self
+            .canopy
+            .keys()
+            .filter_map(|id| Some((id.clone(), engine.space_name(id)?.to_owned())))
+            .collect();
         self.actors = self
             .canopy
             .keys()
@@ -322,6 +337,7 @@ fn side_work(
     lane: InputLane,
     job: Job,
     connections: Option<Arc<Mutex<ConnectionRegistry>>>,
+    handoffs: Option<Arc<Mutex<nautaz_protocol::HandoffBoard>>>,
 ) -> Box<dyn FnOnce() -> Done> {
     Box::new(move || {
         let started = Instant::now();
@@ -351,6 +367,21 @@ fn side_work(
             }),
             _ => Ok(()),
         };
+        // Spec 053 (H02): a space waiting for a person refuses the agent's input here too.
+        let admitted = admitted.and_then(|()| {
+            let Some(handoffs) = &handoffs else {
+                return Ok(());
+            };
+            let client = client.as_ref().and_then(|tag| tag.sanitize().ok());
+            let by = nautaz_protocol::provenance(source, client.as_ref());
+            let board = handoffs.lock().unwrap_or_else(|e| e.into_inner());
+            board.blocks(
+                lane.space(),
+                &request.command,
+                &by,
+                nautaz_protocol::unix_time_ms(),
+            )
+        });
         let command = Box::new(request.command.clone());
         let result = match admitted {
             Ok(()) => lane.execute(request.command),
@@ -486,9 +517,7 @@ fn job_method(job: &Job) -> String {
         Job::Ui(UiJob::Brands { query, .. }) => {
             return format!("ui.artifacts.{}", query.action.as_str());
         }
-        Job::Ui(UiJob::Observe { seo, .. }) => {
-            return if *seo { "ui.meta" } else { "ui.metrics" }.into();
-        }
+        Job::Ui(UiJob::Observe { kind, .. }) => return kind.task_name().into(),
         Job::Ui(UiJob::Supervision { purpose, .. }) => return purpose.method().into(),
         Job::Ui(UiJob::Review { purpose, .. }) => return purpose.method().into(),
     };
@@ -695,9 +724,13 @@ impl Viewer {
                     };
                     let lane = self.engine_view.lanes[&space].clone();
                     let method = job_method(&job);
-                    let task =
-                        Task::spawn(side_work(lane, job, self.engine_view.connections.clone()))
-                            .expect("allocate a task stack");
+                    let task = Task::spawn(side_work(
+                        lane,
+                        job,
+                        self.engine_view.connections.clone(),
+                        self.engine_view.handoffs.clone(),
+                    ))
+                    .expect("allocate a task stack");
                     self.runner.side.push((
                         space,
                         Active {
@@ -708,6 +741,27 @@ impl Viewer {
                     ));
                 }
                 Start::Main(job) => {
+                    // Spec 053 (H04): a handoff wait parks on the host instead of holding
+                    // the main lane until the person returns control.
+                    let job = match job {
+                        Job::Socket(request, reply) => {
+                            let parked = nautaz_cef::park_socket_request(
+                                &mut *self.engine.borrow_mut(),
+                                request,
+                                reply,
+                                &mut self.runner.parked,
+                            );
+                            match parked {
+                                Some((request, reply)) => Job::Socket(request, reply),
+                                None => {
+                                    self.runner.planner.finish_main();
+                                    self.flush_free();
+                                    continue;
+                                }
+                            }
+                        }
+                        other => other,
+                    };
                     // Spec 018: `ui.session` presses run as a task like the button does.
                     let mut job = job;
                     if let Job::Stdin(line) = &job {
@@ -806,6 +860,27 @@ impl Viewer {
                             None => {}
                         }
                     }
+                    // Spec 052: `ui.credentials` (vault work on its own thread; the policy
+                    // toggle as a task like the menu does).
+                    if let Job::Stdin(line) = &job {
+                        match self.ui_credentials_command(ctx, line, Instant::now()) {
+                            Some(crate::credentials_ui::CredentialsHook::Reply(reply)) => {
+                                print_reply(&reply);
+                                self.runner.planner.finish_main();
+                                self.flush_free();
+                                continue;
+                            }
+                            Some(crate::credentials_ui::CredentialsHook::Run(
+                                command,
+                                purpose,
+                                reply,
+                            )) => {
+                                print_reply(&reply);
+                                job = Job::Ui(UiJob::Supervision { command, purpose });
+                            }
+                            None => {}
+                        }
+                    }
                     // Spec 042-B: `ui.supervision` presses run as tasks like the buttons do.
                     if let Job::Stdin(line) = &job {
                         match self.ui_supervision_command(line, Instant::now()) {
@@ -891,6 +966,8 @@ impl Viewer {
             .or_else(|| self.ui_view_command(line, start))
             .or_else(|| self.ui_command(ctx, line, start))
             .or_else(|| self.ui_connect_command(ctx, line, start))
+            .or_else(|| self.ui_glow_command(line, start))
+            .or_else(|| self.ui_handoff_command(line, start))
     }
 
     fn finish_job(&mut self, ctx: &egui::Context, done: Done) {
@@ -951,8 +1028,8 @@ impl Viewer {
                 ..
             } => self.finish_review(space, purpose, reply, result, took_ms),
             UiJob::Observe {
-                seo, space, stamp, ..
-            } => self.finish_observe(seo, &space, stamp, took_ms, result),
+                kind, space, stamp, ..
+            } => self.finish_observe(kind, &space, stamp, took_ms, result),
         }
     }
 
@@ -972,6 +1049,26 @@ impl Viewer {
         if !self.runner.planner.closing() {
             // Queued socket clients get an error when the listener stops.
             drop(self.runner.planner.close());
+        }
+        // Spec 053: parked handoff waits are answered (cancelled) before the window closes.
+        if !self.runner.parked.is_empty() {
+            nautaz_cef::drop_parked_requests(
+                &mut *self.engine.borrow_mut(),
+                &mut self.runner.parked,
+            );
+        }
+    }
+
+    /// Spec 053 (H04): answers the parked handoff waits that are ready (engine free).
+    pub(crate) fn poll_parked(&mut self, ctx: &egui::Context) {
+        if self.runner.parked.is_empty() {
+            return;
+        }
+        if let Ok(mut engine) = self.engine.try_borrow_mut() {
+            nautaz_cef::poll_parked_requests(&mut *engine, &mut self.runner.parked);
+        }
+        if !self.runner.parked.is_empty() {
+            repaint_after(ctx, Duration::from_millis(50));
         }
     }
 }

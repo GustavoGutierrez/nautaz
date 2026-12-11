@@ -8,7 +8,7 @@ use super::args::{self, ArgKind, FormRow, StepArgument};
 use super::expr::{self, Capture, Compiled};
 use super::params::{self, Arg, PARAM_TYPES};
 use super::suggest;
-use nautaz_protocol::{CommandError, ElementState, Viewport};
+use nautaz_protocol::{CommandError, CredentialField, ElementState, Viewport};
 use serde_json::{Map, Value, json};
 use std::sync::OnceLock;
 
@@ -137,6 +137,21 @@ pub enum StepAction {
     },
     RunPlan {
         params: Map<String, Value>,
+    },
+    /// Spec 052 (C12): `login` with a stored credential of the user's vault.
+    Login {
+        credential: String,
+    },
+    /// Spec 052 (C12): one value of a stored credential into a field by its name.
+    FillCredential {
+        field: String,
+        credential: String,
+        value: CredentialField,
+    },
+    /// Spec 053 (H10): a person takes over the page (CAPTCHA, 2FA, payment) and returns
+    /// it; the runner requests a handoff and waits. In CI (`--ci`) it fails at once.
+    Handoff {
+        reason: String,
     },
     /// Spec 031 R1: a declarative alias, already expanded into built-in steps.
     Alias {
@@ -279,6 +294,20 @@ fn alias_build(_: &Args) -> Result<StepAction, CommandError> {
         "GHERKIN_REGISTRY",
         "alias definitions are expanded by the registry",
     ))
+}
+
+/// Spec 053 (H01): the reason a person reads, checked at load time (`--dry-run`).
+fn handoff_reason(text: &str) -> Result<String, CommandError> {
+    nautaz_protocol::sanitize_handoff_reason(text)
+        .map_err(|error| invalid_param(format!("handoff reason: {}", error.message)))
+}
+
+fn fill_credential(a: &Args<'_>, value: CredentialField) -> StepAction {
+    StepAction::FillCredential {
+        field: a.text(0),
+        credential: a.text(1),
+        value,
+    }
 }
 
 /// The vocabulary, in a stable order (`--list-steps` keeps it).
@@ -650,6 +679,74 @@ pub fn definitions() -> Vec<StepDef> {
                 text: args::typed_text(a.docstring().0)?,
             })
         }),
+        def("handoff", En, "a person {string}", NoArg, |a| {
+            Ok(StepAction::Handoff {
+                reason: handoff_reason(&a.text(0))?,
+            })
+        }),
+        def("handoff", Es, "una persona {string}", NoArg, |a| {
+            Ok(StepAction::Handoff {
+                reason: handoff_reason(&a.text(0))?,
+            })
+        }),
+        def("login", En, "I am logged in as {string}", NoArg, |a| {
+            Ok(StepAction::Login {
+                credential: a.text(0),
+            })
+        }),
+        def(
+            "login",
+            Es,
+            "que inicié sesión como {string}",
+            NoArg,
+            |a| {
+                Ok(StepAction::Login {
+                    credential: a.text(0),
+                })
+            },
+        ),
+        def(
+            "fill.credential.username",
+            En,
+            "I fill {string} with the username of credential {string}",
+            NoArg,
+            |a| Ok(fill_credential(a, CredentialField::Username)),
+        ),
+        def(
+            "fill.credential.username",
+            Es,
+            "completo el campo {string} con el usuario de la credencial {string}",
+            NoArg,
+            |a| Ok(fill_credential(a, CredentialField::Username)),
+        ),
+        def(
+            "fill.credential.password",
+            En,
+            "I fill {string} with the password of credential {string}",
+            NoArg,
+            |a| Ok(fill_credential(a, CredentialField::Password)),
+        ),
+        def(
+            "fill.credential.password",
+            Es,
+            "completo el campo {string} con la contraseña de la credencial {string}",
+            NoArg,
+            |a| Ok(fill_credential(a, CredentialField::Password)),
+        ),
+        def(
+            "fill.credential.totp",
+            En,
+            "I fill {string} with the TOTP code of credential {string}",
+            NoArg,
+            |a| Ok(fill_credential(a, CredentialField::Totp)),
+        ),
+        def(
+            "fill.credential.totp",
+            Es,
+            "completo el campo {string} con el código TOTP de la credencial {string}",
+            NoArg,
+            |a| Ok(fill_credential(a, CredentialField::Totp)),
+        ),
         def("plan.run", En, "I run the plan:", DocString, |a| {
             let (content, media_type) = a.docstring();
             Ok(StepAction::RunPlan {
@@ -1118,6 +1215,85 @@ pub fn parse_step(text: &str) -> Result<StepAction, CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h10_a_person_step_in_both_languages() {
+        assert_eq!(
+            parse_step("a person \"solves the CAPTCHA\"").unwrap(),
+            StepAction::Handoff {
+                reason: "solves the CAPTCHA".into()
+            }
+        );
+        assert_eq!(
+            parse_step("una persona \"resuelve el CAPTCHA\"").unwrap(),
+            StepAction::Handoff {
+                reason: "resuelve el CAPTCHA".into()
+            }
+        );
+        let empty = parse_step("a person \"  \"").unwrap_err();
+        assert_eq!(empty.code, "INVALID_STEP_PARAMETER");
+    }
+
+    #[test]
+    fn c12_credential_steps_are_in_the_registry_in_both_languages() {
+        assert_eq!(
+            parse_step("I am logged in as \"staging-admin\"").unwrap(),
+            StepAction::Login {
+                credential: "staging-admin".into()
+            }
+        );
+        assert_eq!(
+            parse_step("que inicié sesión como \"staging-admin\"").unwrap(),
+            StepAction::Login {
+                credential: "staging-admin".into()
+            }
+        );
+        for (text, value) in [
+            (
+                "I fill \"Email\" with the username of credential \"staging-admin\"",
+                CredentialField::Username,
+            ),
+            (
+                "completo el campo \"Contraseña\" con la contraseña de la credencial \"staging-admin\"",
+                CredentialField::Password,
+            ),
+            (
+                "I fill \"Code\" with the TOTP code of credential \"staging-admin\"",
+                CredentialField::Totp,
+            ),
+            (
+                "completo el campo \"Código\" con el código TOTP de la credencial \"staging-admin\"",
+                CredentialField::Totp,
+            ),
+        ] {
+            match parse_step(text).unwrap() {
+                StepAction::FillCredential {
+                    credential,
+                    value: got,
+                    ..
+                } => {
+                    assert_eq!(credential, "staging-admin");
+                    assert_eq!(got, value, "{text}");
+                }
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        // A plain value is still `fill`, never a credential.
+        assert!(matches!(
+            parse_step("I fill \"Email\" with \"credential\"").unwrap(),
+            StepAction::Fill { .. }
+        ));
+        // Every promoted credential phrase is a registry phrase (spec 044-B promote).
+        for (id, en, es) in nautaz_protocol::CASE_PHRASES {
+            if id == "login" || id.starts_with("fill.credential.") {
+                let defs: Vec<_> = definitions().into_iter().filter(|d| d.id == id).collect();
+                assert!(defs.iter().any(|d| d.expression == en), "{id} en");
+                assert!(defs.iter().any(|d| d.expression == es), "{id} es");
+            }
+        }
+        let suggestions = suggest::suggest("I am loged in as \"staging-admin\"", &definitions(), 3);
+        assert_eq!(suggestions[0].id, "login");
+    }
 
     fn resolve(text: &str) -> Result<StepAction, CommandError> {
         parse_step(text)

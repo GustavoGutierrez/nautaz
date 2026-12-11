@@ -9,10 +9,18 @@ description = "Nautaz desktop shell: egui/wgpu mosaic over the CEF engine"
 nautaz-protocol = { path = "../nautaz-protocol" }
 nautaz-cef = { path = "../nautaz-cef" }
 nautaz-theme = { path = "../nautaz-theme" }
+# Spec 052 (C03): the «Credenciales» section writes the sealed vault in-process, like
+# `nautaz credentials` (the user's own channel; never through the socket or MCP).
+nautaz-import = { path = "../nautaz-import" }
+zeroize = "1"
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 wgpu = { version = "27", default-features = false, features = ["vulkan", "gles"] }
 serde_json = "1"
 png = "0.18"
+
+[dev-dependencies]
+# Spec 054: validates the glow shader in unit tests (the naga wgpu already links).
+naga = { version = "27", default-features = false, features = ["wgsl-in"] }
 
 # Spec 013: monitor list (RandR) and no-activation hint before the window maps. Same
 # x11rb/raw-window-handle versions winit/eframe already link (no new crates).

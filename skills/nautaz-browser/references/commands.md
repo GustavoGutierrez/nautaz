@@ -1,4 +1,4 @@
-# Command reference (protocol 1, 63 methods)
+# Command reference (protocol 1, 65 methods)
 
 Generated from `crates/nautaz-protocol/src/` (`command.rs`, `limits.rs` and the per-feature
 modules) and checked against a real CEF 154 daemon. Every request example in a `json` fence is
@@ -65,7 +65,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
 | `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `window` (`present`, `control`, `socket.{path,status,error}`; status `listening`/`busy`/`disabled`/`error` in the desktop window; desktop also `monitors[]` `{name,x,y,width,height,primary}` and `monitor` `{requested,source:flag\|env\|saved\|cursor,saved,placed,placement,fallback,backend,detectError,focus}`), `maxSpaces`, `protocol` |
-| `space.create` | `viewport` {width,height} (default 1280×800), `profile?` (QA profile name, spec 042-B) | no | `{space}` (`status.profile` names the profile) |
+| `space.create` | `viewport` {width,height} (default 1280×800), `profile?` (QA profile name, spec 042-B), `name?` (`[a-z0-9-]`, 1–48, unique among open spaces; spec 053), `reuse?` (with `name`: return the open space of that name) | no | `{space}` (`status.profile` names the profile); with `name` also `name` and `reused` |
 | `space.list` | none | no | array of status objects |
 | `space.close` | `space`, `lease?` | yes | `{closing:true}` |
 | `status` | `space` | no | see below |
@@ -79,6 +79,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 {"method":"capabilities"}
 {"method":"space.create","params":{}}
 {"method":"space.create","params":{"viewport":{"width":390,"height":844}}}
+{"method":"space.create","params":{"name":"checkout","reuse":true}}
 {"method":"space.list"}
 {"method":"status","params":{"space":"SP"}}
 {"method":"viewport","params":{"space":"SP","viewport":{"width":1024,"height":700}}}
@@ -96,7 +97,9 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 `canGoForward`, `frameGeneration`, `viewport`, `cursor`, `error`, `emulation`, `policies`,
 `dialog` (pending dialog or null), `dialogEvents`, `popupEvents`, `openerSpace`, `consentEvents`,
 `downloads` (≤ 32), `downloadBytesUsed`, `uploadArmed`, `fileChooserEvents`, `recording`,
-`layout`, `memory` (see `memory` below), `leaseOwner`, `leaseExpiresAt` (never the token), each event list
+`layout`, `memory` (see `memory` below), `leaseOwner`, `leaseExpiresAt` (never the token), `name`
+(spec 053, when the space has one), `handoff` (null or the latest handoff, see below),
+`handoffEvents` (transitions), each event list
 with a `*Dropped` counter.
 URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
 
@@ -146,6 +149,80 @@ busy; in `--service` stdin mode it is best-effort.
 - MCP (least privilege): `inspect` `connections` lists, `workspace` `profiles` lists and
   `workspace create {profile}` opens one. Pausing, resuming or revoking a connection and
   creating or deleting a profile stay with the user (CLI, socket, window).
+
+## Hand control to a person, named spaces (spec 053)
+
+### `handoff` (`request`/`cancel`: lease; `status`/`take`/`return`: no lease)
+
+When something only a person may do blocks the task (a CAPTCHA, an SMS/2FA code, a payment
+or legal confirmation), the agent asks for a person and waits; it never tries to solve it.
+
+| Param | Meaning |
+| --- | --- |
+| `space` (or `spaceName`) | the space |
+| `action` | `request` (default), `status`, `take`, `return`, `cancel` |
+| `reason` | `request` only, required: what the person should do. Control characters become spaces, bidi overrides are dropped, cut at 280 characters |
+| `allowHeadless` | `request` only: allow it without a Nautaz window; then only the CLI `return` gives control back |
+| `lease` | the space lease, for `request`/`cancel` when one is held |
+
+```json
+{"method":"handoff","params":{"space":"SP","reason":"Solve the CAPTCHA on the sign-up form, then return control"}}
+{"method":"handoff","params":{"space":"SP","action":"status"}}
+{"method":"handoff","params":{"space":"SP","action":"cancel"}}
+{"method":"handoff","params":{"spaceName":"checkout","reason":"Confirm the payment in the bank app","allowHeadless":true}}
+```
+
+Result `{space, handoff}`; the same `handoff` object is `status.handoff` (null without one):
+`{id, state, reason, requestedBy:{client,via}, requestedAt, allowHeadless}` + `elapsedMs` and
+`returnVia` (`["window","cli"]`, or `["cli"]` with `allowHeadless`) while pending, `takenBy`/`takenAt`
+once taken, `endedAt`/`durationMs` and `returnedBy` (or `endedBy`) once ended, `withdrawnReason`
+(`"lease ended"` / `"space closed"`). States: `requested` → `taken` (the person took it in the
+window) → `returned`; or `cancelled` (the agent, only while `requested`) or `withdrawn`.
+
+- While `requested`/`taken`, every command with side effects on the space (the same list a paused
+  connection gets) answers `HANDOFF_PENDING` and does nothing; reads (`status`, `snapshot`,
+  `screenshot`, `text`, …) still work. The person's input in the window is never blocked and acts
+  under the agent's lease.
+- **Only the person** takes or returns control: the window («Tomar el control», «Devolver al
+  agente») or the local CLI: `nautaz cli handoff '{"space":"SP","action":"return"}'`. MCP, Gherkin
+  and group sync get `HANDOFF_RETURN_FORBIDDEN`, whatever client name they send (the rule is the
+  channel, never the label). Honest limit: a process using the local socket or `nautaz cli`
+  counts as the user, so an agent with a shell could return it itself. **Agents never call
+  `take` or `return`.**
+- Without a window, `request` is `NO_DESKTOP` unless `allowHeadless:true`.
+- No expiry of its own. A request made under a lease is withdrawn when that lease ends (expired or
+  released) unless a handoff `wait` is running; closing the space withdraws it too. A second
+  request while one is pending, `cancel` after `take`, or any other invalid transition →
+  `HANDOFF_STATE`.
+- Recorded in `status.handoffEvents`, the evidence timeline and report, and `activity` (kind
+  `handoff`). The window shows a strip above the page with the quoted reason, who asked and the
+  elapsed time, and can send a system notification.
+
+`wait {condition:{kind:"handoff"}, timeoutMs}` (≤ 30 min) ends when control comes back:
+
+```jsonc
+{"space":"SP","condition":"handoff","returnedBy":{"client":"user","via":"ui"},"durationMs":48210,"navigated":true,"url":"https://shop.example.test/account","elapsedMs":48190}
+```
+
+`navigated` says whether the page navigated during the handoff: take a fresh `snapshot` before
+acting. `cancel` stops the wait (`CANCELLED`); `WAIT_TIMEOUT` leaves the handoff pending;
+`HANDOFF_CANCELLED`/`HANDOFF_WITHDRAWN` if it ended otherwise; `HANDOFF_STATE` without a
+handoff. The daemon and the window keep serving other requests (the person's `return`
+included) while it waits; `nautaz cli`/`mcp` read the reply for the wait's own `timeoutMs`.
+
+### Named spaces
+
+`space.create {name, reuse?}` gives the space a readable name (`[a-z0-9-]`, ≤ 48, unique among
+open spaces: `SPACE_NAME_TAKEN` with the holder's id; `reuse:true` returns it with
+`reused:true`). Every command that takes `space` also takes `spaceName` (or `space:"@name"`),
+resolved before leases; an unknown name is `UNKNOWN_SPACE`. The name grants nothing: leases
+and provenance work as with the id. The window shows «name · title» in the panel header.
+
+```json
+{"method":"space.create","params":{"name":"checkout"}}
+{"method":"status","params":{"spaceName":"checkout"}}
+{"method":"navigate","params":{"space":"@checkout","url":"http://127.0.0.1:8765/cart"}}
+```
 
 ## Navigation
 
@@ -472,6 +549,7 @@ cross-origin refs with `UNSUPPORTED_FRAME`.
 | `url` | `url`, `mode` `contains` (default) or `equals` |
 | `networkQuiet` | `idleMs?`, `maxInflight?`: no request started/answered/finished for `idleMs`, at most `maxInflight` still waiting for headers |
 | `all` | `conditions` (1–8, nesting ≤ 3) |
+| `handoff` | (spec 053) ends when the person gives control back; `timeoutMs` up to 1,800,000 (30 min). Not inside `all` or a plan |
 | `response` | parsed but always `UNSUPPORTED_CONDITION` |
 
 ```json
@@ -482,6 +560,7 @@ cross-origin refs with `UNSUPPORTED_FRAME`.
 {"method":"wait","params":{"space":"SP","condition":{"kind":"url","url":"/welcome","mode":"contains"}}}
 {"method":"wait","params":{"space":"SP","condition":{"kind":"networkQuiet","idleMs":500,"maxInflight":1}}}
 {"method":"wait","params":{"space":"SP","condition":{"kind":"all","conditions":[{"kind":"load"},{"kind":"text","text":"Ready"}]},"timeoutMs":8000}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"handoff"},"timeoutMs":1800000}}
 ```
 
 Result `{matched:true, kind, elapsedMs, navigationId, url, title}` (+ `network` for
@@ -653,7 +732,7 @@ held, `false` when sent at the bound.
 | --- | --- | --- |
 | `click` | `ref` (+`revision?`) **or** `x`+`y` **or** `locator`; `button` `left`/`right`/`middle` (left); `clickCount` 1–3 (1); `modifiers` {shift,control,alt,meta} | `{accepted, point, button, clickCount, target, focus:{before,after}}` |
 | `type` | `text`; `ref?`+`revision?` (else the focused field) | `{accepted, target, focus}`; inserts at the caret, does not clear |
-| `fill` | `text`; `ref?`+`revision?` | replaces the whole value |
+| `fill` | `text`; `ref?`+`revision?`; **or** `credential`+`field` (`username`/`password`/`totp`) + `ref` (spec 052, below) | replaces the whole value |
 | `clear` | `ref?`+`revision?` | empties the field |
 | `press` | `key`: `Enter`/`Return`, `Tab`, `Escape`/`Esc`, `Backspace`, `Delete`/`Del`, `ArrowLeft/Up/Right/Down` (or `Left`…), `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Space`, `F1`–`F12`, one ASCII letter/digit; modifiers `Shift`, `Ctrl`/`Control`, `Alt`, `Meta`/`Cmd`/`Command` joined with `+` | `{accepted, focus}`; works without focus |
 | `select` | `ref` (+`revision?`), exactly one of `value` or `label` (≤ 1000 bytes) | `{accepted, selectedValue, selectedLabel, revision, target, focus}`; DOM `input`/`change`, no native popup; unknown → `OPTION_NOT_FOUND` |
@@ -672,6 +751,7 @@ held, `false` when sent at the bound.
 {"method":"click","params":{"space":"SP","x":157,"y":90,"clickCount":2,"modifiers":{"shift":true}}}
 {"method":"type","params":{"space":"SP","text":"hello"}}
 {"method":"fill","params":{"space":"SP","ref":"r3","text":"agent@example.test"}}
+{"method":"fill","params":{"space":"SP","ref":"r5","credential":"staging-admin","field":"password","lease":"L"}}
 {"method":"clear","params":{"space":"SP","ref":"r3"}}
 {"method":"press","params":{"space":"SP","key":"Enter"}}
 {"method":"press","params":{"space":"SP","key":"Ctrl+Shift+A"}}
@@ -768,7 +848,8 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `navigate` | `url` |
 | `wait` | `condition`, `timeoutMs?` (default 5000, capped by the remaining deadline), `pollMs?` |
 | `click` | `ref`/`revision` or `x`/`y`, `button`, `clickCount`, `modifiers` |
-| `type` / `fill` | `text`, `ref?`, `revision?` |
+| `type` / `fill` | `text`, `ref?`, `revision?`; `fill` also `credential` + `field` + `ref` instead of `text` (spec 052) |
+| `login` | `credential`, `verify?`, `timeoutMs?` (spec 052; the name is never interpolated; needs `policy credentials:"allow"`) |
 | `clear` | `ref?`, `revision?` |
 | `press` | `key` |
 | `select` | `ref`, `revision?`, `value`/`label` |
@@ -787,6 +868,8 @@ Step ops and fields (all accept `as` to store the step result JSON as a variable
 | `route` | `action` (`add`/`remove`/`clear`; not `list`), `rule`, `id` (spec 032). `${name}` only in `rule.url`/`urlRegex` and header values, never in bodies. Needs `policy {routes:"allow"}` first (otherwise the step fails with `POLICY_DENY`) |
 | `emulation` | the `emulation` fields: `dpr`, `userAgent`, `acceptLanguage`, `timezone`, `colorScheme`, `reducedMotion`, `forcedColors`, `contrast`, `reducedTransparency`, `visionDeficiency`, `clear`, `touch`, `network`, `cpuThrottling`, `geolocation`, `permissions`, `reset` (spec 032, 043) |
 | `audit` | the `audit` params (no `space`): `rules`, `scope`, `limit`, `includePasses`, `crossOriginFrames`, `assert` (spec 043; a finding's `check` is this step) |
+| `insights` | the `insights` params (no `space`): `rules`, `crux`, `formFactor`, `save`, `against`, `limit` (spec 051; a read). No `heap` step: snapshots stay an explicit command |
+| `handoff` | `reason`, `allowHeadless?` (spec 053): the plan runs the steps before it, requests the handoff and stops with `PLAN_HANDOFF` (details `stoppedAt`, `handoff`, `steps`, `remainingSteps`). Wait with `wait {kind:"handoff"}`, then send `remainingSteps` as a new plan |
 | `evaluate` | `expression` or `function` + `arg`, `frame?`, `timeoutMs?`, `maxResultBytes?` (spec 027). Only with `allowEvaluate:true` on the plan (otherwise `INVALID_ARGUMENT`) **and** both evaluate keys on; the code is never interpolated (`${…}` is JavaScript). Not available in MCP `run` |
 
 `${name}` is replaced once in URLs, text, refs (also inside gestures), keys, selectors, roles,
@@ -825,7 +908,7 @@ step's code. Input variables whose name looks secret (`password`, `token`, `secr
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`/`main`, default deny; `allow` only in a process started with `--allow-evaluate`, `main` only with `--allow-evaluate-main-world` too, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP) | yes | `{policies}` |
+| `policy` | at least one of `dialogs` (`manual`/`accept`/`dismiss`, default manual), `dialogTimeoutMs` (1–300000, default 30000), `popups` (`child`/`sameSpace`/`block`, default child), `downloads` (`deny`/`allow`, default deny), `downloadMaxBytes`, `downloadQuotaBytes` (1–2 GiB), `routes` (`deny`/`allow`, default deny; `deny` drops every `route` rule), `evaluate` (`deny`/`allow`/`main`, default deny; `allow` only in a process started with `--allow-evaluate`, `main` only with `--allow-evaluate-main-world` too, else `EVALUATE_DISABLED`; never over MCP), `state` (`allow`/`deny`, default allow; never over MCP), `heap` (`deny`/`allow`, default deny; heap snapshots, spec 051; never over MCP), `credentials` (`deny`/`allow`, default deny; sign in with stored credentials, spec 052; only the user sets it, never over MCP) | yes | `{policies}` |
 | `dialog` | `action` `accept`/`dismiss`, `promptText?` (accept only) | yes | `{accepted, dialog}`; none pending → `NO_DIALOG` |
 | `upload` | `files`: ≤ 8 paths under the uploads dir (`[]` disarms) | yes | `{armed:[absolute paths], count}` |
 | `consent` | `action` `reject`/`accept`; exactly one of `ref`(+`revision?`), `selector`, `text`; `acceptMarketing` (required true for accept) | yes | `{accepted, action, clicked, target, consentEvents, consentEventsDropped}` |
@@ -1015,9 +1098,9 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 | Method | Params (defaults) | Result |
 | --- | --- | --- |
 | `resources` | `since?` (ms), `cursor` (0), `limit` 1–500 (100), `type?`, `status?`, `urlContains?` (≤ 500), `summaryOnly` (false) | `{records?, summary, count, total, uniqueUrls, dropped, nextCursor, truncated}` |
-| `console` | `level?` (`debug`/`log`/`info`/`warning`/`error`/`verbose`/`fatal`), `since?`, `limit` 1–500 (100), `clear` (false) | `{records:[{level,source,line,message,timestampMs,truncated}], count, total, dropped, truncated, cleared?}` |
+| `console` | `level?` (`debug`/`log`/`info`/`warning`/`error`/`verbose`/`fatal`), `since?`, `limit` 1–500 (100), `clear` (false), `sourceMaps?` `{dir}` (absolute local folder; CLI only, spec 051) | `{records:[{level,source,line,message,timestampMs,truncated,stack?}], count, total, dropped, truncated, cleared?}` |
 | `assets` | `space` | `{inlineScripts{count,bytes,types}, inlineStyles, stylesheetLinks, inlineCssImports, totalInlineBytes, derivation}` |
-| `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], resources?, emulation:{throttled, network, cpuThrottling}}` |
+| `metrics` | `scope` `page`/`resources`/`all` (all), `limit` 1–500 (100), `since?` | `{lab:true, fieldData:false, scope, metrics?:[{name,value,unit,source,window,available,valid,reason?}], attribution?:{lcp,cls,inp}, resources?, emulation:{throttled, network, cpuThrottling}}` |
 | `memory` | `space?` (1–128; unknown space → error) | `{app, spaces:[{space, memory}], intervalMs, staleAfterMs}` |
 | `activity` | `space`, `limit` 1–500 (100), `since?` (cursor = `seq`), `kinds?` (`command`, `navigation`, `dialog`, `popup`, `download`, `fileChooser`, `consent`), `from?` (provenance labels, e.g. `["claude-code","user"]`; spec 042-B) | `{space, entries:[{seq, atMs, kind, …}], nextCursor, more, total, commandsDropped, eventsDropped, eventsMissed, capacity, kinds, redaction}` |
 | `crux` | exactly one of `url`/`origin`; `formFactor` `PHONE`/`DESKTOP`/`TABLET` (PHONE); `metrics` (≤ 20 snake_case names); `allowInternal` (false) | `{fieldData:true, source:"crux", cached, collectionPeriod, record:{metrics}}` |
@@ -1043,10 +1126,25 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
 - `resources` is a CEF request inventory (redacted URLs, method, type, MIME, status, bytes,
   duration, cache headers, redirects), never bodies or cookies; cumulative per space across
   navigations. CEF may miss XHR completion and redirects: report gaps, never invent values.
-- `console` redacts obvious secrets; uncaught JS errors may not arrive. `clear` empties the buffer.
+- `console` redacts obvious secrets. `clear` empties the buffer. Spec 051: an uncaught exception
+  or unhandled rejection carries `stack` `{kind:"exception"|"unhandledRejection", message,
+  frames:[{url, line, column, function, original?:{source, line, column, name?, snippet?},
+  unresolved?}], framesTruncated}` (≤ 32 frames, URLs redacted). `original` comes from the
+  script's source map, read only from the script's own origin or inline (`data:`), ≤ 32 MiB;
+  otherwise `unresolved` says why: `notFound`, `tooLarge`, `crossOrigin`, `invalid`, `unmapped`.
+  `sourceMaps:{dir}` (absolute, no `..`) also reads `<file>.map` and the original sources from
+  a local folder the user names. `snippet` (`{startLine, highlight, lines}`, ±3 lines) only
+  when the map has `sourcesContent` or the source is in that folder: original files are never
+  downloaded separately.
 - `metrics` is **local lab data**: TTFB, DCL, load, sizes, protocol, first paint, FCP, LCP, CLS,
-  heap (Chrome-only), environment, bounded resource timings. `inp` is always
-  `available:false, reason:"no interaction"`. Unobserved metrics are `valid:false` with a reason.
+  INP (Event Timing, spec 051), heap (Chrome-only), environment, bounded resource timings.
+  Without an interaction in the session `inp` is `available:false, reason:"no interaction"`.
+  Unobserved metrics are `valid:false` with a reason. `attribution` (spec 051) names the cause:
+  `lcp` `{available, lcpMs, kind, element{ref,role,name,selector}, url?, cached,
+  phases{ttfbMs,loadDelayMs,loadTimeMs,renderDelayMs}, dominantPhase}` (the four phases sum to
+  the LCP), `cls` `{value, shiftCount, elements:[{element, score, shifts}], unattributed}`,
+  `inp` `{valueMs, event, target, inputDelayMs, processingMs, presentationMs, dominantPhase,
+  interactions}` or `{available:false, reason}`. See `insights` for what to fix.
 - `memory` is **process RAM** like Chrome's task manager (Linux; other platforms
   `available:false, reason:"unsupported-platform"`). Source `/proc/<pid>/smaps_rollup` PSS
   (RSS fallback: `metric:"rss"`, sums with both are `"mixed"`), sampled every 2 s off the UI
@@ -1077,6 +1175,86 @@ Errors: `TRACE_BUSY`, `TRACE_NOT_STARTED`, `TRACE_FAILED`.
   Local/internal targets → `CRUX_INTERNAL_URL` unless `allowInternal:true` (the URL is sent to
   Google). Errors `CRUX_NO_API_KEY`, `CRUX_NO_DATA`, `CRUX_QUOTA`, `CRUX_UNAVAILABLE`,
   `CRUX_INVALID_RESPONSE`. In-memory cache 1 h. Never mix it with `metrics`.
+
+## Performance insights and JS heap (spec 051)
+
+Nautaz gives **findings with measured evidence**, not a Lighthouse score: there is no 0–100
+grade, no Lighthouse run and no Node (decision D1-A). Each threshold is documented below.
+
+### `insights` (no lease) — what to fix, from lab data
+
+| Param | Default | Notes |
+| --- | --- | --- |
+| `space` | required | |
+| `rules` | all | subset of the eight rule ids below; unknown → `INVALID_ARGUMENT` |
+| `crux` | false | add the field data of `crux` for the page URL in a `crux` block (`kind:"field"`); without a key the block says `CRUX_NO_API_KEY` and the rest stays |
+| `formFactor` | `PHONE` | `DESKTOP`/`TABLET`; only with `crux:true` |
+| `save` | — | remember this reading under a name (≤ 8 per space) |
+| `against` | — | compare with a saved reading; unknown name → `INSIGHTS_NOT_FOUND` |
+| `limit` | 50 | 1–200 findings listed |
+
+Result: `{space, lab:true, url, findings:[{id, rule, metric, element?, evidence, hint,
+estimatedSavingsMs?, estimatedSavingsBytes?}], findingsTotal, truncated, coverage:[{rule,
+checked, reason?}], attribution:{lcp, cls, inp}, saved?, against?, crux?, emulation, traced}`.
+`id` = `<rule>:<12 hex>`, stable across readings (rule + element identity, never a ref).
+`estimatedSavings*` appear only when the data give them, never an invented 0. `element` names
+the cause by `selector` or `role`+`name` (plus the session `ref`). `against` has the shape of
+Canopy `against`: `{name, verdict, fixed, new, remaining, findings:[{id, rule, verdict,
+before, after}]}`, per finding `fixed`/`improved`/`regressed`/`unchanged` (5 % tolerance),
+overall also `clean`. `traced:true` when the space has a `trace` of the current page (needed by
+`longTaskAttribution`; take one with `trace start` → reload → `trace stop`).
+
+| Rule | Metric | Fires when |
+| --- | --- | --- |
+| `lcpBreakdown` | `lcp` | LCP above 2500 ms (web.dev good bound); evidence = the four phases |
+| `renderBlocking` | `fcp` | a stylesheet or sync script with `renderBlockingStatus=blocking` and ≥ 50 ms of load |
+| `documentLatency` | `ttfb` | redirects, TTFB above 600 ms, or an uncompressed document above 1400 bytes |
+| `imageDelivery` | `lcp` | natural pixels above 1.5× the displayed pixels at the DPR, wasting ≥ 4096 bytes when the size is known |
+| `clsCulprits` | `cls` | an element's share of layout shifts ≥ 0.05 |
+| `longTaskAttribution` | `tbt` | main-thread tasks ≥ 50 ms in the trace, by script and function |
+| `thirdParties` | `tbt` | another registrable domain with ≥ 51200 bytes or ≥ 50 ms of long tasks |
+| `cacheHeaders` | `repeatVisit` | a static resource downloaded with a cache lifetime under 30 days (headers known) |
+
+```json
+{"method":"insights","params":{"space":"SP"}}
+{"method":"insights","params":{"space":"SP","rules":["lcpBreakdown","imageDelivery"],"save":"before"}}
+{"method":"insights","params":{"space":"SP","against":"before"}}
+{"method":"insights","params":{"space":"SP","crux":true,"formFactor":"DESKTOP"}}
+{"method":"plan","params":{"space":"SP","steps":[{"op":"navigate","url":"https://example.com/"},{"op":"insights","rules":["renderBlocking"],"save":"before","as":"perf"}]}}
+```
+
+As a plan step `insights` is a read (`save`/`against`/`as` allowed, no `space`). It is recorded
+in the evidence (findings, attribution, verdicts; bounded to 50 findings) and the portable
+report shows the last reading in «Diagnostics»; re-execution plans skip it.
+
+### `heap` (`snapshot`: lease + user policy; `list`/`compare`: no lease) — JS heap snapshots
+
+A heap snapshot holds **every string of the page, secrets included**. `snapshot` needs the
+space lease and `policy {"heap":"allow"}` set by the user through the CLI or socket (default
+`deny` → `POLICY_DENY`; `policy heap` is never settable over MCP).
+
+| Action | Params | Result |
+| --- | --- | --- |
+| `snapshot` | `name?` (1–40 of letters, digits, `-`, `_`, `.`), `top` 1–100 (20), `lease` | `{space, action, id, name, path, bytes, takenAtMs, captureMs, summaryMs, summary, viewer}` |
+| `list` | — | `{space, action, snapshots:[{id, name, path, bytes, takenAtMs, nodeCount, reachableSize, detached}]}` |
+| `compare` | `before`, `after` (id or name), `top` | `{space, action, before:{id,name}, after:{id,name}, comparison}` |
+
+`summary` = `{nodeCount, edgeCount, totalSize, reachableCount, reachableSize, constructors:[{name,
+count, selfSize}], constructorsTotal, detached:{count, groups:[{name, count, selfSize}],
+groupsTotal}, retainers:{available:false}}`: constructor names, counts and sizes only, never a
+string value. `comparison` = `{sizeDelta, countDelta, growth:[{name, objects, bytes}], shrink,
+newDetached}` (largest growth first: the leak suspect). The file is `<heap>/<uuid>.heapsnapshot`
+(0600, artifact folder `heap` with its own quota and retention) and opens in Chrome DevTools >
+Memory > Load profile. Above 512 MiB → `HEAP_TOO_LARGE` (partial file deleted); unknown id or
+name → `HEAP_NOT_FOUND`; ≤ 8 snapshots remembered per space. The `share` report profile never
+carries snapshot files; `heap` is never a plan step nor re-executed.
+
+```json
+{"method":"policy","params":{"space":"SP","heap":"allow","lease":"L"}}
+{"method":"heap","params":{"space":"SP","action":"snapshot","name":"before","lease":"L"}}
+{"method":"heap","params":{"space":"SP","action":"list"}}
+{"method":"heap","params":{"space":"SP","action":"compare","before":"before","after":"after","top":10}}
+```
 
 ## Session cookies (spec 017)
 
@@ -1357,6 +1535,97 @@ world instead, behind a third key.
 {"method":"policy","params":{"space":"SP","evaluate":"main","lease":"TOKEN"}}
 {"method":"evaluate","params":{"space":"SP","world":"main","expression":"window.app.version()","lease":"TOKEN"}}
 {"method":"plan","params":{"space":"SP","allowEvaluate":true,"steps":[{"op":"evaluate","expression":"document.title","as":"title"}]}}
+```
+
+## Stored credentials (spec 052)
+
+The user keeps **test and staging accounts** in an encrypted vault and an agent signs in by
+the credential's **name**, without ever seeing a value. Only the user manages the vault:
+`nautaz credentials add|edit|remove|list` (an offline CLI on the sealed file, not a daemon
+command; the password and the TOTP secret are typed without echo or read with
+`--password-stdin`/`--totp-stdin`, never given as arguments) or the window's Settings
+«Credenciales». No socket, MCP or plan request can add, change or read a credential.
+
+```bash
+printf '%s\n' "$PW" | nautaz credentials add staging-admin --origin https://staging.example.com \
+  --username qa@example.com --password-stdin      # the user, in their own shell
+nautaz credentials edit staging-admin --totp      # add a TOTP secret (asked without echo)
+nautaz credentials edit staging-admin --submit-button '{"role":"button","name":"Sign in"}' --success-url /dashboard
+nautaz credentials list                           # names, origins, TOTP/recipe, note, last use
+nautaz credentials remove staging-admin           # asks; --yes to skip
+```
+
+- **Credential**: `name` (`[a-z0-9-]`, ≤ 64), 1–16 `origins` (`https://host[:port]`,
+  `http://localhost:4200`, or one wildcard label `https://*.example.com`; never `*`), username,
+  password (≥ 4 bytes so it can be redacted), optional TOTP (base32 secret, `sha1` 6 digits
+  30 s by default; `--totp-algorithm`, `--totp-digits` 6–8, `--totp-period` 15–300), optional
+  recipe, note. ≤ 256 credentials. One file `<config>/credentials.json` (0600, AES-256-GCM with a
+  key derived from the user's state key in the Secret Service); without a keyring →
+  `CREDENTIALS_UNAVAILABLE` with `reason`, never plain text. Windows/macOS: unavailable until
+  spec 034.
+- **Recipe** (optional, by flags or `--recipe-file` with this JSON; locators as in `find`, never
+  a `ref`): `{"username":L, "next":L, "password":L, "submit":L, "totp":L, "success":{"url"|"text"|"expect"}}`
+  (`password` required; `next` = the button between a username step and a password step;
+  `success` exactly one of a URL substring, a visible text or an `expect` assertion other than
+  `screenshot`). Without a recipe the form is detected: one visible password field and the
+  username field before it (`autocomplete="username"`, `email`, then the nearest text input),
+  a username-only page as the first of two steps, a TOTP field after the password when the
+  credential has TOTP. Any doubt → `LOGIN_FORM_AMBIGUOUS` with `candidates`, nothing filled.
+
+### `policy credentials` (lease; the user only)
+
+Off by default in every space. The user turns it on per space with
+`nautaz cli policy '{"space":"SP","credentials":"allow","lease":"L"}'` or the space's «…» menu
+in the window («Permitir iniciar sesión con credenciales»); `nautaz gherkin --allow-credentials`
+does it for the run's own spaces. Refused over MCP. An agent never sets it: on `POLICY_DENY`
+ask the user.
+
+### `login` (lease) — sign in with a stored credential
+
+`space`, `credential`, `verify` (true), `timeoutMs` 1000–60000 (15000), `lease`.
+Order of checks: policy (`POLICY_DENY`, before the name is even looked up) → vault
+(`CREDENTIALS_UNAVAILABLE`, `CREDENTIAL_NOT_FOUND`) → origin of the page **and** of the frame
+of each field (`CREDENTIAL_ORIGIN_MISMATCH`, nothing typed; a foreign iframe inside an allowed
+page is refused too) → form (recipe or detection). The values are registered as secrets of the
+space before they are written, so any later echo (console, network, text, html, evidence frames)
+is redacted.
+
+Result: `{credential, origin, steps:[{action:"fill"|"click"|"press", ref, field?}], verified, url}`.
+`verified:true` when the recipe's `success` holds, or (without one) when no password field is
+visible after submitting. Otherwise `LOGIN_NOT_VERIFIED` (`url`, `pageError` = the page's visible
+error, redacted, ≤ 300 chars, `origin`, `steps`); it is **never retried**. `verify:false` returns after
+submitting. The latest login of the space is `status.credentialSession`
+`{credential, origin, verified, atMs}`; `activity` kind `login` and the evidence record the name,
+origin and result, never a value (the re-execution plan replays `login` by name).
+
+### `fill {credential, field}` (lease)
+
+Writes one value of a credential into a known field: `ref` is required (never the focused
+element), `field` `username`/`password`/`totp` (the code of the moment, RFC 6238), never
+together with `text`. Same policy and origin checks as `login`. Result: the `fill` result plus
+`credential`, `field` and `origin`, never the value. `totp` on a credential without TOTP →
+`CREDENTIAL_NO_TOTP`. `type` never takes a credential.
+
+### `credentials` (no space, no lease) — list only
+
+`{"action":"list"}` → `{count, credentials:[{name, origins, totp, recipe, lastUsedMs}]}`: what an
+agent may ask for. Never the username, password, TOTP secret or note. Any other action →
+`INVALID_ARGUMENT` (managing is the user's CLI or the window).
+
+```json
+{"method":"credentials","params":{"action":"list"}}
+{"method":"policy","params":{"space":"SP","credentials":"allow","lease":"L"}}
+{"method":"login","params":{"space":"SP","credential":"staging-admin","lease":"L"}}
+{"method":"login","params":{"space":"SP","credential":"staging-admin","verify":false,"timeoutMs":30000,"lease":"L"}}
+{"method":"fill","params":{"space":"SP","ref":"r9","credential":"mfa-admin","field":"totp","lease":"L"}}
+{"method":"plan","params":{"space":"SP","lease":"L","steps":[{"op":"navigate","url":"https://staging.example.com/login"},{"op":"wait","condition":{"kind":"load"}},{"op":"login","credential":"staging-admin","as":"who"},{"op":"expect","assert":{"kind":"url","url":"/dashboard","match":"contains"}}]}}
+```
+
+```jsonc
+{"credential":"staging-admin","origin":"https://staging.example.com","verified":true,"url":"https://staging.example.com/dashboard",
+ "steps":[{"action":"fill","ref":"r3","field":"username"},{"action":"fill","ref":"r5","field":"password"},{"action":"press","ref":"r5"}]}
+{"code":"LOGIN_NOT_VERIFIED","message":"the login with staging-admin was submitted but its success condition did not hold; not retried",
+ "details":{"credential":"staging-admin","url":"https://staging.example.com/login","pageError":"Invalid email or password"}}
 ```
 
 ## Evidence and recording

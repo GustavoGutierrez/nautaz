@@ -85,6 +85,45 @@ pub trait BrowserEngine {
         ))
     }
 
+    /// Spec 053: the host pushes one handoff transition of `space` (requested, taken,
+    /// returned, cancelled, withdrawn) so the engine keeps it in `status.handoffEvents` and
+    /// the evidence timeline. Engines without evidence ignore it.
+    fn record_handoff_event(&mut self, space: &str, event: Value) {
+        let _ = (space, event);
+    }
+
+    /// Spec 053 (H07): the token of the lease held on `space` right now (never serialized;
+    /// the host lends it to the person's window input during a handoff only).
+    fn handoff_lease(&mut self, space: &str) -> Option<String> {
+        let _ = space;
+        None
+    }
+
+    /// Spec 053 (H04): a transport may park `command` instead of executing it when it only
+    /// waits for a person (`wait {condition:{kind:"handoff"}}`), so the engine thread keeps
+    /// serving other requests. `None` = not parkable here, execute it as usual; `Some(id)`
+    /// = parked (answer it from [`Self::poll_parked`]); an error is the answer right away.
+    fn try_park(
+        &mut self,
+        command: &Command,
+        source: ActivitySource,
+        client: Option<&nautaz_protocol::ClientTag>,
+    ) -> Option<Result<u64, CommandError>> {
+        let _ = (command, source, client);
+        None
+    }
+
+    /// Spec 053: the answer of a parked command once it is ready (`None` while waiting).
+    fn poll_parked(&mut self, id: u64) -> Option<Result<Value, CommandError>> {
+        let _ = id;
+        None
+    }
+
+    /// Spec 053: abandon every parked command (shutting down) with `error`.
+    fn drop_parked(&mut self) -> Vec<(u64, CommandError)> {
+        Vec::new()
+    }
+
     /// Starts an orderly close of every open space.
     fn close_all(&mut self);
 
@@ -102,12 +141,16 @@ pub struct FakeEngine {
     pub sampler: Option<Sampler>,
     /// Spec 043-A: answers `scroll_follow` (absent = unsupported).
     pub follower: Option<Follower>,
+    /// Spec 053: answers `handoff_lease` (absent = no lease).
+    pub lease_of: Option<LeaseOf>,
 }
 
 #[cfg(test)]
 type Handler = Box<dyn FnMut(&Command) -> Result<Value, CommandError> + Send>;
 #[cfg(test)]
 type Sampler = Box<dyn FnMut(&str, bool) -> Result<SyncSample, CommandError> + Send>;
+#[cfg(test)]
+type LeaseOf = Box<dyn FnMut(&str) -> Option<String> + Send>;
 #[cfg(test)]
 type Follower = Box<dyn FnMut(&ScrollApply) -> Result<ScrollFollow, CommandError> + Send>;
 
@@ -122,6 +165,7 @@ impl FakeEngine {
             handler: Box::new(handler),
             sampler: None,
             follower: None,
+            lease_of: None,
         }
     }
 }
@@ -150,6 +194,10 @@ impl BrowserEngine for FakeEngine {
             Some(follower) => follower(apply),
             None => Err(CommandError::new("UNSUPPORTED_ACTION", "no follower")),
         }
+    }
+
+    fn handoff_lease(&mut self, space: &str) -> Option<String> {
+        self.lease_of.as_mut().and_then(|lease_of| lease_of(space))
     }
 
     fn close_all(&mut self) {

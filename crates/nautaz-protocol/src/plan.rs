@@ -51,11 +51,29 @@ pub enum PlanStep {
         as_var: Option<String>,
     },
     Fill {
-        text: String,
+        /// Absent when the value comes from a stored `credential` (spec 052).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Spec 052 (C11): write a value of this stored credential (never a raw one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<CredentialField>,
         #[serde(rename = "ref", default)]
         reference: Option<String>,
         #[serde(default)]
         revision: Option<u64>,
+        #[serde(rename = "as", default)]
+        as_var: Option<String>,
+    },
+    /// Spec 052 (C11): sign in with a stored credential by name, with the plan's space and
+    /// lease (`policy credentials` must be `allow`). The name is never interpolated.
+    Login {
+        credential: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verify: Option<bool>,
+        #[serde(rename = "timeoutMs", default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
         #[serde(rename = "as", default)]
         as_var: Option<String>,
     },
@@ -193,6 +211,10 @@ pub enum PlanStep {
     /// Spec 043 R06 (043-C): read-only `audit`; with `assert:true` a failing rule fails the
     /// step (`EXPECT_FAILED`). The scope's role/name/text/selector accept `${name}`.
     Audit(Box<AuditQuery>),
+    /// Spec 051 (I04/I06): read-only `insights`; `save`/`against` compare two readings
+    /// of the same run (before/after a fix). No `heap` step: a snapshot holds every string
+    /// of the page and needs the user's policy, so it stays an explicit command.
+    Insights(Box<InsightsQuery>),
     /// Spec 027: restricted `evaluate` with the plan's space and lease. Only with the plan's
     /// `allowEvaluate:true`; the code is never interpolated (`${}` is JavaScript syntax).
     Evaluate(Box<EvaluateQuery>),
@@ -201,6 +223,13 @@ pub enum PlanStep {
     Route(Box<RouteQuery>),
     /// Spec 032 (D5 of 026): `emulation` with the plan's space and lease.
     Emulation(Box<EmulationStep>),
+    /// Spec 053 (H09): hand the space to a person. The host makes the request and stops
+    /// the plan here with `PLAN_HANDOFF` and the remaining steps, to run after the wait.
+    Handoff {
+        reason: String,
+        #[serde(rename = "allowHeadless", default)]
+        allow_headless: bool,
+    },
     Screenshot {
         #[serde(default)]
         mode: CaptureMode,
@@ -239,6 +268,7 @@ impl PlanStep {
             Self::Click { .. } => "click",
             Self::Type { .. } => "type",
             Self::Fill { .. } => "fill",
+            Self::Login { .. } => "login",
             Self::Clear { .. } => "clear",
             Self::Press { .. } => "press",
             Self::Select { .. } => "select",
@@ -256,9 +286,11 @@ impl PlanStep {
             Self::Canopy(_) => "canopy",
             Self::Expect(_) => "expect",
             Self::Audit(_) => "audit",
+            Self::Insights(_) => "insights",
             Self::Evaluate(_) => "evaluate",
             Self::Route(_) => "route",
             Self::Emulation(_) => "emulation",
+            Self::Handoff { .. } => "handoff",
             Self::Screenshot { .. } => "screenshot",
             Self::Layout { .. } => "layout",
         }
@@ -270,6 +302,7 @@ impl PlanStep {
             | Self::Click { as_var, .. }
             | Self::Type { as_var, .. }
             | Self::Fill { as_var, .. }
+            | Self::Login { as_var, .. }
             | Self::Clear { as_var, .. }
             | Self::Press { as_var, .. }
             | Self::Select { as_var, .. }
@@ -289,14 +322,22 @@ impl PlanStep {
             Self::Canopy(query) => query.as_var.as_deref(),
             Self::Expect(query) => query.as_var.as_deref(),
             Self::Audit(query) => query.as_var.as_deref(),
+            Self::Insights(query) => query.as_var.as_deref(),
             Self::Evaluate(query) => query.as_var.as_deref(),
-            Self::Route(_) => None,
+            Self::Route(_) | Self::Handoff { .. } => None,
             Self::Emulation(step) => step.as_var.as_deref(),
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
         if let Some(name) = self.as_var() {
             validate_variable_name(name)?;
+        }
+        // Spec 053: a plan never waits for a person; its `handoff` step ends it instead.
+        if matches!(self, Self::Wait { condition, .. } if matches!(condition, WaitCondition::Handoff))
+        {
+            return Err(CommandError::invalid_argument(
+                "a plan cannot wait for a handoff: use a handoff step, which ends the plan with PLAN_HANDOFF",
+            ));
         }
         let step_space = match self {
             Self::Text(query) => Some(&query.space),
@@ -307,6 +348,7 @@ impl PlanStep {
             Self::Canopy(query) => Some(&query.space),
             Self::Expect(query) => Some(&query.space),
             Self::Audit(query) => Some(&query.space),
+            Self::Insights(query) => Some(&query.space),
             Self::Evaluate(query) => Some(&query.space),
             Self::Route(query) => Some(&query.space),
             _ => None,
@@ -389,6 +431,7 @@ impl PlanStep {
                 }
                 Self::Audit(query)
             }
+            Self::Insights(query) => Self::Insights(query.clone()),
             Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Route(query) => Self::Route(Box::new(
                 map_route_strings(
@@ -447,15 +490,20 @@ impl PlanStep {
             },
             Self::Fill {
                 text,
+                credential,
+                field,
                 reference: value,
                 revision,
                 as_var,
             } => Self::Fill {
                 text: text.clone(),
+                credential: credential.clone(),
+                field: *field,
                 reference: reference(value),
                 revision: *revision,
                 as_var: as_var.clone(),
             },
+            Self::Login { .. } => self.clone(),
             Self::Clear {
                 reference: value,
                 revision,
@@ -598,7 +646,7 @@ impl PlanStep {
                 poll_ms: *poll_ms,
                 as_var: as_var.clone(),
             },
-            Self::Layout { .. } => self.clone(),
+            Self::Layout { .. } | Self::Handoff { .. } => self.clone(),
         }
     }
     pub fn to_command(
@@ -620,6 +668,11 @@ impl PlanStep {
                 ..query.clone()
             }),
             Self::Audit(query) => Command::Audit(Box::new(AuditQuery {
+                space: space.to_string(),
+                as_var: None,
+                ..(**query).clone()
+            })),
+            Self::Insights(query) => Command::Insights(Box::new(InsightsQuery {
                 space: space.to_string(),
                 as_var: None,
                 ..(**query).clone()
@@ -748,16 +801,32 @@ impl PlanStep {
             },
             Self::Fill {
                 text,
+                credential,
+                field,
                 reference,
                 revision,
                 ..
             } => Command::Fill {
                 space: space.to_string(),
                 text: text.clone(),
+                credential: credential.clone(),
+                field: *field,
                 reference: reference.clone(),
                 revision: *revision,
                 lease: lease(),
             },
+            Self::Login {
+                credential,
+                verify,
+                timeout_ms,
+                ..
+            } => Command::Login(Box::new(LoginQuery {
+                space: space.to_string(),
+                credential: credential.clone(),
+                lease: lease(),
+                verify: *verify,
+                timeout_ms: *timeout_ms,
+            })),
             Self::Clear {
                 reference,
                 revision,
@@ -914,6 +983,16 @@ impl PlanStep {
                 fit_viewport: *fit_viewport,
                 lease: lease(),
             },
+            Self::Handoff {
+                reason,
+                allow_headless,
+            } => Command::Handoff(Box::new(HandoffQuery {
+                space: space.to_string(),
+                action: HandoffAction::Request,
+                reason: Some(reason.clone()),
+                allow_headless: *allow_headless,
+                lease: lease(),
+            })),
         })
     }
     pub fn interpolate(&self, variables: &BTreeMap<String, String>) -> Result<Self, CommandError> {
@@ -964,6 +1043,7 @@ impl PlanStep {
                 }
                 Self::Audit(query)
             }
+            Self::Insights(query) => Self::Insights(query.clone()),
             Self::Evaluate(query) => Self::Evaluate(query.clone()),
             Self::Route(query) => Self::Route(Box::new(map_route_strings(
                 query,
@@ -1023,15 +1103,20 @@ impl PlanStep {
             },
             Self::Fill {
                 text: value,
+                credential,
+                field,
                 reference,
                 revision,
                 as_var,
             } => Self::Fill {
-                text: text(value)?,
+                text: value.as_ref().map(text).transpose()?,
+                credential: credential.clone(),
+                field: *field,
                 reference: optional(reference)?,
                 revision: *revision,
                 as_var: as_var.clone(),
             },
+            Self::Login { .. } => self.clone(),
             Self::Clear {
                 reference,
                 revision,
@@ -1173,6 +1258,13 @@ impl PlanStep {
                 as_var: as_var.clone(),
             },
             Self::Layout { .. } => self.clone(),
+            Self::Handoff {
+                reason,
+                allow_headless,
+            } => Self::Handoff {
+                reason: text(reason)?,
+                allow_headless: *allow_headless,
+            },
         })
     }
 }
@@ -1405,6 +1497,7 @@ pub fn plan_step_has_effects(step: &PlanStep) -> bool {
             | PlanStep::Screenshot { .. }
             | PlanStep::Expect(_)
             | PlanStep::Audit(_)
+            | PlanStep::Insights(_)
     ) && !matches!(step, PlanStep::Canopy(query) if !query.requires_lease())
 }
 
@@ -1468,6 +1561,7 @@ fn interpolate_condition(
     Ok(match condition {
         WaitCondition::Load => WaitCondition::Load,
         WaitCondition::DomReady => WaitCondition::DomReady,
+        WaitCondition::Handoff => WaitCondition::Handoff,
         WaitCondition::Selector { selector } => WaitCondition::Selector {
             selector: interpolate(selector, variables)?,
         },

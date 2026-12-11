@@ -48,6 +48,12 @@ pub(crate) struct SpaceView {
     pub profile: Option<String>,
     pub actor: Option<crate::supervision_model::ActorChip>,
     pub manual: bool,
+    /// Spec 052 (C13): the latest sign-in with a stored credential (`status.credentialSession`).
+    pub credential_session: Option<nautaz_protocol::CredentialSession>,
+    /// Spec 052 (C10): `policy credentials:"allow"` on this space.
+    pub credentials_allowed: bool,
+    /// Spec 053 (N01): the space's name (`space.create {name}`).
+    pub name: Option<String>,
 }
 
 /// Control channel the window really has (spec §6.1 "estado de conexión").

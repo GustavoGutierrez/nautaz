@@ -11,6 +11,57 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-11
+
+Performance insights, source-mapped errors and heap snapshots (spec 051), a credential vault with sign-in by name (spec 052), handing control to a person with named spaces (spec 053), and an agent activity glow over each controlled space in the window (spec 054).
+
+### Added
+
+- `metrics` attribution (spec 051): the LCP element and its phases (TTFB, load delay, load time,
+  render delay), the elements behind the CLS with their score, and INP with its target and phases
+  once there has been an interaction.
+- `insights` command (spec 051): eight measured findings (`lcpBreakdown`, `renderBlocking`,
+  `documentLatency`, `imageDelivery`, `clsCulprits`, `longTaskAttribution`, `thirdParties`,
+  `cacheHeaders`) with a hint and an estimated saving only when the data give one; `crux:true`
+  adds field data, and `save`/`against` give `fixed`/`improved`/`regressed`/`unchanged`. Not a
+  Lighthouse score. Also over MCP `inspect`, as a plan step, in the evidence, in the report's
+  "Diagnostics" section and in the window's "Performance" tab.
+- JavaScript errors with stack traces (spec 051): uncaught exceptions and unhandled rejections in
+  `console` and the evidence, resolved through source maps (same origin or a local folder with
+  `console {sourceMaps:{dir}}`) to the original file, line and a ±3-line snippet; unresolved
+  frames say why (`notFound`, `crossOrigin`, `tooLarge`, `invalid`).
+- `heap` command (spec 051): `snapshot`, `list` and `compare` of JavaScript heap snapshots with a
+  summary (top constructors, detached DOM nodes) and growth between two snapshots. Off by default:
+  needs `policy heap:"allow"` (never settable over MCP) and a lease; new `heap` artifact folder
+  with its own quota.
+- Credential vault (spec 052): `nautaz credentials add|edit|remove|list` and the "Credentials"
+  section of Settings, for test and staging accounts only, encrypted with AES-256-GCM and a key
+  derived from the Secret Service state key. `login {credential}` and `fill {credential, field}`
+  type the value inside the engine, only on the credential's origins
+  (`CREDENTIAL_ORIGIN_MISMATCH`), with optional TOTP (RFC 6238) and verification
+  (`LOGIN_NOT_VERIFIED`). Needs `policy credentials:"allow"`, set only by the user. Also as plan
+  and Gherkin steps and over MCP; the window shows a "Session: <name>" chip.
+- Hand control to a person (spec 053): `handoff` request/take/return/cancel and
+  `wait {kind:"handoff"}`. While a person is asked, acting commands answer `HANDOFF_PENDING`; only
+  the window or the local CLI give control back, never MCP. The window shows a strip with the
+  reason and "Take control" / "Give back to the agent", and an optional system notification.
+  Plan step (`PLAN_HANDOFF`) and Gherkin step "a person {string}".
+- Named spaces (spec 053): `space.create {name, reuse}` and `spaceName` on every command.
+- Agent activity glow (spec 054): an animated perimeter halo and dot matrix over each space an
+  agent is changing, drawn by the window's GPU only (screenshots and recordings stay identical),
+  with contrast that adapts to light pages. Configurable at runtime in "Settings › Agent activity"
+  or `desktop.json` (`agent_activity_glow`), respects reduced motion.
+
+### Changed
+
+- The MCP catalog grows to 15 351 bytes (cap 15 360) for `insights`, `heap`, `login`,
+  `credentials` and `handoff`.
+- Report `share` profile also removes source snippets and heap snapshot file names.
+- Agent activity glow (spec 054): more visible defaults (halo `intensity` 1, `blur_radius` 48,
+  `spread` 160; dots `size` 1.4, `opacity` 0.4) and, on light pages, dots at their own
+  `dot_matrix.opacity_on_light` (0.4 by default, also in Settings) that no longer fade toward the
+  highlight under the halo, so the grid shows quietly on white pages too.
+
 ## [0.9.0] - 2026-12-09
 
 Playwright export and step viewer (spec 050): a promoted case becomes a `@playwright/test` file that runs with `npx playwright test` without edits, and the portable report walks a run step by step with the page before and after, its content, and the network and console of each step.

@@ -53,6 +53,10 @@ pub fn run() -> i32 {
     if args.first().map(String::as_str) == Some("update") {
         return nautaz_update::cli::run(&args[1..]);
     }
+    // Spec 052 (C03): the user's credential vault; works on the sealed file, no daemon.
+    if args.first().map(String::as_str) == Some("credentials") {
+        return nautaz_interfaces::credentials::run(&args[1..], env!("CARGO_PKG_VERSION"));
+    }
     // Spec 042: XDG_RUNTIME_DIR, else /run/user/<uid> on Linux; the account name, not $USER.
     let endpoint_env = crate::transport::EndpointEnv::current();
     let invocation = match parse_invocation(

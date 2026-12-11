@@ -16,6 +16,7 @@ recording-source-build = ["recording", "shiguredo_libvpx/source-build"]
 
 [dependencies]
 nautaz-protocol = { path = "../nautaz-protocol" }
+zeroize = "1"
 nautaz-runtime = { path = "../nautaz-runtime", features = ["crux"] }
 nautaz-theme = { path = "../nautaz-theme" }
 nautaz-import = { path = "../nautaz-import" }
@@ -32,7 +33,7 @@ shiguredo_libvpx = { version = "=2026.1.0", optional = true }
 webm = { version = "=2.2.1", optional = true }
 yuv = { version = "=0.8.20", optional = true }
 # Spec 019: Manrope captions of the recording overlay (already in the tree through egui).
-ab_glyph = { version = "=0.2.32", optional = true }
+ab_glyph = { version = "=0.2.33", optional = true }
 
 # Spec 034: CrAppControlProtocol methods on NSApplication (already in the tree through cef).
 [target.'cfg(target_os = "macos")'.dependencies]

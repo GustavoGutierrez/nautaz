@@ -40,6 +40,12 @@ pub enum Command {
         /// Spec 042-B (C05): open the space on a named persistent QA profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
+        /// Spec 053 (N01): a readable name, unique among open spaces (host-level).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Spec 053 (N02): return the open space with that name instead of a new one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reuse: bool,
     },
     #[serde(rename = "space.close")]
     Close {
@@ -107,7 +113,15 @@ pub enum Command {
     #[serde(rename = "fill")]
     Fill {
         space: String,
-        text: String,
+        /// The text to write; absent when the value comes from a `credential` (spec 052).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Spec 052 (C06/C07): write a value of this stored credential (never a raw one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        /// Spec 052: which value of `credential`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<CredentialField>,
         #[serde(rename = "ref", default)]
         reference: Option<String>,
         #[serde(default)]
@@ -391,6 +405,13 @@ pub enum Command {
         /// Spec 027: `allow` (default) | `deny` `state save/load`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<String>,
+        /// Spec 051 (H04): `deny` (default) | `allow` heap snapshots. Never over MCP.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heap: Option<String>,
+        /// Spec 052 (C10): `deny` (default) | `allow` signing in with stored credentials.
+        /// Never over MCP.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credentials: Option<String>,
         #[serde(default)]
         lease: Option<String>,
     },
@@ -506,6 +527,14 @@ pub enum Command {
         limit: u32,
         #[serde(default)]
         clear: bool,
+        /// Spec 051 (E02/E03): a local folder to read source maps and original sources
+        /// from for the stacks of this reading (absolute; files directly in it).
+        #[serde(
+            rename = "sourceMaps",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        source_maps: Option<SourceMapOptions>,
     },
     #[serde(rename = "assets")]
     Assets { space: String },
@@ -571,6 +600,10 @@ pub enum Command {
     /// Host-level: answered by `HostEngine`, never by the engine.
     #[serde(rename = "group")]
     Group(Box<GroupQuery>),
+    /// Spec 053: hand the space to a person and get it back (host-level state; the engine
+    /// only checks the lease of the agent side).
+    #[serde(rename = "handoff")]
+    Handoff(Box<HandoffQuery>),
     /// Spec 017: import cookies from an installed Chromium-based browser; list/clear the
     /// space's cookies (never values) and manage the default source.
     #[serde(rename = "cookies")]
@@ -604,6 +637,18 @@ pub enum Command {
     /// Spec 027: restricted JavaScript in an isolated world (double key, deny by default).
     #[serde(rename = "evaluate")]
     Evaluate(Box<EvaluateQuery>),
+    /// Spec 051 (I04): performance insights of one space (read-only, no lease).
+    #[serde(rename = "insights")]
+    Insights(Box<InsightsQuery>),
+    /// Spec 051 (H01/H02): JavaScript heap snapshots (`snapshot` needs `policy heap`).
+    #[serde(rename = "heap")]
+    Heap(Box<HeapQuery>),
+    /// Spec 052 (C05–C10): sign in with a stored credential by name (`policy credentials`).
+    #[serde(rename = "login")]
+    Login(Box<LoginQuery>),
+    /// Spec 052 (C03/C04): `credentials {action:"list"}`, names and origins only.
+    #[serde(rename = "credentials")]
+    Credentials(CredentialsQuery),
     /// F24: list the frame tree (ids, parent, redacted URL, origin, cross-origin flag).
     #[serde(rename = "frames")]
     Frames { space: String },
@@ -755,12 +800,25 @@ impl Command {
 
     pub fn validate(&self) -> Result<(), CommandError> {
         match self {
-            Self::Create { viewport, profile } => {
+            Self::Create {
+                viewport,
+                profile,
+                name,
+                reuse,
+            } => {
                 viewport.validate()?;
                 if let Some(profile) = profile {
                     validate_qa_profile_name(profile)?;
                 }
+                match name {
+                    Some(name) => validate_space_name(name)?,
+                    None if *reuse => {
+                        return Err(CommandError::invalid_argument("reuse needs a name"));
+                    }
+                    None => {}
+                }
             }
+            Self::Handoff(query) => query.validate()?,
             Self::Resize { viewport, .. } => viewport.validate()?,
             Self::Navigate { url, .. } => validate_navigation_url(url)?,
             Self::Type {
@@ -768,14 +826,24 @@ impl Command {
                 reference,
                 revision,
                 ..
+            } => {
+                validate_text(text)?;
+                validate_optional_reference(reference, *revision)?;
             }
-            | Self::Fill {
+            Self::Fill {
                 text,
+                credential,
+                field,
                 reference,
                 revision,
                 ..
             } => {
-                validate_text(text)?;
+                validate_fill_source(
+                    text.as_deref(),
+                    credential.as_deref(),
+                    *field,
+                    reference.as_deref(),
+                )?;
                 validate_optional_reference(reference, *revision)?;
             }
             Self::Clear {
@@ -966,13 +1034,22 @@ impl Command {
                 require_command_space(&query.space, &query.as_var)?;
                 query.validate()?;
             }
+            Self::Insights(query) => query.validate()?,
+            Self::Heap(query) => query.validate()?,
+            Self::Login(query) => query.validate()?,
+            Self::Credentials(query) => query.validate()?,
             Self::Wait {
                 condition,
                 timeout_ms,
                 poll_ms,
                 ..
             } => {
-                validate_timeout(*timeout_ms)?;
+                // Spec 053 (H04): a person may take up to 30 minutes.
+                if matches!(condition, WaitCondition::Handoff) {
+                    validate_handoff_wait_timeout(*timeout_ms)?;
+                } else {
+                    validate_timeout(*timeout_ms)?;
+                }
                 if let Some(poll) = poll_ms
                     && !(10..=2_000).contains(poll)
                 {
@@ -1098,8 +1175,16 @@ impl Command {
                 routes,
                 evaluate,
                 state,
+                heap,
+                credentials,
                 ..
             } => {
+                if let Some(heap) = heap {
+                    HeapPolicy::parse(heap)?;
+                }
+                if let Some(credentials) = credentials {
+                    CredentialsPolicy::parse(credentials)?;
+                }
                 if let Some(routes) = routes {
                     RoutePolicy::parse(routes)?;
                 }
@@ -1109,7 +1194,11 @@ impl Command {
                 if let Some(state) = state {
                     StatePolicy::parse(state)?;
                 }
-                let only_routes = (routes.is_some() || evaluate.is_some() || state.is_some())
+                let only_routes = (routes.is_some()
+                    || evaluate.is_some()
+                    || state.is_some()
+                    || heap.is_some()
+                    || credentials.is_some())
                     && dialogs.is_none()
                     && dialog_timeout_ms.is_none()
                     && popups.is_none()
@@ -1240,7 +1329,15 @@ impl Command {
                     ));
                 }
             }
-            Self::Console { level, limit, .. } => {
+            Self::Console {
+                level,
+                limit,
+                source_maps,
+                ..
+            } => {
+                if let Some(options) = source_maps {
+                    options.validate()?;
+                }
                 if !(1..=MAX_CONSOLE_MESSAGES as u32).contains(limit) {
                     return Err(CommandError::invalid_argument(format!(
                         "console limit must be 1..={MAX_CONSOLE_MESSAGES}"
@@ -1451,6 +1548,8 @@ impl Command {
                 | Self::Snapshot { .. }
                 | Self::Find(_)
                 | Self::Audit(_)
+                | Self::Insights(_)
+                | Self::Credentials(_)
                 | Self::Group(_)
                 | Self::Text(_)
                 | Self::Html(_)
@@ -1470,6 +1569,8 @@ impl Command {
             && !matches!(self, Self::Har(_))
             && !matches!(self, Self::Storage(query) if !query.requires_lease())
             && !matches!(self, Self::State(query) if !query.requires_lease())
+            && !matches!(self, Self::Heap(query) if !query.requires_lease())
+            && !matches!(self, Self::Handoff(query) if !query.requires_lease())
     }
     /// Spec 019: the wire options of a `record` command (`None` for other commands).
     pub fn record_params(&self) -> RecordParams<'_> {
@@ -1542,6 +1643,9 @@ impl Command {
             Self::Storage(query) => query.lease.as_deref(),
             Self::State(query) => query.lease.as_deref(),
             Self::Evaluate(query) => query.lease.as_deref(),
+            Self::Heap(query) => query.lease.as_deref(),
+            Self::Login(query) => query.lease.as_deref(),
+            Self::Handoff(query) => query.lease.as_deref(),
             _ => None,
         }
     }
@@ -1604,6 +1708,9 @@ pub fn content_command_space(command: &Command) -> Option<&str> {
         Command::Storage(query) => Some(&query.space),
         Command::State(query) => query.space(),
         Command::Evaluate(query) => Some(&query.space),
+        Command::Insights(query) => Some(&query.space),
+        Command::Heap(query) => Some(&query.space),
+        Command::Login(query) => Some(&query.space),
         _ => None,
     }
 }

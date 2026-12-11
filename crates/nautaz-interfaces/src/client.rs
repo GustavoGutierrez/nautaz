@@ -127,8 +127,19 @@ pub(crate) fn exchange_line(
     request: &str,
     timeout: Duration,
 ) -> Result<String, CommandError> {
+    let timeout = reply_timeout(request, timeout);
     transport::exchange_with_retry(socket, request, timeout, connect_timeout())
         .map_err(|error| CommandError::new(error.code, error.message))
+}
+
+/// Spec 053 (H04): a handoff wait lasts its own `timeoutMs` (up to 30 min); the read
+/// waits that long plus a margin. Every other request keeps the caller's timeout.
+pub(crate) fn reply_timeout(request: &str, timeout: Duration) -> Duration {
+    serde_json::from_str::<serde_json::Value>(request)
+        .ok()
+        .and_then(|value| nautaz_protocol::handoff_wait_timeout_of_request(&value))
+        .map(|ms| timeout.max(Duration::from_millis(ms) + Duration::from_secs(10)))
+        .unwrap_or(timeout)
 }
 
 pub(crate) fn validate_params(params: &str) -> Result<(), CommandError> {
@@ -226,6 +237,17 @@ pub fn default_socket_path() -> Result<PathBuf, CommandError> {
 #[cfg(test)]
 mod client_tag_tests {
     use super::*;
+
+    #[test]
+    fn h04_a_handoff_wait_reads_for_its_own_timeout_plus_a_margin() {
+        let base = Duration::from_secs(20);
+        let wait = r#"{"id":"1","method":"wait","params":{"space":"s","condition":{"kind":"handoff"},"timeoutMs":600000}}"#;
+        assert_eq!(reply_timeout(wait, base), Duration::from_secs(610));
+        let short = r#"{"id":"1","method":"wait","params":{"space":"s","condition":{"kind":"handoff"},"timeoutMs":1000}}"#;
+        assert_eq!(reply_timeout(short, base), base);
+        let load = r#"{"id":"1","method":"wait","params":{"space":"s","condition":{"kind":"load"},"timeoutMs":600000}}"#;
+        assert_eq!(reply_timeout(load, base), base);
+    }
 
     #[test]
     fn s042b_c04_cli_tag_defaults_and_rejects_bad_ids() {

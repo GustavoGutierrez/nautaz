@@ -17,3 +17,8 @@ sha2 = "0.10"
 base64 = "0.23"
 crc32fast = "1"
 uuid = { version = "1", features = ["v5"] }
+# Spec 051 (D2): source map v3 decoding (VLQ, index maps, sourceRoot); getsentry,
+# BSD-3-Clause, passes scripts/audit.sh. No `ram_bundle` feature.
+sourcemap = { version = "9.3.2", default-features = false }
+# Spec 052: wipe credential values on drop (already in the tree through nautaz-import).
+zeroize = "1"

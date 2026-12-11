@@ -329,7 +329,7 @@ impl ResourceBuffer {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsoleMessage {
     pub level: String,
@@ -338,14 +338,110 @@ pub struct ConsoleMessage {
     pub message: String,
     pub timestamp_ms: u64,
     pub truncated: bool,
+    /// Spec 051 (E01): the stack trace of an uncaught exception or unhandled rejection
+    /// (CDP-shaped `exceptionDetails` from the renderer), redacted; frames resolved by source maps (E02).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack: Option<ExceptionReport>,
+    /// The raw script URL of each frame of `stack` (never serialized: it is what the
+    /// engine fetches the source map for; the frames carry the redacted form).
+    #[serde(skip)]
+    pub stack_urls: Vec<String>,
+    /// Source map resolution was attempted (same origin / inline only).
+    #[serde(skip)]
+    pub stack_resolved: bool,
+}
+
+/// Spec 051 (E01): an exception report waiting for its console message (DevTools and the
+/// console handler deliver them in either order).
+#[derive(Debug, Clone)]
+struct PendingStack {
+    report: ExceptionReport,
+    urls: Vec<String>,
+    at_ms: u64,
+}
+
+/// How long an exception report waits for its console message before it is kept as its
+/// own `error` entry.
+pub const STACK_PAIRING_WINDOW_MS: u64 = 2_000;
+/// Recent console records an exception report may attach to.
+const STACK_PAIRING_RECENT: usize = 16;
+const MAX_PENDING_STACKS: usize = 16;
+
+/// The text of an exception without the console's `Uncaught ` prefixes.
+fn uncaught_text(message: &str) -> &str {
+    let message = message.trim_start();
+    message
+        .strip_prefix("Uncaught (in promise) ")
+        .or_else(|| message.strip_prefix("Uncaught "))
+        .unwrap_or(message)
+}
+
+fn stack_matches(message: &ConsoleMessage, report: &ExceptionReport) -> bool {
+    message.stack.is_none()
+        && matches!(message.level.as_str(), "error" | "fatal")
+        && message.message.trim_start().starts_with("Uncaught")
+        && (report.message.is_empty()
+            || uncaught_text(&message.message).starts_with(report.message.trim_end_matches('…')))
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ConsoleBuffer {
     records: Vec<ConsoleMessage>,
     dropped: u64,
+    #[serde(skip)]
+    pending: Vec<PendingStack>,
 }
 impl ConsoleBuffer {
+    /// Spec 051 (E01): attach an exception report to its console message (the newest
+    /// matching `Uncaught …` error without a stack), or keep it until that message
+    /// arrives (see [`ConsoleBuffer::flush_stacks`]).
+    pub fn attach_stack(&mut self, report: ExceptionReport, urls: Vec<String>, now_ms: u64) {
+        let start = self.records.len().saturating_sub(STACK_PAIRING_RECENT);
+        if let Some(record) = self.records[start..]
+            .iter_mut()
+            .rev()
+            .find(|record| stack_matches(record, &report))
+        {
+            record.stack = Some(report);
+            record.stack_urls = urls;
+            return;
+        }
+        if self.pending.len() >= MAX_PENDING_STACKS {
+            self.pending.remove(0);
+        }
+        self.pending.push(PendingStack {
+            report,
+            urls,
+            at_ms: now_ms,
+        });
+    }
+    /// Reports that waited longer than [`STACK_PAIRING_WINDOW_MS`] become their own
+    /// `error` entries (`Uncaught <message>`), so a stack is never lost.
+    pub fn flush_stacks(&mut self, now_ms: u64) {
+        let (old, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|p| now_ms.saturating_sub(p.at_ms) >= STACK_PAIRING_WINDOW_MS);
+        self.pending = keep;
+        for pending in old {
+            // A rejection is seen before the page's own `unhandledrejection` listeners run;
+            // without its console message the page handled it (`preventDefault`): drop it.
+            if pending.report.kind == ExceptionKind::UnhandledRejection {
+                continue;
+            }
+            let text = format!("Uncaught {}", pending.report.message);
+            let source = pending.report.frames.first().map(|f| f.url.clone());
+            let line = pending.report.frames.first().map(|f| f.line as i32);
+            self.push("error", source.as_deref(), line, &text, pending.at_ms);
+            if let Some(record) = self.records.last_mut() {
+                record.stack = Some(pending.report);
+                record.stack_urls = pending.urls;
+            }
+        }
+    }
+    /// Records that carry a stack (for source map resolution), oldest first.
+    pub fn stacks_mut(&mut self) -> impl Iterator<Item = &mut ConsoleMessage> {
+        self.records.iter_mut().filter(|r| r.stack.is_some())
+    }
     pub fn messages(&self) -> &[ConsoleMessage] {
         &self.records
     }
@@ -368,12 +464,24 @@ impl ConsoleBuffer {
             message,
             timestamp_ms,
             truncated,
+            ..ConsoleMessage::default()
         };
         if self.records.len() >= MAX_CONSOLE_MESSAGES {
             self.records.remove(0);
             self.dropped += 1;
         }
         self.records.push(message);
+        // Spec 051: an exception report that arrived first joins its message now.
+        if let Some(record) = self.records.last_mut()
+            && let Some(index) = self
+                .pending
+                .iter()
+                .position(|p| stack_matches(record, &p.report))
+        {
+            let pending = self.pending.remove(index);
+            record.stack = Some(pending.report);
+            record.stack_urls = pending.urls;
+        }
     }
     pub fn query(&self, level: Option<&str>, since: Option<u64>, limit: u32) -> Value {
         let level = level.map(str::to_lowercase);
@@ -403,6 +511,7 @@ impl ConsoleBuffer {
     pub fn clear(&mut self) -> usize {
         let count = self.records.len();
         self.records.clear();
+        self.pending.clear();
         self.dropped = 0;
         count
     }

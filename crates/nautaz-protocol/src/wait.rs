@@ -59,6 +59,8 @@ pub enum WaitCondition {
         )]
         max_inflight: Option<u32>,
     },
+    /// Spec 053 (H04): the space's handoff ended (answered by the host, never combined).
+    Handoff,
 }
 impl WaitCondition {
     pub fn kind_name(&self) -> &'static str {
@@ -72,6 +74,7 @@ impl WaitCondition {
             Self::All { .. } => "all",
             Self::Response { .. } => "response",
             Self::NetworkQuiet { .. } => "networkQuiet",
+            Self::Handoff => "handoff",
         }
     }
     pub fn validate(&self) -> Result<(), CommandError> {
@@ -104,6 +107,11 @@ impl WaitCondition {
                     )));
                 }
                 for condition in conditions {
+                    if matches!(condition, Self::Handoff) {
+                        return Err(CommandError::invalid_argument(
+                            "a handoff wait cannot be combined with other conditions",
+                        ));
+                    }
                     condition.validate_at(depth + 1)?;
                 }
                 Ok(())

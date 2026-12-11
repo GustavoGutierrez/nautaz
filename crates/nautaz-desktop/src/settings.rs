@@ -12,6 +12,10 @@
 //! network|activity|details","consoleLevel":"all|errors|warnings","networkFailedOnly":bool}`
 //! and `"splits":{"<layout shape>":[fractions]}` (at most 32 shapes of 1–8 positive
 //! fractions), both omitted while default; older files load with the inspector closed.
+//! Spec 054 adds `"agent_activity_glow":{…}` (the agent activity glow, snake_case keys as
+//! the person edits them; `agent_glow_model::GlowConfig`), omitted while default. The
+//! window re-reads that object when the file changes on disk (`Prefs::reload_agent_glow`),
+//! so an edit made outside the window applies without restarting.
 //! Writes are atomic (temp + rename), the file is 0600 and its directory 0700.
 //! An unreadable, corrupt or unknown-version file yields defaults with a
 //! warning; before the next save it is moved aside to `desktop.json.bak`, never
@@ -325,7 +329,10 @@ fn parse_splits(value: Value, warnings: &mut Vec<String>) -> SplitPrefs {
     splits
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+/// Spec 053 (H08): key of the handoff notification switch in `desktop.json`.
+pub const HANDOFF_NOTIFICATIONS: &str = "handoffNotifications";
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub theme: ThemePref,
     pub locale: LocalePref,
@@ -337,8 +344,19 @@ pub struct Settings {
     pub inspector: InspectorPrefs,
     /// Spec 012 phase B: splitter proportions per layout shape.
     pub splits: SplitPrefs,
+    /// Spec 054: the agent activity glow.
+    pub agent_glow: crate::agent_glow_model::GlowConfig,
+    /// Spec 053 (H08): a system notification when a handoff arrives unfocused
+    /// (`"handoffNotifications": false` turns it off; omitted while on).
+    pub handoff_notifications: bool,
     /// Fields this version does not know, kept verbatim on save.
     extra: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings::new(ThemePref::default(), LocalePref::default())
+    }
 }
 
 impl Settings {
@@ -350,6 +368,8 @@ impl Settings {
             workspace: WorkspacePrefs::default(),
             inspector: InspectorPrefs::default(),
             splits: SplitPrefs::new(),
+            agent_glow: Default::default(),
+            handoff_notifications: true,
             extra: Map::new(),
         }
     }
@@ -410,6 +430,20 @@ impl Settings {
             None => SplitPrefs::new(),
             Some(value) => parse_splits(value, &mut warnings),
         };
+        let agent_glow = match object.remove(crate::agent_glow_model::CONFIG_KEY) {
+            None => Default::default(),
+            Some(value) => crate::agent_glow_model::GlowConfig::parse(&value, &mut warnings),
+        };
+        let handoff_notifications = match object.remove(HANDOFF_NOTIFICATIONS) {
+            None => true,
+            Some(Value::Bool(on)) => on,
+            Some(other) => {
+                warnings.push(format!(
+                    "unknown {HANDOFF_NOTIFICATIONS} {other}; using true"
+                ));
+                true
+            }
+        };
         Ok((
             Settings {
                 theme,
@@ -418,6 +452,8 @@ impl Settings {
                 workspace,
                 inspector,
                 splits,
+                agent_glow,
+                handoff_notifications,
                 extra: object,
             },
             warnings,
@@ -453,6 +489,15 @@ impl Settings {
                 })
                 .collect();
             object.insert("splits".into(), Value::Object(splits));
+        }
+        if self.agent_glow != crate::agent_glow_model::GlowConfig::default() {
+            object.insert(
+                crate::agent_glow_model::CONFIG_KEY.into(),
+                self.agent_glow.to_json(),
+            );
+        }
+        if !self.handoff_notifications {
+            object.insert(HANDOFF_NOTIFICATIONS.into(), Value::from(false));
         }
         for (key, value) in &self.extra {
             object.entry(key.clone()).or_insert_with(|| value.clone());
@@ -621,6 +666,10 @@ pub struct Prefs {
     /// Spec 016: saves go to this writer thread (the window's UI thread never waits for
     /// the disk; `sync_all` took up to ~0.4 s). `None` = synchronous saves.
     writer: Option<Writer>,
+    /// Spec 054: the file as last seen on disk (modification time, length) and when this
+    /// process last saved it (its own write is not an outside edit).
+    seen: Option<(std::time::SystemTime, u64)>,
+    persisted_at: Option<std::time::Instant>,
 }
 
 #[derive(Debug)]
@@ -655,7 +704,65 @@ impl Prefs {
             forced_theme,
             system_locale,
             writer: None,
+            seen: None,
+            persisted_at: None,
         }
+        .with_seen()
+    }
+
+    fn file_stamp(&self) -> Option<(std::time::SystemTime, u64)> {
+        let meta = fs::metadata(self.path.as_ref()?).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    }
+
+    fn with_seen(mut self) -> Prefs {
+        self.seen = self.file_stamp();
+        self
+    }
+
+    /// Spec 054: when the file changed on disk since it was last seen (an edit made outside
+    /// the window), re-reads its `agent_activity_glow` object and applies it. Returns the
+    /// warnings of that object (`Some(vec![])` = applied cleanly), or `None` when nothing
+    /// changed. The rest of the file is not reloaded. A file that does not parse keeps the
+    /// current glow and returns the reason.
+    pub fn reload_agent_glow(&mut self) -> Option<Vec<String>> {
+        let stamp = self.file_stamp();
+        if stamp.is_none() || stamp == self.seen {
+            return None;
+        }
+        self.seen = stamp;
+        // This process's own save lands a moment after `persist`; it is not an edit.
+        if self
+            .persisted_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(1500))
+        {
+            return None;
+        }
+        let bytes = fs::read(self.path.as_ref()?).ok()?;
+        match Settings::parse(&bytes) {
+            Ok((settings, warnings)) => {
+                let key = crate::agent_glow_model::CONFIG_KEY;
+                let warnings: Vec<String> =
+                    warnings.into_iter().filter(|w| w.contains(key)).collect();
+                if settings.agent_glow == self.settings.agent_glow && warnings.is_empty() {
+                    return None;
+                }
+                self.settings.agent_glow = settings.agent_glow;
+                Some(warnings)
+            }
+            Err(reason) => Some(vec![format!(
+                "cannot re-read the preferences file ({reason}); keeping the current glow"
+            )]),
+        }
+    }
+
+    /// Spec 054: the agent activity glow (Settings rows, `ui.glow`).
+    pub fn set_agent_glow(&mut self, glow: crate::agent_glow_model::GlowConfig) -> io::Result<()> {
+        if self.settings.agent_glow == glow && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.agent_glow = glow;
+        self.persist()
     }
 
     /// Spec 016: from now on saves run on a writer thread that keeps only the latest
@@ -754,6 +861,15 @@ impl Prefs {
         self.persist()
     }
 
+    /// Spec 053 (H08): the handoff notification switch.
+    pub fn set_handoff_notifications(&mut self, on: bool) -> io::Result<()> {
+        if self.settings.handoff_notifications == on && self.state == LoadState::Loaded {
+            return Ok(());
+        }
+        self.settings.handoff_notifications = on;
+        self.persist()
+    }
+
     /// Spec 012 phase B: splitter proportions (saved when a drag or key move ends).
     pub fn set_splits(&mut self, splits: SplitPrefs) -> io::Result<()> {
         if self.settings.splits == splits && self.state == LoadState::Loaded {
@@ -785,6 +901,7 @@ impl Prefs {
             None => save(path, &self.settings)?,
         }
         self.state = LoadState::Loaded;
+        self.persisted_at = Some(std::time::Instant::now());
         Ok(())
     }
 }
@@ -1340,6 +1457,72 @@ mod tests {
     }
 
     #[test]
+    fn s054_glow_round_trips_is_omitted_by_default_and_bad_values_reset() {
+        use crate::agent_glow_model::GlowConfig;
+        let dir = TempDir::new();
+        let path = dir.0.join(FILE_NAME);
+        let mut settings = Settings::new(ThemePref::Dark, LocalePref::En);
+        let plain: Value = serde_json::from_str(&settings.to_json()).unwrap();
+        assert!(plain.get("agent_activity_glow").is_none());
+        let mut warnings = Vec::new();
+        settings.agent_glow = GlowConfig::default().patched(
+            &serde_json::json!({"glow": {"intensity": 0.5}, "colors": {"primary": "#102030"}}),
+            &mut warnings,
+        );
+        save(&path, &settings).unwrap();
+        let (loaded, state, warnings) = load(&path);
+        assert_eq!(state, LoadState::Loaded);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(loaded.agent_glow, settings.agent_glow);
+        let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            value["agent_activity_glow"]["glow"]["intensity"],
+            serde_json::json!(0.5)
+        );
+        assert_eq!(value["agent_activity_glow"]["colors"]["primary"], "#102030");
+        let (bad, warnings) = Settings::parse(
+            br#"{"version":1,"theme":"dark","agent_activity_glow":{"glow":{"spread":9999}}}"#,
+        )
+        .unwrap();
+        assert_eq!(bad.agent_glow, GlowConfig::default());
+        assert_eq!(bad.theme, ThemePref::Dark);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn s054_an_outside_edit_of_the_glow_is_picked_up_and_own_saves_are_not() {
+        let dir = TempDir::new();
+        let path = dir.0.join(FILE_NAME);
+        let dir_s = dir.0.to_string_lossy().into_owned();
+        let mut prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir_s)]));
+        assert_eq!(prefs.reload_agent_glow(), None);
+        let mut glow = prefs.settings().agent_glow;
+        glow.glow.spread = 150.0;
+        prefs.set_agent_glow(glow).unwrap();
+        // Our own save is not an outside edit.
+        assert_eq!(prefs.reload_agent_glow(), None);
+        prefs.persisted_at = None;
+        let text = r#"{"version":1,"theme":"light","agent_activity_glow":{"enabled":false,"dot_matrix":{"opacity":3}}}"#;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&path, text).unwrap();
+        let warnings = prefs.reload_agent_glow().expect("changed on disk");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(!prefs.settings().agent_glow.enabled);
+        assert_eq!(
+            prefs.settings().agent_glow.glow.spread,
+            crate::agent_glow_model::GlowConfig::default().glow.spread
+        );
+        // Only the glow reloads; the rest of the running preferences stay.
+        assert_eq!(prefs.settings().theme, ThemePref::System);
+        assert_eq!(prefs.reload_agent_glow(), None);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&path, "{broken").unwrap();
+        let warnings = prefs.reload_agent_glow().unwrap();
+        assert!(warnings[0].contains("keeping the current glow"));
+        assert!(!prefs.settings().agent_glow.enabled);
+    }
+
+    #[test]
     fn spec012_prefs_persist_inspector_and_splits() {
         let tmp = TempDir::new();
         let dir = tmp.0.to_string_lossy().into_owned();
@@ -1354,5 +1537,20 @@ mod tests {
         let prefs = Prefs::load(env(&[("NAUTAZ_CONFIG_DIR", &dir)]));
         assert_eq!(prefs.settings().inspector, inspector);
         assert_eq!(prefs.settings().splits, splits);
+    }
+
+    #[test]
+    fn spec053_handoff_notifications_default_on_saved_only_when_off() {
+        let mut settings = Settings::default();
+        assert!(settings.handoff_notifications);
+        let plain: Value = serde_json::from_str(&settings.to_json()).unwrap();
+        assert!(plain.get(HANDOFF_NOTIFICATIONS).is_none());
+        settings.handoff_notifications = false;
+        let (loaded, warnings) = Settings::parse(settings.to_json().as_bytes()).unwrap();
+        assert!(!loaded.handoff_notifications && warnings.is_empty());
+        let (bad, warnings) =
+            Settings::parse(br#"{"version":1,"handoffNotifications":"no"}"#).unwrap();
+        assert!(bad.handoff_notifications);
+        assert_eq!(warnings.len(), 1);
     }
 }

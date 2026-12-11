@@ -67,6 +67,8 @@ pub struct SpaceState {
     /// F35 canonical upload paths armed for the next file chooser.
     pub upload_armed: Option<Vec<std::path::PathBuf>>,
     pub file_chooser_events: EventTimeline<FileChooserEvent>,
+    /// Spec 053: handoff transitions pushed by the host (evidence `handoff` events).
+    pub handoff_events: EventTimeline<Value>,
     /// F31 latest recording view (active or last stopped), refreshed by the engine.
     pub recording: Option<RecordingStatus>,
     /// Spec 011: memory of the processes this space uses, refreshed by the engine.
@@ -75,6 +77,8 @@ pub struct SpaceState {
     pub cookie_sessions: CookieSessions,
     /// Spec 042-B: QA profile of the space (persistent request context), if any.
     pub profile: Option<String>,
+    /// Spec 052 (C13): the latest `login` with a stored credential (never a value).
+    pub credential_session: Option<nautaz_protocol::CredentialSession>,
     /// Spec 024: the latest snapshot baselines for `delta` (memory only, never values).
     pub snapshot_baselines: nautaz_protocol::SnapshotBaselines,
     /// Spec 026: network interception rules (`policy.routes` must be `allow`).
@@ -135,10 +139,12 @@ impl SpaceState {
             downloads: DownloadLedger::default(),
             upload_armed: None,
             file_chooser_events: EventTimeline::default(),
+            handoff_events: EventTimeline::default(),
             recording: None,
             memory: SpaceMemory::default(),
             cookie_sessions: CookieSessions::default(),
             profile: None,
+            credential_session: None,
             snapshot_baselines: nautaz_protocol::SnapshotBaselines::default(),
             routes: RouteTable::default(),
             route_events: EventTimeline::default(),
@@ -216,6 +222,7 @@ impl SpaceState {
             consent_events_dropped: self.consent.dropped(),
             cookie_sessions: self.cookie_sessions.sessions().to_vec(),
             profile: self.profile.clone(),
+            credential_session: self.credential_session.clone(),
             cursor: self.cursor,
             dialog,
             dialog_events,
@@ -228,6 +235,14 @@ impl SpaceState {
             file_chooser_events: self.file_chooser_events.events().to_vec(),
             file_chooser_events_dropped: self.file_chooser_events.dropped(),
             frame_generation,
+            handoff_events: {
+                let mut events = self.handoff_events.events().to_vec();
+                for event in &mut events {
+                    self.secrets.scrub_value(event);
+                }
+                events
+            },
+            handoff_events_dropped: self.handoff_events.dropped(),
             id: self.id.clone(),
             lease_expires_at: expires,
             lease_owner: owner.map(str::to_string),
@@ -263,6 +278,13 @@ impl SpaceState {
             }
             _ => (None, None),
         }
+    }
+    /// Spec 053 (H07): the live lease token, for the host only (never serialized).
+    pub fn lease_token(&self, now_ms: u64) -> Option<&str> {
+        self.lease
+            .as_ref()
+            .filter(|lease| lease.expires_at_ms > now_ms)
+            .map(|lease| lease.token.as_str())
     }
     /// Claim an opt-in lease. Returns the absolute expiry in Unix milliseconds. The token is
     /// returned only to the claimer and never serialized in status/list.

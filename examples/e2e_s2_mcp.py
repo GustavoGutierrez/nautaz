@@ -55,7 +55,17 @@ REVIEW = """<!doctype html><meta charset="utf-8"><title>review</title>
 <main><img class="hero" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40">
 <button class="cta">Buy</button></main>"""
 
-PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED, "/consent": CONSENT, "/review": REVIEW}
+# Spec 051 over MCP: an uncaught exception three frames deep, for console stacks.
+PERF = """<!doctype html><meta charset="utf-8"><title>perf</title>
+<main><h1>Insights</h1><p>Lab reading over MCP.</p></main>
+<script>
+function outer051() { middle051(); }
+function middle051() { inner051(); }
+function inner051() { throw new Error('boom051'); }
+setTimeout(outer051, 50);
+</script>"""
+
+PAGES = {"/form-nav": FORM, "/submitted": SUBMITTED, "/consent": CONSENT, "/review": REVIEW, "/perf": PERF}
 reports = {}
 report_lock = threading.Lock()
 
@@ -309,7 +319,7 @@ def main():
             legacy_hints,
         )
         list_bytes = len(json.dumps(listed["result"], separators=(",", ":")).encode())
-        check("021/026/027/032/041/043/044/049 tools/list under 14 850 bytes", list_bytes <= 14850, list_bytes)
+        check("021/026/027/032/041/043/044/049/051/052/053 tools/list under 15 360 bytes", list_bytes <= 15360, list_bytes)
         by_tool = {tool["name"]: tool for tool in listed["result"]["tools"]}
         def enum_of(name, *path):
             node = by_tool[name]["inputSchema"]["properties"]
@@ -704,6 +714,67 @@ def main():
         open_ids = {item.get("id") for item in after_spaces}
         check("043-A workspace group dissolve close:true closes the members",
               dissolved.get("dissolved") == gid and not (set(members) & open_ids) and space in open_ids, (dissolved, open_ids))
+
+        # Spec 051 over MCP (D4): insights and the heap summary by inspect, insights as a
+        # run step, console stacks, and the heap policy only from the user's CLI.
+        check("051 catalog: inspect insights/heap, run insights steps",
+              {"insights", "heap"} <= set(enum_of("inspect", "action"))
+              and "insights" in by_tool["run"]["inputSchema"]["properties"]["steps"]["items"]["properties"]["op"]["enum"],
+              enum_of("inspect", "action"))
+        tool("act", {"action": "navigate", "space": space, "url": base + "/perf"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "perf", 10)
+        time.sleep(0.5)
+        _, insights = tool("inspect", {"action": "insights", "space": space, "save": "mcp-before"})
+        attribution = insights.get("attribution", {})
+        check("051 inspect insights: lab findings with LCP/CLS/INP attribution, saved",
+              insights.get("lab") is True and isinstance(insights.get("findings"), list)
+              and {"lcp", "cls", "inp"} <= set(attribution) and insights.get("saved") == "mcp-before", insights)
+        _, again = tool("inspect", {"action": "insights", "space": space, "against": "mcp-before"})
+        check("051 inspect insights against: a verdict for the same page",
+              again.get("against", {}).get("verdict") in {"clean", "unchanged", "improved", "fixed", "regressed"}, again)
+        bad_rule = rpc("tools/call", {"name": "inspect", "arguments": {"action": "insights", "space": space,
+                                                                       "rules": ["lighthouseScore"]}})
+        check("051 insights unknown rule -> invalid params (-32602)", bad_rule.get("error", {}).get("code") == -32602, bad_rule)
+        _, perf_plan = tool("run", {"space": space, "steps": [{"op": "insights", "rules": ["lcpBreakdown"], "as": "perf"}]})
+        check("051 run insights step (read, rules)", perf_plan.get("completed") is True, perf_plan)
+        _, metrics_051 = tool("inspect", {"action": "metrics", "space": space, "scope": "page"})
+        lcp_metric = next((m for m in metrics_051.get("metrics", []) if m.get("name") == "lcp"), {})
+        check("051 inspect metrics passes the attribution through", "attribution" in json.dumps(metrics_051), lcp_metric)
+        def stacked():
+            _, console = tool("inspect", {"action": "console", "space": space, "level": "error"})
+            return next((m for m in console.get("records", []) if "boom051" in m.get("message", "") and m.get("stack")), None)
+        thrown = wait_until(stacked, 10)
+        names = [f.get("function") for f in ((thrown or {}).get("stack") or {}).get("frames", [])]
+        check("051 inspect console: the uncaught exception carries its three frames",
+              names[:3] == ["inner051", "middle051", "outer051"], thrown)
+        local_maps = rpc("tools/call", {"name": "inspect", "arguments": {"action": "console", "space": space,
+                                                                         "sourceMaps": {"dir": "/tmp"}}})
+        check("051 console sourceMaps.dir (local files) is CLI-only (-32602)",
+              local_maps.get("error", {}).get("code") == -32602, local_maps)
+        _, heap_list = tool("inspect", {"action": "heap", "space": space, "heap": {"action": "list"}})
+        check("051 inspect heap list", heap_list.get("action") == "list" and heap_list.get("snapshots") == [], heap_list)
+        denied, denied_body = tool("inspect", {"action": "heap", "space": space, "heap": {"action": "snapshot"}})
+        check("051 heap snapshot without the user's policy -> isError POLICY_DENY",
+              denied.get("isError") is True and denied_body.get("error", {}).get("code") == "POLICY_DENY", denied_body)
+        heap_policy = rpc("tools/call", {"name": "act", "arguments": {"action": "policy", "space": space,
+                                                                      "policy": {"heap": "allow"}}})
+        check("051 policy heap is never settable over MCP (-32602)",
+              heap_policy.get("error", {}).get("code") == -32602, heap_policy)
+        allowed = cli("policy", {"space": space, "heap": "allow"})
+        check("051 the user allows heap snapshots with the CLI", allowed.returncode == 0, allowed.stdout + allowed.stderr)
+        _, shot_a = tool("inspect", {"action": "heap", "space": space, "heap": {"action": "snapshot", "name": "mcp-a"}})
+        _, shot_b = tool("inspect", {"action": "heap", "space": space, "heap": {"action": "snapshot", "name": "mcp-b"}})
+        allowed_keys = {"space", "action", "id", "name", "path", "bytes", "takenAtMs", "summary"}
+        check("051 inspect heap snapshot: summary and path only",
+              set(shot_a) <= allowed_keys and str(shot_a.get("path", "")).endswith(".heapsnapshot")
+              and shot_a.get("summary", {}).get("nodeCount", 0) > 0, shot_a)
+        _, heap_cmp = tool("inspect", {"action": "heap", "space": space,
+                                        "heap": {"action": "compare", "before": "mcp-a", "after": "mcp-b"}})
+        check("051 inspect heap compare by name", isinstance(heap_cmp.get("comparison"), dict)
+              and shot_b.get("name") == "mcp-b", heap_cmp)
+        cli("policy", {"space": space, "heap": "deny"})
+        tool("act", {"action": "navigate", "space": space, "url": base + "/submitted"})
+        wait_until(lambda: tool("workspace", {"action": "status", "space": space})[1].get("title") == "Submitted", 10)
 
         error, error_body = tool("act", {"action": "click", "space": space, "x": 600, "y": 500})
         check(

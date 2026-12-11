@@ -1292,6 +1292,7 @@ if (matches.length === 0) {
 "#;
 
 const METRICS_BODY: &str = r#"
+const DETAIL = __DETAIL__;
 const payload = { available: true };
 const nav = performance.getEntriesByType('navigation')[0] || null;
 payload.navigation = nav ? {
@@ -1302,7 +1303,10 @@ payload.navigation = nav ? {
   encodedBodySize: nav.encodedBodySize,
   decodedBodySize: nav.decodedBodySize,
   nextHopProtocol: nav.nextHopProtocol,
-  type: nav.type
+  type: nav.type,
+  redirectStart: nav.redirectStart,
+  redirectEnd: nav.redirectEnd,
+  redirectCount: nav.redirectCount
 } : null;
 const paint = performance.getEntriesByType('paint');
 const findPaint = (name) => {
@@ -1342,19 +1346,64 @@ payload.resource = performance.getEntriesByType('resource').map((entry) => ({
   responseEnd: entry.responseEnd
 }));
 payload.timeOrigin = performance.timeOrigin;
+// Spec 051 (I01-I03): who the LCP, the layout shifts and the slow interactions are. An
+// element is named by ref, role, short name and a unique id selector when it has one.
+const attribution = (node) => {
+  const el = node && (node.nodeType === 1 ? node : node.parentElement);
+  if (!el || el.nodeType !== 1 || !el.isConnected) return null;
+  const tag = el.tagName.toLowerCase();
+  const out = { ref: refFor(el), role: roleOf(el, tag) || tag, name: nameOf(el).slice(0, 80) };
+  if (el.id && /^[A-Za-z][\w-]*$/.test(el.id)) {
+    try { if (el.ownerDocument.querySelectorAll('#' + el.id).length === 1) out.selector = '#' + el.id; } catch (_) {}
+  }
+  return out;
+};
+const rectOf = (r) => r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+// I03: interactions are kept for the whole session by one observer per document (the
+// buffered entries only hold those of 104 ms or more).
+const perf = (() => {
+  let store = window.__nautazPerfV1;
+  if (store && store.events instanceof Map) return store;
+  store = { events: new Map() };
+  const keep = (entry) => {
+    if (!entry.interactionId) return;
+    const key = entry.interactionId + ':' + entry.name;
+    const old = store.events.get(key);
+    if (old && old.duration >= entry.duration) return;
+    store.events.set(key, {
+      name: entry.name, interactionId: entry.interactionId, startTime: entry.startTime,
+      processingStart: entry.processingStart, processingEnd: entry.processingEnd,
+      duration: entry.duration, target: entry.target ? new WeakRef(entry.target) : null
+    });
+    if (store.events.size > 400) store.events.delete(store.events.keys().next().value);
+  };
+  try {
+    const observer = new PerformanceObserver((list) => { for (const entry of list.getEntries()) keep(entry); });
+    observer.observe({ type: 'event', durationThreshold: 16, buffered: true });
+    store.supported = true;
+  } catch (_) { store.supported = false; }
+  try {
+    Object.defineProperty(window, '__nautazPerfV1', { value: store, configurable: true, enumerable: false });
+  } catch (_) {}
+  return store;
+})();
 let lcp = null;
+let lcpEntry = null;
 let cls = 0;
 let clsObserved = false;
 let observerSupported = false;
 let observer = null;
+const shifts = [];
 try {
   observer = new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
       if (entry.entryType === 'largest-contentful-paint') {
+        lcpEntry = entry;
         lcp = { startTime: entry.startTime, renderTime: entry.renderTime, loadTime: entry.loadTime, size: entry.size };
       }
-      if (entry.entryType === 'layout-shift' && !entry.hadRecentInput) {
-        cls += entry.value;
+      if (entry.entryType === 'layout-shift') {
+        if (!entry.hadRecentInput) cls += entry.value;
+        if (shifts.length < 150) shifts.push(entry);
       }
       clsObserved = true;
     }
@@ -1366,10 +1415,46 @@ try {
   observerSupported = false;
 }
 setTimeout(() => {
+  if (lcp && lcpEntry) {
+    lcp.url = lcpEntry.url || null;
+    lcp.element = attribution(lcpEntry.element);
+  }
   payload.lcp = lcp;
   payload.cls = cls;
   payload.clsObserved = clsObserved;
   payload.observerSupported = observerSupported;
+  payload.layoutShifts = shifts.map((entry) => ({
+    startTime: entry.startTime, value: entry.value, hadRecentInput: entry.hadRecentInput,
+    sources: (entry.sources || []).slice(0, 5).map((source) => ({
+      element: attribution(source.node),
+      previousRect: rectOf(source.previousRect), currentRect: rectOf(source.currentRect)
+    }))
+  }));
+  payload.eventTimingSupported = perf.supported === true;
+  payload.events = Array.from(perf.events.values())
+    .sort((a, b) => b.duration - a.duration).slice(0, 100)
+    .map((e) => ({
+      name: e.name, interactionId: e.interactionId, startTime: e.startTime,
+      processingStart: e.processingStart, processingEnd: e.processingEnd, duration: e.duration,
+      target: e.target ? attribution(e.target.deref()) : null
+    }));
+  if (DETAIL) {
+    const sizes = new Map();
+    for (const entry of payload.resource) sizes.set(entry.name, entry);
+    payload.images = Array.from(document.images).slice(0, 300).map((img) => {
+      const src = img.currentSrc || img.src || '';
+      if (!img.complete || !img.naturalWidth || !/^https?:/i.test(src)) return null;
+      const rect = img.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const entry = sizes.get(src);
+      const bytes = entry ? (entry.transferSize > 0 ? entry.transferSize : (entry.encodedBodySize > 0 ? entry.encodedBodySize : null)) : null;
+      return {
+        element: attribution(img), url: src, naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight, displayWidth: rect.width, displayHeight: rect.height,
+        transferSize: bytes
+      };
+    }).filter(Boolean);
+  }
   if (observer) observer.disconnect();
   send(payload);
 }, 300);
@@ -2996,6 +3081,10 @@ wrap_client! {
   fn load_handler(&self)->Option<LoadHandler>{Some(self.load.clone())}
   fn display_handler(&self)->Option<DisplayHandler>{Some(self.display.clone())}
   fn life_span_handler(&self)->Option<LifeSpanHandler>{Some(self.life.clone())}
+  // Spec 051 (E01): uncaught exceptions forwarded by the renderer (`renderer_errors`).
+  fn on_process_message_received(&self,_browser:Option<&mut Browser>,_frame:Option<&mut Frame>,_source:ProcessId,message:Option<&mut ProcessMessage>)->::std::os::raw::c_int{
+   source_maps::receive_exception(&self.shared,message)
+  }
  }
 }
 #[derive(Clone)]
@@ -3167,6 +3256,18 @@ fn perform_fill(
     reference: Option<&str>,
     revision: Option<u64>,
 ) -> Result<Value, CommandError> {
+    fill_into(page, text, reference, revision, false)
+}
+
+/// `fill`'s input path. `conceal` (spec 052: a value of a stored credential) shows the
+/// recording caption as `•••` whatever the field is; the caller tracked the secrets.
+fn fill_into(
+    page: &Page,
+    text: &str,
+    reference: Option<&str>,
+    revision: Option<u64>,
+    conceal: bool,
+) -> Result<Value, CommandError> {
     let host = page.browser.host().ok_or("Missing host")?;
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
     let (target, input_frame) = if let Some(reference) = reference {
@@ -3176,7 +3277,13 @@ fn perform_fill(
         (require_editable_focus(&page.shared, &frame)?, None)
     };
     remember_if_sensitive(page, &target, text);
-    mark_typing(page, &target, text);
+    if conceal {
+        let mut caption = target.clone();
+        caption["sensitive"] = json!(true);
+        mark_typing(page, &caption, text);
+    } else {
+        mark_typing(page, &target, text);
+    }
     select_all(&host);
     send_text(&host, text);
     let focus_after = focus_after_in(&page.shared, input_frame.as_ref(), &frame);
@@ -4635,7 +4742,27 @@ impl Engine {
     fn with_memory_capabilities(&self, mut capabilities: Value) -> Value {
         if let Some(commands) = capabilities["commands"].as_array_mut() {
             commands.push(json!("memory"));
+            // Spec 051: insights and heap snapshots.
+            commands.push(json!("insights"));
+            commands.push(json!("heap"));
+            // Spec 052 (C04/C08): the vault's names and signing in by name.
+            commands.push(json!("credentials"));
+            commands.push(json!("login"));
         }
+        capabilities["credentials"] = nautaz_protocol::credentials_capability();
+        capabilities["insights"] = nautaz_protocol::insights_capability();
+        capabilities["heap"] = nautaz_protocol::heap_capability();
+        capabilities["console"] = json!({
+            "stacks": "uncaught exceptions and unhandled rejections, captured in the renderer (no DevTools domain enabled)",
+            "maxStackFrames": nautaz_protocol::MAX_STACK_FRAMES,
+            "sourceMaps": {
+                "sources": ["inline", "sameOrigin", "localDir"],
+                "localDir": "console {sourceMaps:{dir}}",
+                "maxBytes": nautaz_protocol::MAX_SOURCE_MAP_BYTES,
+                "unresolved": ["notFound", "tooLarge", "crossOrigin", "invalid", "unmapped"],
+                "originalSourcesFetched": false,
+            },
+        });
         capabilities["memory"] = self.memory.capability();
         capabilities
     }
@@ -4929,14 +5056,11 @@ fn metric_from_value(
     Metric::number(name, raw.and_then(Value::as_f64), unit, source, window)
 }
 
-fn take_metrics(
-    page: &Page,
-    scope: MetricScope,
-    limit: u32,
-    since: Option<u64>,
-) -> Result<Value, CommandError> {
+/// The `metrics` probe; `detail` adds what only `insights` reads (image sizes).
+fn metrics_probe(page: &Page, detail: bool) -> Result<Value, CommandError> {
     let frame = page.browser.main_frame().ok_or("Missing frame")?;
-    let value = run_probe(&page.shared, &frame, METRICS_BODY, Duration::from_secs(5))
+    let body = METRICS_BODY.replace("__DETAIL__", if detail { "true" } else { "false" });
+    let value = run_probe(&page.shared, &frame, &body, Duration::from_secs(5))
         .map_err(|error| CommandError::new("METRICS_UNAVAILABLE", error.message))?;
     if value.get("available").and_then(Value::as_bool) == Some(false) {
         return Err(CommandError::new(
@@ -4947,6 +5071,21 @@ fn take_metrics(
                 .unwrap_or("performance APIs unavailable"),
         ));
     }
+    Ok(value)
+}
+
+fn take_metrics(
+    page: &Page,
+    scope: MetricScope,
+    limit: u32,
+    since: Option<u64>,
+) -> Result<Value, CommandError> {
+    let value = metrics_probe(page, false)?;
+    // Spec 051 (I01-I03): who the LCP, the shifts and the slowest interaction are.
+    let insights_input = {
+        let surface = page.shared.lock().unwrap();
+        insights::input_from_probe(&value, &surface.state.url, &[])
+    };
     let navigation = value.get("navigation");
     let paint = value.get("paint");
     let environment = value.get("environment");
@@ -5061,7 +5200,18 @@ fn take_metrics(
             "layout-shift observer did not report",
         ));
     }
-    metrics.push(unavailable_inp());
+    // Spec 051 (I03): INP from the Event Timing interactions of the session.
+    metrics.push(match nautaz_protocol::inp_attribution(&insights_input) {
+        Ok(inp) => Metric::number("inp", Some(inp.value_ms), "ms", "event-timing", "page"),
+        Err(_) if value["eventTimingSupported"] == false => Metric::unavailable(
+            "inp",
+            "ms",
+            "event-timing",
+            "page",
+            "event timing unsupported",
+        ),
+        Err(_) => unavailable_inp(),
+    });
     if let Some(memory) = value.get("memory").filter(|memory| memory.is_object()) {
         metrics.push(metric_from_value(
             memory.get("usedJSHeapSize"),
@@ -5157,6 +5307,7 @@ fn take_metrics(
     });
     if scope != MetricScope::Resources {
         response["metrics"] = json!(metrics);
+        response["attribution"] = insights::attribution_view(&insights_input);
     }
     if let Some(resources) = resources {
         response["resources"] = resources;
@@ -5815,6 +5966,10 @@ fn condition_matches(
     cancel: Option<&CancelContext>,
 ) -> Result<bool, CommandError> {
     match condition {
+        // Spec 053: the host answers handoff waits; the engine never sees one.
+        WaitCondition::Handoff => Err(CommandError::unsupported_condition(
+            "a handoff wait is answered by the Nautaz host",
+        )),
         // E4: `load` also implies that the first frame was painted, so an immediate
         // screenshot does not race the first OSR paint.
         WaitCondition::Load => {
@@ -6142,9 +6297,13 @@ mod evaluate;
 mod expect;
 mod find;
 mod group;
+mod heap;
+mod insights;
 mod layout;
+mod login;
 mod network;
 mod report;
+mod source_maps;
 pub use report::set_product_version;
 mod state;
 mod storage;
@@ -6303,6 +6462,12 @@ pub struct Engine {
     evaluate_switches: nautaz_protocol::EvaluateSwitches,
     /// Spec 032 R6: per-space DevTools observer that routes service worker fetches.
     sw_routes: BTreeMap<String, cef::Registration>,
+    /// Spec 051 (E02): source maps read for the stacks of each space.
+    source_maps: BTreeMap<String, source_maps::MapCache>,
+    /// Spec 051 (I06): saved insights readings and trace long tasks per space.
+    insights: BTreeMap<String, insights::InsightsSpace>,
+    /// Spec 051 (H01/H02): heap snapshots of each space.
+    heap: BTreeMap<String, heap::HeapSpace>,
 }
 impl Engine {
     pub fn new(profile: ProfileInfo, cancel: Arc<CancelRegistry>, files: FileRoots) -> Self {
@@ -6321,6 +6486,9 @@ impl Engine {
             trace: None,
             evaluate_switches: nautaz_protocol::EvaluateSwitches::default(),
             sw_routes: BTreeMap::new(),
+            source_maps: BTreeMap::new(),
+            insights: BTreeMap::new(),
+            heap: BTreeMap::new(),
         }
     }
     pub fn tick(&mut self) {
@@ -6440,6 +6608,9 @@ impl Engine {
         self.flush_profile_cookies(space);
         self.trace_space_closed(space);
         self.sw_routes.remove(space);
+        self.source_maps.remove(space);
+        self.insights.remove(space);
+        self.heap.remove(space);
         let p = self.pages.remove(space).ok_or("Unknown space")?;
         self.evidence.remove(space);
         self.canopy.remove(space);
@@ -6554,6 +6725,10 @@ impl Engine {
                 Ok(step) => {
                     let remaining = deadline.saturating_sub(started.elapsed()).as_millis() as u64;
                     match step.to_command(&space, lease.as_deref(), remaining) {
+                        // Spec 053: the host splits a plan at its handoff step.
+                        Ok(Command::Handoff(_)) => Err(CommandError::unsupported_action(
+                            "a handoff step is run by the Nautaz host",
+                        )),
                         Ok(command) => self.execute(command),
                         Err(error) => Err(error),
                     }
@@ -6946,10 +7121,15 @@ impl Engine {
     /// same validation, probes and secret scrub, but never an evidence entry. Mutating
     /// commands are refused: the inspector only observes.
     pub fn execute_observe(&mut self, c: Command) -> Result<Value, CommandError> {
-        if !matches!(
-            c,
-            Command::Meta(_) | Command::Metrics { .. } | Command::Status { .. }
-        ) {
+        // Spec 051: `insights` as a plain read (no CrUX call, nothing saved or compared).
+        let plain_insights = matches!(&c, Command::Insights(q)
+            if !q.crux && q.save.is_none() && q.against.is_none());
+        if !plain_insights
+            && !matches!(
+                c,
+                Command::Meta(_) | Command::Metrics { .. } | Command::Status { .. }
+            )
+        {
             return Err(CommandError::new(
                 "UNSUPPORTED_ACTION",
                 "the inspector only runs read-only commands",
@@ -7115,6 +7295,14 @@ impl Engine {
         recorder.attach_snapshot(seq, snapshot);
     }
     fn harvest_evidence(&mut self, space: &str) {
+        // Spec 051 (E02): the timeline gets stacks resolved by same-origin/inline maps.
+        if self
+            .evidence
+            .get(space)
+            .is_some_and(EvidenceRecorder::active)
+        {
+            self.resolve_console_stacks(space, None);
+        }
         let (Some(page), Some(recorder)) = (self.pages.get(space), self.evidence.get_mut(space))
         else {
             return;
@@ -7333,7 +7521,9 @@ impl Engine {
                     })
                     .collect::<Vec<_>>()
             )),
-            Command::Create { viewport, profile } => {
+            Command::Create {
+                viewport, profile, ..
+            } => {
                 let id = self.create_space_on(viewport, profile.as_deref())?;
                 Ok(json!({"space":id}))
             }
@@ -7467,6 +7657,8 @@ impl Engine {
                 routes,
                 evaluate,
                 state,
+                heap,
+                credentials,
                 lease,
             } => {
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
@@ -7510,6 +7702,15 @@ impl Engine {
                 }
                 if let Some(state) = state {
                     policies.state = state;
+                }
+                // Spec 051 (H04): heap snapshots, deny by default (never over MCP).
+                if let Some(heap) = heap {
+                    policies.heap = nautaz_protocol::HeapPolicy::parse(&heap)?;
+                }
+                // Spec 052 (C10): signing in with stored credentials, deny by default
+                // (never over MCP: the MCP adapter refuses the key).
+                if let Some(credentials) = credentials {
+                    policies.credentials = nautaz_protocol::CredentialsPolicy::parse(&credentials)?;
                 }
                 let policies = *policies;
                 // Spec 026: turning interception off drops every rule.
@@ -7582,7 +7783,17 @@ impl Engine {
                 since,
                 limit,
                 clear,
+                source_maps,
             } => {
+                // Spec 051 (E02): resolve the stacks before reading them.
+                let local = match &source_maps {
+                    Some(options) => Some(Self::source_map_dir(&options.dir)?),
+                    None => None,
+                };
+                if !self.pages.contains_key(&space) {
+                    return Err("Unknown space".into());
+                }
+                self.resolve_console_stacks(&space, local.as_deref());
                 let page = self.pages.get(&space).ok_or("Unknown space")?;
                 let mut state = page.shared.lock().unwrap();
                 let cleared = if clear {
@@ -7671,6 +7882,45 @@ impl Engine {
                 "UNSUPPORTED_ACTION",
                 "activity is answered by the host engine",
             )),
+            // Spec 051: the protocol model exists; the engine side is phase B.
+            Command::Insights(query) => self.execute_insights(*query),
+            Command::Heap(query) => self.execute_heap(*query),
+            // Spec 052 (C04): names and origins of the user's vault, never a value.
+            Command::Credentials(_) => login::credentials_list(),
+            // Spec 052 (C05–C10): sign in, or write one value, with a stored credential.
+            Command::Login(query) => self.execute_login(*query),
+            Command::Fill {
+                space,
+                credential: Some(credential),
+                field,
+                reference,
+                revision,
+                lease,
+                ..
+            } => self.execute_credential_fill(
+                &space,
+                &credential,
+                field,
+                reference.as_deref(),
+                revision,
+                lease.as_deref(),
+            ),
+            // Spec 053: the handoff state is the host's; the engine checks the lease of
+            // the agent side and reports it with the navigation.
+            Command::Handoff(query) => {
+                let page = self.pages.get(&query.space).ok_or("Unknown space")?;
+                let mut surface = page.shared.lock().unwrap();
+                let now = unix_time_ms();
+                if query.requires_lease() {
+                    surface.state.check_lease(query.lease.as_deref(), now)?;
+                }
+                let (owner, expires) = surface.state.lease_status(now);
+                Ok(json!({
+                    "leaseOwner": owner,
+                    "leaseExpiresAt": expires,
+                    "navigationId": surface.state.navigation_id,
+                }))
+            }
             // Spec 043-A: review groups are host state too.
             Command::Group(_) => Err(CommandError::new(
                 "UNSUPPORTED_ACTION",
@@ -7895,7 +8145,12 @@ impl Engine {
                         reference,
                         revision,
                         ..
-                    } => perform_fill(p, &text, reference.as_deref(), revision),
+                    } => perform_fill(
+                        p,
+                        text.as_deref().unwrap_or_default(),
+                        reference.as_deref(),
+                        revision,
+                    ),
                     Command::Clear {
                         reference,
                         revision,
@@ -8041,6 +8296,23 @@ impl Engine {
 impl nautaz_runtime::BrowserEngine for Engine {
     fn tick(&mut self) {
         Engine::tick(self)
+    }
+
+    /// Spec 053: a handoff transition joins `status.handoffEvents` and, with an active
+    /// evidence session, the timeline right away.
+    fn record_handoff_event(&mut self, space: &str, event: Value) {
+        let Some(page) = self.pages.get(space) else {
+            return;
+        };
+        page.shared.lock().unwrap().state.handoff_events.push(event);
+        self.harvest_evidence(space);
+    }
+
+    /// Spec 053 (H07): the live lease of a space, lent by the host to the person.
+    fn handoff_lease(&mut self, space: &str) -> Option<String> {
+        let page = self.pages.get(space)?;
+        let surface = page.shared.lock().unwrap();
+        surface.state.lease_token(unix_time_ms()).map(str::to_owned)
     }
 
     fn execute(&mut self, command: Command) -> Result<Value, CommandError> {

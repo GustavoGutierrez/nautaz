@@ -108,6 +108,33 @@ pub fn evidence_result_data(op: &str, result: &Value) -> Option<Value> {
             data["findings"] = json!(findings);
             Some(data)
         }
+        // Spec 051: insights feed the report's performance section: rule, metric, element
+        // (role/name/selector, never a value), evidence, savings and hint; the attribution
+        // of LCP/CLS/INP and the `against` verdicts. Bounded like audit findings.
+        "insights" => {
+            let mut data = pick(&[
+                ("attribution", "attribution"),
+                ("against", "against"),
+                ("coverage", "coverage"),
+                ("traced", "traced"),
+            ]);
+            let all = result["findings"].as_array().map_or(&[][..], Vec::as_slice);
+            let findings: Vec<Value> = all
+                .iter()
+                .take(MAX_EVIDENCE_AUDIT_FINDINGS)
+                .cloned()
+                .collect();
+            data["findingsOmitted"] = json!(all.len().saturating_sub(findings.len()));
+            data["findings"] = json!(findings);
+            Some(data)
+        }
+        // Spec 052 (C13): which credential, on which origin, and whether it worked;
+        // never a value (the result has none).
+        "login" => Some(pick(&[
+            ("credential", "credential"),
+            ("origin", "origin"),
+            ("verified", "verified"),
+        ])),
         // Spec 044-B: the element an action reached (role, accessible name, tag; never its
         // value or ref), so a promoted case can name it with a persistent locator.
         "click" | "hover" | "fill" | "type" | "clear" | "select" | "drag" | "scrollTo" => {
@@ -211,6 +238,7 @@ pub fn evidence_op_has_effects(op: &str) -> bool {
             | "type"
             | "press"
             | "fill"
+            | "login"
             | "clear"
             | "select"
             | "hover"
@@ -521,8 +549,10 @@ pub struct EvidenceRecorder {
 }
 
 /// Page event streams harvested from the status view: (array key, dropped key, kind).
-const EVENT_STREAMS: [(&str, &str, &str); 5] = [
+const EVENT_STREAMS: [(&str, &str, &str); 6] = [
     ("routeEvents", "routeEventsDropped", "route"),
+    // Spec 053: requested, taken, returned, cancelled, withdrawn (reason, who, duration).
+    ("handoffEvents", "handoffEventsDropped", "handoff"),
     ("dialogEvents", "dialogEventsDropped", "dialog"),
     ("popupEvents", "popupEventsDropped", "popup"),
     ("consentEvents", "consentEventsDropped", "consent"),
@@ -1019,7 +1049,10 @@ fn plan_keys(op: &str) -> Option<&'static [&'static str]> {
         "navigate" => &["url"],
         "wait" => &["condition", "timeoutMs", "pollMs"],
         "click" => &["x", "y", "ref", "button", "clickCount", "modifiers"],
-        "type" | "fill" => &["text", "ref"],
+        "type" => &["text", "ref"],
+        // Spec 052: a credential fill replays by name; its value was never recorded.
+        "fill" => &["text", "credential", "field", "ref"],
+        "login" => &["credential", "verify", "timeoutMs"],
         "clear" => &["ref"],
         "press" => &["key"],
         "select" => &["ref", "value", "label"],
@@ -1196,7 +1229,7 @@ impl PlanBuilder {
                 "sourceSeq": seq,
             }));
         };
-        if matches!(op, "type" | "fill") {
+        if matches!(op, "type" | "fill") && !step.contains_key("credential") {
             secret("text", &mut step, "text");
         }
         if op == "navigate"
@@ -1321,13 +1354,19 @@ pub fn derive_reexecution_plan(entries: &[EvidenceEntry]) -> Value {
                 }
             }
             // Read-only observation is not replayed.
-            "status" | "snapshot" | "find" | "audit" | "text" | "html" | "meta" | "screenshot"
+            "status" | "snapshot" | "find" | "audit" | "insights" | "text" | "html" | "meta"
+            | "screenshot"
             | "pdf"
             | "resources" | "console" | "assets" | "frames" | "metrics" | "space.claim"
             | "space.release" => {}
             // Spec 017: a cookie import reads the user's browser secrets; it is never part
             // of a re-execution plan (the user imports again explicitly).
             "cookies" => {}
+            // Spec 051 (H04): a heap snapshot holds every string of the page and needs the
+            // user's policy; never part of a re-execution plan.
+            "heap" => builder.skipped.push(
+                json!({"sourceSeq": entry.seq, "op": op, "reason": "heap snapshots are taken explicitly"}),
+            ),
             // Spec 027: a state file holds credentials; never part of a re-execution plan.
             "state" => builder.skipped.push(
                 json!({"sourceSeq": entry.seq, "op": op, "reason": "state files are loaded explicitly"}),

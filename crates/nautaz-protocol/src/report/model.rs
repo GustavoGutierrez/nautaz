@@ -402,6 +402,8 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
     let mut console = Vec::new();
     let mut events = Vec::new();
     let mut findings_omitted = 0u64;
+    // Spec 051: the last `insights` reading of the session (findings, attribution).
+    let mut insights: Option<Value> = None;
     let mut navigation: Option<u64> = None;
     let mut last_at = 0u64;
     let mut entries: Vec<&Value> = timeline["entries"]
@@ -475,6 +477,12 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
                     for finding in data["findings"].as_array().into_iter().flatten() {
                         findings.push(finding_row(&base, finding, &space));
                     }
+                } else if op == "insights" {
+                    if data.is_object() {
+                        let mut reading = data.clone();
+                        reading["seq"] = json!(seq);
+                        insights = Some(reading);
+                    }
                 } else if !data.is_null() {
                     step["data"] = data.clone();
                 }
@@ -488,6 +496,11 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
                 row["source"] = data["source"].clone();
                 row["line"] = data["line"].clone();
                 row["truncated"] = json!(data["truncated"] == true);
+                // Spec 051 (E01/E02): the stack with its original positions (the `share`
+                // profile drops the source snippets).
+                if data["stack"].is_object() {
+                    row["stack"] = data["stack"].clone();
+                }
                 console.push(row);
             }
             "" => {}
@@ -500,7 +513,10 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
         }
     }
     // Spec 044-C (E06): waterfall, step correlation and lab series.
-    let diagnostics = build_diagnostics(timeline, inputs.network.as_ref());
+    let mut diagnostics = build_diagnostics(timeline, inputs.network.as_ref());
+    if let (Some(reading), Some(map)) = (insights, diagnostics.as_object_mut()) {
+        map.insert("insights".into(), reading);
+    }
     for row in console.iter_mut() {
         if let Some(link) = diagnostics["console"]
             .as_array()
@@ -955,6 +971,23 @@ fn redact_case_uploads(case: &mut Value) {
     }
 }
 
+/// Spec 051: keys the `share` profile drops anywhere in a section (source snippets and
+/// contents from source maps), and any string naming a heap snapshot file.
+fn strip_share_private(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.remove("snippet");
+            map.remove("sourcesContent");
+            map.values_mut().for_each(strip_share_private);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_share_private),
+        Value::String(text) if share_profile_excludes_file(text) => {
+            *text = REDACTED.to_string();
+        }
+        _ => {}
+    }
+}
+
 /// Apply an export profile. `share` (default) also redacts file names and local paths and
 /// strips sensitive URL parts from console sources; `full` keeps them. Both keep what the
 /// evidence already redacted (typed text, known secrets, sensitive URL parameters, header
@@ -979,6 +1012,11 @@ pub fn apply_report_profile(report: &mut Value, profile: ReportProfile) {
         }
         // Spec 044-B: a file name in an `upload` step is a local name too.
         redact_case_uploads(&mut report["case"]);
+        // Spec 051 (E03/H04): original source lines and source contents are the user's
+        // code; heap snapshot files never travel either.
+        for section in ["console", "steps", "events", "assertions"] {
+            strip_share_private(&mut report[section]);
+        }
         for row in report["console"].as_array_mut().into_iter().flatten() {
             if let Some(source) = row["source"].as_str() {
                 row["source"] = json!(redact_display_url(source));

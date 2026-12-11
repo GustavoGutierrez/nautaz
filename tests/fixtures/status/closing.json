@@ -40,12 +40,14 @@
   "openerSpace": null,
   "phase": "closing",
   "policies": {
+    "credentials": "deny",
     "dialogTimeoutMs": 30000,
     "dialogs": "manual",
     "downloadMaxBytes": 52428800,
     "downloadQuotaBytes": 209715200,
     "downloads": "deny",
     "evaluate": "deny",
+    "heap": "deny",
     "popups": "child",
     "routes": "deny",
     "state": "allow"

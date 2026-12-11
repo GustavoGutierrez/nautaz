@@ -57,6 +57,10 @@ pub struct StatusView {
     /// Spec 042-B: the QA profile the space was opened on (absent = ephemeral).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Spec 052 (C13): the latest `login` of the space with a stored credential (name,
+    /// origin, result; never a value). Absent until one ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_session: Option<CredentialSession>,
     pub cursor: Option<(i32, i32)>,
     pub dialog: Option<PendingDialog>,
     pub dialog_events: Vec<DialogEvent>,
@@ -69,6 +73,12 @@ pub struct StatusView {
     pub file_chooser_events: Vec<FileChooserEvent>,
     pub file_chooser_events_dropped: u64,
     pub frame_generation: u64,
+    /// Spec 053: handoff transitions of the space (pushed by the host; absent until one),
+    /// harvested into the evidence timeline as `handoff` events.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handoff_events: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub handoff_events_dropped: u64,
     pub id: String,
     pub lease_expires_at: Option<u64>,
     pub lease_owner: Option<String>,
@@ -94,6 +104,10 @@ pub struct StatusView {
     pub upload_armed: Vec<String>,
     pub url: String,
     pub viewport: Viewport,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// One latest BGRA frame, never an unbounded video queue. Input buffer is copied

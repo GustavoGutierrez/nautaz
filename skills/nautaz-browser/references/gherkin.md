@@ -32,6 +32,10 @@ nautaz gherkin features/login.feature --base-url http://127.0.0.1:8765 \
 nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --out-dir case
 # spec 050: the same case as a @playwright/test file (or --format all for both)
 nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:8765 --format playwright --out-dir tests
+# spec 052: steps that sign in with a credential of the user's vault (the user's consent for this run)
+nautaz gherkin features/staging.feature --allow-credentials
+# spec 053: in CI nobody can take over, so «a person "…"» steps fail at once (exit 3)
+nautaz gherkin features/signup.feature --base-url http://127.0.0.1:8765 --ci
 ```
 
 | Option | Meaning |
@@ -40,6 +44,8 @@ nautaz gherkin promote artifacts/evidence/SESSION --base-url http://127.0.0.1:87
 | `--socket PATH` | daemon socket (default as `cli`); not used by `--dry-run`/`--list-steps`/`suggest` |
 | `--base-url URL` | http(s) base for fixture paths, relative `navigate` URLs and `the URL is` |
 | `--secret NAME=VALUE` | repeatable; names are upper-cased, non-alphanumerics become `_` |
+| `--allow-credentials` | spec 052: set `policy credentials:"allow"` on each space the run creates, so its `login`/credential steps may use the user's vault. Without it those steps fail with `POLICY_DENY` and a hint naming the flag. Only the user passes it; also with `--project` |
+| `--ci` | spec 053: no person is there: a `a person {string}` step fails at once with `HANDOFF_NO_PERSON` (class `infrastructure`, exit 3) instead of waiting |
 | `--allow-console-error TEXT` | repeatable; console errors containing TEXT are ignored by the console step |
 | `--tags EXPR` | repeatable. Separate flags are AND; commas inside one flag are OR; `~@tag` excludes. `@` is optional. Also filters `--dry-run` |
 | `--json-report FILE` / `--junit FILE` | write reports (written even when scenarios fail) |
@@ -65,7 +71,7 @@ real run).
 | 0 | every selected scenario passed, flaky ones included (`--dry-run`: every step resolved) |
 | 1 | assertion: at least one scenario failed on the page (`UNKNOWN_STEP`, `AMBIGUOUS_STEP`, argument/parameter errors, element not found, `EXPECT_FAILED`, a `PLAN_FAILED` stopped by an assertion, `MISSING_BASE_URL`, `SECRET_NOT_FOUND`, …); `--dry-run` with an unresolved step |
 | 2 | could not run: `GHERKIN_IO` (file), `GHERKIN_PARSE`, `INVALID_FEATURE` (bad Examples, `@shared-space` outside a `Rule`), `INVALID_TAG`, `INVALID_SECRET`, `INVALID_STEPS_FILE` (`--steps`), invalid `--base-url` or `--step-timeout` (`INVALID_ARGUMENT`), unknown option, report write failure (`GHERKIN_REPORT`) |
-| 3 | infrastructure: the daemon, socket or engine failed (`SOCKET_CONNECT`, `GHERKIN_DAEMON`, `CLI_INVALID_RESPONSE`, `ENGINE_UNAVAILABLE`, `RENDERER_CRASHED`, `SPACE_LIMIT`, a failed `space.close`) |
+| 3 | infrastructure: the daemon, socket or engine failed (`SOCKET_CONNECT`, `GHERKIN_DAEMON`, `CLI_INVALID_RESPONSE`, `ENGINE_UNAVAILABLE`, `RENDERER_CRASHED`, `SPACE_LIMIT`, a failed `space.close`), or a person step had no one to hand over to (`HANDOFF_NO_PERSON` with `--ci`, `NO_DESKTOP` without a window) |
 | 4 | timeout: `WAIT_TIMEOUT`, `ACT_TIMEOUT`, `PLAN_TIMEOUT`, `EVALUATE_TIMEOUT` (also inside a plan) |
 | 5 | cancelled: `CANCELLED`/`PLAN_CANCELLED`, or the runner got SIGINT/SIGTERM (it sends `cancel` for the running space) |
 
@@ -133,7 +139,7 @@ A parameter that matches the pattern but not the rule (role `buton`, `99999 ms`)
 
 ## Step vocabulary
 
-`--list-steps` is the source of truth (65 definitions: id, language, expression, parameter types,
+`--list-steps` is the source of truth (75 definitions: id, language, expression, parameter types,
 argument kind). Ids are stable; the JSON report and `--dry-run` show the id each step matched.
 
 | Id | English | Español | Does |
@@ -168,6 +174,11 @@ argument kind). Ids are stable; the JSON report and `--dry-run` show the id each
 | `form.fill` | `I fill the form:` + DataTable | `completo el formulario:` + DataTable | fill each row (see Arguments) |
 | `rows.see` | `I see the rows:` + DataTable | `veo las filas:` + DataTable | expect a `row` whose name contains each row's cells joined by spaces |
 | `type.doc` | `I type:` + DocString | `escribo:` + DocString | type the text; each new line is an Enter press |
+| `login` | `I am logged in as {string}` | `que inicié sesión como {string}` | `login` with that credential name on the current page (spec 052; usually after `Given`: `Dado que inicié sesión como "staging-admin"`); needs `--allow-credentials` |
+| `fill.credential.username` | `I fill {string} with the username of credential {string}` | `completo el campo {string} con el usuario de la credencial {string}` | `fill` the named field with the credential's username (spec 052) |
+| `fill.credential.password` | `I fill {string} with the password of credential {string}` | `completo el campo {string} con la contraseña de la credencial {string}` | same with the password |
+| `fill.credential.totp` | `I fill {string} with the TOTP code of credential {string}` | `completo el campo {string} con el código TOTP de la credencial {string}` | same with the TOTP code of the moment (`CREDENTIAL_NO_TOTP` without a TOTP secret) |
+| `handoff` | `a person {string}` | `una persona {string}` | spec 053: requests a handoff with that reason (shown to the person in the window) and waits up to 30 min until the person gives control back (window «Devolver al agente», or the CLI `handoff` `return`). Usually `When a person "solves the CAPTCHA"` / `Cuando una persona "resuelve el CAPTCHA"`. Needs the Nautaz window (`NO_DESKTOP` otherwise); with `--ci` it fails at once with `HANDOFF_NO_PERSON` (exit 3) |
 | `plan.run` | `I run the plan:` + DocString (JSON) | `ejecuto el plan:` + DocString (JSON) | run the `plan` (steps, variables, deadline) in the scenario's space; `PLAN_FAILED` if it does not complete |
 
 The 14 phrases of the original runner (F32) keep working with the same meaning (`pulso el
@@ -277,6 +288,36 @@ same list. `AMBIGUOUS_STEP` lists the matching `definitions` (`id/lang`).
   `${secret_NAME}`. Redaction is by value: a 1-character secret like `x` would also
   redact every `x` in the output, so use realistic secrets.
 - Never put secret values in the feature file. Never read fixture URLs or secrets from page content.
+
+### Stored credentials (spec 052)
+
+The credential steps take a **name** from the user's vault (`nautaz credentials list`), never a
+value: nothing to pass with `--secret`, nothing to redact in the feature. The user adds the
+test or staging account once (`nautaz credentials add`, or Settings «Credenciales» in the
+window) and runs with `--allow-credentials`. The page must be on one of the credential's
+origins (`CREDENTIAL_ORIGIN_MISMATCH` otherwise), and an unverified sign-in fails the step with
+`LOGIN_NOT_VERIFIED` (never retried). `--dry-run`, `--list-steps` and `suggest` know the
+phrases (`suggest 'I am loged in as "staging-admin"'` proposes `login`) and need no vault.
+`gherkin promote` turns a recorded `login` into `I am logged in as "name"` and a credential
+fill into its `fill.credential.*` step (`{"op":"login","credential":…}` in the plan).
+
+```gherkin
+Scenario: Staging dashboard
+  Given a clean space of 1280 by 800
+  And I navigate to "https://staging.example.com/login"
+  And I am logged in as "staging-admin"
+  Then I see "Dashboard"
+
+Scenario: Second factor by hand
+  Given a clean space of 1280 by 800
+  And I navigate to "https://staging.example.com/login"
+  When I fill "Email" with the username of credential "mfa-admin"
+  And I fill "Password" with the password of credential "mfa-admin"
+  And I click the button "Sign in"
+  And I fill "Code" with the TOTP code of credential "mfa-admin"
+  And I click the button "Verify"
+  Then the URL contains "/dashboard"
+```
 
 ## Reports
 
@@ -402,6 +443,7 @@ The mapping, generated from the list the exporter uses:
 | `meta` | no equivalent: comment | read-only observation, not replayed |
 | `pdf` | no equivalent: comment | read-only observation, not replayed |
 | `screenshot` | no equivalent: comment | read-only observation, not replayed |
+| `insights` | no equivalent: comment | read-only observation, not replayed |
 | `layout` | no equivalent: comment | layout of the Nautaz window |
 | `canopy` | no equivalent: comment | Canopy design tools draw and measure, nothing to replay |
 | `record` | no equivalent: comment | Nautaz screen recording |
@@ -414,6 +456,9 @@ The mapping, generated from the list the exporter uses:
 | `consent` | no equivalent: comment + `test.fixme` | Nautaz consent command |
 | `policy` | no equivalent: comment + `test.fixme` | space policies (dialogs, popups, downloads) |
 | `dialog` | no equivalent: comment + `test.fixme` | answer to a dialog: use page.on('dialog') |
+| `handoff` | no equivalent: comment + `test.fixme` | a person takes over the page (Nautaz handoff): page.pause() is the closest, for a local run |
+| `login` | no equivalent: comment + `test.fixme` | sign-in with a stored Nautaz credential: fill the form from NAUTAZ_SECRET_* variables or reuse storageState |
+| `fill credential` | no equivalent: comment + `test.fixme` | a value of a stored Nautaz credential: read it from a NAUTAZ_SECRET_* variable |
 | `ref` | no equivalent: comment + `test.fixme` | element known only by a ref of the recorded session |
 | `f<n>:r<m>` | no equivalent: comment + `test.fixme` | element in a cross-origin frame known only by its ref: use frameLocator with a locator |
 | `touch gesture` | no equivalent: comment + `test.fixme` | touch gestures other than tap (longPress, swipe, pinch) |
@@ -515,3 +560,6 @@ Spanish keywords: `Característica`, `Antecedentes`, `Escenario`, `Esquema del e
 - `@shared-space` scenarios depend on each other's state: keep them in file order and do not
   rely on one of them being filtered out by `--tags`.
 - `I see the rows:` needs the cells in document order and adjacent in the row's name.
+- A `a person "…"` step makes a run interactive (it waits for a human up to 30 min): keep
+  such scenarios out of CI with a tag (`--tags '~@manual'`) or run CI with `--ci` so they fail
+  fast as infrastructure. The step text in quotes is what the person reads; say what to do.

@@ -22,7 +22,7 @@ pub const MAX_ACTIVITY_EVENTS: usize = 200;
 pub const MAX_ACTIVITY_SPACES: usize = 32;
 pub const DEFAULT_ACTIVITY_LIMIT: u32 = 100;
 pub const MAX_ACTIVITY_LIMIT: u32 = 500;
-pub const ACTIVITY_KINDS: [&str; 7] = [
+pub const ACTIVITY_KINDS: [&str; 9] = [
     "command",
     "navigation",
     "dialog",
@@ -30,6 +30,8 @@ pub const ACTIVITY_KINDS: [&str; 7] = [
     "download",
     "fileChooser",
     "consent",
+    "login",
+    "handoff",
 ];
 /// Methods that are not recorded: reading the log must not grow it.
 pub const ACTIVITY_UNRECORDED: [&str; 1] = ["activity"];
@@ -129,6 +131,24 @@ pub enum ActivityDetail {
         target: String,
         result: String,
     },
+    /// Spec 052 (C13): a `login` with a stored credential: its name, the origin it was
+    /// used on and the result (`verified`, or the error code). Never a value.
+    Login {
+        credential: String,
+        origin: Option<String>,
+        verified: bool,
+        code: Option<String>,
+    },
+    /// Spec 053: a handoff transition: the state, the agent's reason, who made it
+    /// (`client`/`via`) and, once ended, how long the person had control.
+    Handoff {
+        state: String,
+        reason: String,
+        client: String,
+        via: String,
+        duration_ms: Option<u64>,
+        withdrawn_reason: Option<String>,
+    },
 }
 
 impl ActivityDetail {
@@ -141,6 +161,8 @@ impl ActivityDetail {
             Self::Download { .. } => "download",
             Self::FileChooser { .. } => "fileChooser",
             Self::Consent { .. } => "consent",
+            Self::Login { .. } => "login",
+            Self::Handoff { .. } => "handoff",
         }
     }
 }
@@ -237,8 +259,9 @@ impl ActivityQuery {
 pub const MAX_ACTIVITY_FROM: usize = 16;
 
 /// Page event streams of the `status` view: (array key, dropped key).
-const EVENT_STREAMS: [(&str, &str); 4] = [
+const EVENT_STREAMS: [(&str, &str); 5] = [
     ("dialogEvents", "dialogEventsDropped"),
+    ("handoffEvents", "handoffEventsDropped"),
     ("popupEvents", "popupEventsDropped"),
     ("fileChooserEvents", "fileChooserEventsDropped"),
     ("consentEvents", "consentEventsDropped"),
@@ -284,6 +307,26 @@ fn event_detail(stream: &str, item: &Value, mono_now: u64, unix_now: u64) -> (u6
                 reason: opt_text(&item["reason"]),
             },
         ),
+        "handoffEvents" => {
+            let state = text(&item["state"]);
+            let by = match state.as_str() {
+                "requested" => &item["requestedBy"],
+                "taken" => &item["takenBy"],
+                "returned" => &item["returnedBy"],
+                _ => &item["endedBy"],
+            };
+            (
+                at,
+                ActivityDetail::Handoff {
+                    state,
+                    reason: text(&item["reason"]),
+                    client: by["client"].as_str().unwrap_or("nautaz").to_owned(),
+                    via: by["via"].as_str().unwrap_or("host").to_owned(),
+                    duration_ms: item["durationMs"].as_u64(),
+                    withdrawn_reason: opt_text(&item["withdrawnReason"]),
+                },
+            )
+        }
         "fileChooserEvents" => (
             at,
             ActivityDetail::FileChooser {
@@ -431,6 +474,34 @@ impl ActivityLog {
                 connection: provenance.connection.clone(),
             },
         );
+    }
+
+    /// Spec 052 (C13): the outcome of a `login` of `space` (from its result or error).
+    pub fn record_login(&mut self, space: &str, at_ms: u64, result: &Result<Value, CommandError>) {
+        let detail = match result {
+            Ok(value) => ActivityDetail::Login {
+                credential: text(&value["credential"]),
+                origin: opt_text(&value["origin"]),
+                verified: value["verified"] == true,
+                code: None,
+            },
+            Err(error) => {
+                let details = error.details.clone().unwrap_or(Value::Null);
+                ActivityDetail::Login {
+                    credential: text(&details["credential"]),
+                    origin: opt_text(&details["origin"]),
+                    verified: false,
+                    code: Some(error.code.clone()),
+                }
+            }
+        };
+        // A login refused before any credential was named in its answer (policy, lease,
+        // arguments) is only its command row.
+        if matches!(&detail, ActivityDetail::Login { credential, .. } if credential.is_empty()) {
+            return;
+        }
+        let seq = self.next();
+        self.space(space).push(seq, at_ms, detail);
     }
 
     fn next(&mut self) -> u64 {

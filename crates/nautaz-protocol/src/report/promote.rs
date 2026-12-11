@@ -34,8 +34,29 @@ pub struct PromoteOptions {
 
 /// Gherkin step ids of the runner registry used here, with their phrases. The interfaces
 /// crate checks every phrase against its registry (`--dry-run`).
-pub const CASE_PHRASES: [(&str, &str, &str); 17] = [
+pub const CASE_PHRASES: [(&str, &str, &str); 21] = [
     ("navigate", "I navigate to {string}", "navego a {string}"),
+    // Spec 052 (C12): a recorded login and credential fills, by name (never a value).
+    (
+        "login",
+        "I am logged in as {string}",
+        "que inicié sesión como {string}",
+    ),
+    (
+        "fill.credential.username",
+        "I fill {string} with the username of credential {string}",
+        "completo el campo {string} con el usuario de la credencial {string}",
+    ),
+    (
+        "fill.credential.password",
+        "I fill {string} with the password of credential {string}",
+        "completo el campo {string} con la contraseña de la credencial {string}",
+    ),
+    (
+        "fill.credential.totp",
+        "I fill {string} with the TOTP code of credential {string}",
+        "completo el campo {string} con el código TOTP de la credencial {string}",
+    ),
     (
         "upload",
         "I upload {string} to {string}",
@@ -406,6 +427,7 @@ impl Builder {
     fn command(&mut self, seq: u64, op: &str, args: &Value, data: &Value, failed: bool) {
         match op {
             "navigate" => self.navigate(seq, args, failed),
+            "login" => self.login(seq, args, failed),
             "click" | "hover" => self.click(seq, op, args, data, failed),
             "fill" | "type" => self.fill(seq, op, args, data, failed),
             "press" => {
@@ -613,7 +635,79 @@ impl Builder {
         );
     }
 
+    /// Spec 052 (C12): `login` by credential name; the setup of what follows.
+    fn login(&mut self, seq: u64, args: &Value, failed: bool) {
+        let name = args["credential"].as_str().unwrap_or("").to_string();
+        let phase = if self.steps.iter().all(|s| s["phase"] == "given") {
+            Phase::Setup
+        } else {
+            Phase::Action
+        };
+        let mut step = json!({"op": "login", "credential": name});
+        for key in ["verify", "timeoutMs"] {
+            if let Some(value) = args.get(key).filter(|v| !v.is_null()) {
+                step[key] = value.clone();
+            }
+        }
+        self.push(
+            seq,
+            "login",
+            phase,
+            Some(("login", vec![Param::Str(name)])),
+            "ok",
+            None,
+            vec![step],
+            failed,
+        );
+    }
+
+    /// Spec 052 (C12): a fill from a stored credential names the field and the credential;
+    /// the plan keeps the recorded ref (a credential is only written into a known element).
+    fn fill_credential(&mut self, seq: u64, args: &Value, data: &Value, failed: bool) {
+        let credential = args["credential"].as_str().unwrap_or("").to_string();
+        let value = args["field"].as_str().unwrap_or("");
+        let mut step = json!({"op": "fill", "credential": credential, "field": value});
+        if let Some(reference) = args.get("ref").filter(|v| !v.is_null()) {
+            step["ref"] = reference.clone();
+        }
+        let id = match value {
+            "username" => Some("fill.credential.username"),
+            "password" => Some("fill.credential.password"),
+            "totp" => Some("fill.credential.totp"),
+            _ => None,
+        };
+        let field = match choose_target(args, data) {
+            Target::RoleName(_, name) | Target::Name(name, _) => Some(name),
+            _ => None,
+        };
+        match (id, field) {
+            (Some(id), Some(field)) => self.push(
+                seq,
+                "fill",
+                Phase::Action,
+                Some((id, vec![Param::Str(field), Param::Str(credential)])),
+                "review",
+                Some("refOnly"),
+                vec![step],
+                failed,
+            ),
+            _ => self.push(
+                seq,
+                "fill",
+                Phase::Action,
+                None,
+                "unsupported",
+                Some("noFieldName"),
+                vec![step],
+                failed,
+            ),
+        }
+    }
+
     fn fill(&mut self, seq: u64, op: &str, args: &Value, data: &Value, failed: bool) {
+        if op == "fill" && args.get("credential").is_some_and(Value::is_string) {
+            return self.fill_credential(seq, args, data, failed);
+        }
         let target = choose_target(args, data);
         let field = match &target {
             Target::RoleName(_, name) | Target::Name(name, _) => Some(name.clone()),

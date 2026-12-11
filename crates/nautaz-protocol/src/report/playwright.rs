@@ -122,7 +122,7 @@ pub const PLAYWRIGHT_MAPPINGS: [PlaywrightMapping; 17] = [
     },
 ];
 
-pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 22] = [
+pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 26] = [
     gap("snapshot", "readOnly", READ_ONLY, false),
     gap("text", "readOnly", READ_ONLY, false),
     gap("find", "readOnly", READ_ONLY, false),
@@ -130,6 +130,7 @@ pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 22] = [
     gap("meta", "readOnly", READ_ONLY, false),
     gap("pdf", "readOnly", READ_ONLY, false),
     gap("screenshot", "readOnly", READ_ONLY, false),
+    gap("insights", "readOnly", READ_ONLY, false),
     gap(
         "layout",
         "desktopLayout",
@@ -185,6 +186,24 @@ pub const PLAYWRIGHT_GAPS: [PlaywrightGap; 22] = [
         "dialog",
         "dialog",
         "answer to a dialog: use page.on('dialog')",
+        true,
+    ),
+    gap(
+        "handoff",
+        "personHandoff",
+        "a person takes over the page (Nautaz handoff): page.pause() is the closest, for a local run",
+        true,
+    ),
+    gap(
+        "login",
+        "credentialLogin",
+        "sign-in with a stored Nautaz credential: fill the form from NAUTAZ_SECRET_* variables or reuse storageState",
+        true,
+    ),
+    gap(
+        "fill credential",
+        "credentialFill",
+        "a value of a stored Nautaz credential: read it from a NAUTAZ_SECRET_* variable",
         true,
     ),
     gap("ref", "refOnly", REF_ONLY, true),
@@ -672,14 +691,21 @@ impl Gen<'_> {
                 lines.push(format!("await page.keyboard.type({});", self.expr(text)?));
             }
             PlanStep::Fill {
-                text, reference, ..
+                text,
+                credential,
+                reference,
+                ..
             } => {
+                // Spec 052: a value of the Nautaz vault never reaches the file.
+                if credential.is_some() {
+                    return Err(Gap::of("fill credential"));
+                }
                 if let Some(reference) = reference {
                     return Err(Gap::reference(reference));
                 }
                 lines.push(format!(
                     "await page.locator(':focus').fill({});",
-                    self.expr(text)?
+                    self.expr(text.as_deref().unwrap_or_default())?
                 ));
             }
             PlanStep::Clear { reference, .. } => {
@@ -878,6 +904,13 @@ impl Gen<'_> {
                 for condition in conditions {
                     self.wait(condition, timeout_ms, lines)?;
                 }
+            }
+            WaitCondition::Handoff => {
+                return Err(Gap::new(
+                    "handoffWait",
+                    "a wait for a person (handoff): page.pause() is the closest, for a local run",
+                    true,
+                ));
             }
             WaitCondition::Response { .. } => {
                 return Err(Gap::new(

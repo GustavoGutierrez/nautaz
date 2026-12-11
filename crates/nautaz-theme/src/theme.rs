@@ -79,6 +79,36 @@ pub const RECORDING_OVERLAY: RecordingOverlay = RecordingOverlay {
     caption_text: SAL,
 };
 
+/// Spec 054: colors of the agent activity glow, a window-only overlay drawn over a page
+/// panel while an agent controls that space (never in the OSR frame, so never in a
+/// screenshot, recording or evidence frame). These are the defaults of the
+/// `agent_activity_glow.colors` preferences; the renderer receives them as uniforms and the
+/// shader holds no color of its own. The overlay is a state signal next to the actor chip
+/// of the panel header (label + mark), never the only carrier of that state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentGlowTokens {
+    /// Body of the halo: Canal.
+    pub primary: Rgb,
+    /// Luminous rim of the halo: the dark theme's action (#91CFD7).
+    pub secondary: Rgb,
+    /// Deep tail of the halo, toward the page: Abisal.
+    pub ambient: Rgb,
+    /// Micro-dot matrix: Bruma.
+    pub dots: Rgb,
+    /// Micro-dots over a light page, where Bruma would vanish: Canal.
+    pub dots_on_light: Rgb,
+    /// Highest luminosity (crests of the waves, dots under the rim): Sal.
+    pub highlight: Rgb,
+}
+pub const AGENT_GLOW: AgentGlowTokens = AgentGlowTokens {
+    primary: CANAL,
+    secondary: DARK.action,
+    ambient: ABISAL,
+    dots: BRUMA,
+    dots_on_light: CANAL,
+    highlight: SAL,
+};
+
 /// Base 4 px grid and the documented spacing steps.
 pub const SPACING: [u8; 6] = [4, 8, 12, 16, 24, 32];
 /// Controls use 6 px; panels use 10 px.
@@ -424,6 +454,24 @@ mod tests {
         for ink in [overlay.palette.primary, overlay.palette.accent] {
             assert!(ink.contrast(white) >= 4.5, "{ink:?}");
         }
+    }
+
+    #[test]
+    fn s054_agent_glow_tokens_are_brand_colors() {
+        let glow = AGENT_GLOW;
+        assert_eq!(glow.primary, CANAL);
+        assert_eq!(glow.secondary, Rgb::new(0x91, 0xCF, 0xD7));
+        assert_eq!(glow.ambient, ABISAL);
+        assert_eq!(glow.dots, BRUMA);
+        assert_eq!(glow.highlight, SAL);
+        // The rim reads brighter than the body, the body brighter than the tail.
+        assert!(glow.secondary.relative_luminance() > glow.primary.relative_luminance());
+        assert!(glow.primary.relative_luminance() > glow.ambient.relative_luminance());
+        // Over a white page the light-page dots stay visible; Bruma would not.
+        let white = Rgb::new(255, 255, 255);
+        assert_eq!(glow.dots_on_light, CANAL);
+        assert!(glow.dots_on_light.contrast(white) >= 4.5);
+        assert!(glow.dots.contrast(white) < 1.5);
     }
 
     #[test]

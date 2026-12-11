@@ -193,8 +193,8 @@ Reglas (verificadas por `tests/architecture.rs`, no por convención):
 | `nautaz-runtime` | `nautaz-protocol`, `ureq` (feature `crux`) | `cef`, `eframe`, `gherkin` |
 | `nautaz-theme` | `nautaz-protocol` | `cef`, `eframe`, `wgpu` |
 | `nautaz-cef` | `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme`, `nautaz-import`, `cef`, `png` | `nautaz-interfaces`, `nautaz-desktop`, `ureq` directo |
-| `nautaz-interfaces` | `nautaz-protocol`, `nautaz-runtime`, `gherkin` (feature) | `nautaz-cef`, `nautaz-desktop` |
-| `nautaz-desktop` | `nautaz-protocol`, `nautaz-cef`, `nautaz-theme`, `eframe`, `wgpu` | `nautaz-interfaces` |
+| `nautaz-interfaces` | `nautaz-protocol`, `nautaz-runtime`, `nautaz-import` (spec 052: `nautaz credentials` sobre la bóveda sellada), `gherkin` (feature) | `nautaz-cef`, `nautaz-desktop` |
+| `nautaz-desktop` | `nautaz-protocol`, `nautaz-cef`, `nautaz-theme`, `nautaz-import` (spec 052: sección «Credenciales» sobre la bóveda sellada), `eframe`, `wgpu` | `nautaz-interfaces` |
 | `nautaz-update` | `ed25519-dalek`, `sha2`, `tar`, `flate2` (F46, hoja sin dependencias internas) | `cef`, `ureq`, `eframe`, `wgpu`, `nautaz-cef`, `nautaz-runtime`; nunca red |
 | `nautaz-import` | `nautaz-protocol`, `rusqlite` (bundled), `aes`/`cbc`/`pbkdf2`/`sha1`/`sha2`, `zbus` (Linux) (spec 017: lee perfiles de navegadores Chromium; hoja) | `cef`, `ureq`, `eframe`, `wgpu`, `gherkin`, `nautaz-cef`, `nautaz-runtime`; nunca red |
 | `nautaz` (bin) | todos | lógica de negocio propia |

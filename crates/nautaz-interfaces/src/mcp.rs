@@ -116,6 +116,8 @@ fn finish_call(era: Era, shape: Shape, result: Result<Value, ToolError>) -> Valu
         Shape::Snapshot => compact::compact_snapshot(value),
         Shape::Status => compact::compact_status(value),
         Shape::Find => compact::compact_find(value),
+        Shape::Console => compact::compact_console(value),
+        Shape::Heap => nautaz_protocol::heap_mcp_view(&value),
         Shape::Screenshot { inline } => {
             if inline {
                 image = compact::screenshot_image(&mut value);
@@ -404,8 +406,11 @@ fn daemon_call(
             .to_string();
         // Spec 023: assertion failures keep their details (already redacted). The daemon
         // flattens object details next to `code`/`message`.
-        let details = code
-            .starts_with("EXPECT_")
+        // Spec 053: a handoff error says why and since when; PLAN_HANDOFF carries the
+        // remaining steps to run after the person returns control.
+        let keeps_details =
+            code.starts_with("EXPECT_") || code.starts_with("HANDOFF_") || code == "PLAN_HANDOFF";
+        let details = keeps_details
             .then(|| error.as_object())
             .flatten()
             .map(|fields| {
@@ -511,6 +516,25 @@ pub fn map_tool_call(name: &str, arguments: &Value) -> Result<DaemonCall, Comman
     let args = arguments
         .as_object()
         .ok_or_else(|| invalid("arguments must be an object"))?;
+    // Spec 053 (N03): `spaceName` is `space:"@name"` (resolved by the daemon).
+    let renamed;
+    let args = match args.get("spaceName") {
+        Some(name) => {
+            if args.contains_key("space") {
+                return Err(invalid("give space or spaceName, not both"));
+            }
+            let name = name
+                .as_str()
+                .ok_or_else(|| invalid("spaceName must be a string"))?;
+            nautaz_protocol::validate_space_name(name)?;
+            let mut copy = args.clone();
+            copy.remove("spaceName");
+            copy.insert("space".into(), json!(format!("@{name}")));
+            renamed = copy;
+            &renamed
+        }
+        None => args,
+    };
     match name {
         "workspace" => map_workspace(args),
         "observe" => map_observe(args),
@@ -527,7 +551,17 @@ fn map_workspace(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> 
     let mut shape = Shape::Raw;
     let method = match action {
         "create" => {
-            ensure_allowed(args, &["action", "viewport", "profile"])?;
+            ensure_allowed(args, &["action", "viewport", "profile", "name", "reuse"])?;
+            // Spec 053 (N01): a name to find the space again (`space:"@name"`); never
+            // authority (the lease still decides who acts).
+            if let Some(name) = args.get("name") {
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| invalid("name must be a string"))?;
+                nautaz_protocol::validate_space_name(name)?;
+                params.insert("name".into(), json!(name));
+            }
+            copy(args, &mut params, &["reuse"]);
             if let Some(viewport) = args.get("viewport") {
                 if !viewport.is_object() {
                     return Err(invalid("viewport must be an object"));
@@ -1061,9 +1095,10 @@ fn map_environment(
     }
     params.insert("space".into(), json!(require_str(args, "space")?));
     copy(args, &mut params, &["lease"]);
-    // Spec 027 (D5): the agent cannot open evaluate or change the state policy itself.
+    // Spec 027 (D5): the agent cannot open evaluate or change the state policy itself;
+    // spec 051 (D4): nor allow heap snapshots.
     if command == "policy" {
-        for key in ["evaluate", "state"] {
+        for key in nautaz_protocol::MCP_FORBIDDEN_POLICY_KEYS {
             if params.contains_key(key) {
                 return Err(invalid(format!(
                     "policy.{key} is not available over MCP; only the user sets it with `nautaz cli policy`"
@@ -1139,6 +1174,9 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         Some("state") => return map_environment(args, "state", true),
         Some("consent") => return map_consent(args),
         Some("group") => return map_group(args, true),
+        // Spec 053 (H09): request or cancel a handoff; take and return are the person's
+        // (the host refuses them for any MCP connection, whatever its label).
+        Some("handoff") => return map_environment(args, "handoff", true),
         _ => {}
     }
     if args.get("action").and_then(Value::as_str) == Some("canopy") {
@@ -1176,6 +1214,10 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "files",
         "gesture",
         "locator",
+        "credential",
+        "field",
+        "verify",
+        "timeoutMs",
     ];
     ensure_allowed(args, ALL)?;
     let action = action(args)?;
@@ -1193,7 +1235,27 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             "modifiers",
             "locator",
         ],
-        "type" | "fill" => &["action", "space", "lease", "text", "ref", "revision"],
+        "type" => &["action", "space", "lease", "text", "ref", "revision"],
+        // Spec 052 (C11): `credential`+`field` instead of `text`; the daemon checks
+        // `policy credentials` (never settable over MCP) and the origin.
+        "fill" => &[
+            "action",
+            "space",
+            "lease",
+            "text",
+            "ref",
+            "revision",
+            "credential",
+            "field",
+        ],
+        "login" => &[
+            "action",
+            "space",
+            "lease",
+            "credential",
+            "verify",
+            "timeoutMs",
+        ],
         "clear" => &["action", "space", "lease", "ref", "revision"],
         "press" => &["action", "space", "lease", "key"],
         "select" => &[
@@ -1265,9 +1327,30 @@ fn map_act(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             "type"
         }
         "fill" => {
-            let _ = require_str(args, "text")?;
-            copy(args, &mut params, &["text", "ref", "revision", "lease"]);
+            if args.contains_key("credential") {
+                let _ = require_str(args, "credential")?;
+                let _ = require_str(args, "field")?;
+                if args.contains_key("text") {
+                    return Err(invalid("fill takes text or credential, not both"));
+                }
+            } else {
+                let _ = require_str(args, "text")?;
+            }
+            copy(
+                args,
+                &mut params,
+                &["text", "credential", "field", "ref", "revision", "lease"],
+            );
             "fill"
+        }
+        "login" => {
+            let _ = require_str(args, "credential")?;
+            copy(
+                args,
+                &mut params,
+                &["credential", "verify", "timeoutMs", "lease"],
+            );
+            "login"
         }
         "clear" => {
             copy(args, &mut params, &["ref", "revision", "lease"]);
@@ -1472,7 +1555,24 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
         "har" => return map_environment(args, "har", false),
         "trace" => return map_environment(args, "trace", false),
         "storage" => return map_environment(args, "storage", false),
+        // Spec 051 (D4): heap list/compare, and snapshot only when the user already set
+        // `policy heap:"allow"` (the daemon checks it and the lease); the answer is the
+        // summary and the file path, never the snapshot.
+        "heap" => {
+            let mut call = map_environment(args, "heap", false)?;
+            call.shape = Shape::Heap;
+            return Ok(call);
+        }
         "state" => return Err(state_not_over_mcp()),
+        // Spec 052 (C04, D1): names, origins and flags of the user's vault; never a value.
+        "credentials" => {
+            ensure_allowed(args, &["action"])?;
+            return Ok(DaemonCall {
+                method: "credentials",
+                params: Some(json!({"action": "list"})),
+                shape: Shape::Raw,
+            });
+        }
         // Spec 042-B: the connections of the daemon, list only. Pausing, resuming or
         // revoking a connection is the user's control: an agent never disables another agent.
         "connections" => {
@@ -1538,7 +1638,23 @@ fn map_inspect(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> {
             )?;
             params.insert("space".into(), json!(require_str(args, "space")?));
             copy(args, &mut params, &["since", "limit", "level", "clear"]);
+            // Spec 051: stacks resolved by same-origin/inline source maps; a local
+            // `sourceMaps.dir` reads the user's files and stays with the CLI.
+            shape = Shape::Console;
             "console"
+        }
+        // Spec 051 (I04–I06, D4): performance findings with their cause; read-only.
+        "insights" => {
+            const KEYS: [&str; 6] = ["crux", "formFactor", "rules", "save", "against", "limit"];
+            let mut allowed = vec!["action", "space"];
+            allowed.extend(KEYS);
+            ensure_allowed(args, &allowed)?;
+            params.insert("space".into(), json!(require_str(args, "space")?));
+            copy(args, &mut params, &KEYS);
+            serde_json::from_value::<nautaz_protocol::InsightsQuery>(Value::Object(params.clone()))
+                .map_err(|error| invalid(format!("insights: {error}")))?
+                .validate()?;
+            "insights"
         }
         "assets" | "frames" => {
             ensure_allowed(args, &["action", "space"])?;
@@ -2295,6 +2411,54 @@ mod tests {
     }
 
     #[test]
+    fn h09_n01_handoff_names_and_space_name_over_mcp() {
+        let call = map_tool_call(
+            "act",
+            &json!({"action": "handoff", "space": "s1", "lease": "t", "handoff": {"reason": "CAPTCHA"}}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "handoff");
+        assert_eq!(
+            call.params.unwrap(),
+            json!({"space": "s1", "lease": "t", "reason": "CAPTCHA"})
+        );
+        let call = map_tool_call(
+            "observe",
+            &json!({"action": "wait", "spaceName": "shop", "condition": {"kind": "handoff"}, "timeoutMs": 600000}),
+        )
+        .unwrap();
+        assert_eq!(call.params.unwrap()["space"], "@shop");
+        let call = map_tool_call(
+            "workspace",
+            &json!({"action": "create", "name": "shop", "reuse": true}),
+        )
+        .unwrap();
+        assert_eq!(call.params.unwrap(), json!({"name": "shop", "reuse": true}));
+        let bad =
+            map_tool_call("workspace", &json!({"action": "create", "name": "Shop!"})).unwrap_err();
+        assert_eq!(bad.code, "INVALID_ARGUMENT");
+        let both = map_tool_call(
+            "observe",
+            &json!({"action": "status", "space": "s1", "spaceName": "shop"}),
+        )
+        .unwrap_err();
+        assert_eq!(both.code, "INVALID_ARGUMENT");
+        let tools = tool_definitions();
+        let act = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "act")
+            .unwrap();
+        assert!(
+            act["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("handoff"))
+        );
+    }
+
+    #[test]
     fn s042b_workspace_create_on_a_qa_profile_and_profiles_list_only() {
         let create = map_tool_call(
             "workspace",
@@ -2833,8 +2997,9 @@ mod tests {
             )
             .is_err()
         );
-        // The agent cannot open the door itself: no policy.evaluate/state over MCP.
-        for key in ["evaluate", "state"] {
+        // The agent cannot open the door itself: no policy.evaluate/state (spec 051: nor
+        // heap) over MCP.
+        for key in ["evaluate", "state", "heap", "credentials"] {
             let error = map_tool_call(
                 "act",
                 &json!({"action":"policy","space":"s","policy":{key:"allow"}}),
@@ -3353,6 +3518,18 @@ mod tests {
         // canopy action enums) adds 98: 14 803 bytes, so the cap rises to 14 850.
         // Spec 050 (inspect `captureSnapshots`) adds 38: 14 841 bytes, under the same cap;
         // `maxSnapshots`/`maxSnapshotBytes` are accepted but not listed (defaults fit).
+        // Spec 051 (D4: inspect `insights` and `heap` with its `heap` object, one clause in
+        // the inspect description, run `insights` steps with `save`/`against`) adds 116:
+        // 14 957 bytes, so the cap rises to 15 000. `crux`, `formFactor`, `rules`, `save`
+        // and `against` of insights are top-level inspect fields left unlisted (described).
+        // Spec 052 (C11, D1: act `login` and `credential`, one clause in the act
+        // description, run `login` steps with `credential`/`field`/`verify`, inspect
+        // `credentials`) adds 162: 15 119 bytes, so the cap rises to 15 150. `field`,
+        // `verify` and `timeoutMs` of act are accepted but left unlisted (described).
+        // Spec 053 (H09, N01: act `handoff` with its object and one clause, observe wait
+        // kind `handoff` with `timeoutMs` up to 30 min, run `handoff` steps with `reason`,
+        // workspace create `name`/`reuse` and `space:"@name"`) adds 232: 15 351 bytes, so
+        // the cap rises to 15 360. `spaceName` and `allowHeadless` are accepted, unlisted.
         for tool in tool_definitions().as_array().unwrap() {
             println!(
                 "{} {}",
@@ -3361,7 +3538,7 @@ mod tests {
             );
         }
         println!("tools/list {legacy}");
-        assert!(legacy <= 14_850, "tools/list is {legacy} bytes");
+        assert!(legacy <= 15_360, "tools/list is {legacy} bytes");
         let modern = serde_json::to_string(&json!({"tools": modern_tool_definitions()}))
             .unwrap()
             .len();
@@ -3534,5 +3711,188 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(crate::connect::observed::enabled(None));
         assert!(!crate::connect::observed::enabled(Some("0")));
+    }
+
+    #[test]
+    fn c11_d1_login_fill_credential_and_credentials_list_over_mcp() {
+        let login = map_tool_call(
+            "act",
+            &json!({"action":"login","space":"s","credential":"staging-admin","lease":"L","verify":true}),
+        )
+        .unwrap();
+        assert_eq!(login.method, "login");
+        assert_eq!(
+            login.params.unwrap(),
+            json!({"space":"s","credential":"staging-admin","lease":"L","verify":true})
+        );
+        assert!(map_tool_call("act", &json!({"action":"login","space":"s"})).is_err());
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"login","space":"s","credential":"a","text":"x"})
+            )
+            .is_err()
+        );
+        let fill = map_tool_call(
+            "act",
+            &json!({"action":"fill","space":"s","ref":"r3","credential":"staging-admin","field":"password"}),
+        )
+        .unwrap();
+        assert_eq!(fill.method, "fill");
+        assert_eq!(fill.params.as_ref().unwrap()["field"], "password");
+        assert!(fill.params.as_ref().unwrap().get("text").is_none());
+        // One source only, and a credential always names its field.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"fill","space":"s","ref":"r3","credential":"a","field":"password","text":"x"})
+            )
+            .is_err()
+        );
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"fill","space":"s","ref":"r3","credential":"a"})
+            )
+            .is_err()
+        );
+        // `type` never takes a credential.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"type","space":"s","credential":"a","field":"password"})
+            )
+            .is_err()
+        );
+        let list = map_tool_call("inspect", &json!({"action":"credentials"})).unwrap();
+        assert_eq!(list.method, "credentials");
+        assert_eq!(list.params.unwrap(), json!({"action":"list"}));
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"credentials","credentialsAction":"add"})
+            )
+            .is_err()
+        );
+        // D1: the policy stays with the user.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"policy","space":"s","policy":{"credentials":"allow"}})
+            )
+            .is_err()
+        );
+        let plan = map_tool_call(
+            "run",
+            &json!({"space":"s","steps":[{"op":"login","credential":"staging-admin"}]}),
+        )
+        .unwrap();
+        assert_eq!(plan.method, "plan");
+        let catalog = serde_json::to_string(&tool_definitions()).unwrap();
+        assert!(catalog.contains("\"credentials\""));
+    }
+
+    #[test]
+    fn s051_insights_and_heap_over_inspect() {
+        let call = map_tool_call(
+            "inspect",
+            &json!({"action":"insights","space":"s","rules":["lcpBreakdown"],"save":"before"}),
+        )
+        .unwrap();
+        assert_eq!(call.method, "insights");
+        assert_eq!(
+            call.params.unwrap(),
+            json!({"space":"s","rules":["lcpBreakdown"],"save":"before"})
+        );
+        for bad in [
+            json!({"action":"insights"}),
+            json!({"action":"insights","space":"s","rules":["nope"]}),
+            json!({"action":"insights","space":"s","formFactor":"PHONE"}),
+            json!({"action":"insights","space":"s","lease":"L"}),
+        ] {
+            assert!(map_tool_call("inspect", &bad).is_err(), "{bad}");
+        }
+        let list = map_tool_call(
+            "inspect",
+            &json!({"action":"heap","space":"s","heap":{"action":"list"}}),
+        )
+        .unwrap();
+        assert_eq!(list.method, "heap");
+        assert_eq!(list.shape, Shape::Heap);
+        let compare = map_tool_call(
+            "inspect",
+            &json!({"action":"heap","space":"s","heap":{"action":"compare","before":"a","after":"b"}}),
+        )
+        .unwrap();
+        assert_eq!(compare.params.unwrap()["before"], "a");
+        // A snapshot goes to the daemon (policy and lease are checked there).
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"heap","space":"s","lease":"L","heap":{"action":"snapshot"}}),
+            )
+            .is_ok()
+        );
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"heap","space":"s","heap":{"action":"compare","before":"a"}}),
+            )
+            .is_err()
+        );
+        // The policy that allows snapshots is never set by an agent.
+        assert!(
+            map_tool_call(
+                "act",
+                &json!({"action":"policy","space":"s","policy":{"heap":"allow"}}),
+            )
+            .is_err()
+        );
+        assert!(action_enum("inspect").contains(&json!("insights")));
+        assert!(action_enum("inspect").contains(&json!("heap")));
+        // The MCP view keeps the summary and the path, nothing else of the answer.
+        let view = finish_call(
+            Era::Modern,
+            Shape::Heap,
+            Ok(
+                json!({"space":"s","action":"snapshot","id":"h1","path":"/a/h1.heapsnapshot",
+                      "summary":{"nodeCount":3},"strings":["SECRET"]}),
+            ),
+        );
+        let text = view.to_string();
+        assert!(text.contains("nodeCount") && text.contains("h1.heapsnapshot"));
+        assert!(!text.contains("SECRET"), "{text}");
+    }
+
+    #[test]
+    fn s051_console_keeps_one_snippet_per_stack_and_no_local_maps() {
+        let call = map_tool_call("inspect", &json!({"action":"console","space":"s"})).unwrap();
+        assert_eq!(call.shape, Shape::Console);
+        assert!(
+            map_tool_call(
+                "inspect",
+                &json!({"action":"console","space":"s","sourceMaps":{"dir":"/home/u/src"}}),
+            )
+            .is_err()
+        );
+        let snippet = json!({"startLine": 40, "highlight": 42, "lines": ["a", "b", "c"]});
+        let frame = |line: u32| {
+            json!({"url": "https://shop.test/app.min.js", "line": 1, "column": line,
+                   "function": "f", "original": {"source": "src/cart.ts", "line": line,
+                   "column": 3, "snippet": snippet}})
+        };
+        let value = compact::compact_console(json!({"records": [
+            {"level": "error", "message": "Uncaught Error: x",
+             "stack": {"kind": "exception", "message": "Error: x",
+                       "frames": [frame(42), frame(10), {"url": "u", "line": 1, "column": 1,
+                                  "function": "g", "unresolved": "notFound"}]}},
+            {"level": "log", "message": "hola"}
+        ]}));
+        let frames = &value["records"][0]["stack"]["frames"];
+        assert_eq!(frames[0]["original"]["snippet"]["highlight"], 42);
+        assert!(frames[1]["original"].get("snippet").is_none());
+        assert_eq!(frames[1]["original"]["line"], 10);
+        assert_eq!(frames[2]["unresolved"], "notFound");
+        assert_eq!(value["records"][1]["message"], "hola");
     }
 }

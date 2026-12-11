@@ -869,6 +869,19 @@ struct Runner {
     evidence: Option<Option<String>>,
     /// Spec 044-C: the project cell's viewport, over the feature's own size.
     viewport: Option<(u32, u32)>,
+    /// Spec 052 (C12): `--allow-credentials` (the user's consent for this run).
+    allow_credentials: bool,
+    /// Spec 053 (H10): `--ci`: no person, «a person …» fails at once.
+    ci: bool,
+}
+
+/// Spec 053 (H10): `--ci` has no person to hand the page to.
+fn handoff_no_person(reason: &str) -> CommandError {
+    CommandError::new(
+        "HANDOFF_NO_PERSON",
+        format!("this step needs a person ({reason}) and --ci runs without one"),
+    )
+    .with_details(json!({"reason": reason}))
 }
 
 impl Runner {
@@ -891,6 +904,10 @@ impl Runner {
                         })?;
                     if let Ok(mut current) = self.current_space.lock() {
                         *current = Some(space.clone());
+                    }
+                    // Spec 052 (C10, C12): the user's consent for this run (`--allow-credentials`).
+                    if self.allow_credentials {
+                        self.call("policy", json!({"space": space, "credentials": "allow"}))?;
                     }
                     if self.evidence.is_some() {
                         // The report is evidence: without it the run still counts.
@@ -1426,6 +1443,38 @@ impl Runner {
                 self.call("upload", json!({"space": space, "files": [file]}))?;
                 self.call("click", json!({"space": space, "ref": reference}))?;
             }
+            // Spec 053 (H10): request a handoff and wait for the person to return it
+            // (the window's «Devolver al agente» or `nautaz cli handoff … return`).
+            StepAction::Handoff { reason } => {
+                if self.ci {
+                    return Err(handoff_no_person(reason));
+                }
+                self.call(
+                    "handoff",
+                    json!({"space": space, "action": "request", "reason": reason}),
+                )?;
+                self.call(
+                    "wait",
+                    json!({"space": space, "condition": {"kind": "handoff"},
+                           "timeoutMs": nautaz_protocol::MAX_HANDOFF_WAIT_MS}),
+                )?;
+            }
+            StepAction::Login { credential } => {
+                self.call("login", json!({"space": space, "credential": credential}))
+                    .map_err(credentials_hint)?;
+            }
+            StepAction::FillCredential {
+                field,
+                credential,
+                value,
+            } => {
+                let reference = self.locate(space, Roles::Field, field)?;
+                self.call(
+                    "fill",
+                    json!({"space": space, "ref": reference, "credential": credential, "field": value}),
+                )
+                .map_err(credentials_hint)?;
+            }
             StepAction::RunPlan { params } => {
                 let mut params = plan_with_secrets(params, &self.secrets)?;
                 params.insert("space".into(), json!(space));
@@ -1627,6 +1676,18 @@ pub fn timeout_slices(total_ms: u64) -> Vec<u64> {
     }
 }
 
+/// Spec 052 (C10): name the runner's switch when the space's policy refused.
+fn credentials_hint(error: CommandError) -> CommandError {
+    if error.code != "POLICY_DENY" {
+        return error;
+    }
+    let message = format!(
+        "{} (run nautaz gherkin with --allow-credentials to let this run use the vault)",
+        error.message
+    );
+    CommandError { message, ..error }
+}
+
 fn clean_space(action: &StepAction) -> Option<(u32, u32)> {
     match action {
         StepAction::CleanSpace { width, height } => Some((*width, *height)),
@@ -1807,6 +1868,8 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
         current_space: std::sync::Arc::new(Mutex::new(None)),
         evidence: options.evidence.then(|| options.report_locale.clone()),
         viewport: options.viewport,
+        allow_credentials: options.allow_credentials,
+        ci: options.ci,
     };
     let watcher = CancelWatcher::start(&runner);
     let started_at = std::time::SystemTime::now();
@@ -2655,6 +2718,8 @@ Feature: Messages <demo>
             project: None,
             viewport: None,
             artifacts_dir: None,
+            allow_credentials: false,
+            ci: false,
         };
         let (value, ok) = dry_run(&options).unwrap();
         std::fs::remove_file(&path).ok();
@@ -2686,6 +2751,8 @@ Feature: Messages <demo>
             current_space: Default::default(),
             evidence: None,
             viewport: None,
+            allow_credentials: false,
+            ci: false,
         };
         let scenarios = expand_feature(&parse_feature_text(S025_FEATURE).unwrap()).unwrap();
         let result = runner.run_scenario(&scenarios[1], None).unwrap();
@@ -2844,6 +2911,8 @@ Feature: Messages <demo>
             current_space: Default::default(),
             evidence: None,
             viewport: None,
+            allow_credentials: false,
+            ci: false,
         };
         let text = "Feature: F\n  @shared-space\n  Rule: R\n    Background:\n      Given I clik \"x\"\n\n    Scenario: A\n      Then I see \"a\"\n\n    Scenario: B\n      Then I see \"b\"\n";
         let scenarios = select_scenarios(

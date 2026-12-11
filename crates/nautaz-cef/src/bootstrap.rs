@@ -273,6 +273,8 @@ use `nautaz serve` or `--service`."
             external_message_pump: 1,
             no_sandbox: 0,
             root_cache_path,
+            // Spec 051 (E01): V8 keeps the stack of uncaught exceptions for the renderer hook.
+            uncaught_exception_stack_size: crate::renderer_errors::UNCAUGHT_STACK_SIZE,
             ..Default::default()
         };
         let switches = resolution
@@ -377,6 +379,7 @@ use `nautaz serve` or `--service`."
         });
         let host = |engine, window: serde_json::Value| {
             HostEngine::new(engine, quotas, artifacts.clone())
+                .with_cancel(cancel.clone())
                 .with_live_dirs()
                 .with_saved_presets()
                 .with_fact("window", window)

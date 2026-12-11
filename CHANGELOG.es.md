@@ -11,6 +11,61 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-11
+
+Insights de rendimiento, errores con source maps y heap snapshots (spec 051), bóveda de credenciales con inicio de sesión por nombre (spec 052), ceder el control a una persona con espacios con nombre (spec 053) y un brillo de actividad del agente sobre cada espacio controlado en la ventana (spec 054).
+
+### Añadido
+
+- Atribución en `metrics` (spec 051): el elemento del LCP y sus fases (TTFB, retraso de carga,
+  tiempo de carga, retraso de render), los elementos que causan el CLS con su puntuación, e INP
+  con su objetivo y sus fases cuando ha habido una interacción.
+- Comando `insights` (spec 051): ocho hallazgos medidos (`lcpBreakdown`, `renderBlocking`,
+  `documentLatency`, `imageDelivery`, `clsCulprits`, `longTaskAttribution`, `thirdParties`,
+  `cacheHeaders`) con una pista y un ahorro estimado solo cuando los datos lo dan; `crux:true`
+  añade datos de campo, y `save`/`against` dan `fixed`/`improved`/`regressed`/`unchanged`. No es
+  una nota de Lighthouse. También por MCP `inspect`, como paso de plan, en la evidencia, en la
+  sección «Diagnóstico» del informe y en la pestaña «Rendimiento» de la ventana.
+- Errores de JavaScript con pila (spec 051): excepciones no capturadas y rechazos de promesas en
+  `console` y en la evidencia, resueltos con source maps (mismo origen o una carpeta local con
+  `console {sourceMaps:{dir}}`) al archivo original, la línea y un fragmento de ±3 líneas; los
+  marcos sin resolver dicen por qué (`notFound`, `crossOrigin`, `tooLarge`, `invalid`).
+- Comando `heap` (spec 051): `snapshot`, `list` y `compare` de instantáneas del heap de JavaScript
+  con un resumen (constructores principales, nodos DOM desconectados) y el crecimiento entre dos.
+  Apagado por defecto: necesita `policy heap:"allow"` (nunca por MCP) y lease; nueva carpeta de
+  artefactos `heap` con cuota propia.
+- Bóveda de credenciales (spec 052): `nautaz credentials add|edit|remove|list` y la sección
+  «Credenciales» de Ajustes, solo para cuentas de prueba o staging, cifrada con AES-256-GCM y una
+  clave derivada de la clave de estado del Secret Service. `login {credential}` y
+  `fill {credential, field}` escriben el valor desde el motor, solo en los orígenes de la
+  credencial (`CREDENTIAL_ORIGIN_MISMATCH`), con TOTP opcional (RFC 6238) y verificación
+  (`LOGIN_NOT_VERIFIED`). Necesita `policy credentials:"allow"`, que solo activa el usuario.
+  También como pasos de plan y Gherkin y por MCP; la ventana muestra el chip «Sesión: <nombre>».
+- Ceder el control a una persona (spec 053): `handoff` request/take/return/cancel y
+  `wait {kind:"handoff"}`. Mientras se espera a la persona, las órdenes que actúan responden
+  `HANDOFF_PENDING`; solo la ventana o la CLI local devuelven el control, nunca MCP. La ventana
+  muestra una franja con el motivo y «Tomar el control» / «Devolver al agente», y una
+  notificación del sistema opcional. Paso de plan (`PLAN_HANDOFF`) y paso Gherkin «una persona
+  {string}».
+- Espacios con nombre (spec 053): `space.create {name, reuse}` y `spaceName` en todos los comandos.
+- Brillo de actividad del agente (spec 054): un halo perimetral animado y una matriz de
+  micropuntos sobre cada espacio que un agente está cambiando, dibujados solo por la GPU de la
+  ventana (las capturas y grabaciones quedan idénticas), con contraste que se adapta a páginas
+  claras. Configurable en caliente en «Ajustes › Actividad del agente» o en `desktop.json`
+  (`agent_activity_glow`); respeta el movimiento reducido.
+
+### Cambiado
+
+- El catálogo MCP crece a 15 351 bytes (tope 15 360) por `insights`, `heap`, `login`,
+  `credentials` y `handoff`.
+- El perfil `share` del informe también quita los fragmentos de código fuente y los nombres de
+  archivo de las instantáneas del heap.
+- Brillo de actividad del agente (spec 054): valores por defecto más visibles (halo `intensity` 1,
+  `blur_radius` 48, `spread` 160; puntos `size` 1,4, `opacity` 0,4) y, en páginas claras, puntos
+  con su propia `dot_matrix.opacity_on_light` (0,4 por defecto, también en Ajustes) que ya no se
+  aclaran hacia el brillo bajo el halo, así que la rejilla se ve, discreta, también en páginas
+  blancas.
+
 ## [0.9.0] - 2026-12-09
 
 Exportar a Playwright y visor paso a paso (spec 050): un caso promovido se convierte en un archivo `@playwright/test` que corre con `npx playwright test` sin editarlo, y el informe portátil recorre una ejecución paso a paso con la página antes y después, su contenido, y la red y la consola de cada paso.

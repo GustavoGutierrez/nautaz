@@ -87,6 +87,12 @@ pub struct PagePolicies {
     pub evaluate: EvaluatePolicy,
     /// Spec 027: `state save/load`, `allow` by default (lease-gated).
     pub state: StatePolicy,
+    /// Spec 051 (H04): `heap snapshot`, `deny` by default (a snapshot holds every string
+    /// of the page); lease-gated, never settable over MCP.
+    pub heap: HeapPolicy,
+    /// Spec 052 (C10): `login`/`fill {credential}`, `deny` by default; lease-gated, never
+    /// settable over MCP.
+    pub credentials: CredentialsPolicy,
 }
 impl Default for PagePolicies {
     fn default() -> Self {
@@ -100,6 +106,8 @@ impl Default for PagePolicies {
             routes: RoutePolicy::Deny,
             evaluate: EvaluatePolicy::Deny,
             state: StatePolicy::Allow,
+            heap: HeapPolicy::Deny,
+            credentials: CredentialsPolicy::Deny,
         }
     }
 }

@@ -25,6 +25,9 @@ use std::{
 };
 
 pub mod about_ui;
+mod agent_glow;
+pub mod agent_glow_model;
+mod agent_glow_ui;
 mod agent_icons;
 pub mod agent_identity;
 pub mod artifacts_model;
@@ -34,12 +37,18 @@ mod commands;
 pub mod connect_port;
 pub mod connect_wizard_model;
 mod connect_wizard_ui;
+pub mod credentials_i18n;
+pub mod credentials_model;
+mod credentials_ui;
 mod favicon_ui;
 mod file_chooser;
 pub mod file_chooser_model;
 pub mod frame_rate;
 pub mod group_model;
 mod group_ui;
+pub mod handoff_i18n;
+pub mod handoff_model;
+mod handoff_ui;
 pub mod i18n;
 pub mod insights;
 mod insights_ui;
@@ -225,10 +234,16 @@ struct Viewer {
     review: review_ui::ReviewUi,
     /// Spec 042-B: «Agentes», «Perfiles de QA» and the manual control.
     supervision: supervision_ui::SupervisionUi,
+    /// Spec 053: handoff strips, notices and notifications.
+    handoff: handoff_ui::HandoffUi,
     /// Spec 044-A: the «Informes» section (saved report brands) and its eyedropper.
     brands: report_brands_ui::BrandsUi,
     /// Spec 042-A: the «Conectar mi agente» assistant and the «Agentes» summary.
     connect: connect_wizard_ui::ConnectUi,
+    /// Spec 052: the «Credenciales» section and the space menu's credentials toggle.
+    credentials: credentials_ui::CredentialsUi,
+    /// Spec 054: the agent activity glow over the page panels (window only).
+    glow: agent_glow::GlowUi,
 }
 
 /// Spec 012: favicon generation shown and its texture with the icon luminance.
@@ -253,6 +268,8 @@ struct Presentation {
     scales: HashMap<String, f32>,
     /// Panel rects drawn last frame (reported to the `ui.view` test hook).
     placed: Vec<(String, egui::Rect)>,
+    /// Spec 053: handoff strip rects drawn last frame (reported by `ui.view`/`ui.handoff`).
+    handoff_rects: HashMap<String, egui::Rect>,
     /// Workspace (mosaic) rect drawn last frame.
     workspace_rect: Option<egui::Rect>,
     /// The balanced grid scrolls locally (rows would fall under the minimum height).
@@ -284,6 +301,8 @@ struct Presentation {
     prefs_focus_first: bool,
     /// Test hook `ui.view prefs {reveal:"agents"}`: scroll the connection rows into view.
     prefs_reveal_agents: bool,
+    /// Spec 053: `ui.view prefs {reveal:"handoff"}` scrolls to the notification switch.
+    prefs_reveal_handoff: bool,
     prefs_focus_nav: bool,
     prefs_focus_about: bool,
     /// Spec 015: last failed Canopy menu action (shown in that space's menu).
@@ -599,6 +618,9 @@ impl Viewer {
             if prefs.get("reveal").and_then(|v| v.as_str()) == Some("agents") {
                 self.view.prefs_reveal_agents = true;
             }
+            if prefs.get("reveal").and_then(|v| v.as_str()) == Some("handoff") {
+                self.view.prefs_reveal_handoff = true;
+            }
             if let Some(section) = prefs.get("section") {
                 match section.as_str().and_then(settings_nav::Section::parse) {
                     Some(section) => self.view.prefs_section = section,
@@ -741,6 +763,8 @@ impl Viewer {
                     (space.clone(), serde_json::json!(profile))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
                 "supervision": self.supervision_report(),
+                // Spec 052 (C10, C13): sign-in chip and credentials policy per drawn panel.
+                "credentials": self.credentials_view(locale),
                 "network": self.view.placed.iter().map(|(space, _)| {
                     let badge = self.engine_view.surfaces.iter().find_map(|shared| {
                         let surface = shared.lock().unwrap();
@@ -749,6 +773,10 @@ impl Viewer {
                     }).and_then(|routes| network_ui::badge(locale, &routes));
                     (space.clone(), badge.map_or(serde_json::Value::Null, |b| serde_json::json!({"label": b.label, "tooltip": b.tooltip, "icon": network_ui::BADGE_ICON})))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
+                // Spec 054: the agent activity glow per drawn panel.
+                "glow": self.glow_report()["panels"].clone(),
+                // Spec 053: name, `status.handoff` and the strip or notice per drawn panel.
+                "handoff": self.handoff_report(locale),
                 "prefs": {
                     "open": self.view.prefs_open,
                     "rect": self.view.prefs_rect.filter(|_| self.view.prefs_open).map(rect),
@@ -775,6 +803,8 @@ impl Viewer {
                     "console": {"all": counts.all, "errors": counts.errors, "warnings": counts.warnings, "dropped": data.console_dropped},
                     "network": {"total": network.total, "failed": network.failed, "pending": network.pending},
                     "activity": data.activity.len(),
+                    // The latest rows as the tab draws them (kind, text, outcome).
+                    "activityRows": inspector_model::recent_activity(&data.activity, 12),
                     "seo": self.insights_report(true),
                     "performance": self.insights_report(false),
                 },
@@ -1056,6 +1086,10 @@ impl eframe::App for Viewer {
         self.perf.pump(pump.elapsed());
         self.accept_inputs();
         self.run_jobs(ctx);
+        // Spec 053: parked handoff waits end when the person returns control.
+        if !self.runner.busy() {
+            self.poll_parked(ctx);
+        }
         // SIGTERM/SIGINT/SIGHUP: close spaces and the window in order, like `serve`.
         if nautaz_cef::termination_requested() {
             self.closing = true;
@@ -1112,6 +1146,12 @@ impl eframe::App for Viewer {
                 // Spec 042-B: who changed the space last, and the manual control.
                 view.actor = self.actor_chip(&view.id, locale);
                 view.manual = self.supervision.control.as_deref() == Some(view.id.as_str());
+                // Spec 053 (N01): a named space reads «name · title» in its header and the
+                // side list.
+                if let Some(name) = self.engine_view.names.get(&view.id) {
+                    view.title = format!("{name} · {}", view.title);
+                    view.name = Some(name.clone());
+                }
                 view
             })
             .collect();
@@ -1128,6 +1168,10 @@ impl eframe::App for Viewer {
             pairs.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()
         };
         let ids: Vec<String> = spaces.iter().map(|s| s.id.clone()).collect();
+        // Spec 054: who an agent controls now and the fades (no work while disabled).
+        self.glow_begin(&ids);
+        // Spec 053: notifications of new handoffs and the timers of the strips.
+        self.handoff_tick(ctx, locale, &ids);
         self.textures.retain(&ids);
         self.favicons.retain(|id, _| ids.contains(id));
         let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
@@ -1139,6 +1183,7 @@ impl eframe::App for Viewer {
             .scales
             .retain(|id, _| id_set.contains(id.as_str()));
         self.view.placed.clear();
+        self.view.handoff_rects.clear();
         self.view.menu_open = None;
         // A selection survives only while its space exists (spec §14).
         if self
@@ -1357,6 +1402,7 @@ impl eframe::App for Viewer {
                 self.pending_layout = Some(layout_ui::layout_command("restore", None));
             }
         }
+        self.poll_credentials(ctx);
         self.settings_modal(ctx, locale);
         self.connect_modal(ctx, locale);
         self.report_brands_overlays(ctx, locale);
@@ -1365,6 +1411,7 @@ impl eframe::App for Viewer {
         self.run_pending_canopy(locale);
         self.save_touched_splits(ctx);
         self.apply_frame_rates();
+        self.perf.glow(self.glow.cpu, self.glow.panel_count_drawn());
         let size = ctx.content_rect().size();
         self.perf.frame_end(ctx, (size.x, size.y));
         repaint_after(ctx, MAX_PUMP_INTERVAL);
@@ -1424,6 +1471,10 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
         profile: state.profile.clone(),
         actor: None,
         manual: false,
+        credential_session: state.credential_session.clone(),
+        name: None,
+        credentials_allowed: state.policies.credentials
+            == nautaz_protocol::CredentialsPolicy::Allow,
     }
 }
 
@@ -1973,8 +2024,23 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 groups: group_ui::GroupUi::default(),
                 review: review_ui::ReviewUi::default(),
                 supervision: supervision_ui::SupervisionUi::default(),
+                handoff: handoff_ui::HandoffUi::default(),
                 brands: report_brands_ui::BrandsUi::with_parent(x11_window(cc)),
                 connect: connect_wizard_ui::ConnectUi::with_parent(x11_window(cc)),
+                credentials: credentials_ui::CredentialsUi::default(),
+                glow: agent_glow::GlowUi::new(
+                    match cc.wgpu_render_state.as_ref() {
+                        Some(state) => match agent_glow::install(state) {
+                            Ok(linear) => agent_glow::Gpu::Ready { linear },
+                            Err(e) => {
+                                eprintln!("nautaz desktop: warning: agent glow disabled: {e}");
+                                agent_glow::Gpu::Unavailable(e)
+                            }
+                        },
+                        None => agent_glow::Gpu::Unavailable("no wgpu renderer".into()),
+                    },
+                    reduced_motion(),
+                ),
                 stdin_open: true,
                 favicons: HashMap::new(),
                 launch,

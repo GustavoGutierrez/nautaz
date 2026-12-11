@@ -475,9 +475,21 @@ def spec014(window, view, create, base, results, options):
     view({"prefs": {"open": True}})
     wait_until(lambda: view()["prefs"]["open"], 5)
     workspace = view()["workspace"]
-    view({"prefs": {"clickAt": [workspace[0] + 20, workspace[1] + workspace[3] - 20]}})
+    # A point of the workspace outside the modal. On a small window (or with the inspector
+    # open) the workspace's bottom-left corner can sit under the modal itself; then use the
+    # workspace strip right of the modal, or below it.
+    modal = view()["prefs"]["rect"]
+    outside = [workspace[0] + 20, workspace[1] + workspace[3] - 20]
+    if modal and modal[0] <= outside[0] <= modal[0] + modal[2] and modal[1] <= outside[1] <= modal[1] + modal[3]:
+        right, bottom = modal[0] + modal[2], modal[1] + modal[3]
+        if workspace[0] + workspace[2] - right >= 16:
+            outside = [(right + workspace[0] + workspace[2]) / 2, workspace[1] + workspace[3] / 2]
+        else:
+            outside = [workspace[0] + 20, (bottom + workspace[1] + workspace[3]) / 2]
+    view({"prefs": {"clickAt": outside}})
     closed = wait_until(lambda: (lambda x: x if not x["prefs"]["open"] else None)(view()), 5)
-    results.check("a click outside closes the preferences panel", closed is not None, view()["prefs"])
+    results.check("a click outside closes the preferences panel", closed is not None,
+                  {"prefs": view()["prefs"], "workspace": workspace, "click": outside})
     view({"prefs": {"open": True}})
     wait_until(lambda: view()["prefs"]["open"], 5)
     time.sleep(0.3)  # the panel's first frame is egui's sizing pass: read the settled rect

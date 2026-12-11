@@ -259,6 +259,11 @@ const en: Copy = {
             title: "Plans and priority cancel",
             text: "1 to 64 typed steps with variables and a deadline in one round trip. cancel answers from any process, even while a wait is running.",
           },
+          {
+            code: ["handoff", "spaceName"],
+            title: "Hand the page to a person",
+            text: "When only you can do a step (a CAPTCHA, an SMS code, a payment), the agent asks with a reason and waits. The window shows the request above the page; you take control and give it back, and meanwhile the agent cannot change anything in that space. Spaces can have a name, so an agent finds its own again.",
+          },
         ],
       },
       {
@@ -279,6 +284,11 @@ const en: Copy = {
             code: ["console", "resources", "metrics", "memory"],
             title: "Diagnose",
             text: "Console errors, network inventory, lab Core Web Vitals rated with web.dev thresholds and real RAM per space read from /proc.",
+          },
+          {
+            code: ["insights", "console", "heap"],
+            title: "Performance insights, errors and heap",
+            text: "Findings that name the cause: the LCP element and the phase where its time goes, the elements behind layout shifts and the slowest interaction behind INP, each with measured evidence. JavaScript errors carry stack traces resolved to your original source through source maps. Heap snapshots, off until a policy allows them, list the top constructors and what grew between two. No Lighthouse score: causes, not a grade.",
           },
         ],
       },
@@ -321,6 +331,11 @@ const en: Copy = {
             code: ["cookies import", "state"],
             title: "Sessions you already have",
             text: "Copy the cookies of explicit domains from an installed Chrome, Brave, Chromium, Edge or Vivaldi profile on Linux. Values never appear in any output; sensitive sites are skipped by default.",
+          },
+          {
+            code: ["login", "credentials"],
+            title: "Sign in to test accounts by name",
+            text: "You save a test or staging account once, from the CLI or Settings; an agent asks for it by name and never sees the password. Each credential is bound to its origins, so a foreign page or iframe gets nothing, and sign-in stays off in a space until you allow it. Optional TOTP. Linux for now.",
           },
           {
             code: ["canopy"],
@@ -612,6 +627,11 @@ const es: Copy = {
             title: "Planes y cancelación prioritaria",
             text: "De 1 a 64 pasos tipados con variables y plazo en una sola ida y vuelta. cancel responde desde cualquier proceso, incluso durante una espera.",
           },
+          {
+            code: ["handoff", "spaceName"],
+            title: "Pásale la página a una persona",
+            text: "Cuando un paso solo puedes hacerlo tú (un CAPTCHA, un código por SMS, un pago), el agente te lo pide con un motivo y espera. La ventana muestra la petición sobre la página; tomas el control y lo devuelves, y mientras tanto el agente no puede cambiar nada en ese espacio. Los espacios pueden tener nombre, así un agente vuelve a encontrar el suyo.",
+          },
         ],
       },
       {
@@ -632,6 +652,11 @@ const es: Copy = {
             code: ["console", "resources", "metrics", "memory"],
             title: "Diagnosticar",
             text: "Errores de consola, inventario de red, Core Web Vitals de laboratorio con los umbrales de web.dev y la RAM real de cada espacio leída de /proc.",
+          },
+          {
+            code: ["insights", "console", "heap"],
+            title: "Insights de rendimiento, errores y heap",
+            text: "Hallazgos que señalan la causa: el elemento del LCP y la fase en la que se le va el tiempo, los elementos que provocan los desplazamientos y la interacción más lenta detrás del INP, cada uno con su evidencia medida. Los errores de JavaScript traen la pila resuelta a tu código original con source maps. Los heap snapshots, apagados hasta que una política los permite, listan los constructores principales y lo que creció entre dos. Sin nota de Lighthouse: causas, no una puntuación.",
           },
         ],
       },
@@ -674,6 +699,11 @@ const es: Copy = {
             code: ["cookies import", "state"],
             title: "Las sesiones que ya tienes",
             text: "Copia las cookies de dominios concretos desde un perfil de Chrome, Brave, Chromium, Edge o Vivaldi instalado en Linux. Los valores nunca aparecen en ninguna salida; los sitios sensibles se omiten por defecto.",
+          },
+          {
+            code: ["login", "credentials"],
+            title: "Inicia sesión en cuentas de prueba por nombre",
+            text: "Guardas una cuenta de prueba o de staging una vez, desde la CLI o Ajustes; el agente la pide por su nombre y nunca ve la contraseña. Cada credencial está ligada a sus orígenes, así que una página o un iframe ajeno no recibe nada, y el inicio de sesión sigue apagado en un espacio hasta que lo permites. TOTP opcional. Por ahora, en Linux.",
           },
           {
             code: ["canopy"],

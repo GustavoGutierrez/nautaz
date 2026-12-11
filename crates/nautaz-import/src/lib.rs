@@ -13,6 +13,7 @@
 //! No CEF here. No value of any cookie or key reaches `Debug`, errors or logs.
 
 pub mod cookies;
+pub mod credentials;
 pub mod crypto;
 pub mod defaults;
 pub mod keyring;

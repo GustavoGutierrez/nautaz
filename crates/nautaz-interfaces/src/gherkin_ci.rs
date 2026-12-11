@@ -92,7 +92,10 @@ pub fn classify_code(code: &str) -> Failure {
         | "RENDERER_CRASHED"
         | "SPACE_LIMIT"
         | "SHUTTING_DOWN"
-        | "INTERNAL" => Failure::Infrastructure,
+        | "INTERNAL"
+        // Spec 053 (H10): no person to take over (`--ci`, or no window to show it).
+        | "HANDOFF_NO_PERSON"
+        | "NO_DESKTOP" => Failure::Infrastructure,
         code if code.starts_with("SOCKET_") => Failure::Infrastructure,
         _ => Failure::Assertion,
     }
@@ -402,6 +405,9 @@ mod tests {
         assert_eq!(classify_code("GHERKIN_DAEMON"), Failure::Infrastructure);
         assert_eq!(classify_code("SOCKET_CONNECT"), Failure::Infrastructure);
         assert_eq!(classify_code("RENDERER_CRASHED"), Failure::Infrastructure);
+        // Spec 053 (H10): no person in CI (or no window to show the handoff).
+        assert_eq!(classify_code("HANDOFF_NO_PERSON"), Failure::Infrastructure);
+        assert_eq!(classify_code("NO_DESKTOP"), Failure::Infrastructure);
         assert!(Failure::Assertion.retryable() && Failure::Timeout.retryable());
         assert!(!Failure::Cancelled.retryable() && !Failure::Infrastructure.retryable());
     }

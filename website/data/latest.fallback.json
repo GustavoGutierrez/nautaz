@@ -1,13 +1,13 @@
 {
   "schema": "nautaz.latest/v1",
   "product": "nautaz",
-  "version": "0.8.0",
-  "tag": "v0.8.0",
-  "published": "2026-12-09T14:51:30Z",
+  "version": "0.9.0",
+  "tag": "v0.9.0",
+  "published": "2026-12-10T01:41:51Z",
   "notes": {
-    "release": "https://github.com/GustavoGutierrez/nautaz/releases/tag/v0.8.0",
-    "en": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.md#080---2026-12-09",
-    "es": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.es.md#080---2026-12-09"
+    "release": "https://github.com/GustavoGutierrez/nautaz/releases/tag/v0.9.0",
+    "en": "https://github.com/GustavoGutierrez/nautaz/blob/v0.9.0/CHANGELOG.md#090---2026-12-09",
+    "es": "https://github.com/GustavoGutierrez/nautaz/blob/v0.9.0/CHANGELOG.es.md#090---2026-12-09"
   },
   "page": "https://nautaz.dev/#download",
   "platforms": {
@@ -31,10 +31,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "deb",
-      "name": "nautaz_0.8.0_amd64.deb",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.8.0/nautaz_0.8.0_amd64.deb",
-      "size": 203157780,
-      "sha256": "b668189f4ccfa23d33b935750dacb3fe4d30504ed1c68db65ce453de914e903c",
+      "name": "nautaz_0.9.0_amd64.deb",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.9.0/nautaz_0.9.0_amd64.deb",
+      "size": 203274962,
+      "sha256": "5d270d2b65653b992a1adcc8a039276456c734f3f6fbf445416533fdaaac4f92",
       "recommended": true,
       "status": "stable"
     },
@@ -43,10 +43,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "appimage",
-      "name": "nautaz-0.8.0-x86_64.AppImage",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.8.0/nautaz-0.8.0-x86_64.AppImage",
-      "size": 188377592,
-      "sha256": "4efe31397f502572ac00b6be7d71af9db1251e5220f24027e166cefcd34b0263",
+      "name": "nautaz-0.9.0-x86_64.AppImage",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.9.0/nautaz-0.9.0-x86_64.AppImage",
+      "size": 188455416,
+      "sha256": "07d738374ba905417ce54e3055956b03ffb0f8ca8cfb466d4af7635583ccfb11",
       "recommended": false,
       "status": "stable"
     },
@@ -55,10 +55,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "tar.gz",
-      "name": "nautaz-0.8.0-linux-x86_64.tar.gz",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.8.0/nautaz-0.8.0-linux-x86_64.tar.gz",
-      "size": 203388747,
-      "sha256": "92e52e5f81aa6243e7e0173335a5c9e67510ebe6e286290e42ee0aa99e46078c",
+      "name": "nautaz-0.9.0-linux-x86_64.tar.gz",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.9.0/nautaz-0.9.0-linux-x86_64.tar.gz",
+      "size": 203508423,
+      "sha256": "322181709c4426a355b2703bbc254a095a0e95303726de25ac45c9fd8e79e390",
       "recommended": false,
       "status": "stable"
     },
@@ -67,10 +67,10 @@
       "os": "windows",
       "arch": "x86_64",
       "kind": "setup",
-      "name": "Nautaz-0.8.0-Setup-x64.exe",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.8.0/Nautaz-0.8.0-Setup-x64.exe",
-      "size": 149742716,
-      "sha256": "6f94db39d283ecb048355c990930a38e11a323677edb04b0d4fba7f9179e1f73",
+      "name": "Nautaz-0.9.0-Setup-x64.exe",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.9.0/Nautaz-0.9.0-Setup-x64.exe",
+      "size": 149851718,
+      "sha256": "ad7c8790113a9530a62f1126d981080b1840a8270565ddb168385ed8dc0f49fd",
       "recommended": true,
       "status": "stable"
     },
@@ -79,10 +79,10 @@
       "os": "windows",
       "arch": "x86_64",
       "kind": "zip",
-      "name": "nautaz-0.8.0-windows-x64.zip",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.8.0/nautaz-0.8.0-windows-x64.zip",
-      "size": 220729592,
-      "sha256": "0099ac9865a1166a23937984d2073ffe0de7f9d0e120072ba3b436d7e27d553d",
+      "name": "nautaz-0.9.0-windows-x64.zip",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.9.0/nautaz-0.9.0-windows-x64.zip",
+      "size": 220968710,
+      "sha256": "50be166c58e664428ed4888f6f1299665c3be47404eef101a3106959f93d0fd6",
       "recommended": false,
       "status": "stable"
     },
@@ -91,10 +91,10 @@
       "os": "macos",
       "arch": "arm64",
       "kind": "dmg",
-      "name": "Nautaz-0.8.0-macos-arm64.dmg",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.8.0/Nautaz-0.8.0-macos-arm64.dmg",
-      "size": 264885002,
-      "sha256": "17c232c6c594f1a68ddb73e4415028439edd1306aac3bb2cbfe26510cd06f7b2",
+      "name": "Nautaz-0.9.0-macos-arm64.dmg",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.9.0/Nautaz-0.9.0-macos-arm64.dmg",
+      "size": 264990142,
+      "sha256": "a2b37cbc3753d5e215802f7587759f6710f389016228529ca4e7931b0eda91b3",
       "recommended": true,
       "status": "preview"
     }
@@ -103,18 +103,18 @@
     {
       "id": "sbom",
       "kind": "cyclonedx",
-      "name": "nautaz-0.8.0-sbom.cdx.json",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.8.0/nautaz-0.8.0-sbom.cdx.json",
+      "name": "nautaz-0.9.0-sbom.cdx.json",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.9.0/nautaz-0.9.0-sbom.cdx.json",
       "size": 256528,
-      "sha256": "601f09a05386c161ada925b7b5bf97aa482d65747204b074ea504a34f503bd7f"
+      "sha256": "c1eee93a03edb78984e263a454996067a5aa9b736e64628fe9ad361f74ce82af"
     },
     {
       "id": "licenses",
       "kind": "markdown",
-      "name": "nautaz-0.8.0-THIRD_PARTY_LICENSES.md",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.8.0/nautaz-0.8.0-THIRD_PARTY_LICENSES.md",
+      "name": "nautaz-0.9.0-THIRD_PARTY_LICENSES.md",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.9.0/nautaz-0.9.0-THIRD_PARTY_LICENSES.md",
       "size": 674666,
-      "sha256": "a53651cbe11408d86369dc0594dc107648c6c56e38cc7945a056f40ccb35a13c"
+      "sha256": "4cf09d963949685ec895481e4a25302db850aeb4a1959f24bdbea60b36986fdd"
     }
   ]
 }

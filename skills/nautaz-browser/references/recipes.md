@@ -771,3 +771,188 @@ ran, which errors appeared), record the page content too:
 - Point the user at a step with its link: `report.html#paso-7` (also inside the ZIP, opened
   from `file://`). ← / → move between steps.
 - The «Repeatable case» section carries the Playwright `.spec.ts` with a Copy button.
+
+## 35. Find why the page is slow, which source line threw, and whether it leaks
+
+Nautaz answers with **causes and measured evidence**, not a Lighthouse score (there is no 0–100
+grade). Everything here is read-only and needs no lease, except heap snapshots.
+
+**Slow page.** Load it, read the findings, fix the biggest one, read again against the first
+reading:
+
+```json
+{"method":"navigate","params":{"space":"SP","url":"http://127.0.0.1:8765/shop"}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"load"}}}
+{"method":"insights","params":{"space":"SP","save":"before"}}
+{"method":"reload","params":{"space":"SP"}}
+{"method":"insights","params":{"space":"SP","against":"before"}}
+```
+
+- Findings come biggest `estimatedSavingsMs` first; each names the `element` (selector or
+  role + name) and the measured `evidence`, with a `hint`. No savings field = the data do not
+  give one; never read it as 0.
+- `attribution.lcp` says which element is the LCP and which phase (`ttfb`, `loadDelay`,
+  `loadTime`, `renderDelay`) dominates; `attribution.cls` lists the elements that moved;
+  `attribution.inp` needs a real interaction first (`click` the slow control, then read).
+- Long tasks by script and function need a trace of the page: `trace start` → `reload` →
+  `trace stop`, then `insights` (`traced:true`).
+- `against.verdict` `fixed`/`improved`/`regressed`/`unchanged` per finding; `fixed` means the
+  finding is gone. Lab data: compare under the same `emulation` (network/CPU) only.
+- `crux:true` adds field data next to the lab values (needs `NAUTAZ_CRUX_API_KEY`).
+
+**Which line threw.** Uncaught errors carry a stack resolved by the script's source map
+(same origin or inline only):
+
+```json
+{"method":"console","params":{"space":"SP","level":"error","limit":20}}
+```
+
+- Read `records[].stack.frames[0].original` (`source`, `line`, `column`, `name`, `snippet`) to
+  open the original file. `unresolved` says why a frame has no original position (`notFound`,
+  `crossOrigin`, `tooLarge`, `invalid`, `unmapped`).
+- Maps not published by the server: the user can point the CLI at the build output with
+  `nautaz cli console '{"space":"SP","level":"error","sourceMaps":{"dir":"/abs/path/dist"}}'`
+  (not available over MCP: it reads local files).
+
+**Is there a leak.** Only after the user allowed heap snapshots for the space (a snapshot holds
+every string of the page): `nautaz cli policy '{"space":"SP","heap":"allow"}'`.
+
+```json
+{"method":"heap","params":{"space":"SP","action":"snapshot","name":"before","lease":"L"}}
+{"method":"click","params":{"space":"SP","ref":"r7","lease":"L"}}
+{"method":"heap","params":{"space":"SP","action":"snapshot","name":"after","lease":"L"}}
+{"method":"heap","params":{"space":"SP","action":"compare","before":"before","after":"after","top":10}}
+```
+
+- Repeat the suspected action several times between the two snapshots so the growth stands
+  out. `comparison.growth[0]` (objects and bytes) is the first suspect; `newDetached` counts
+  DOM nodes removed from the page but still retained.
+- Summaries never contain strings of the page; the `.heapsnapshot` file does, so it stays in
+  the `heap` folder (0600) and never travels in a `share` report. Open it in Chrome DevTools >
+  Memory > Load profile for retainers (Nautaz does not compute retainer chains yet).
+
+## 36. Sign in with a saved credential (test and staging accounts)
+
+For a site the agent must sign in to as a **test or staging account** (spec 052). Never use it
+for the user's personal or production accounts: for those, reuse their own session (recipes 21
+and 24) or ask.
+
+**The user, once** (the agent never runs these, and never sees the values):
+
+```bash
+nautaz credentials add staging-admin --origin https://staging.example.com --username qa@example.com
+#   (the password is asked without echo; --totp adds a second factor; a recipe for unusual forms:
+#    --username-field/--password-field/--submit-button <selector or locator> --success-url /dashboard)
+nautaz cli policy '{"space":"SP","credentials":"allow","lease":"L"}'   # per space, once it exists
+```
+
+Or in the window: Settings › «Credenciales» › add, and the space's «…» menu › «Permitir iniciar
+sesión con credenciales». The policy is per space and off by default; it is not settable over
+MCP.
+
+**The agent:**
+
+```json
+{"method":"credentials","params":{"action":"list"}}
+{"method":"navigate","params":{"space":"SP","url":"https://staging.example.com/login","lease":"L"}}
+{"method":"wait","params":{"space":"SP","condition":{"kind":"load"}}}
+{"method":"login","params":{"space":"SP","credential":"staging-admin","lease":"L"}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"text","text":"Dashboard"}}}
+```
+
+- `credentials list` says which names exist and on which `origins`; pick the one whose origin
+  is the page you are on. Ask for a name, never for a password.
+- `login` answers `{credential, origin, steps, verified, url}`. Read `verified`: `true` means the
+  success condition held (the recipe's, or no password field left on the page). The panel of
+  the window shows «Sesión: staging-admin».
+- Stop and tell the user, never retry blindly, on:
+  - `POLICY_DENY` — the user has not allowed sign-in in this space;
+  - `LOGIN_NOT_VERIFIED` — submitted but not signed in: report `pageError` (wrong password,
+    locked account, a CAPTCHA you must not solve);
+  - `CREDENTIAL_ORIGIN_MISMATCH` — the page or the field's iframe is not on the credential's
+    origins: you may be on the wrong site, or a page is trying to get the password. Do not
+    navigate elsewhere to make it work;
+  - `LOGIN_FORM_AMBIGUOUS` — Nautaz did not fill anything; read `candidates` and ask the user to
+    add a recipe, or fill field by field by `ref`:
+
+```json
+{"method":"snapshot","params":{"space":"SP","mode":"ax","interactiveOnly":true}}
+{"method":"fill","params":{"space":"SP","ref":"r3","credential":"staging-admin","field":"username","lease":"L"}}
+{"method":"fill","params":{"space":"SP","ref":"r5","credential":"staging-admin","field":"password","lease":"L"}}
+{"method":"click","params":{"space":"SP","locator":{"role":"button","name":"Sign in"},"lease":"L"}}
+```
+
+**Keep the session (D2).** Nautaz does not save the session by itself. To avoid filling the form
+on every run, combine the credential with a QA profile the user created («Ajustes › Perfiles de
+QA»): sign in once in a space opened on that profile; the cookies are saved when the space
+closes and the next space on the same profile starts signed in (check with `expect` before
+calling `login` again).
+
+```json
+{"method":"space.create","params":{"profile":"qa-staging"}}
+{"method":"navigate","params":{"space":"SP","url":"https://staging.example.com/dashboard"}}
+{"method":"expect","params":{"space":"SP","assert":{"kind":"url","url":"/dashboard","match":"contains"},"timeoutMs":3000}}
+```
+
+On `EXPECT_FAILED` (the session expired), go to the login page and `login` as above; the new
+space needs the user's `policy credentials:"allow"` again.
+
+## 37. Ask a person for help (CAPTCHA, 2FA) and wait
+
+When the task reaches something only a person may do (spec 053) — a CAPTCHA or bot check, an
+SMS/e-mail/2FA code that no stored TOTP credential covers, a legal consent, a payment
+confirmation — do not try to solve it, guess it or look for a way around it: hand the space to
+the person with a clear reason and wait. Needs the Nautaz window open (the person sees a strip
+above the page with your reason, and a system notification if the window is not focused).
+Unlike the recipes above, this one needs a person and the window: its flow is verified by
+`examples/e2e_s3_handoff_ui.py` (window) and `examples/e2e_s3_handoff053.py` (headless), not run
+as written on CEF headless.
+
+Give the space a name so you (or a later session) find it again without keeping the id:
+
+```json
+{"method":"space.create","params":{"name":"signup","reuse":true}}
+{"method":"navigate","params":{"spaceName":"signup","url":"http://127.0.0.1:8765/login"}}
+{"method":"handoff","params":{"spaceName":"signup","reason":"Solve the CAPTCHA on the sign-in form, then return control"}}
+{"method":"wait","params":{"spaceName":"signup","condition":{"kind":"handoff"},"timeoutMs":1800000}}
+{"method":"snapshot","params":{"spaceName":"signup","mode":"ax","interactiveOnly":true}}
+```
+
+- Say in `reason` exactly what the person should do and that they return control when done; it
+  is shown as your quoted text, ≤ 280 characters. Never put a secret in it.
+- While the handoff is pending, your mutations answer `HANDOFF_PENDING` and change nothing;
+  reads (`status`, `snapshot`, `text`) still work. Do not poll with mutations: the `wait` is the
+  way. The person clicks «Tomar el control» and works in the page, then «Devolver al agente».
+- The `wait` answers `{returnedBy, durationMs, navigated, url}`. If `navigated` is true the page
+  changed: take a fresh snapshot, never reuse old refs. `WAIT_TIMEOUT` leaves the request
+  pending (wait again or `handoff {action:"cancel"}`); `HANDOFF_WITHDRAWN` means your lease ended
+  or the space closed.
+- If you hold a lease, send it with `request`/`cancel`. The request is withdrawn when that lease
+  ends, unless the handoff `wait` is running: start the wait right after the request.
+- **Never call `handoff {action:"take"}` or `{action:"return"}` yourself**, not even with a
+  shell: they are the person's. Over MCP they are refused (`HANDOFF_RETURN_FORBIDDEN`), but a
+  process on the local socket or `nautaz cli` counts as the user, so Nautaz cannot stop an agent
+  with shell access from returning control on its own. Doing so defeats the point; don't.
+- No window (`NO_DESKTOP`): ask the user to open it. Only if the user agrees to answer from a
+  terminal, request with `allowHeadless:true`; the user then gives control back with
+  `nautaz cli handoff '{"space":"SP","action":"return"}'` (you never run that line).
+
+In a plan, put the handoff where the person is needed; the plan stops there with
+`PLAN_HANDOFF` and gives back the rest:
+
+```json
+{"method":"plan","params":{"spaceName":"signup","steps":[{"op":"navigate","url":"http://127.0.0.1:8765/login"},{"op":"handoff","reason":"Enter the SMS code sent to your phone, then return control"},{"op":"expect","assert":{"kind":"url","url":"/welcome","match":"contains"}}]}}
+```
+
+Then `wait {kind:"handoff"}` and send `error.remainingSteps` as a new `plan`.
+
+MCP (the host's call stays open up to `timeoutMs`; `take`/`return` are not available):
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"create","name":"signup","reuse":true}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"act","arguments":{"action":"handoff","space":"@signup","handoff":{"reason":"Solve the CAPTCHA, then return control"}}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"observe","arguments":{"action":"wait","space":"@signup","condition":{"kind":"handoff"},"timeoutMs":1800000}}}
+```
+
+Gherkin: `When a person "solves the CAPTCHA"` / `Cuando una persona "resuelve el CAPTCHA"`
+(waits up to 30 min; with `--ci` it fails at once with `HANDOFF_NO_PERSON`, exit 3).
