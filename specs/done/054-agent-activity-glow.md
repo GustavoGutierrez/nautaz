@@ -132,6 +132,12 @@ Rangos: `intensity` 0–1, `blur_radius` 0–200, `spread` 0–400, `size` 0,5�
 ≥ 1,5 × `size`), `opacity` 0–1, `flow_duration_ms` 500–60 000, `breathing_duration_ms` 500–30 000,
 `fade_in_ms`/`fade_out_ms` 0–10 000, `light_threshold` 0–1.
 
+> **Nota (2026-12-11, 0.10.0):** valores por defecto más visibles tras la prueba del usuario:
+> `glow` `intensity` 1, `blur_radius` 48, `spread` 160; `dot_matrix` `size` 1,4, `opacity` 0,4 y la
+> clave nueva `opacity_on_light` 0,4 (0–1; opacidad de los puntos sobre una página clara con
+> `adaptive_contrast`, fila propia en «Ajustes»); `dots_on_light` sigue en Canal. Sobre una página
+> clara los puntos ya no se aclaran hacia el brillo bajo el halo.
+
 Dónde se edita:
 
 1. **«Ajustes › Actividad del agente»** en la ventana.

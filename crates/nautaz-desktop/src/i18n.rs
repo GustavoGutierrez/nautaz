@@ -727,6 +727,7 @@ pub enum Key {
     GlowDotSize,
     GlowDotSpacing,
     GlowDotOpacity,
+    GlowDotOpacityOnLight,
     GlowAdaptive,
     GlowAdaptiveHint,
     GlowLightThreshold,
@@ -753,7 +754,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 676] = [
+    pub const ALL: [Key; 677] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -1407,6 +1408,7 @@ impl Key {
         Key::GlowDotSize,
         Key::GlowDotSpacing,
         Key::GlowDotOpacity,
+        Key::GlowDotOpacityOnLight,
         Key::GlowAdaptive,
         Key::GlowAdaptiveHint,
         Key::GlowLightThreshold,
@@ -2318,6 +2320,7 @@ fn es(key: Key) -> &'static str {
         Key::GlowDotSize => "Tamaño de los puntos",
         Key::GlowDotSpacing => "Separación de los puntos",
         Key::GlowDotOpacity => "Opacidad de los puntos",
+        Key::GlowDotOpacityOnLight => "Opacidad de los puntos en páginas claras",
         Key::GlowAdaptive => "Contraste según la página",
         Key::GlowAdaptiveHint => {
             "Sobre páginas claras, los puntos y las crestas del halo usan colores más oscuros."
@@ -3143,6 +3146,7 @@ fn en(key: Key) -> &'static str {
         Key::GlowDotSize => "Dot size",
         Key::GlowDotSpacing => "Dot spacing",
         Key::GlowDotOpacity => "Dot opacity",
+        Key::GlowDotOpacityOnLight => "Dot opacity on light pages",
         Key::GlowAdaptive => "Contrast follows the page",
         Key::GlowAdaptiveHint => "On light pages the dots and the halo crests use darker colors.",
         Key::GlowLightThreshold => "Light page threshold",

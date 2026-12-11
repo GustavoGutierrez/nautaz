@@ -1508,7 +1508,10 @@ mod tests {
         let warnings = prefs.reload_agent_glow().expect("changed on disk");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(!prefs.settings().agent_glow.enabled);
-        assert_eq!(prefs.settings().agent_glow.glow.spread, 100.0);
+        assert_eq!(
+            prefs.settings().agent_glow.glow.spread,
+            crate::agent_glow_model::GlowConfig::default().glow.spread
+        );
         // Only the glow reloads; the rest of the running preferences stay.
         assert_eq!(prefs.settings().theme, ThemePref::System);
         assert_eq!(prefs.reload_agent_glow(), None);

@@ -174,6 +174,14 @@ impl Viewer {
             "",
             palette,
         );
+        Self::glow_slider(
+            ui,
+            tr(locale, Key::GlowDotOpacityOnLight),
+            &mut c.dot_matrix.opacity_on_light,
+            model::OPACITY,
+            "",
+            palette,
+        );
         Self::glow_switch(
             ui,
             tr(locale, Key::GlowAdaptive),

@@ -57,6 +57,10 @@ Performance insights, source-mapped errors and heap snapshots (spec 051), a cred
 - The MCP catalog grows to 15 351 bytes (cap 15 360) for `insights`, `heap`, `login`,
   `credentials` and `handoff`.
 - Report `share` profile also removes source snippets and heap snapshot file names.
+- Agent activity glow (spec 054): more visible defaults (halo `intensity` 1, `blur_radius` 48,
+  `spread` 160; dots `size` 1.4, `opacity` 0.4) and, on light pages, dots at their own
+  `dot_matrix.opacity_on_light` (0.4 by default, also in Settings) that no longer fade toward the
+  highlight under the halo, so the grid shows quietly on white pages too.
 
 ## [0.9.0] - 2026-12-09
 

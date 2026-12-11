@@ -168,7 +168,7 @@ def main():
         report = glow()
         r.check("W0 renderer is the wgpu callback", report["renderer"] == "wgpu", report["renderer"])
         r.check("W0 default config is the documented schema",
-                report["config"]["colors"]["primary"] == "#236F7A" and report["config"]["glow"]["spread"] == 100
+                report["config"]["colors"]["primary"] == "#236F7A" and report["config"]["glow"]["spread"] == 160
                 and report["config"]["dot_matrix"]["spacing"] == 6 and report["config"]["animation"]["fade_out_ms"] == 700,
                 report["config"])
         s1 = app.call("space.create", {"viewport": {"width": 1000, "height": 640}})["space"]
@@ -346,7 +346,7 @@ def main():
                 and saved["agent_activity_glow"]["colors"]["secondary"] == "#A0D8E0", saved.get("agent_activity_glow"))
         res = glow({"set": {"glow": {"spread": 9999}, "colors": {"dots": "blue"}}})
         r.check("G6 invalid values fall back to the default with a warning",
-                res["config"]["glow"]["spread"] == 100 and res["config"]["colors"]["dots"] == "#E7EEF0"
+                res["config"]["glow"]["spread"] == 160 and res["config"]["colors"]["dots"] == "#E7EEF0"
                 and len(res["applyWarnings"]) == 2, res["applyWarnings"])
         res = glow({"set": {"animation": {"organic_motion": False}}})
         poke(s1)

@@ -67,6 +67,9 @@ pub struct DotConfig {
     pub size: f32,
     pub spacing: f32,
     pub opacity: f32,
+    /// Opacity of the dots over a light page (with `adaptive_contrast`): thin dark dots
+    /// on white need more ink than light dots on a dark page to read the same.
+    pub opacity_on_light: f32,
     /// Switch the dots (and the halo crests) to darker colors over light pages.
     pub adaptive_contrast: bool,
     /// Page luma (0–1, perceptual) from which a page counts as light.
@@ -107,15 +110,16 @@ impl Default for GlowConfig {
             },
             glow: HaloConfig {
                 enabled: true,
-                intensity: 0.75,
-                blur_radius: 40.0,
-                spread: 100.0,
+                intensity: 1.0,
+                blur_radius: 48.0,
+                spread: 160.0,
             },
             dot_matrix: DotConfig {
                 enabled: true,
-                size: 1.2,
+                size: 1.4,
                 spacing: 6.0,
-                opacity: 0.35,
+                opacity: 0.4,
+                opacity_on_light: 0.4,
                 adaptive_contrast: true,
                 light_threshold: 0.6,
             },
@@ -250,6 +254,7 @@ fn known(path: &str, key: &str) -> bool {
             "size",
             "spacing",
             "opacity",
+            "opacity_on_light",
             "adaptive_contrast",
             "light_threshold",
         ],
@@ -304,6 +309,11 @@ impl GlowConfig {
             size: m.number("size", DOT_SIZE, d.dot_matrix.size.into()) as f32,
             spacing: m.number("spacing", DOT_SPACING, d.dot_matrix.spacing.into()) as f32,
             opacity: m.number("opacity", OPACITY, d.dot_matrix.opacity.into()) as f32,
+            opacity_on_light: m.number(
+                "opacity_on_light",
+                OPACITY,
+                d.dot_matrix.opacity_on_light.into(),
+            ) as f32,
             adaptive_contrast: m.bool("adaptive_contrast", d.dot_matrix.adaptive_contrast),
             light_threshold: m.number(
                 "light_threshold",
@@ -384,6 +394,7 @@ impl GlowConfig {
                 "size": n(self.dot_matrix.size),
                 "spacing": n(self.dot_matrix.spacing),
                 "opacity": n(self.dot_matrix.opacity),
+                "opacity_on_light": n(self.dot_matrix.opacity_on_light),
                 "adaptive_contrast": self.dot_matrix.adaptive_contrast,
                 "light_threshold": n(self.dot_matrix.light_threshold),
             },
@@ -625,10 +636,12 @@ fn rgba(color: Rgb) -> [f32; 4] {
 
 /// The uniform block of one panel: `rect` (physical px: x, y, w, h), the five colors from
 /// the config, the halo (alpha, spread px, blur px, on), the dots (radius px, spacing px,
-/// alpha, on), misc (linear framebuffer, 0, 0, 0) and the two curves. `level` is the fade
-/// envelope; `ppp` converts the config's logical px to physical px. Over a light page
-/// (`page_light`, with `adaptive_contrast`) the dots take `dots_on_light` and the crests
-/// take `primary`: Bruma and Sal vanish on white.
+/// alpha, on), misc (linear framebuffer, dot glint, 0, 0) and the two curves. `level` is
+/// the fade envelope; `ppp` converts the config's logical px to physical px. Over a light
+/// page (`page_light`, with `adaptive_contrast`) the dots take `dots_on_light` at
+/// `opacity_on_light`, the crests take `primary` (Bruma and Sal vanish on white) and the
+/// dots keep their own color under the halo (glint 0) instead of brightening toward the
+/// highlight, which over the light rim would wash them out.
 #[allow(clippy::too_many_arguments)]
 pub fn uniform(
     config: &GlowConfig,
@@ -648,10 +661,15 @@ pub fn uniform(
     put(rect);
     let c = config.colors;
     let light = page_light && config.dot_matrix.adaptive_contrast;
-    let (dots, highlight) = if light {
-        (c.dots_on_light, c.primary)
+    let (dots, highlight, dot_opacity, glint) = if light {
+        (
+            c.dots_on_light,
+            c.primary,
+            config.dot_matrix.opacity_on_light,
+            0.0,
+        )
     } else {
-        (c.dots, c.highlight)
+        (c.dots, c.highlight, config.dot_matrix.opacity, 1.0)
     };
     for color in [c.primary, c.secondary, c.ambient, dots, highlight] {
         put(rgba(color));
@@ -667,10 +685,10 @@ pub fn uniform(
     put([
         config.dot_matrix.size * ppp / 2.0,
         config.dot_matrix.spacing * ppp,
-        config.dot_matrix.opacity * level,
+        dot_opacity * level,
         on(config.dot_matrix.enabled),
     ]);
-    put([on(linear_framebuffer), 0.0, 0.0, 0.0]);
+    put([on(linear_framebuffer), glint, 0.0, 0.0]);
     for chunk in frame.reach.chunks(4).chain(frame.bright.chunks(4)) {
         put([chunk[0], chunk[1], chunk[2], chunk[3]]);
     }
@@ -713,7 +731,10 @@ pub fn page_is_light(luma: f32, threshold: f32, was_light: bool) -> bool {
 pub fn draws_anything(config: &GlowConfig) -> bool {
     config.enabled
         && ((config.glow.enabled && config.glow.intensity > 0.0)
-            || (config.dot_matrix.enabled && config.dot_matrix.opacity > 0.0))
+            || (config.dot_matrix.enabled
+                && (config.dot_matrix.opacity > 0.0
+                    || (config.dot_matrix.adaptive_contrast
+                        && config.dot_matrix.opacity_on_light > 0.0))))
 }
 
 #[cfg(test)]
@@ -724,8 +745,8 @@ mod tests {
         json!({
             "enabled": true,
             "colors": { "primary": "#236F7A", "secondary": "#91CFD7", "ambient": "#103E48", "dots": "#E7EEF0", "dots_on_light": "#236F7A", "highlight": "#F6F8F7" },
-            "glow": { "enabled": true, "intensity": 0.75, "blur_radius": 40, "spread": 100 },
-            "dot_matrix": { "enabled": true, "size": 1.2, "spacing": 6, "opacity": 0.35, "adaptive_contrast": true, "light_threshold": 0.6 },
+            "glow": { "enabled": true, "intensity": 1, "blur_radius": 48, "spread": 160 },
+            "dot_matrix": { "enabled": true, "size": 1.4, "spacing": 6, "opacity": 0.4, "opacity_on_light": 0.4, "adaptive_contrast": true, "light_threshold": 0.6 },
             "animation": { "flow_duration_ms": 6000, "breathing_duration_ms": 3000, "fade_in_ms": 500, "fade_out_ms": 700, "organic_motion": true },
             "respect_reduced_motion": true
         })
@@ -752,7 +773,7 @@ mod tests {
             "enabled": false,
             "colors": { "primary": "#112233", "secondary": "#445566", "ambient": "#778899", "dots": "#AABBCC", "dots_on_light": "#223344", "highlight": "#DDEEFF" },
             "glow": { "enabled": false, "intensity": 0.5, "blur_radius": 12, "spread": 240 },
-            "dot_matrix": { "enabled": false, "size": 2, "spacing": 10, "opacity": 0.2, "adaptive_contrast": false, "light_threshold": 0.45 },
+            "dot_matrix": { "enabled": false, "size": 2, "spacing": 10, "opacity": 0.2, "opacity_on_light": 0.7, "adaptive_contrast": false, "light_threshold": 0.45 },
             "animation": { "flow_duration_ms": 9000, "breathing_duration_ms": 4000, "fade_in_ms": 0, "fade_out_ms": 1200, "organic_motion": false },
             "respect_reduced_motion": false
         });
@@ -813,7 +834,10 @@ mod tests {
             &json!({"dot_matrix": {"size": 6, "spacing": 7}}),
             &mut warnings,
         );
-        assert_eq!(parsed.dot_matrix.size, 1.2);
+        assert_eq!(
+            parsed.dot_matrix.size,
+            GlowConfig::default().dot_matrix.size
+        );
         assert_eq!(parsed.dot_matrix.spacing, 6.0);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let mut warnings = Vec::new();
@@ -1014,9 +1038,9 @@ mod tests {
         assert_eq!(u[26], config.glow.blur_radius * 2.0);
         assert_eq!(u[27], 1.0);
         // Dots: radius, spacing, opacity.
-        assert!((u[28] - 1.2).abs() < 1e-6);
+        assert!((u[28] - config.dot_matrix.size).abs() < 1e-6);
         assert_eq!(u[29], 12.0);
-        assert!((u[30] - 0.35).abs() < 1e-6);
+        assert!((u[30] - config.dot_matrix.opacity).abs() < 1e-6);
         assert_eq!(u[32], 0.0);
         assert_eq!(u[36], frame.reach[0]);
         assert_eq!(u[36 + POINTS], frame.bright[0]);
@@ -1024,7 +1048,7 @@ mod tests {
         config.glow.enabled = false;
         let half = uniform(&config, &frame, 0.5, [0.0; 4], 1.0, true, false);
         assert!((half[24] - config.glow.intensity * 0.5).abs() < 1e-6);
-        assert!((half[30] - 0.35 * 0.5).abs() < 1e-6);
+        assert!((half[30] - config.dot_matrix.opacity * 0.5).abs() < 1e-6);
         assert_eq!(half[27], 0.0);
         assert_eq!(half[32], 1.0);
     }
@@ -1036,6 +1060,12 @@ mod tests {
         config.glow.enabled = false;
         assert!(draws_anything(&config));
         config.dot_matrix.opacity = 0.0;
+        // Light pages still get dots at their own opacity.
+        assert!(draws_anything(&config));
+        config.dot_matrix.opacity_on_light = 0.0;
+        assert!(!draws_anything(&config));
+        config.dot_matrix.opacity_on_light = 0.5;
+        config.dot_matrix.adaptive_contrast = false;
         assert!(!draws_anything(&config));
         let off = GlowConfig {
             enabled: false,
@@ -1095,6 +1125,20 @@ mod tests {
         assert_eq!(light[20..24], rgba(config.colors.primary));
         // The halo body and rim keep their colors.
         assert_eq!(dark[4..16], light[4..16]);
+        // Dots: their own opacity on each kind of page, and on a light page they keep
+        // their color under the halo (glint 0) instead of turning toward the highlight.
+        assert_eq!(dark[33], 1.0);
+        assert_eq!(light[33], 0.0);
+        let mut tuned = config;
+        tuned.dot_matrix.opacity = 0.3;
+        tuned.dot_matrix.opacity_on_light = 0.8;
+        let dark = uniform(&tuned, &frame, 1.0, [0.0; 4], 1.0, false, false);
+        let light = uniform(&tuned, &frame, 1.0, [0.0; 4], 1.0, false, true);
+        assert!((dark[30] - 0.3).abs() < 1e-6);
+        assert!((light[30] - 0.8).abs() < 1e-6);
+        // The fade envelope scales the light-page opacity too.
+        let half = uniform(&tuned, &frame, 0.5, [0.0; 4], 1.0, false, true);
+        assert!((half[30] - 0.4).abs() < 1e-6);
         // Adaptive contrast off: a light page changes nothing.
         let mut fixed = config;
         fixed.dot_matrix.adaptive_contrast = false;
@@ -1108,11 +1152,23 @@ mod tests {
     fn s054_bad_threshold_falls_back() {
         let mut warnings = Vec::new();
         let parsed = GlowConfig::parse(
-            &json!({"dot_matrix": {"light_threshold": 1.5, "adaptive_contrast": "yes"}, "colors": {"dots_on_light": "dark"}}),
+            &json!({"dot_matrix": {"light_threshold": 1.5, "adaptive_contrast": "yes", "opacity_on_light": 1.2}, "colors": {"dots_on_light": "dark"}}),
             &mut warnings,
         );
         assert_eq!(parsed.dot_matrix, GlowConfig::default().dot_matrix);
         assert_eq!(parsed.colors.dots_on_light, AGENT_GLOW.dots_on_light);
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("dot_matrix.opacity_on_light"))
+        );
+        let mut warnings = Vec::new();
+        let parsed = GlowConfig::parse(
+            &json!({"dot_matrix": {"opacity_on_light": -0.1}}),
+            &mut warnings,
+        );
+        assert_eq!(parsed.dot_matrix.opacity_on_light, 0.4);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
     }
 }

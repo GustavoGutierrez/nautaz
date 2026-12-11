@@ -15,7 +15,8 @@ struct Glow {
     halo: vec4<f32>,
     // radius px, spacing px, alpha (opacity × fade), on.
     dot: vec4<f32>,
-    // x: 1 when the framebuffer is sRGB (linear blending).
+    // x: 1 when the framebuffer is sRGB (linear blending); y: how far the dots turn
+    // toward the highlight under the halo (0 over a light page: they keep their contrast).
     misc: vec4<f32>,
     reach: array<vec4<f32>, 8>,
     bright: array<vec4<f32>, 8>,
@@ -122,7 +123,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // Visible over the whole page (at `opacity` × 0.6), brightest under the halo.
     let dot_light = (0.6 + 0.4 * field) * (0.85 + 0.15 * jitter);
     let dot_a = clamp(u.dot.z * coverage * dot_light * u.dot.w, 0.0, 1.0);
-    let dot_color = mix(u.dots.rgb, u.highlight.rgb, field);
+    let dot_color = mix(u.dots.rgb, u.highlight.rgb, field * u.misc.y);
 
     var halo_rgb = color;
     var dot_rgb = dot_color;

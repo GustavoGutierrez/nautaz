@@ -60,6 +60,11 @@ Insights de rendimiento, errores con source maps y heap snapshots (spec 051), b�
   `credentials` y `handoff`.
 - El perfil `share` del informe también quita los fragmentos de código fuente y los nombres de
   archivo de las instantáneas del heap.
+- Brillo de actividad del agente (spec 054): valores por defecto más visibles (halo `intensity` 1,
+  `blur_radius` 48, `spread` 160; puntos `size` 1,4, `opacity` 0,4) y, en páginas claras, puntos
+  con su propia `dot_matrix.opacity_on_light` (0,4 por defecto, también en Ajustes) que ya no se
+  aclaran hacia el brillo bajo el halo, así que la rejilla se ve, discreta, también en páginas
+  blancas.
 
 ## [0.9.0] - 2026-12-09
 
