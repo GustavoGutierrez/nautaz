@@ -5,7 +5,7 @@
 //! ```text
 //! nautaz engines list
 //! nautaz engines install --from <engine.signed.json> [--pubkey K] [--yes]
-//! nautaz engines install chromium [--yes]                                  # downloads it (spec 059)
+//! nautaz engines install <engine>... [--yes]                               # downloads them (spec 059)
 //! nautaz engines rollback <engine> [--yes]
 //! nautaz engines verify [engine] [--build ID] [--pubkey K]
 //! nautaz engines remove <engine> [--build ID] [--yes]
@@ -19,7 +19,7 @@
 //! has to be signed by a release key of Nautaz; other keys are those of `nautaz update keygen`.
 //! Exit codes: 0 success, 1 refused or failed, 2 usage error.
 
-use crate::descriptor::{self, DESCRIPTOR_FILE, ENVELOPE_FILE};
+use crate::descriptor::{self, DESCRIPTOR_FILE, ENVELOPE_FILE, Role};
 use crate::files;
 use crate::install::{self, Environment, HealthTarget, InstallReport, Package, Phase};
 use crate::preferences::{self, Preferences};
@@ -37,7 +37,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: nautaz engines list
-       nautaz engines install chromium [--yes]
+       nautaz engines install <chromium|firefox>... [--yes]
        nautaz engines install --from <engine.signed.json> [--pubkey <key>] [--yes]
        nautaz engines rollback <engine> [--yes]
        nautaz engines verify [engine] [--build <id>] [--pubkey <key>]
@@ -138,10 +138,12 @@ pub fn execute(args: &[String], context: &mut Context<'_>) -> Outcome {
         }
         "install" => {
             args.allow(&["--from", "--pubkey", "--yes"], 0)?;
+            not_root(command)?;
             install_package(&args, context)
         }
         "rollback" => {
             args.allow(&["--yes"], 1)?;
+            not_root(command)?;
             rollback(&args, context)
         }
         "verify" => {
@@ -166,6 +168,39 @@ pub fn execute(args: &[String], context: &mut Context<'_>) -> Outcome {
         }
         _ => usage(format!("unknown engines command {command:?}")),
     }
+}
+
+/// `install <engine>... [--yes]`: the engines to download, each once, and the consent.
+pub fn published(args: &[String]) -> Option<(Vec<EngineName>, bool)> {
+    let (command, rest) = args.split_first()?;
+    let args = Args::parse(rest).ok()?;
+    args.allow(&["--yes"], usize::MAX).ok()?;
+    if command != "install" || args.positional.is_empty() {
+        return None;
+    }
+    let mut engines = Vec::new();
+    for name in &args.positional {
+        let engine = EngineName::parse(name)?;
+        if !engines.contains(&engine) {
+            engines.push(engine);
+        }
+    }
+    Some((engines, args.has("--yes")))
+}
+
+/// An engine belongs to the user that runs it: installed with `sudo` nobody would find it, and
+/// its test would run a browser as root.
+pub fn not_root(command: &str) -> Result<()> {
+    // SAFETY: plain syscall without arguments.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    Err(EngineError::new(
+        "ENGINE_AS_ITS_USER",
+        format!(
+            "engines are installed for each user and never run as root; repeat `nautaz engines {command}` as that user, without sudo"
+        ),
+    ))
 }
 
 fn supported(host: &Host) -> Result<()> {
@@ -358,6 +393,8 @@ fn list(context: &Context<'_>) -> Outcome {
     };
     Ok(json!({
         "dir": root.display().to_string(),
+        // `false`: Chromium does not start and Firefox runs with less isolation.
+        "userNamespaces": crate::sandbox::user_namespaces(),
         "engines": builds,
         "defaults": defaults_json(&preferences),
         "selected": {
@@ -371,7 +408,7 @@ fn install_package(args: &Args, context: &mut Context<'_>) -> Outcome {
     let envelope = PathBuf::from(args.required("--from")?);
     if envelope
         .extension()
-        .is_some_and(|extension| extension == "gz")
+        .is_some_and(|extension| extension == "gz" || extension == "xz")
     {
         return usage(
             "--from takes the signed descriptor (.signed.json); its archives are looked for next to it",
@@ -403,15 +440,33 @@ fn install_package(args: &Args, context: &mut Context<'_>) -> Outcome {
         args,
         context,
         &format!(
-            "Install {} {} signed by key {} in {} ({})?",
+            "Install {} {} signed by key {} in {} ({}){}?{}",
             descriptor.engine,
             descriptor.version,
             package.verified.key_id,
             root.display(),
-            parts.join(", ")
+            parts.join(", "),
+            license_url(&package)
+                .map_or_else(String::new, |url| format!(", under the licence at {url}")),
+            EngineName::parse(&descriptor.engine).map_or_else(String::new, notices)
         ),
     )?;
     install_previewed(&package, context)
+}
+
+/// What has to be said of an engine before installing it.
+pub fn notices(engine: EngineName) -> String {
+    [crate::notice(engine), crate::sandbox::notice(engine)]
+        .into_iter()
+        .flatten()
+        .map(|text| format!(" {text}"))
+        .collect()
+}
+
+/// Where the licence of an unmodified engine is published.
+fn license_url(package: &Package) -> Option<&str> {
+    let runtime = package.verified.descriptor.component(Role::Runtime);
+    runtime.license_url.as_deref()
 }
 
 /// What the window shows before installing. Without `key`, only a release of Nautaz. The caller keeps the [`Package`]: installing that
@@ -454,8 +509,6 @@ pub fn preview(
             value
         })
         .collect();
-    // The folder may not exist yet: its closest existing parent is on the same volume.
-    let volume = root.ancestors().find(|dir| dir.is_dir());
     let value = json!({
         "engine": descriptor.engine,
         "version": descriptor.version,
@@ -464,9 +517,10 @@ pub fn preview(
         "platform": descriptor.platform,
         "modes": descriptor.modes,
         "keyId": package.verified.key_id,
+        "licenseUrl": license_url(&package),
         "components": parts,
         "neededBytes": needed,
-        "freeBytes": volume.and_then(free_bytes),
+        "freeBytes": free_bytes(&root),
         "active": active,
         "dir": root.display().to_string(),
     });
@@ -626,10 +680,10 @@ fn default(args: &Args, context: &Context<'_>) -> Outcome {
     if engine.is_some() && unset {
         return usage("name an engine or use --unset, not both");
     }
-    let modes = match args.one("--mode")? {
-        None => Mode::ALL.to_vec(),
+    let asked = match args.one("--mode")? {
+        None => None,
         Some(text) => match Mode::parse(text) {
-            Some(mode) => vec![mode],
+            Some(mode) => Some(mode),
             None => return usage("--mode must be headless or desktop"),
         },
     };
@@ -641,21 +695,33 @@ fn default(args: &Args, context: &Context<'_>) -> Outcome {
             "defaults": defaults_json(&loaded?),
         }));
     }
+    let mut modes = asked.map_or(Mode::ALL.to_vec(), |mode| vec![mode]);
     if let Some(engine) = engine {
         let candidates = match Store::open(&root(context)?)? {
             Some(store) => store.candidates(&context.host)?,
             None => Vec::new(),
         };
-        for mode in &modes {
-            choose(Some(engine), &candidates, *mode).map_err(|error| {
-                if error.code == ENGINE_NOT_INSTALLED {
-                    not_installed(Some(engine))
-                } else {
-                    error
-                }
-            })?;
+        // Spec 056 (M12): without `--mode`, the modes this engine has; one that was asked for
+        // has to work.
+        let (fit, mut refused): (Vec<_>, Vec<_>) = modes
+            .iter()
+            .map(|mode| choose(Some(engine), &candidates, *mode).map(|_| *mode))
+            .partition(Result::is_ok);
+        modes = fit.into_iter().flatten().collect();
+        if modes.is_empty()
+            && let Some(Err(error)) = refused.pop()
+        {
+            return Err(match error.code {
+                ENGINE_NOT_INSTALLED => not_installed(Some(engine)).into(),
+                _ => error.into(),
+            });
         }
     }
+    let unchanged: Vec<&str> = Mode::ALL
+        .iter()
+        .filter(|mode| asked.is_none() && !modes.contains(mode))
+        .map(|mode| mode.as_str())
+        .collect();
     let mut preferences = match loaded {
         Ok(preferences) => preferences,
         Err(_) => {
@@ -680,6 +746,8 @@ fn default(args: &Args, context: &Context<'_>) -> Outcome {
     Ok(json!({
         "path": path.display().to_string(),
         "defaults": defaults_json(&preferences),
+        // The engine does not have these modes: they keep the default they had.
+        "unchanged": unchanged,
     }))
 }
 
@@ -722,8 +790,10 @@ fn sign(args: &Args) -> Outcome {
     Ok(json!({"signed": out.display().to_string(), "keyId": envelope.key_id}))
 }
 
-/// Bytes this user can still write where `path` is.
+/// Bytes this user can still write where the folder `path` is, or will be: its closest
+/// existing parent is on the same volume.
 pub fn free_bytes(path: &Path) -> Option<u64> {
+    let path = path.ancestors().find(|dir| dir.is_dir())?;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `path` is a valid C string and `stat` a zeroed plain struct the call fills.
     let stat = unsafe {

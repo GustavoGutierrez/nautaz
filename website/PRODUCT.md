@@ -49,7 +49,7 @@ as Claude Code (`claude mcp add nautaz -- nautaz mcp`).
 ## Capabilities and Constraints
 
 - Linux x86_64: verified with real Chromium (window, headless, packages .deb/tar.gz/AppImage,
-  signed offline updates).
+  signed updates the user approves).
 - Windows x86_64 and macOS Apple Silicon: packages are built in the release workflow but the
   browser engine reports `UNSUPPORTED_PLATFORM` (spec 034). Never imply they work.
 - PolyForm Strict License 1.0.0: free for noncommercial use, no redistribution or derivative works; commercial use needs a separate license. Releases are published on GitHub; no price is

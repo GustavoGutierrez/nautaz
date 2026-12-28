@@ -28,7 +28,8 @@ needed (`--connect-timeout SECS` or `NAUTAZ_CONNECT_TIMEOUT` changes it; `0` tur
 | `nautaz gherkin FEATURE` | Gherkin runner ([Gherkin](/docs/gherkin)). |
 | `nautaz connect`, `nautaz doctor` | Configure and check agents ([Connect your agent](/docs/connect)). |
 | `nautaz artifacts usage\|prune` | Disk usage and retention of screenshots, recordings and evidence. |
-| `nautaz update …` | Offline signed updates of the `tar.gz` bundle. |
+| `nautaz update …` | New versions, installed only when you approve them ([updates](/docs/installation#updates)). |
+| `nautaz engines …` | Install, check or remove Chromium in the [light package](/docs/installation#light-package). |
 
 `cli`, `mcp` and `gherkin` never start Chromium and never need a display.
 

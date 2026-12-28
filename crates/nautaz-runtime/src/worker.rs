@@ -279,7 +279,6 @@ fn run(
     let operations = executor.greeting().operations.clone();
     {
         let mut surface = space.shared.lock().unwrap();
-        surface.identity = executor.greeting().identity.clone();
         surface.open = true;
     }
     let _ = opened.send(Ok(json!({"space": space.id})));
@@ -768,7 +767,9 @@ impl Page {
         match text.filter(|text| !text.is_empty()) {
             Some(text) => {
                 let text = text.to_owned();
-                self.call(ExecutorRequest::Text { text }, CALL_TIMEOUT)?;
+                // Some engines press real keys, one after the other.
+                let typing = Duration::from_millis(text.chars().count() as u64);
+                self.call(ExecutorRequest::Text { text }, CALL_TIMEOUT + typing)?;
             }
             None if replace => self.key("Backspace")?,
             None => {}

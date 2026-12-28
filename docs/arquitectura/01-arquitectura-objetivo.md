@@ -202,6 +202,7 @@ Reglas (verificadas por `tests/architecture.rs`, no por convención):
 | `nautaz-update` | `ed25519-dalek`, `sha2`, `tar`, `flate2` (F46, hoja sin dependencias internas) | `cef`, `ureq`, `eframe`, `wgpu`, `nautaz-cef`, `nautaz-runtime`; nunca red |
 | `nautaz-download` | `nautaz-update` (puerto `fetch::Fetch`), `ureq` (spec 059: descarga `latest.json` y los archivos de una versión, solo HTTPS y solo de los orígenes de Nautaz) | `cef`, `eframe`, `wgpu`, `nautaz-engines`, `nautaz-runtime`; ni decide ni instala |
 | `nautaz-engines` | `nautaz-protocol`, `nautaz-update` (sobre firmado), `ed25519-dalek`, `sha2`, `tar`, `flate2` (specs 055 y 056: motores como paquetes firmados) | `cef`, `ureq`, `eframe`, `wgpu`, `nautaz-cef`, `nautaz-runtime`, `nautaz-interfaces`, `nautaz-desktop`; nunca red |
+| `nautaz-firefox` | `nautaz-protocol` (contrato de `executor`), `tungstenite` (WebSocket sin TLS ni async), `png`, `base64`, `url`, `libc` (spec 047: proceso aparte que maneja Firefox por WebDriver BiDi en loopback) | `cef`, `ureq`, `eframe`, `wgpu`, `gherkin`, `nautaz-runtime` y los demás crates de Nautaz |
 | `nautaz-import` | `nautaz-protocol`, `rusqlite` (bundled), `aes`/`cbc`/`pbkdf2`/`sha1`/`sha2`, `zbus` (Linux) (spec 017: lee perfiles de navegadores Chromium; hoja) | `cef`, `ureq`, `eframe`, `wgpu`, `gherkin`, `nautaz-cef`, `nautaz-runtime`; nunca red |
 | `nautaz` (bin) | todos | lógica de negocio propia |
 

@@ -232,7 +232,11 @@ pub fn daemon_call(
 
 /// Spec 057: a `capabilities` reply that says the daemon has no browser engine.
 pub(crate) fn says_no_engine(capabilities: &serde_json::Value) -> bool {
-    capabilities["browserAvailable"] == false || capabilities["engine"] == "none"
+    // `engine` only speaks of the one inside the daemon; others run in their own process.
+    match capabilities["browserAvailable"].as_bool() {
+        Some(available) => !available,
+        None => capabilities["engine"] == "none",
+    }
 }
 
 pub fn default_socket_path() -> Result<PathBuf, CommandError> {
@@ -242,6 +246,20 @@ pub fn default_socket_path() -> Result<PathBuf, CommandError> {
 #[cfg(test)]
 mod client_tag_tests {
     use super::*;
+
+    #[test]
+    fn n05_an_engine_that_runs_apart_is_an_engine() {
+        let says = |capabilities| says_no_engine(&capabilities);
+        assert!(says(
+            serde_json::json!({"engine": "none", "browserAvailable": false})
+        ));
+        assert!(says(serde_json::json!({"engine": "none"})));
+        assert!(!says(serde_json::json!({"engine": "cef"})));
+        // A base without Chromium that has another engine.
+        assert!(!says(
+            serde_json::json!({"engine": "none", "browserAvailable": true})
+        ));
+    }
 
     #[test]
     fn h04_a_handoff_wait_reads_for_its_own_timeout_plus_a_margin() {

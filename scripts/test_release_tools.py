@@ -10,6 +10,8 @@ import base64
 import hashlib
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -18,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import firefox_pin as fp  # noqa: E402
 import release_manifest as rm  # noqa: E402
 import release_notes as rn  # noqa: E402
 import update_manifest as um  # noqa: E402
@@ -180,6 +183,10 @@ class NotesTests(unittest.TestCase):
             "Two features, wrapped over two lines.\n\n### Added\n\n- One thing that is wrapped.\n  - nested",
         )
 
+    def test_unwrap_keeps_code_blocks_line_by_line(self):
+        block = "Run this:\n\n```bash\nnautaz engines install chromium\nnautaz engines list\n```\n\n"
+        self.assertEqual(rn.unwrap(block + "After\nit."), block + "After it.")
+
     def notes(self, version: str, es: str | None = CHANGELOG, latest: bool = False) -> str:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -206,6 +213,18 @@ class NotesTests(unittest.TestCase):
         self.assertIn("Windows x86_64", english)
         self.assertIn("serve", english)
         self.assertIn("ventana", spanish)
+
+    def test_from_0_12_0_the_notes_say_first_that_the_deb_has_no_browser(self):
+        changelog = CHANGELOG.replace("## [0.5.0]", "## [0.12.0] - 2027-01-02\n\nLight.\n\n## [0.11.0] - 2026-12-27\n\nX.\n\n## [0.5.0]")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in rn.FILES.values():
+                (Path(tmp) / name).write_text(changelog)
+            text = rn.notes("0.12.0", REPO, root=Path(tmp))
+            older = rn.notes("0.11.0", REPO, root=Path(tmp))
+        for part in text.split("\n---\n"):
+            self.assertIn("nautaz engines install chromium", part)
+            self.assertLess(part.index("0.12.0.**"), part.index("nautaz-base"))
+        self.assertNotIn("0.12.0", older)
 
     def test_releases_before_0_2_0_mention_no_windows_or_macos(self):
         text = self.notes("0.1.5")
@@ -239,6 +258,7 @@ class UpdateManifestTests(unittest.TestCase):
         self.tar(f"nautaz-{self.VERSION}-linux-x86_64.tar.gz")
         self.tar(f"nautaz-base-{self.VERSION}-linux-x86_64.tar.gz")
         self.engine(self.VERSION)
+        self.firefox()
 
     def tar(self, name: str) -> dict:
         with tarfile.open(self.dir / name, "w:gz") as archive:
@@ -272,6 +292,27 @@ class UpdateManifestTests(unittest.TestCase):
         path = self.dir / f"nautaz-engine-chromium-{self.VERSION}-linux-x86_64.signed.json"
         path.write_text(json.dumps(signed))
 
+    def firefox(self, **changed):
+        pin = fp.load()
+        mozilla = {"file": pin["file"], "size": pin["size"], "sha256": pin["sha256"], **changed}
+        payload = {
+            "engine": "firefox",
+            "version": pin["version"],
+            "nautazVersion": self.VERSION,
+            "platform": "linux-x86_64",
+            "components": [
+                {"role": "runtime", "contentSha256": "c" * 64, "archive": mozilla, "files": [{"path": "a", "size": 9}]},
+                {
+                    "role": "adapter",
+                    "contentSha256": "d" * 64,
+                    "archive": self.tar("nautaz-engine-firefox-adapter.tar.gz"),
+                    "files": [{"path": "a", "size": 1}],
+                },
+            ],
+        }
+        path = self.dir / f"nautaz-engine-firefox-{self.VERSION}-linux-x86_64.signed.json"
+        path.write_text(json.dumps(self.envelope("nautaz.engine.signed/v1", payload)))
+
     def build(self) -> dict:
         return um.build(self.VERSION, REPO, "2026-12-28T10:00:00Z", self.dir, NOTES, "0.11.0")
 
@@ -285,6 +326,51 @@ class UpdateManifestTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in engine["components"]], ["runtime-" + "a" * 32, "adapter-" + "b" * 32])
         self.assertEqual(engine["components"][0]["installedSize"], 7001)
         self.assertEqual(um.check(release, self.dir), release)
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "needs dpkg-deb")
+    def test_the_deb_says_how_much_it_takes_installed(self):
+        control = self.dir / "root" / "DEBIAN" / "control"
+        control.parent.mkdir(parents=True)
+        control.write_text(
+            "Package: nautaz\nVersion: 1\nArchitecture: amd64\nMaintainer: n <n@n.invalid>\n"
+            "Installed-Size: 40\nDescription: n\n"
+        )
+        package = self.dir / f"nautaz_{self.VERSION}_amd64.deb"
+        subprocess.run(["dpkg-deb", "--build", control.parent.parent, package], check=True, stdout=subprocess.DEVNULL)
+        shutil.rmtree(control.parent.parent)
+        self.assertEqual(self.build()["files"][0]["installedSize"], 40 * 1024)
+
+    def test_firefox_comes_from_mozilla_and_is_the_pinned_one(self):
+        release = self.build()
+        self.assertEqual([engine["engine"] for engine in release["engines"]], ["chromium", "firefox"])
+        runtime, adapter = release["engines"][1]["components"]
+        self.assertEqual(runtime["url"], fp.load()["url"])
+        self.assertTrue(runtime["url"].startswith("https://archive.mozilla.org/pub/firefox/releases/"))
+        self.assertEqual(runtime["installedSize"], 9)
+        self.assertIn(f"/v{self.VERSION}/", adapter["url"])
+        # Not among the files of the release, and nobody misses it.
+        self.assertFalse((self.dir / runtime["name"]).exists())
+        um.check(release, self.dir)
+        for change in ({"sha256": "0" * 64}, {"size": 1}, {"url": "https://archive.mozilla.org/pub/firefox/releases/x"}):
+            altered = json.loads(json.dumps(release))
+            altered["engines"][1]["components"][0].update(change)
+            with self.assertRaisesRegex(rm.ManifestError, "firefox.json"):
+                um.check(altered, self.dir)
+        self.firefox(sha256="0" * 64)
+        with self.assertRaisesRegex(rm.ManifestError, "is not the file"):
+            self.build()
+
+    def test_the_pin_only_accepts_the_address_of_its_version_at_mozilla(self):
+        good = json.loads(fp.PIN.read_text())
+        path = self.dir / "pin.json"
+        for change in ({"version": "1.0"}, {"url": good["url"].replace("mozilla.org", "evil.dev")}, {"sha256": "x"}):
+            path.write_text(json.dumps({**good, **change}))
+            with self.assertRaises(fp.PinError):
+                fp.load(path)
+        other = self.dir / good["url"].rsplit("/", 1)[1]
+        other.write_bytes(b"x")
+        with self.assertRaises(fp.PinError):
+            fp.check(other, fp.load())
 
     def test_a_missing_package_or_an_engine_of_another_version_fails(self):
         self.engine("0.11.0")

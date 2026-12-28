@@ -253,6 +253,25 @@ impl Store {
         only_these(&dir, &expected)
     }
 
+    /// Whether an installed component is as it was signed. It hashes every file; one that no
+    /// installed build names is only looked for.
+    pub fn component_intact(&self, id: &str) -> bool {
+        let Ok(registry) = self.registry() else {
+            return false;
+        };
+        let listed = registry.engines.iter().find_map(|(engine, entry)| {
+            entry.builds.iter().find_map(|(build, record)| {
+                let dir = self.build_dir(engine, &record.platform, build);
+                let descriptor = self.descriptor(&dir, record).ok()?;
+                descriptor.components.into_iter().find(|c| c.id() == id)
+            })
+        });
+        match listed {
+            Some(component) => self.verify_component(&component).is_ok(),
+            None => self.component_dir(id).is_dir(),
+        }
+    }
+
     /// Every listed file is there, regular and of its size. Cheap: runs at each start.
     pub fn check_sizes(&self, component: &Component) -> Result<()> {
         let dir = self.component_dir(&component.id());

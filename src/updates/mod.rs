@@ -28,6 +28,7 @@ pub use {files::Downloads, install::clean};
 #[cfg(feature = "window")]
 pub mod window;
 
+use nautaz_protocol::EngineName;
 use nautaz_update::fetch::Fetch;
 use nautaz_update::installed::{self, Copy, Facts, Variant};
 use nautaz_update::release::{self, DOWNLOAD_PAGE, Offer, Release, RemoteFile, VerifiedRelease};
@@ -96,12 +97,13 @@ pub struct Found {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub file: RemoteFile,
-    /// The Chromium that goes with the new version, if this copy has one installed.
-    pub engine: Option<EnginePlan>,
+    /// The engines of the new version, one for each that this copy has installed.
+    pub engines: Vec<EnginePlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnginePlan {
+    pub engine: EngineName,
     pub version: String,
     pub descriptor: RemoteFile,
     /// `(role, file)` of the parts not installed yet.
@@ -119,11 +121,44 @@ impl EnginePlan {
     pub fn disk_bytes(&self) -> u64 {
         self.missing.iter().map(|(_, file)| file.on_disk()).sum()
     }
+
+    /// `(host, bytes)` of each server the files come from, in order.
+    pub fn origins(&self) -> Vec<(String, u64)> {
+        let mut origins: Vec<(String, u64)> = Vec::new();
+        for file in self.files() {
+            let host = file.url.split('/').nth(2).unwrap_or_default();
+            match origins.iter_mut().find(|(known, _)| known == host) {
+                Some((_, bytes)) => *bytes += file.size,
+                None => origins.push((host.into(), file.size)),
+            }
+        }
+        origins
+    }
+
+    /// `Chromium (adapter)`: what of it is downloaded.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn summary(&self) -> String {
+        let parts: Vec<&str> = self.missing.iter().map(|(role, _)| role.as_str()).collect();
+        let parts = match parts.as_slice() {
+            [] => "already downloaded".into(),
+            parts => parts.join(" and "),
+        };
+        format!("{} ({parts})", self.engine.title())
+    }
+
+    fn describe(&self) -> Value {
+        json!({
+            "name": self.engine,
+            "version": self.version,
+            "download": self.missing.iter().map(|(role, _)| role).collect::<Vec<_>>(),
+            "reused": self.reused,
+        })
+    }
 }
 
 impl Plan {
     fn files(&self) -> impl Iterator<Item = &RemoteFile> {
-        std::iter::once(&self.file).chain(self.engine.iter().flat_map(EnginePlan::files))
+        std::iter::once(&self.file).chain(self.engines.iter().flat_map(EnginePlan::files))
     }
     pub fn download_bytes(&self) -> u64 {
         self.files().map(|file| file.size).sum()
@@ -175,6 +210,8 @@ impl Installation {
             this.engines = nautaz_engines::store::default_root(&env);
             // `sudo` may keep the user's HOME: root leaves nothing of its own there.
             if is_root() {
+                // And the engines are of each user: root neither reads nor writes them.
+                this.engines = None;
                 this.settings = Some(deb::STATE_DIR.into())
                     .map(|dir: PathBuf| dir.join(settings::SETTINGS_FILE));
                 this.cache = Some(Path::new(deb::STATE_DIR).join("downloads"));
@@ -233,7 +270,8 @@ impl Installation {
     }
 
     /// What `release` would download for this copy: always its own variant, and in the light
-    /// one also its Chromium, if it has one.
+    /// one also the engines it has, all of them: an engine only runs with its own version, so
+    /// a release that lacks one is not installed.
     pub fn plan(&self, release: &Release) -> Result<Plan> {
         let missing = |what: &str| {
             UpdateError::new(
@@ -246,26 +284,32 @@ impl Installation {
             .file_id()
             .ok_or_else(|| missing("file for this copy"))?;
         let file = release.file(id).ok_or_else(|| missing(id))?.clone();
-        let engine = if self.copy.variant() == Variant::Light && self.has_engine()? {
-            Some(self.engine_plan(release)?)
-        } else {
-            None
+        let installed = match self.copy.variant() {
+            Variant::Light => self.installed_engines()?,
+            _ => Vec::new(),
         };
-        Ok(Plan { file, engine })
+        let engines = installed
+            .into_iter()
+            .map(|engine| self.engine_plan(release, engine, false))
+            .collect::<Result<_>>()?;
+        Ok(Plan { file, engines })
     }
 
     #[cfg(unix)]
-    fn has_engine(&self) -> Result<bool> {
+    fn installed_engines(&self) -> Result<Vec<EngineName>> {
         let Some(store) = self.store()? else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         let registry = store.registry().map_err(engine_error)?;
-        Ok(registry.engines.contains_key("chromium"))
+        Ok(EngineName::ALL
+            .into_iter()
+            .filter(|engine| registry.engines.contains_key(engine.as_str()))
+            .collect())
     }
 
     #[cfg(not(unix))]
-    fn has_engine(&self) -> Result<bool> {
-        Ok(false)
+    fn installed_engines(&self) -> Result<Vec<EngineName>> {
+        Ok(Vec::new())
     }
 
     #[cfg(unix)]
@@ -276,14 +320,21 @@ impl Installation {
         }
     }
 
-    pub fn engine_plan(&self, release: &Release) -> Result<EnginePlan> {
+    /// `verify`: hash what is installed too, so a damaged part is downloaded again.
+    pub fn engine_plan(
+        &self,
+        release: &Release,
+        name: EngineName,
+        verify: bool,
+    ) -> Result<EnginePlan> {
         let platform = current_platform();
-        let engine = release.engine("chromium", &platform).ok_or_else(|| {
+        let engine = release.engine(name.as_str(), &platform).ok_or_else(|| {
             UpdateError::new(
                 "UPDATE_FILE_MISSING",
                 format!(
-                    "the release {} has no Chromium for {platform}",
-                    release.version
+                    "the release {} has no {} for {platform}",
+                    release.version,
+                    name.title()
                 ),
             )
         })?;
@@ -291,10 +342,12 @@ impl Installation {
         let store = self.store()?;
         #[cfg(unix)]
         let installed = |id: &str| {
-            store
-                .as_ref()
-                .is_some_and(|store| store.component_dir(id).is_dir())
+            store.as_ref().is_some_and(|store| {
+                store.component_dir(id).is_dir() && (!verify || store.component_intact(id))
+            })
         };
+        #[cfg(not(unix))]
+        let _ = verify;
         #[cfg(not(unix))]
         let installed = |_: &str| false;
         let (reused, missing): (Vec<_>, Vec<_>) = engine
@@ -302,6 +355,7 @@ impl Installation {
             .iter()
             .partition(|component| installed(&component.id));
         Ok(EnginePlan {
+            engine: name,
             version: engine.version.clone(),
             descriptor: engine.descriptor.clone(),
             missing: missing
@@ -349,10 +403,10 @@ impl Installation {
             #[cfg(unix)]
             Copy::Managed { root, .. } => not_as_root().or_else(|| no_permission(root)),
             #[cfg(unix)]
-            Copy::Deb => (!is_root()).then(|| Obstacle {
+            Copy::Deb { .. } => (!is_root() && !deb::can_ask()).then(|| Obstacle {
                 code: "UPDATE_NEEDS_ROOT",
-                message: "the Debian package belongs to the system; run this".into(),
-                command: Some("sudo nautaz update install".into()),
+                message: "the Debian package belongs to the system and here nothing can ask for permission; run this as root".into(),
+                command: Some("nautaz update install".into()),
             }),
             Copy::Unpacked { dir, .. } => Some(Obstacle {
                 code: "UPDATE_BY_HAND",
@@ -408,12 +462,10 @@ impl Installation {
         };
         if let Ok(plan) = &plan {
             value["downloadBytes"] = json!(plan.download_bytes());
-            value["engine"] = json!(plan.engine.as_ref().map(|engine| json!({
-                "name": "chromium",
-                "version": engine.version,
-                "download": engine.missing.iter().map(|(role, _)| role).collect::<Vec<_>>(),
-                "reused": engine.reused,
-            })));
+            let engines: Vec<Value> = plan.engines.iter().map(EnginePlan::describe).collect();
+            // `engine`: only Chromium, as 0.11.0 wrote it.
+            value["engine"] = json!(engines.iter().find(|it| it["name"] == "chromium"));
+            value["engines"] = json!(engines);
         }
         value
     }

@@ -214,15 +214,9 @@ const _: () = {
 /// Spec 056: `nautaz engines`. A build with CEF inside does not use separate engines.
 fn engines(args: &[String]) -> i32 {
     #[cfg(all(unix, not(feature = "cef-engine")))]
-    if let ["install", "chromium", rest @ ..] = args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-        && matches!(rest, [] | ["--yes"])
-    {
+    if let Some((engines, yes)) = nautaz_engines::cli::published(args) {
         // Spec 059: the only command here that uses the network.
-        return crate::updates::engine::run(!rest.is_empty());
+        return crate::updates::engine::run(&engines, yes);
     }
     #[cfg(all(unix, not(feature = "cef-engine")))]
     return nautaz_engines::cli::run(args, env!("CARGO_PKG_VERSION"), &engine_health);
@@ -230,7 +224,7 @@ fn engines(args: &[String]) -> i32 {
     {
         let _ = args;
         let message = if cfg!(feature = "cef-engine") {
-            "this Nautaz includes Chromium: `nautaz engines` is for the base package, which has no engine"
+            "this Nautaz includes Chromium and cannot install other engines: `nautaz engines` is for a Nautaz without one inside: the Debian package or nautaz-base"
         } else {
             "there are no separate engine packages for this system"
         };
@@ -249,11 +243,14 @@ pub(crate) fn engine_health(
     target: &nautaz_engines::install::HealthTarget,
 ) -> nautaz_engines::Result<()> {
     let checked = match target.execution {
-        nautaz_engines::descriptor::Execution::Embedded => nautaz_interfaces::engine_health::check(
-            &target.entrypoint,
-            &target.runtime,
-            &target.work,
-        ),
+        nautaz_engines::descriptor::Execution::Embedded => {
+            nautaz_engines::sandbox::check(nautaz_protocol::EngineName::Chromium)?;
+            nautaz_interfaces::engine_health::check(
+                &target.entrypoint,
+                &target.runtime,
+                &target.work,
+            )
+        }
         nautaz_engines::descriptor::Execution::Executor => {
             let launch = crate::engines::installed::candidate(target);
             nautaz_interfaces::engine_health::check_executor(launch, &target.work)
@@ -342,6 +339,7 @@ fn hand_off(
     let Some(prepared) = prepared else {
         return Ok(());
     };
+    nautaz_engines::sandbox::check(EngineName::Chromium).map_err(failed)?;
     let base = std::env::current_exe()
         .map_err(|error| CommandError::new("ENGINE_START_FAILED", error.to_string()))?;
     Err(failed(prepared.exec(std::env::args_os().skip(1), &base)))

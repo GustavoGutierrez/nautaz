@@ -157,6 +157,12 @@ pub mod installed {
             };
             let store = store().map_err(failed)?.ok_or_else(missing)?;
             let build = build.ok_or_else(missing)?;
+            static TOLD: Once = Once::new();
+            TOLD.call_once(|| {
+                if let Some(notice) = nautaz_engines::sandbox::notice(engine) {
+                    eprintln!("{notice}");
+                }
+            });
             let prepared = prepare_executor(&store, &self.host, engine, build).map_err(failed)?;
             Ok(Launch {
                 engine,
@@ -164,10 +170,7 @@ pub mod installed {
                 args: Vec::new(),
                 library_dir: Some(prepared.runtime.clone()),
                 env: Vec::new(),
-                identity: self
-                    .list()
-                    .into_iter()
-                    .find(|it| it.name == engine && it.build == build),
+                identity: Some(prepared.identity.clone()),
                 keep: Some(Box::new(prepared.into_lease())),
             })
         }

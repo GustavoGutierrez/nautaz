@@ -114,32 +114,37 @@ class Publisher:
         return self.work / name
 
     def prepare(self, packages, appimage=None):
-        """The release folder of `packages`, with its engine signed and its AppImage."""
-        engine, = packages.glob("nautaz-engine-chromium-*.engine.json")
-        version = json.loads(engine.read_text())["nautazVersion"]
+        """The release folder of `packages`, with its engines signed and its AppImage."""
+        engines = list(packages.glob("nautaz-engine-*.engine.json"))
+        version, = {json.loads(engine.read_text())["nautazVersion"] for engine in engines}
         folder = self.work / f"release-{version}"
         folder.mkdir()
+        # In the release workflow `packages` has the real AppImage: the stand-in never replaces it
+        # there, nor is it written through a link to it.
+        image = f"nautaz-{version}-x86_64.AppImage"
         for path in packages.iterdir():
-            if path != engine:
+            if path not in engines and path.name not in (image, f"{image}.sha256"):
                 (folder / path.name).symlink_to(path)
-        signed = folder / engine.name.replace(".engine.json", ".signed.json")
-        self.nautaz("engines", "sign", engine, "--key", f"{self.key}.key.json", "--out", signed)
-        image = folder / f"nautaz-{version}-x86_64.AppImage"
-        image.write_bytes(appimage or b"not built here")
-        image.chmod(0o755)
+        for engine in engines:
+            signed = folder / engine.name.replace(".engine.json", ".signed.json")
+            self.nautaz("engines", "sign", engine, "--key", f"{self.key}.key.json", "--out", signed)
+        (folder / image).write_bytes(appimage or b"not built here")
+        (folder / image).chmod(0o755)
         return version, folder
 
     def unsigned(self, version, folder):
         out = self.work / f"release-{version}.unsigned.json"
         subprocess.run([sys.executable, "-B", str(ROOT / "scripts/update_manifest.py"), "build", "--version", version,
                         "--dir", str(folder), "--repo", REPO, "--published", PUBLISHED, "--min-compatible", "0.10.0",
-                        "--out", str(out)], check=True, capture_output=True)
+                        "--out", str(out)], check=True, stdout=subprocess.DEVNULL)
         return out
 
     def sign(self, shelf, version, folder, key=None, change=None):
         """The bytes of a signed latest.json whose files are on `shelf`."""
         plain = self.unsigned(version, folder)
         text = plain.read_text().replace(f"https://github.com/{REPO}/releases/download", shelf.base)
+        # Firefox comes from another server (spec 047); a debug build only knows this one.
+        text = text.replace("https://archive.mozilla.org", shelf.base)
         if change:
             document = json.loads(text)
             change(document)

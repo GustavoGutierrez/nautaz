@@ -84,9 +84,10 @@ fn a05_cancelling_goes_back_to_the_offer_and_a_refused_permission_says_so() {
 fn a03_the_size_and_the_engine_are_said_before_approving() {
     let lines = |extra| offer(extra).lines(Locale::Es);
     assert_eq!(lines(json!({}))[0], "Descarga 1,0 MB.");
-    let whole = lines(json!({"engine": {"download": ["runtime", "adapter"]}}));
+    let whole =
+        lines(json!({"engines": [{"name": "chromium", "download": ["runtime", "adapter"]}]}));
     assert!(whole[0].contains("Incluye el Chromium"), "{whole:?}");
-    let adapter = lines(json!({"engine": {"download": ["adapter"]}}));
+    let adapter = lines(json!({"engines": [{"name": "firefox", "download": ["adapter"]}]}));
     assert!(adapter[0].contains("se reutiliza"), "{adapter:?}");
     let asks = lines(json!({"install": {"ready": true, "asksPassword": true}}));
     assert!(asks[1].contains("permiso"), "{asks:?}");

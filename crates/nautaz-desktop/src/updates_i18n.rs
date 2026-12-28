@@ -26,15 +26,19 @@ strings! {
     UpToDate: "Tienes la última versión ({n}).", "You have the latest version ({n}).";
     Installed: "Versión instalada: {n}", "Installed version: {n}";
 
+    // From the Debian package that had Chromium inside.
+    LostChromium: "El paquete .deb ya no trae Chromium dentro: se instala aparte en «Motores web» y se actualiza con Nautaz. Tus ajustes y perfiles se conservan.",
+        "The .deb package no longer has Chromium inside: it is installed apart in “Web engines” and updated with Nautaz. Your settings and profiles are kept.";
+
     TitleAvailable: "Hay una versión nueva de Nautaz", "There is a new version of Nautaz";
     TitleInstalling: "Actualizando Nautaz", "Updating Nautaz";
     TitleReady: "Nautaz se ha actualizado", "Nautaz has been updated";
     TitleFailed: "No se pudo actualizar Nautaz", "Nautaz could not be updated";
     Download: "Descarga {n}.", "It downloads {n}.";
-    WithEngine: "Incluye el Chromium de la versión nueva.",
-        "It includes the Chromium of the new version.";
-    WithAdapter: "Incluye el adaptador de Chromium; el navegador ya instalado se reutiliza.",
-        "It includes the Chromium adapter; the browser already installed is reused.";
+    WithEngine: "Incluye el {n} de la versión nueva.",
+        "It includes the {n} of the new version.";
+    WithAdapter: "Incluye el adaptador de {n}; el navegador ya instalado se reutiliza.",
+        "It includes the {n} adapter; the browser already installed is reused.";
     KeepsWorking: "Puedes seguir trabajando mientras se instala.",
         "You can keep working while it installs.";
     AsksPassword: "El sistema te pedirá permiso para cambiar el paquete.",

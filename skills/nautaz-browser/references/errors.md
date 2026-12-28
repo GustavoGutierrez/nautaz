@@ -14,7 +14,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `INVALID_ARGUMENT` ✓ | Value out of range or inconsistent (limits, `x`/`y` vs `ref`, `select` value+label, snapshot `scope` not found: message `SCOPE_NOT_FOUND: <sel>`) | Fix the params using `commands.md` limits |
 | `COMMAND_ERROR` ✓ | Generic: serde errors (unknown field/method, missing `params`), `Unknown space`, `Maximum 8 live/closing spaces`, `Only HTTP(S) without credentials`, `ENGINE_UNAVAILABLE: …` (stdin loop of a build without an engine) | Read the message. Unknown space → `space.list`. Space limit → close spaces. Engine unavailable → build with `--features cef-engine` |
 | `UNSUPPORTED_ACTION` | Feature not compiled in or not available on this platform (e.g. `crux` without the feature) | Use a build/platform that supports it |
-| `ENGINE_NOT_INSTALLED` ✓ | The daemon runs but this build has no browser engine, and the command needs one; nothing was changed. Also `serve --require-engine` without a matching engine | Do not retry. Tell the user to install Chromium (`nautaz engines install chromium`, Linux) and restart Nautaz, or the full Nautaz package. `capabilities.commands` lists what works meanwhile |
+| `ENGINE_NOT_INSTALLED` ✓ | The daemon runs but this build has no browser engine, and the command needs one; nothing was changed. Also `serve --require-engine` without a matching engine | Do not retry. Tell the user the command in `suggestedCommand` (Linux; the `.deb` has no browser since 0.12.0), without `sudo`: Chromium also needs a restart, Firefox does not. `capabilities.commands` lists what works meanwhile |
 | `ENGINE_NOT_SELECTED` | Engines are installed, none is Chromium and nobody chose one; the message lists them. No space was opened | Pass `engine`, or ask the user for a default |
 | `ENGINE_UNKNOWN` | No engine has that name | `chromium`, `firefox`, `webkit` or `servo` |
 | `ENGINE_MISMATCH` | The named space runs another engine or build | Another name, or close that space |
@@ -22,9 +22,13 @@ timed-out mutation as possibly applied (inspect the page).
 | `ENGINE_WORKER_BUSY` | Another command of that space is still running | Wait for it or `cancel` it |
 | `ENGINE_WORKER_EXITED`, `ENGINE_WORKER_TIMEOUT` | The engine's process died, or did not answer and was closed. Only its space is lost. `effectsMayHaveApplied`: the action may have happened | Close the space, open another and check the effect before repeating |
 | `ENGINE_START_FAILED`, `ENGINE_IPC_INCOMPATIBLE` | The engine did not start, or speaks another contract version. No space was opened | Tell the user: reinstall the engine of this Nautaz version |
-| `ENGINE_PLATFORM_UNSUPPORTED` | Not available on this platform or in this package | Use Chromium |
+| `ENGINE_PLATFORM_UNSUPPORTED` | Not available on this platform or in this package (Firefox needs the Linux `.deb` or light package) | Use Chromium |
+| `ENGINE_MODE_UNSUPPORTED` | The engine has no such mode: Firefox is never the default of the window | Use it for `headless`, or ask for it per space |
 | `ENGINE_VERSION_MISMATCH` | The installed engine belongs to another Nautaz version; the message names both, and says when only the small adapter package is needed. Nothing was started | Tell the user to install the engine of this Nautaz version |
 | `ENGINE_RUNTIME_MISSING` | `engines install` found the adapter but not the runtime it was signed for, neither installed nor next to the descriptor; the message names the file. Nothing was installed | The user puts that file next to the descriptor and repeats |
+| `ENGINE_DEPENDENCY_MISSING` | The engine starts but the system lacks libraries; the message names all of them. Nothing was installed | The user installs them (`apt`) and repeats |
+| `ENGINE_SANDBOX_UNAVAILABLE` | The system does not let this copy of Nautaz start Chromium with its sandbox (light `.tar.gz` on Ubuntu 24.04). Nothing was started | Never suggest `--no-sandbox` or a `sysctl`: tell the user to install the `.deb`, as the message says |
+| `ENGINE_AS_ITS_USER` | `engines` was run as root; engines belong to the user who runs Nautaz | The same command without `sudo` |
 | `ENGINE_NO_PREVIOUS` | `engines rollback` with no earlier build kept | Nothing to go back to |
 | `ENGINE_IN_USE` | `engines remove` (or replacing a build) while a Nautaz runs with it | The user closes that Nautaz first |
 | `ENGINE_SIGNATURE_INVALID`, `ENGINE_HASH_MISMATCH`, `ENGINE_PACKAGE_INVALID` | The engine package is unsigned, signed with another key, altered or truncated; nothing was installed | Do not work around it: the user gets the package again from its publisher |
@@ -202,6 +206,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `SOCKET_INSECURE_DIR` | Socket dir is not private | Use a 0700 directory |
 | `CLI_INVALID_RESPONSE` | Empty/non-JSON daemon reply | Check daemon stderr (`NAUTAZ_LOG=info`) |
 | `DAEMON_ERROR` | Error without a code (fallback) | Read the message |
+| `WINDOW_GRAPHICS_UNAVAILABLE` | There is a screen but no OpenGL or Vulkan driver | The user installs the packages in the message, or uses `serve`, which needs none |
 | `DISPLAY_REQUIRED` | Display mode or desktop window without `DISPLAY` | Use `--headless` / `serve` |
 | `NO_DESKTOP` ✓ | `handoff` request without a Nautaz window (nobody could take control) (`layout` only reports it as `reason`, never an error) | Ask the user to open the window, or (only if they will use the CLI) `allowHeadless:true`: they return it with `nautaz cli handoff '{"space":"SP","action":"return"}'` |
 | `PROFILE_BUSY` | Persistent profile locked by a live process, or (spec 042-B) a QA profile already open in another space of this or another Nautaz process | Close that space, or use another profile or the running daemon |
@@ -257,7 +262,7 @@ daemon). Each failing step in the JSON report has `code` and redacted `details`.
 `UNSUPPORTED_PLATFORM`. These are release-engineering errors: report them, never bypass a
 signature or downgrade check. Rules table in `docs/release-linux.md`.
 
-`nautaz update check`/`install` and `nautaz engines install chromium` (spec 059); the installed
+`nautaz update check`/`install` and `nautaz engines install ENGINE` (spec 059); the installed
 version keeps working after any of them:
 
 | Code | Meaning |
@@ -265,7 +270,7 @@ version keeps working after any of them:
 | `UPDATE_NOT_PUBLISHED`, `UPDATE_OFFLINE`, `UPDATE_SERVER` | No release published, no connection, or the server failed. Try later |
 | `UPDATE_ORIGIN` | A file or a redirect points outside the expected servers; refused |
 | `RELEASE_INVALID`, `RELEASE_OLDER_THAN_SEEN` | The signed release is malformed, or older than one already seen; refused |
-| `UPDATE_NEEDS_ROOT`, `UPDATE_AS_ITS_USER`, `UPDATE_NO_PERMISSION` | Wrong user for this copy; the message has the exact command |
+| `UPDATE_NEEDS_ROOT`, `UPDATE_AS_ITS_USER`, `UPDATE_NO_PERMISSION` | Wrong user, or nobody to give permission (no terminal nor desktop); the message has the exact command. With the `.deb` it is `nautaz update install` without `sudo` |
 | `UPDATE_BY_HAND`, `UPDATE_TOO_OLD`, `UPDATE_FILE_MISSING` | This copy cannot update itself; the message has the page or the command |
 | `UPDATE_DISK_FULL`, `UPDATE_IO` | Not enough space (checked before downloading), or a file problem |
 | `UPDATE_TEST_FAILED`, `UPDATE_PACKAGE_FAILED` | The new version did not pass its test, or `apt` refused it |

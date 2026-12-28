@@ -11,6 +11,58 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
+**Si usas el `.deb` en Linux, lee esto antes de actualizar.** Desde esta versión el `.deb` no
+incluye navegador. Después de actualizar, ejecuta esto una vez, sin `sudo`, o pulsa «Instalar
+Chromium» en la ventana:
+
+```bash
+nautaz engines install chromium
+```
+
+Hasta entonces Nautaz arranca, pero abrir una página responde `ENGINE_NOT_INSTALLED` con esa orden.
+Tus ajustes, perfiles, evidencias y rutas (`/usr/bin/nautaz`, `/opt/nautaz`) siguen igual. En un
+servidor, añade la orden a tu instalación, una vez por cada usuario que ejecute Nautaz. El `tar.gz`
+completo, el AppImage, Windows y macOS siguen incluyendo Chromium.
+
+### Añadido
+
+- El navegador Firefox como segundo motor para pruebas sin ventana, en Linux x86_64 con el `.deb`
+  o el `tar.gz` ligero (specs 047 y 056): `nautaz engines install firefox` o «Ajustes › Motores web». Se descarga
+  de Mozilla, sin modificar (93 MB), se comprueba archivo por archivo con la firma de Nautaz y se
+  prueba con una página real antes de usarlo. Se pide con `--engine firefox`,
+  `space.create {engine}` o como predeterminado de `serve`. Admite 12 órdenes (navegar, clic,
+  escribir, buscar, comprobar, capturar…), nunca recibe credenciales ni cookies, y su panel en la
+  ventana muestra la última captura, no la página en directo. Chromium sigue siendo el recomendado.
+- `nautaz engines install chromium firefox` instala varios motores con una sola pregunta.
+
+### Cambiado
+
+- El `.deb` de Linux es ahora el Nautaz ligero, sin navegador (spec 055): 18,6 MB en vez de 207 MB.
+  Cada usuario instala Chromium, Firefox o los dos, sin root, en su propia carpeta. Las bibliotecas
+  que necesitan los navegadores son paquetes recomendados: un `apt install` normal las trae, y con
+  `--no-install-recommends` la instalación del motor nombra las que faltan.
+- En Ubuntu 24.04 los navegadores instalados así conservan todo su sandbox, gracias al perfil de
+  AppArmor del `.deb`. Con el `tar.gz` ligero, que no tiene perfil, Nautaz no instala Chromium allí
+  y dice que uses el `.deb`; Firefox funciona con un sandbox reducido y lo avisa.
+- Con el `.deb`, ejecuta `nautaz update install` sin `sudo`. Descarga y prueba todo, también los
+  motores, y pide permiso solo para sustituir el paquete.
+- `nautaz engines install` no se puede ejecutar como root: los motores son del usuario que los usa.
+- `nautaz update install` actualiza todos los motores instalados y descarga solo lo que cambia.
+- Cuando falta un motor, el error dice cómo instalar ese (`suggestedCommand`), no siempre Chromium.
+
+### Corregido
+
+- `nautaz engines install <motor>` vuelve a descargar una pieza dañada; antes pedía el archivo a mano.
+- En un sistema sin controladores gráficos la ventana termina con un mensaje claro y los paquetes
+  que hay que instalar, no con un error interno.
+- Con el disco muy ocupado, `nautaz serve` podía terminar sin borrar su socket, y el arranque
+  siguiente fallaba con `SOCKET_STALE` (desde la 0.11.0).
+
+Firefox es una marca de la Mozilla Foundation en EE. UU. y otros países; Nautaz no está afiliado a
+Mozilla.
+
 ## [0.11.0] - 2026-12-27
 
 Nautaz ya no necesita un motor de navegador para arrancar: Chromium pasa a ser un paquete aparte, opcional y recomendado (specs 055, 056 y 057), y Nautaz avisa cuando hay una versión nueva y la instala cuando la apruebas (spec 059).

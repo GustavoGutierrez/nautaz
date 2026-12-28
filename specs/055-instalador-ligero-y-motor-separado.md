@@ -1,6 +1,6 @@
 # 055 — Instalador ligero y motor separado
 
-> **Estado:** in-progress — 2026-12-27 — orden aprobado por el usuario; en curso el nivel 1 en Linux: hechos el ejecutable base, que ya abre su propia ventana (E15), y Chromium como paquete instalado desde un archivo local. La fase 0 está hecha solo en su parte (a); D2 sigue abierta y no bloquea este bloque.
+> **Estado:** in-progress — 2026-12-27 — orden aprobado por el usuario; en curso el nivel 1 en Linux: hechos el ejecutable base, que ya abre su propia ventana (E15), y Chromium como paquete instalado desde un archivo local. 2026-12-28 — hecho en Linux el `.deb` ligero (E16–E18) y medido el sandbox en máquinas virtuales de Ubuntu 24.04 y 22.04 ([evidencia](#evidencia-del-deb-ligero-2026-12-28)); con ello quedan la parte (b) de la fase 0 y E09. La parte (c), el nivel 2 y D2 siguen abiertos. Sin publicar.
 
 > **Principio (decisión del usuario, 2026-12-27):** los cuatro motores son opcionales y Nautaz se inicia sin ninguno ([057](057-nautaz-sin-motor.md)). Chromium es el recomendado, nunca una dependencia obligatoria del núcleo.
 
@@ -63,7 +63,7 @@ Un motor instalado ocupa una carpeta por identidad (`<motor>-<versión>-<platafo
 
 | ID | Decisión | Propuesta |
 | --- | --- | --- |
-| D1 | Variante por defecto en la web | Mantener la completa por defecto; la ligera como opción para servidor, CI y clientes |
+| D1 | Variante por defecto en la web | **Decidida (2026-12-28):** la ligera. El `.deb` principal es el ligero desde la versión que incluya Firefox, y no hay `.deb` completo ([detalle](#deb-ligero-decisión-del-2026-12-28)) |
 | D2 | Alojamiento del motor | Publicar el runtime ya recortado en GitHub Releases, con una etiqueta por versión de CEF y reutilizable entre versiones de Nautaz. La distribución oficial de CEF es mucho mayor sin recortar (`libcef.so`: 1,4 GB frente a 465 MB) |
 | D3 | Ventana de la base | **Decidida por el principio:** ventana egui sin CEF. Si supera el tamaño de E01, se revisa el límite, no la independencia |
 | D5 | Dividir el paquete de Chromium en dos componentes, para cumplir E08 en el nivel 1 | Propuesta: runtime de CEF (~183 MB, cambia solo con la versión de CEF) y ejecutable de Nautaz con CEF (22,6 MB, cambia con cada versión). Una actualización sin cambio de CEF bajaría unos 32 MB con la base, en vez de unos 215 MB (medido el 2026-12-27 con los paquetes 0.10.0). **Decidida por el usuario (2026-12-27): se divide antes de publicar el formato.** Hecho el mismo día: 32,1 MB en vez de 214,9 MB |
@@ -72,10 +72,20 @@ Un motor instalado ocupa una carpeta por identidad (`<motor>-<versión>-<platafo
 
 0. **Spike en Linux, sin publicar nada.** (a) Ejecutar el binario actual con el runtime en otra carpeta y comprobar de dónde lee CEF `icudtl.dat`, los `.pak`, `locales` y `chrome-sandbox`. (b) Repetirlo en Ubuntu 24.04 con la restricción de AppArmor activa. (c) Prototipo de fotogramas por memoria compartida y medición de E10 con `bench/desktop_render.py`. Resultado: seguir, ajustar o descartar cada nivel.
 1. **Nivel 1 en Linux** (junto con las fases 2–4 de la 056): ejecutable base, `nautaz engines`, descriptor, `tar.gz` ligero y servidor (E01–E09, E11, E13, E14).
-2. **Ventana y `.deb`:** puerto de superficie en `nautaz-desktop` (E15) y primer arranque (E12). El `.deb` ligero instala el motor en una ruta del sistema para conservar `chrome-sandbox` setuid y el perfil AppArmor.
+2. **Ventana y `.deb`:** puerto de superficie en `nautaz-desktop` (E15) y primer arranque (E12). El `.deb` ligero no lleva motor: cada usuario lo instala en su carpeta y hereda el perfil de AppArmor del paquete ([evidencia](#evidencia-del-deb-ligero-2026-12-28)).
 3. **Windows:** ejecutable base propio y bootstrap de CEF dentro del paquete de motor, manteniendo la comprobación de versión. Requiere prueba en una máquina real.
 4. **macOS:** estudiar un `.app` base y un motor aparte. Mientras no se resuelvan firma, notarización y helpers (034), solo se publica el paquete completo.
 5. **Nivel 2**, solo si E10 lo aprueba: mover CEF a su proceso detrás del mismo puerto de superficie. Si crece, pasa a una spec propia.
+
+### `.deb` ligero: decisión del 2026-12-28
+
+El usuario decidió que el `.deb` principal sea el ligero, en la misma versión que Firefox, y descartó mantener un `.deb` completo (`nautaz-full`): Nautaz es un navegador para agentes y siempre tiene red. Esto sustituye a la parte de E01 que mantenía el paquete completo, solo para el `.deb`. El `tar.gz` completo, el AppImage, Windows y macOS no cambian en esa versión.
+
+| ID | Requisito | Criterio verificable |
+| --- | --- | --- |
+| E16 | `.deb` sin motor | `nautaz_<V>_amd64.deb` no contiene archivos de CEF, pesa ≤ 35 MB y sus dependencias no incluyen las que solo necesita Chromium sin avisar al instalar el motor |
+| E17 | Actualizar desde un `.deb` completo | Al pasar de la 0.10.0 o la 0.11.0, por `apt` o con el actualizador, se conservan configuración, perfiles y rutas (`/usr/bin/nautaz`, `/opt/nautaz`). La ventana ofrece instalar Chromium y `serve`, `cli` y `mcp` responden `ENGINE_NOT_INSTALLED` con la orden exacta. Las notas de la versión, la web (descarga, instalación, actualizaciones) y la skill `nautaz-browser` lo explican, y se publican con esa versión, no antes |
+| E18 | Sandbox con el `.deb` ligero | Chromium instalado aparte arranca con sandbox en Ubuntu 22.04 y 24.04 (E09). Se comprueba en una 24.04 real o en una máquina virtual: un contenedor no reproduce la restricción de AppArmor. No se publica sin esta prueba |
 
 ### Resultados del spike
 
@@ -125,7 +135,7 @@ Un motor instalado ocupa una carpeta por identidad (`<motor>-<versión>-<platafo
 - **Vuelta atrás:** `engines rollback` vuelve a la pareja anterior de la misma versión de Nautaz. Al volver a la base 0.10.0, esta usa su propia pareja sin más pasos.
 - **Límite:** si el CEF cambia entre dos versiones, se conservan dos *runtimes* (unos 577 MB más) mientras la pareja anterior siga guardada.
 
-**Pendiente:** Ubuntu 24.04 (E09), contenedores limpios, build con glibc 2.31 (la base compilada en 22.04 pide 2.34), CI, `.deb`, motor en una ruta del sistema, las opciones de E12 que dependen de la red o de otros motores, y nivel 2 (E10).
+**Pendiente:** nivel 2 (E10).
 
 ### Ventana sin Chromium: E15 (2026-12-27)
 
@@ -136,6 +146,55 @@ Un motor instalado ocupa una carpeta por identidad (`<motor>-<versión>-<platafo
 - **Reinicio:** al reiniciar desde un motor se cierran los procesos auxiliares de Chromium antes del `exec`; sin eso quedaban dos zombis mientras durase la ventana nueva.
 - **Coste de pintado:** sin diferencia apreciable. Seis pasadas por binario con `bench/desktop_render.py --animated 4`, antes y después del puerto: 59,9 y 59,5 fps en reposo, 0,92 ms de subida por fotograma en ambos y unas 120 subidas por segundo. Al redimensionar, 45 fps de mediana en ambos, con mucha variación (32–62).
 - **Regresiones:** `e2e_s3_engines055.py --window` 74/0/1 (el GAP pide `--next`), `e2e_s3_no_engine057.py` 54/0/0, `e2e_s2.py --headless`, `e2e_s2_mcp.py --headless` y nueve E2E de ventana en verde. Windows, solo comprobación de tipos con `cargo xwin check`: por defecto, `window` y `cef-check,desktop`. macOS no se ha compilado.
+
+## Evidencia del `.deb` ligero (2026-12-28)
+
+Máquinas virtuales con la imagen oficial de Ubuntu (`examples/e2e_s3_deb_vm055.py`): 24.04 con kernel 6.8 y la restricción de AppArmor activa, y 22.04 con kernel 5.15. Paquetes con claves desechables; los `.deb` completos son los publicados de la 0.10.0 y la 0.11.0.
+
+### Sandbox en Ubuntu 24.04: antes y después
+
+Leído de `/proc` en cada proceso, con una página abierta:
+
+| | Antes: motor en la carpeta del usuario, sin perfil | Con el perfil del `.deb` ligero |
+| --- | --- | --- |
+| Chromium | no arranca: el kernel niega el *user namespace* y Chromium aborta | *namespaces* propios de usuario, PID y red, `chroot`, seccomp en modo 2, `NoNewPrivs`, sin capacidades |
+| Firefox | arranca con menos aislamiento y **sin avisar**: seccomp y `NoNewPrivs`, pero sin *namespaces* ni `chroot` (`hasUserNamespaces: false`; el nivel sigue siendo 6) | *namespaces* propios de usuario y red, `chroot` y seccomp |
+| Etiqueta de AppArmor | `unconfined` | `nautaz (unconfined)` en todos los procesos |
+
+Con el perfil, el resultado es el mismo que en 22.04, donde no hace falta ninguno.
+
+### Opciones comparadas
+
+| Opción | Resultado |
+| --- | --- |
+| A. Perfil sobre la ruta de los motores en la carpeta de cada usuario | Funciona. **Descartada:** da `userns` a cualquier programa que se deje en esa ruta |
+| **B. Perfil sobre `/opt/nautaz/bin/nautaz`, heredado en el `exec`** | Funciona con los dos motores, también con `apparmor_restrict_unprivileged_unconfined=1`. **Elegida:** es la más estrecha de las que funcionan, porque solo nombra un archivo que únicamente root puede cambiar |
+| C. `chrome-sandbox` setuid en `/opt/nautaz` (`CHROME_DEVEL_SANDBOX`) | No funciona con esta versión de CEF, y a Firefox no le sirve |
+
+**Qué concede B:** `userns` a Nautaz y a todo lo que abra, incluido un motor firmado con otra clave que la persona acepte con `--pubkey`. El perfil de la 0.11.0 concedía lo mismo. Una 24.04 recién instalada ya lo permite a cualquier programa con `aa-exec -p chrome -- unshare -Urn`. No se cambia ningún `sysctl` ni se desactiva ningún sandbox.
+
+**Sin perfil** (el `tar.gz` ligero en 24.04): Chromium se rechaza antes de descargar, con `ENGINE_SANDBOX_UNAVAILABLE` y la solución (el `.deb`). Firefox se instala, y un aviso dice que está menos aislado.
+
+### Resultados
+
+| Prueba | Resultado |
+| --- | --- |
+| `e2e_s3_deb_vm055.py`, 24.04 | 65/0 |
+| `e2e_s3_deb_vm055.py`, 22.04 | 66/0 |
+| `smoke-linux-docker.sh` en 20.04, 22.04 y 24.04 limpios, con y sin `Recommends`, Chromium y Firefox | 11/0 en cada uno |
+| Regresiones: `updates059` (ligera, base, completa y AppImage simulado), `updates_ui`, `engines055`, `engines_firefox047`, `engines_ui`, `no_engine057` | 70/0, 25/0, 88/0, 84/0, 53/0, 54/0 |
+| `e2e_s3_updates_deb059.py`: el actualizador de la 0.11.0 pasa al `.deb` ligero | 20/0 |
+
+- **E16.** 18,6 MB frente a 206,6 MB del `.deb` completo 0.11.0. `Depends` son diez bibliotecas (C y X11/Wayland/xkb). Las de Chromium y Firefox van en `Recommends`: ponerlas en `Depends` obligaría a un servidor a instalar hasta 113 MB aunque no use ese motor. Sin ellas, la instalación de cada motor las nombra todas. Cifras por sistema en `docs/release-linux.md`.
+- **E17.** Desde la 0.10.0 y la 0.11.0 con `apt`, y desde la 0.11.0 con su propio actualizador: ajustes y perfil idénticos, ningún archivo de CEF en `/opt/nautaz`, un solo perfil de AppArmor, y `serve`, `cli` y `mcp` responden con la orden exacta. Volver al paquete completo funciona. `remove` y `purge` no tocan la carpeta del usuario.
+- **Actualizar con motores.** Todo se descarga, se verifica y se prueba antes de pedir permiso, motores incluidos ([orden](../docs/release-linux.md#deb-sin-navegador-spec-055)). Con cortes al probar, al instalar el motor y justo antes de sustituir el paquete, la versión en uso sigue abriendo páginas. Con `apt` a mano, `ENGINE_VERSION_MISMATCH` da la orden, que baja solo el adaptador. Root no escribió nada en la carpeta del usuario.
+
+**Límites**
+
+- El diálogo de contraseña de `pkexec` no se ha visto: en la máquina virtual una regla de polkit lo sustituye, y la ventana corre en una pantalla virtual.
+- Sin helper setuid, un sistema con `kernel.unprivileged_userns_clone=0` no puede usar Chromium desde el `.deb`. Allí queda el `tar.gz` completo con `install-sandbox.sh`.
+- La ventana de la 0.11.0 no puede avisar del cambio antes de actualizar, porque ya está publicada: lo dicen las notas de la versión.
+- La pareja anterior de cada motor ocupa disco hasta la siguiente actualización.
 
 ## TDD
 
@@ -159,7 +218,7 @@ Firma, catálogo, extracción, cortes y borrado se prueban en la 056.
 
 ## Dependencias y riesgos
 
-- **Sandbox (alto):** un motor en la carpeta del usuario no puede llevar `chrome-sandbox` setuid, y el perfil AppArmor actual apunta a `/opt/nautaz`. La fase 0 decide si la instalación por usuario es viable en 24.04 sin intervención de un administrador.
+- **Sandbox (alto):** un motor en la carpeta del usuario no puede llevar `chrome-sandbox` setuid, y el perfil AppArmor actual apunta a `/opt/nautaz`. Resuelto con el perfil del `.deb` ([evidencia](#evidencia-del-deb-ligero-2026-12-28)); sin administrador, en 24.04 Chromium no es viable.
 - **Cadena de suministro (alto):** descargar código ejecutable exige una clave de firma de producción y un procedimiento de rotación, resueltos en la [059](059-actualizacion-con-aprobacion.md); falta firmar en CI.
 - **Seguridad de Chromium:** el usuario puede quedarse con un motor antiguo. Nautaz solo arranca la versión que declara, por lo que actualizar la base debe avisar de la descarga pendiente.
 - **Rendimiento (nivel 2):** un espacio de 1280×800 produce unos 4 MB por fotograma; cuatro a 30 fps son unos 490 MB/s. Hace falta memoria compartida, no copiar por el socket.

@@ -25,6 +25,8 @@ pub const ENV_HANDOFF: &str = "NAUTAZ_ENGINE_HANDOFF";
 pub struct Prepared {
     pub engine: EngineName,
     pub build_id: String,
+    /// What the engine has to say of itself.
+    pub identity: EngineIdentity,
     pub source: Source,
     pub entrypoint: PathBuf,
     pub runtime: PathBuf,
@@ -203,6 +205,7 @@ fn lease_choice(
                 return Ok(Some(Prepared {
                     engine: choice.engine,
                     build_id: choice.build_id,
+                    identity: descriptor.identity(),
                     source: choice.source,
                     entrypoint,
                     runtime,

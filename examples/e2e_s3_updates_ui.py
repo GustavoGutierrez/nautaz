@@ -144,7 +144,7 @@ def body(options, world, check, windows):
     check("A04 and nothing was downloaded", shelf.downloaded() == [] and window.updates()["state"] == "available")
 
     # --- cancel -----------------------------------------------------------------------------
-    shelf.slow = 0.05
+    shelf.slow = 0.3  # The base must not be complete when it is cancelled: a verified file is kept.
     window.updates(install=True)
     report = wait_until(lambda: (lambda r: r if (r["fraction"] or 0) > 0.1 else None)(window.updates()), 30)
     check("A05 the download shows its progress", report and report["step"].startswith("Descargando"), report)
@@ -209,7 +209,7 @@ def body(options, world, check, windows):
         return
     known = window.call("capabilities")
     running = os.readlink(f"/proc/{window.process.pid}/exe")
-    adapter = json.loads(next(world.new.glob("*.engine.json")).read_text())["components"][-1]
+    adapter = json.loads(next(world.new.glob("nautaz-engine-chromium-*.engine.json")).read_text())["components"][-1]
     check("A08 with its own Chromium", known["engine"] == "cef" and f"adapter-{adapter['contentSha256'][:32]}" in running, running)
     window.updates(check=True)
     report = wait_until(lambda: (lambda r: None if r["checking"] else r)(window.updates()), 20)

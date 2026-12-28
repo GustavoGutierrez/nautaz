@@ -49,7 +49,7 @@ Use before bumping `version` in the root `Cargo.toml`, building a release or pac
 2. Classify the changes since that tag (`git log <tag>..develop --oneline`; `feat`/behaviour changes → MINOR, only `fix`/`docs`/`chore`/`refactor` → PATCH) with the table above.
 3. Edit root `Cargo.toml`, run `cargo update -p nautaz --offline`, commit both: `chore(release): bump version to X.Y.Z` (no AI attribution).
 4. Write the release notes (required): move `## [Unreleased]` of `CHANGELOG.md` and `CHANGELOG.es.md` to `## [X.Y.Z] - YYYY-MM-DD`, complete both from `git log <last tag>..develop` and the specs closed since, leave an empty `[Unreleased]`, then `python3 scripts/release_notes.py X.Y.Z --check` and read `python3 scripts/release_notes.py X.Y.Z --repo GustavoGutierrez/nautaz --latest-json`. Commit with the bump or as `docs(release): notes for X.Y.Z`.
-5. Build and verify per `docs/release-linux.md` («Subir la versión», «Build local para probar antes del PR»): the package name `nautaz_X.Y.Z_amd64.deb`, `dpkg-query -W nautaz` after install, the bundle `VERSION` file and MCP `serverInfo.version` must all report `X.Y.Z` (there is no `--version` flag: running `nautaz --version` opens the window).
+5. Build and verify per `docs/release-linux.md` («Subir la versión», «Build local para probar antes del PR»): the package name `nautaz_X.Y.Z_amd64.deb` (no browser inside; the script prints the command for its engine), `dpkg-query -W nautaz` after install, the bundle `VERSION` file and MCP `serverInfo.version` must all report `X.Y.Z` (there is no `--version` flag: running `nautaz --version` opens the window).
 
 ## Output Contract
 

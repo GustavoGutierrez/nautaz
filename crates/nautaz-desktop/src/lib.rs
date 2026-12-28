@@ -327,6 +327,8 @@ struct Presentation {
     prefs_reveal_agents: bool,
     /// Spec 053: `ui.view prefs {reveal:"handoff"}` scrolls to the notification switch.
     prefs_reveal_handoff: bool,
+    /// Spec 047: `ui.view prefs {reveal:"firefox"}` scrolls to that engine.
+    prefs_reveal_firefox: bool,
     prefs_focus_nav: bool,
     prefs_focus_about: bool,
     /// Spec 015: last failed Canopy menu action (shown in that space's menu).
@@ -654,6 +656,9 @@ impl Viewer {
             }
             if prefs.get("reveal").and_then(|v| v.as_str()) == Some("handoff") {
                 self.view.prefs_reveal_handoff = true;
+            }
+            if prefs.get("reveal").and_then(|v| v.as_str()) == Some("firefox") {
+                self.view.prefs_reveal_firefox = true;
             }
             if let Some(section) = prefs.get("section") {
                 match section.as_str().and_then(settings_nav::Section::parse) {
@@ -2164,7 +2169,15 @@ pub fn run(mut engine: WindowHost, inputs: WindowInputs) -> Result<(), String> {
     // Spec 057 (N08): a run of a project ends before this process does.
     library_port::finish_run();
     // The CEF host calls shutdown after this function returns.
-    result.map_err(|e| e.to_string())
+    result.map_err(|error| match error {
+        // The light packages only recommend the drivers (spec 055): a server does without.
+        eframe::Error::Wgpu(error) => format!(
+            "WINDOW_GRAPHICS_UNAVAILABLE: the window found no Vulkan or OpenGL driver ({error}). On \
+             Debian and Ubuntu: sudo apt install libegl1 libgl1-mesa-dri mesa-vulkan-drivers. \
+             `nautaz serve` works without them"
+        ),
+        error => error.to_string(),
+    })
 }
 
 /// Launch notes go to stderr only when `NAUTAZ_LOG` asks for info or more.

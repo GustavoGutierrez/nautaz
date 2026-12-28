@@ -1,4 +1,6 @@
 #!/bin/sh
+# Nautaz .deb postrm. The settings, profiles and engines of each user are in their home and
+# stay there: a package never deletes them.
 set -e
 profile_dst=/etc/apparmor.d/opt.nautaz.lib.nautaz.nautaz
 if [ "$1" = remove ] || [ "$1" = purge ]; then
@@ -8,5 +10,13 @@ if [ "$1" = remove ] || [ "$1" = purge ]; then
         fi
         rm -f "$profile_dst"
     fi
+    rm -f /var/lib/nautaz/replaced-full-package
+    if [ -d /var/lib/nautaz ]; then
+        rmdir --ignore-fail-on-non-empty /var/lib/nautaz
+    fi
+fi
+if [ "$1" = purge ]; then
+    # What `nautaz update` left of an interrupted update, of root only.
+    rm -rf /var/lib/nautaz-updates
 fi
 exit 0

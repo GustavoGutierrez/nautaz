@@ -519,7 +519,7 @@ def update_nautaz(t):
     status, _, err = nautaz("serve", "--headless", program=new)
     check("E08 the new base with the old adapter stops, and says only the adapter is needed",
           status == 1 and "ENGINE_VERSION_MISMATCH" in err and all(version in err for version in versions)
-          and "Only the small adapter package" in err, err)
+          and "nautaz engines install chromium (it downloads only the small adapter" in err, err)
     archive = t.args.next.resolve() / parts["adapter"]["archive"]["file"]
     signed = t.made.make("next", {"adapter": archive}, parts, **{k: v for k, v in descriptor.items() if k != "components"})
     check("E08 the runtime's archive is not there", len(list(signed.parent.glob("*.tar.gz"))) == 1)

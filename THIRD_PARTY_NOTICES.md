@@ -169,6 +169,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Navegador Firefox (spec 047)
+
+Nautaz no incluye ni redistribuye Firefox. Si el usuario lo pide, `nautaz engines install firefox` lo descarga de Mozilla (`archive.mozilla.org`), sin modificar, y lo ejecuta en un proceso aparte. Su licencia es la [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/); los avisos de sus componentes están en `about:license`, dentro del propio navegador, y su código fuente en <https://archive.mozilla.org/pub/firefox/releases/>. El adaptador `nautaz-firefox-executor` es de Nautaz y lleva su propio informe de licencias; descomprime el archivo de Mozilla `lzma-rust2` (Apache-2.0).
+
+Firefox is a trademark of the Mozilla Foundation in the U.S. and other countries; Nautaz is not affiliated with Mozilla.
+
 ## SQLite y crates de la spec 017
 
 `cookies import` (spec 017; también va en el ejecutable base sin motor) lee el almacén de cookies de los navegadores con `rusqlite` 0.43 y su SQLite empaquetado (`libsqlite3-sys` 0.40, feature `bundled`). SQLite es de dominio público (<https://sqlite.org/copyright.html>); `rusqlite`/`libsqlite3-sys` son MIT. El descifrado usa `aes`, `cbc`, `pbkdf2`, `hmac`, `sha1` y `sha2` (RustCrypto, MIT OR Apache-2.0) y el Secret Service se consulta con `zbus` 6 (MIT). El informe de licencias completo lo genera `scripts/third_party.py`.

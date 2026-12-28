@@ -1,6 +1,7 @@
 //! Spec 059: pure model of the update card (TDD): what a check answered, which card is shown,
 //! which step runs and what a failure means in words.
 
+use crate::engines_model::title;
 use crate::i18n::Locale;
 use crate::memory_ui::format_bytes;
 use crate::updates_i18n::{UpKey as K, tr_up, tr_up_n};
@@ -19,8 +20,9 @@ pub struct Offer {
     pub notes: [Option<String>; 2],
     pub page: String,
     pub download_bytes: Option<u64>,
-    /// `Some(true)`: Chromium is downloaded too; `Some(false)`: only its adapter.
-    pub engine: Option<bool>,
+    /// The engines that go with it: `true` if all of it is downloaded, `false` if only its
+    /// adapter is.
+    pub engines: Vec<(String, bool)>,
     pub asks_password: bool,
     pub blocked: Option<Blocked>,
 }
@@ -40,7 +42,6 @@ impl Offer {
             return None;
         }
         let install = &result["install"];
-        let engine = &result["engine"];
         Some(Self {
             current: text(&result["current"])?,
             latest: text(&result["latest"])?,
@@ -48,10 +49,16 @@ impl Offer {
             notes: [text(&result["notes"]["es"]), text(&result["notes"]["en"])],
             page: text(&result["page"])?,
             download_bytes: result["downloadBytes"].as_u64(),
-            engine: engine.is_object().then(|| {
-                let download = engine["download"].as_array();
-                download.is_some_and(|parts| parts.iter().any(|part| part == "runtime"))
-            }),
+            engines: result["engines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|engine| {
+                    let download = engine["download"].as_array();
+                    let whole = download?.iter().any(|part| part == "runtime");
+                    Some((title(engine["name"].as_str()?).to_owned(), whole))
+                })
+                .collect(),
             asks_password: install["asksPassword"] == true,
             blocked: (install["ready"] != true).then(|| Blocked {
                 code: text(&install["code"]).unwrap_or_default(),
@@ -79,9 +86,13 @@ impl Offer {
         let mut first = self.download_bytes.map_or_else(String::new, |bytes| {
             tr_up_n(locale, K::Download, format_bytes(locale, bytes))
         });
-        if let Some(whole) = self.engine {
-            let key = if whole { K::WithEngine } else { K::WithAdapter };
-            first = format!("{first} {}", tr_up(locale, key));
+        for (engine, whole) in &self.engines {
+            let key = if *whole {
+                K::WithEngine
+            } else {
+                K::WithAdapter
+            };
+            first = format!("{first} {}", tr_up_n(locale, key, engine));
         }
         lines.push(first.trim().to_owned());
         let last = if self.asks_password {

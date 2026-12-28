@@ -61,7 +61,7 @@ fn executor_sources() -> Vec<Arc<dyn ExecutorSource>> {
     if cfg!(unix) {
         sources.extend(SETUP.get().and_then(|setup| setup.executors.clone()));
         #[cfg(debug_assertions)]
-        sources.extend(test_source());
+        sources.extend(test_source().into_iter().chain(firefox_source()));
     }
     sources
 }
@@ -128,6 +128,55 @@ fn test_source() -> Option<Arc<dyn ExecutorSource>> {
     }
     std::env::var_os("NAUTAZ_TEST_EXECUTOR")
         .map(|path| Arc::new(Test(path.into())) as Arc<dyn ExecutorSource>)
+}
+
+/// Firefox before it is a package (spec 047): `NAUTAZ_FIREFOX_EXECUTOR` is the built
+/// `nautaz-firefox-executor` and `NAUTAZ_FIREFOX_RUNTIME` a folder with Mozilla's own
+/// `firefox/` inside, as the runtime of the package will be. Only debug builds look for them.
+#[cfg(debug_assertions)]
+fn firefox_source() -> Option<Arc<dyn ExecutorSource>> {
+    use crate::executor::Launch;
+    use std::path::PathBuf;
+    struct Firefox {
+        executor: PathBuf,
+        runtime: PathBuf,
+    }
+    impl ExecutorSource for Firefox {
+        fn list(&self) -> Vec<EngineIdentity> {
+            let file = self.runtime.join("firefox").join("application.ini");
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            let field = |name: &str| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+                    .map(|value| value.trim().to_owned())
+            };
+            field("Version")
+                .zip(field("BuildID"))
+                .map(|(version, build)| EngineIdentity {
+                    name: EngineName::Firefox,
+                    version,
+                    build,
+                })
+                .into_iter()
+                .collect()
+        }
+        fn launch(&self, _: EngineName, _: Option<&str>) -> Result<Launch, CommandError> {
+            Ok(Launch {
+                engine: EngineName::Firefox,
+                program: self.executor.clone(),
+                args: Vec::new(),
+                library_dir: Some(self.runtime.clone()),
+                env: Vec::new(),
+                identity: self.list().pop(),
+                keep: None,
+            })
+        }
+    }
+    let path = |name| std::env::var_os(name).map(PathBuf::from);
+    Some(Arc::new(Firefox {
+        executor: path("NAUTAZ_FIREFOX_EXECUTOR")?,
+        runtime: path("NAUTAZ_FIREFOX_RUNTIME")?,
+    }))
 }
 
 /// The space a command acts on.

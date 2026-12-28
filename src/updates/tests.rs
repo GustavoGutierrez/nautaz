@@ -163,22 +163,39 @@ impl World {
     }
 
     fn engine(&mut self) {
+        self.published_engine("chromium", "154", "");
+    }
+
+    fn firefox(&mut self) {
+        self.published_engine("firefox", "162", "firefox-");
+        let runtime = &mut self.release.engines.last_mut().unwrap().components[0];
+        runtime.file.url = format!(
+            "https://archive.mozilla.org/pub/firefox/releases/162/{}",
+            runtime.file.name
+        );
+    }
+
+    fn published_engine(&mut self, engine: &str, version: &str, prefix: &str) {
         let part = |world: &Self, role: &str| EngineComponent {
             role: role.into(),
-            id: format!("{role}-{}", "a".repeat(64)),
-            file: world.put(&format!("{role}.tar.gz"), role.as_bytes()),
+            id: component(engine, role),
+            file: world.put(&format!("{prefix}{role}.tar.gz"), role.as_bytes()),
         };
         self.release.engines.push(ReleaseEngine {
-            engine: "chromium".into(),
+            engine: engine.into(),
             platform: current_platform(),
-            version: "154".into(),
-            descriptor: self.put("engine.signed.json", b"{}"),
+            version: version.into(),
+            descriptor: self.put(&format!("{prefix}engine.signed.json"), b"{}"),
             components: vec![part(self, "runtime"), part(self, "adapter")],
         });
     }
 
-    /// The registry of a store with one engine, and the runtime of the release if `reused`.
     fn installed_engine(&self, reused: bool) {
+        self.installed_engines(&["chromium"], reused);
+    }
+
+    /// The registry of a store with those engines, and the runtimes of the release if `reused`.
+    fn installed_engines(&self, engines: &[&str], reused: bool) {
         let store = self.temp.0.join("engines");
         fs::create_dir_all(&store).unwrap();
         fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
@@ -187,12 +204,15 @@ impl World {
             "descriptorSha256": "0", "keyId": "k", "components": [], "sizeBytes": 1,
             "installedAt": 1,
         });
-        let registry = json!({"schemaVersion": 1, "engines": {
-            "chromium": {"active": "old", "previous": null, "builds": {"old": build}},
-        }});
+        let entry = json!({"active": "old", "previous": null, "builds": {"old": build}});
+        let entries: serde_json::Map<String, Value> = engines
+            .iter()
+            .map(|engine| (engine.to_string(), entry.clone()))
+            .collect();
+        let registry = json!({"schemaVersion": 1, "engines": entries});
         fs::write(store.join("registry.json"), registry.to_string()).unwrap();
-        if reused {
-            let id = format!("runtime-{}", "a".repeat(64));
+        for engine in engines.iter().filter(|_| reused) {
+            let id = component(engine, "runtime");
             fs::create_dir_all(store.join("components").join(id)).unwrap();
         }
     }
@@ -238,7 +258,53 @@ impl World {
             &found,
             &AtomicBool::new(false),
             &mut |_, _, _| {},
+            false,
         )
+    }
+
+    /// A Debian package with the programs of [`Self::package`].
+    #[cfg(target_os = "linux")]
+    fn deb(&self, version: &str, health: &str) -> RemoteFile {
+        self.package(version, health);
+        let stage = self.temp.0.join(format!("stage-{version}"));
+        let root = stage.join("deb");
+        fs::create_dir_all(root.join("opt")).unwrap();
+        fs::create_dir(root.join("DEBIAN")).unwrap();
+        let top = format!("nautaz-base-{version}-linux-x86_64");
+        fs::rename(stage.join(top), root.join("opt/nautaz")).unwrap();
+        fs::write(
+            root.join("DEBIAN/control"),
+            format!("Package: nautaz\nVersion: {version}\nArchitecture: amd64\nMaintainer: t <t@t>\nDescription: t\n"),
+        )
+        .unwrap();
+        let name = format!("nautaz_{version}_amd64.deb");
+        let done = Command::new("dpkg-deb")
+            .args(["--root-owner-group", "--build"])
+            .args([&root, &stage.join(&name)])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(done.success());
+        self.put(&name, &fs::read(stage.join(&name)).unwrap())
+    }
+
+    /// The update of a Debian package as the user; `privileged` stands for root.
+    #[cfg(target_os = "linux")]
+    fn update_deb(&self, privileged: &dyn Fn(&[u8], &Path) -> Result<()>) -> Result<()> {
+        self.publish();
+        let this = self.this(Copy::Deb {
+            variant: Variant::Light,
+        });
+        let found = this.look(&self.shelf)?;
+        let plan = this.plan(&found.release.release)?;
+        let downloads = Downloads::open(this.cache.as_deref(), &found.release.release.version)?;
+        let cancel = AtomicBool::new(false);
+        let mut quiet = |_: Step, _: u64, _: u64| {};
+        let files: Vec<&RemoteFile> = std::iter::once(&plan.file)
+            .chain(plan.engines.iter().flat_map(EnginePlan::files))
+            .collect();
+        downloads.get(&self.shelf, &files, &[], &cancel, &mut quiet)?;
+        this.replace_package(&found, &plan, &downloads, &mut quiet, privileged)
     }
 
     fn current(&self) -> String {
@@ -253,6 +319,11 @@ impl World {
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.shelf.asked.lock().unwrap())
     }
+}
+
+fn component(engine: &str, role: &str) -> String {
+    let content = if engine == "chromium" { "a" } else { "b" };
+    format!("{role}-{}", content.repeat(64))
 }
 
 fn script(path: &Path, body: &str) {
@@ -298,8 +369,8 @@ fn a08_the_light_copy_updates_with_its_engine_in_the_only_safe_order() {
     world.engine();
     let this = world.light();
     world.installed_engine(true);
-    let plan = this.plan(&world.release).unwrap().engine.unwrap();
-    assert_eq!(plan.reused, ["runtime"]);
+    let plan = this.plan(&world.release).unwrap().engines;
+    assert_eq!((plan.len(), &*plan[0].reused), (1, &["runtime".into()][..]));
     let done = world.update(&this).unwrap();
     assert_eq!(done["outcome"], "installed");
     assert_eq!(done["engine"], "154");
@@ -313,6 +384,116 @@ fn a08_the_light_copy_updates_with_its_engine_in_the_only_safe_order() {
     );
     assert_eq!(world.current(), "0.12.0");
     assert!(!world.temp.0.join("cache/0.12.0").exists());
+}
+
+#[test]
+fn a08_every_installed_engine_goes_with_the_new_version_and_no_other() {
+    let mut world = World::new("0.12.0");
+    let file = world.package("0.12.0", "true");
+    world.file("linux-base-x86_64", file);
+    world.engine();
+    world.firefox();
+    let this = world.light();
+    let show = |world: &World| {
+        world.publish();
+        this.describe(&this.look(&world.shelf).unwrap())
+    };
+    // Only Firefox: Chromium is not added.
+    world.installed_engines(&["firefox"], true);
+    let shown = show(&world);
+    assert_eq!(shown["engine"], Value::Null, "Chromium, as 0.11.0 wrote it");
+    assert_eq!(shown["engines"][0]["name"], "firefox");
+    assert_eq!(shown["engines"][0]["download"], json!(["adapter"]));
+    assert_eq!(shown["engines"][0]["reused"], json!(["runtime"]));
+    world.installed_engines(&["chromium", "firefox"], true);
+    let shown = show(&world);
+    assert_eq!(shown["engine"]["name"], "chromium");
+    assert_eq!(shown["engines"].as_array().unwrap().len(), 2);
+    let done = world.update(&this).unwrap();
+    assert_eq!(done["engine"], "154");
+    assert_eq!(
+        done["engines"],
+        json!({"chromium": "154", "firefox": "162"})
+    );
+    let mut asked = world.asked();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            "adapter.tar.gz",
+            "engine.signed.json",
+            "firefox-adapter.tar.gz",
+            "firefox-engine.signed.json",
+            "nautaz-base-0.12.0-linux-x86_64.tar.gz",
+        ]
+    );
+    let install = "0.12.0 engines install while 0.11.0\n";
+    assert_eq!(world.log(), format!("health 0.12.0\n{install}{install}"));
+    assert_eq!(world.current(), "0.12.0");
+}
+
+#[test]
+fn a08_a_release_without_one_of_the_engines_leaves_them_all_as_they_are() {
+    let mut world = World::new("0.12.0");
+    let file = world.package("0.12.0", "true");
+    world.file("linux-base-x86_64", file);
+    world.engine();
+    let this = world.light();
+    world.installed_engines(&["chromium", "firefox"], false);
+    let error = world.update(&this).unwrap_err();
+    assert_eq!(error.code, "UPDATE_FILE_MISSING");
+    assert!(error.message.contains("Firefox"), "{error}");
+    assert!(world.asked().is_empty() && world.log().is_empty());
+    assert_eq!(world.current(), "0.11.0");
+}
+
+#[test]
+fn m15_an_offer_is_of_the_engine_asked_for_and_says_who_serves_it() {
+    use nautaz_protocol::EngineName::{Chromium, Firefox, Webkit};
+    let mut world = World::new("0.11.0");
+    let file = world.package("0.11.0", "true");
+    world.file("linux-base-x86_64", file);
+    world.engine();
+    world.firefox();
+    world.publish();
+    let this = world.this(Copy::Development);
+    let offer = engine::offer(&this, &world.shelf, Firefox).unwrap();
+    assert_eq!(offer.plan.version, "162");
+    let origins: Vec<_> = offer
+        .plan
+        .origins()
+        .into_iter()
+        .map(|(host, _)| host)
+        .collect();
+    assert_eq!(origins, ["github.com", "archive.mozilla.org"]);
+    let question = offer.question();
+    for part in [
+        "Firefox 162",
+        "archive.mozilla.org",
+        "trademark of the Mozilla Foundation",
+    ] {
+        assert!(question.contains(part), "{question}");
+    }
+    // Ubuntu 24.04 gives a test no namespaces, and there Chromium is not even offered (055, E18).
+    match engine::offer(&this, &world.shelf, Chromium) {
+        Ok(offer) => assert!(!offer.question().contains("Mozilla")),
+        Err(error) => {
+            assert_eq!(error.code, "ENGINE_SANDBOX_UNAVAILABLE");
+            assert!(!nautaz_engines::sandbox::user_namespaces());
+        }
+    }
+    let error = engine::offer(&this, &world.shelf, Webkit)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(error.code, "UPDATE_FILE_MISSING");
+    // Another version of Nautaz is published: neither engine is for this one.
+    world.release.version = "0.12.0".into();
+    world.publish();
+    let error = engine::offer(&this, &world.shelf, Firefox)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(error.code, "ENGINE_VERSION_MISMATCH");
+    assert!(error.message.contains("Firefox is published"), "{error}");
 }
 
 #[test]
@@ -427,7 +608,7 @@ fn a05_a_cancelled_download_installs_nothing() {
     let found = this.look(&world.shelf).unwrap();
     let cancel = AtomicBool::new(true);
     let error = this
-        .install(&world.shelf, &found, &cancel, &mut |_, _, _| {})
+        .install(&world.shelf, &found, &cancel, &mut |_, _, _| {}, false)
         .unwrap_err();
     assert_eq!(error.code, "CANCELLED");
     assert_eq!(world.current(), "0.11.0");
@@ -467,8 +648,14 @@ fn a09_space_is_known_before_the_first_byte_and_shared_by_folders_of_one_disk() 
 fn a07_a_copy_that_cannot_be_updated_here_says_the_exact_command() {
     let world = World::new("0.12.0");
     let obstacle = |copy| world.this(copy).obstacle();
-    let deb = obstacle(Copy::Deb).unwrap();
-    assert_eq!(deb.command.as_deref(), Some("sudo nautaz update install"));
+    let deb = obstacle(Copy::Deb {
+        variant: Variant::Light,
+    });
+    // Only where nothing can ask for permission.
+    assert_eq!(deb.is_none(), deb::can_ask() || is_root());
+    if let Some(deb) = deb {
+        assert_eq!(deb.command.as_deref(), Some("nautaz update install"));
+    }
     let unpacked = obstacle(Copy::Unpacked {
         dir: "/x/nautaz".into(),
         variant: Variant::Light,
@@ -500,7 +687,9 @@ fn a09_the_privileged_step_believes_only_the_signature() {
     let file = world.put("n.deb", b"package");
     world.file("linux-deb-x86_64", file);
     world.publish();
-    let this = world.this(Copy::Deb);
+    let this = world.this(Copy::Deb {
+        variant: Variant::Full,
+    });
     let read = |bytes: &[u8]| deb::read_release(&this, &mut BufReader::new(bytes));
     let (version, file) = read(&message(&world)).unwrap();
     assert_eq!((version.as_str(), file.name.as_str()), ("0.12.0", "n.deb"));
@@ -530,6 +719,67 @@ fn a09_the_privileged_step_believes_only_the_signature() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn e17_the_debian_package_is_the_last_thing_that_changes() {
+    let mut world = World::new("0.12.0");
+    let file = world.deb("0.12.0", "true");
+    world.file("linux-deb-x86_64", file);
+    world.engine();
+    world.firefox();
+    world.installed_engines(&["chromium", "firefox"], true);
+    fs::create_dir(world.temp.0.join("app")).unwrap();
+    std::os::unix::fs::symlink("versions/0.11.0", world.temp.0.join("app/current")).unwrap();
+    // Everything is already downloaded, tested and installed for the user when root is asked,
+    // and root gets the signed release and the package.
+    let install = "0.12.0 engines install while 0.11.0\n";
+    let tested = format!("health 0.12.0\n{install}{install}");
+    let calls = AtomicU32::new(0);
+    let root = |envelope: &[u8], package: &Path| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(world.log(), tested);
+        assert_eq!(envelope, &world.shelf.release.lock().unwrap()[..]);
+        assert!(package.ends_with("0.12.0/nautaz_0.12.0_amd64.deb"));
+        Ok(())
+    };
+    world.update_deb(&root).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let asked = world.asked();
+    assert!(
+        !asked.iter().any(|name| name.contains("runtime")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn e17_what_fails_in_a_debian_update_fails_before_asking_for_permission() {
+    let never = |_: &[u8], _: &Path| -> Result<()> { panic!("asked for permission") };
+    let mut world = World::new("0.12.0");
+    let file = world.deb("0.12.0", "echo no library >&2; exit 3");
+    world.file("linux-deb-x86_64", file);
+    world.engine();
+    world.installed_engine(true);
+    let error = world.update_deb(&never).unwrap_err();
+    assert_eq!(error.code, "UPDATE_TEST_FAILED");
+    assert!(error.message.contains("no library"), "{error}");
+
+    let mut world = World::new("0.12.0");
+    let file = world.deb("0.12.0", "true");
+    world.file("linux-deb-x86_64", file);
+    world.engine();
+    world.installed_engine(true);
+    fs::write(world.temp.0.join("refuse"), "").unwrap();
+    let error = world.update_deb(&never).unwrap_err();
+    assert_eq!(error.code, "UPDATE_TEST_FAILED");
+    // Not a package.
+    world.release.files.clear();
+    let file = world.put("bad.deb", b"package");
+    world.file("linux-deb-x86_64", file);
+    let error = world.update_deb(&never).unwrap_err();
+    assert_eq!(error.code, "UPDATE_PACKAGE_FAILED");
+}
+
+#[test]
 fn a07_permission_is_asked_with_a_fixed_command_and_a_refusal_is_not_a_failure() {
     let temp = Temp::new();
     let pkexec = temp.0.join("pkexec");
@@ -551,6 +801,10 @@ fn a07_permission_is_asked_with_a_fixed_command_and_a_refusal_is_not_a_failure()
     assert_eq!(sent.len(), 9 + 200_000);
     // The person closed the dialog: the pipe breaks before everything is sent.
     script(&pkexec, "exit 126");
+    let refused = deb::send(&pkexec, b"release", &package).unwrap_err();
+    assert_eq!(refused.code, "CANCELLED");
+    // sudo without the password ends with 1 and says nothing.
+    script(&pkexec, "exit 1");
     let refused = deb::send(&pkexec, b"release", &package).unwrap_err();
     assert_eq!(refused.code, "CANCELLED");
     script(

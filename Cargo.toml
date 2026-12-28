@@ -9,6 +9,7 @@ members = [
     "crates/nautaz-update",
     "crates/nautaz-download",
     "crates/nautaz-engines",
+    "crates/nautaz-firefox",
     "crates/nautaz-import",
 ]
 # Fast, platform-neutral suite. CEF and desktop are compiled by the
@@ -22,13 +23,14 @@ default-members = [
     "crates/nautaz-update",
     "crates/nautaz-download",
     "crates/nautaz-engines",
+    "crates/nautaz-firefox",
     "crates/nautaz-import",
 ]
 resolver = "2"
 
 [package]
 name = "nautaz"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 publish = false
 license = "PolyForm-Strict-1.0.0"

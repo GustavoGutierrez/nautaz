@@ -179,8 +179,7 @@ pub fn run_serve(options: ServeOptions) -> Result<(), String> {
         json!({"present": false, "control": "socket"}),
     )?;
     tracing::info!(socket = %options.socket.display(), "serving without a browser engine");
-    crate::daemon::serve(host, listener, cancel, || {});
-    drop(socket_file);
+    crate::daemon::serve(host, listener, socket_file, cancel, || {});
     Ok(())
 }
 

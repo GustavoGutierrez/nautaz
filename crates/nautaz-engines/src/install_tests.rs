@@ -1,10 +1,10 @@
 use super::*;
-use crate::descriptor::Role;
+use crate::descriptor::{ArchiveFormat, Role};
 use crate::select::BuildState;
 use crate::store;
 use crate::testkit::{
-    ADAPTER_BYTES, CREDITS, ENTRYPOINT, Entry, LIBRARY, Make, Package as Signed, RUNTIME_BYTES,
-    Temp, file, host, package,
+    ADAPTER_BYTES, CREDITS, ENTRYPOINT, Entry, FIREFOX, LIBRARY, Make, Package as Signed,
+    RUNTIME_BYTES, Temp, compress, file, host, package,
 };
 use std::cell::RefCell;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -853,6 +853,14 @@ fn m12_a_damaged_build_is_detected_and_reinstalled() {
     std::fs::write(&library, "LIBRARY").unwrap();
     assert_eq!(fixture.builds(), [("a".to_string(), true)]);
     assert_eq!(fixture.verify("a"), Err("ENGINE_HASH_MISMATCH"));
+    // So the one who downloads knows which part to ask for again.
+    let intact = |role| {
+        let part = fixture.part("a", role);
+        let id = part.file_name().unwrap().to_str().unwrap();
+        fixture.store.component_intact(id)
+    };
+    assert!(!intact(Role::Runtime) && intact(Role::Adapter));
+    assert!(!fixture.store.component_intact("runtime-none"));
     assert_eq!(fixture.install(&a).unwrap().outcome, Outcome::Installed);
     assert_eq!(fixture.verify("a"), Ok(()));
     // A file that was not in the package.
@@ -907,4 +915,72 @@ fn m12_remove_refuses_a_build_in_use_and_can_remove_the_last_engine() {
         fixture.remove(None).unwrap_err().code,
         "ENGINE_NOT_INSTALLED"
     );
+}
+
+#[test]
+fn m16_an_unmodified_firefox_installs_from_its_xz_archive() {
+    let fixture = Fixture::new();
+    let signed = Make::firefox("f").write(&fixture.temp.0);
+    let seen = RefCell::new(None);
+    let health = |target: &HealthTarget| {
+        assert!(target.runtime.join("firefox/firefox").is_file());
+        *seen.borrow_mut() = Some(target.engine.clone());
+        Ok(())
+    };
+    let report = fixture
+        .install_with(&signed, &health, None, &|_| {})
+        .unwrap();
+    assert_eq!((&*report.engine, &*report.build_id), ("firefox", "f"));
+    // What the executor has to say, not the name of the folder.
+    assert_eq!(seen.borrow().as_ref().unwrap().build, "20261218144139");
+    let listed = crate::handoff::executors(&fixture.store, &host()).unwrap();
+    assert_eq!((listed.len(), &*listed[0].build), (1, "f"));
+    let prepared =
+        crate::handoff::prepare_executor(&fixture.store, &host(), listed[0].name, "f").unwrap();
+    assert_eq!(prepared.identity.build, "20261218144139");
+    assert!(prepared.runtime.join("firefox/firefox").is_file());
+}
+
+#[test]
+fn m09_an_xz_archive_obeys_the_same_rules() {
+    let binary = || file(FIREFOX, b"library");
+    let other = || file("firefox/omni.ja", b"content");
+    let install = |entries: Vec<Entry>, format: Option<ArchiveFormat>| {
+        let fixture = Fixture::new();
+        let mut make = Make::firefox("f");
+        make.runtime_entries = Some(entries);
+        make.runtime_format = format;
+        let result = fixture.install(&make.write(&fixture.temp.0));
+        assert_eq!(fixture.leftovers(), 0);
+        assert_eq!(fixture.builds().is_empty(), result.is_err());
+        result.map_err(|error| error.code)
+    };
+    assert!(install(vec![binary(), other()], None).is_ok());
+    for entries in [
+        vec![file("../evil", b"x"), binary(), other()],
+        vec![file("firefox/extra", b"x"), binary(), other()],
+        vec![Entry::Symlink(FIREFOX, "/bin/sh"), other()],
+        vec![binary()],
+    ] {
+        assert_eq!(
+            install(entries, None).unwrap_err(),
+            "ENGINE_PACKAGE_INVALID"
+        );
+    }
+    // The format is the declared one: the content is never guessed.
+    let gzip = install(vec![binary(), other()], Some(ArchiveFormat::TarGz));
+    assert_eq!(gzip.unwrap_err(), "ENGINE_PACKAGE_INVALID");
+}
+
+#[test]
+fn m09_an_xz_dictionary_cannot_take_the_memory() {
+    let read = |dictionary: u32| {
+        let bytes = compress(ArchiveFormat::TarXz, b"text", dictionary);
+        let mut text = String::new();
+        decompress(ArchiveFormat::TarXz, &bytes[..])
+            .read_to_string(&mut text)
+            .map(|_| text)
+    };
+    assert_eq!(read(MAX_XZ_DICTIONARY).unwrap(), "text");
+    assert!(read(MAX_XZ_DICTIONARY * 2).is_err());
 }

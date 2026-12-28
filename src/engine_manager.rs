@@ -110,7 +110,12 @@ mod unix {
     use nautaz_engines::cli::{self, Context, Failure};
     use nautaz_engines::install::Phase;
     use nautaz_engines::{EngineError, Host};
+    use nautaz_protocol::EngineName;
     use std::path::Path;
+
+    const DEB_PROGRAM: &str = "/opt/nautaz/bin/nautaz";
+    /// Written by the `preinst` of the Debian package over one with Chromium inside.
+    const REPLACED_FULL_PACKAGE: &str = "/var/lib/nautaz/replaced-full-package";
 
     impl Engines {
         pub(super) fn manage(
@@ -150,6 +155,10 @@ mod unix {
                         list["running"] = running(&list, self.build.as_deref());
                     }
                     list["manage"] = json!("managed");
+                    list["replacedFullPackage"] = json!(
+                        self.base.as_deref() == Some(Path::new(DEB_PROGRAM))
+                            && Path::new(REPLACED_FULL_PACKAGE).exists()
+                    );
                     list
                 }),
                 EngineRequest::Preview { descriptor, key } => {
@@ -157,9 +166,9 @@ mod unix {
                     cli::preview(descriptor, key.as_deref(), &context)
                         .map(|(package, shown)| self.keep(Reviewed::Local(package), shown))
                 }
-                EngineRequest::PreviewPublished => {
+                EngineRequest::PreviewPublished { engine } => {
                     *self.preview.lock().unwrap() = None;
-                    published()
+                    published(engine)
                         .map(|(offer, shown)| self.keep(Reviewed::Published(offer), shown))
                         .map_err(engine_failure)
                 }
@@ -259,10 +268,12 @@ mod unix {
         EngineError::new(error.code, error.message).into()
     }
 
-    /// Spec 059: the Chromium of this version, in the words of [`cli::preview`].
-    fn published() -> nautaz_update::Result<(Offer, Value)> {
+    /// Spec 059: the engine of this version, in the words of [`cli::preview`].
+    fn published(engine: &str) -> nautaz_update::Result<(Offer, Value)> {
+        let engine = nautaz_protocol::parse_engine(engine)
+            .map_err(|error| nautaz_update::UpdateError::new("ENGINE_UNKNOWN", error.message))?;
         let this = Installation::current();
-        let offer = engine::offer(&this, &Https::new()?)?;
+        let offer = engine::offer(&this, &Https::new()?, engine)?;
         let plan = &offer.plan;
         let new = plan.missing.iter().map(
             |(role, file)| json!({"role": role, "sizeBytes": file.on_disk(), "reused": false}),
@@ -271,11 +282,24 @@ mod unix {
             .reused
             .iter()
             .map(|role| json!({"role": role, "sizeBytes": 0, "reused": true}));
+        let origins: Vec<Value> = plan
+            .origins()
+            .into_iter()
+            .map(|(host, bytes)| json!({"host": host, "bytes": bytes}))
+            .collect();
+        let modes: &[&str] = match engine {
+            EngineName::Chromium => &["headless", "desktop"],
+            // `Execution::Executor`: never the engine of the window.
+            _ => &["headless"],
+        };
         let shown = json!({
+            "engine": engine,
             "version": plan.version,
             "buildId": Value::Null,
             "keyId": offer.key_id,
-            "modes": ["headless", "desktop"],
+            "modes": modes,
+            "origins": origins,
+            "licenseUrl": nautaz_engines::license(engine),
             "components": new.chain(reused).collect::<Vec<_>>(),
             "neededBytes": plan.disk_bytes(),
             "downloadBytes": plan.download_bytes(),

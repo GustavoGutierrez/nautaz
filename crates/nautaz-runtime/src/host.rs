@@ -530,7 +530,7 @@ impl<E: BrowserEngine> HostEngine<E> {
         }
         command.validate()?;
         self.admit(client, command, source, provenance)?;
-        Err(nautaz_protocol::engine_not_installed())
+        Err(nautaz_protocol::engine_not_installed_for(command))
     }
 
     fn execute_checked(&mut self, command: Command) -> Result<Value, CommandError> {

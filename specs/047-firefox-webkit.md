@@ -1,6 +1,6 @@
 # 047 — Firefox, WebKit y Servo para pruebas entre motores
 
-> **Estado:** in-progress — 2026-12-27 — hecha la base común en Linux: enrutador, contrato del ejecutor, ejecutor de prueba, `--engine` y matriz de motores en los proyectos (detalle y evidencia en la [056](056-gestor-de-motores.md)). Medida la viabilidad de Firefox. Todavía no hay ningún motor real aparte de Chromium.
+> **Estado:** in-progress — 2026-12-27 — hecha la base común en Linux: enrutador, contrato del ejecutor, ejecutor de prueba, `--engine` y matriz de motores en los proyectos (detalle y evidencia en la [056](056-gestor-de-motores.md)). 2026-12-28 — fase 1 de Firefox hecha en Linux: un ejecutor propio maneja Firefox 162.0.2 sin modificar por WebDriver BiDi ([evidencia](#fase-1-de-firefox-ejecutor-bidi-2026-12-28-linux-x86_64)). Fase 2 hecha en Linux: `nautaz engines install firefox` y «Motores web» lo instalan desde Mozilla, y el release lo publica ([evidencia](#fase-2-de-firefox-instalación-y-publicación-2026-12-28-linux-x86_64)). Sin commit ni release todavía.
 
 ## Objetivo y alcance
 
@@ -106,6 +106,98 @@ Firefox 162.0 sin modificar (build 20261205010950, paquete snap), sin pantalla, 
 El Firefox de Playwright (162.0, build 20261208141627, con parches) arranca en 1,0 s y ocupa 402 MB, pero crear una pestaña en un contexto aislado agotó el plazo. No se usa como base.
 
 **Recomendación: integrar por la ruta B**, con un ejecutor propio en Rust que habla BiDi con Firefox sin modificar. No se ha probado en Windows ni macOS, ni la estabilidad en sesiones largas.
+
+## Fase 1 de Firefox: ejecutor BiDi (2026-12-28, Linux x86_64)
+
+`crates/nautaz-firefox` (binario `nautaz-firefox-executor`) habla el contrato del ejecutor versión 1, sin cambios, y maneja un Firefox sin modificar por espacio. Verificado con el archivo oficial de Mozilla 162.0.2 (build 20261218144139, SHA-256 `3d49013a713e8b3d17782bfc691fc1990f8a29b95c6548b6916b9c7a15106a31`, comprobado con su `SHA256SUMS`).
+
+**Dónde está Firefox.** El ejecutor lo toma de `LD_LIBRARY_PATH`, que Nautaz fija con la carpeta del runtime (`Launch::library_dir`), y ejecuta `<runtime>/firefox/firefox`. Esa carpeta solo contiene `firefox/`, así que el cargador no encuentra nada en ella, y la variable no se pasa a Firefox.
+
+**Cómo se prueba sin paquete.** Solo en compilaciones de depuración: `NAUTAZ_FIREFOX_EXECUTOR` (el ejecutor) y `NAUTAZ_FIREFOX_RUNTIME` (la carpeta con `firefox/`). Versión y build salen de `application.ini` y tienen que coincidir con las que dice el navegador al abrir la sesión.
+
+**Decisiones:**
+
+- **Perfil y red.** Perfil temporal 0700 dentro de la carpeta de trabajo, con un `user.js` que apaga actualizaciones, telemetría, primera ejecución y red de fondo. Los archivos de Firefox no se tocan. La versión publicada solo respeta el servidor de ajustes vacío con `MOZ_REMOTE_SETTINGS_DEVTOOLS=1`; sin ella llama a tres servidores de Mozilla al arrancar. No hay ninguna variable ni preferencia que relaje el *sandbox*.
+- **Orden de los eventos.** Cada respuesta de la página trae el *realm* que la evaluó. La de un documento que Nautaz aún no conoce espera a su `committed`; la de uno que ya no está se rechaza.
+- **Página de error = carga fallida**, con el código de Firefox (`dnsNotFound`, `deniedPortAccess`…). También lo son un 204 y una descarga, que se deniega.
+- **Diálogos** (`alert`, `confirm`, `prompt`): se descartan solos; `beforeunload` se acepta. Una petición de usuario y contraseña HTTP se declina y se ve la página 401.
+- **Popups y pestañas nuevas**: se cierran. Solo existe la página del espacio.
+- **Sin caché de páginas anteriores** (*bfcache*), para que una ref de un documento viejo no reviva.
+- **Final.** Firefox muere con el ejecutor (`PR_SET_PDEATHSIG`) y todo comparte grupo de procesos con él. Un cierre normal pide `browser.close` y espera 1,2 s como máximo.
+
+**Resultado.** `examples/e2e_s3_firefox047.py`: 99 PASS / 0 FAIL / 0 GAP sin pantalla, con Chromium a la vez. Ejecuta los 12 comandos que `capabilities.engines[]` da por `verified` en Firefox: `navigate`, `viewport`, `click`, `type`, `press`, `fill`, `clear`, `screenshot`, `find`, `text`, `expect` y `wait`. Con un servicio sin CEF, donde Firefox es el único motor, 97 / 0 / 1 (el GAP es Chromium). Ahí apareció un defecto ya corregido: `nautaz gherkin` y los proyectos decían `ENGINE_NOT_INSTALLED` si el único motor corría en proceso aparte. Regresión: `e2e_s3_engine_router047.py` 74/0/0. 34 pruebas puras en el crate (TDD).
+
+| Medida (compilación de depuración) | Resultado |
+|---|---|
+| `space.create` hasta tener la página lista, 5 veces | mediana 1,2–1,7 s según la corrida; máximo 2,5 s |
+| Primera página de la fixture | 0,19 s |
+| Memoria (PSS) de un espacio, 3 s después de cargar · de dos | 439 MiB en 7 procesos (ejecutor incluido) · 739 MiB |
+| `find` · captura 800×600 | mediana 19 ms · 163 ms |
+| `fill` de 10 000 caracteres, el máximo | 5,6 s; por eso el plazo de escribir crece 1 ms por carácter |
+| Cerrar el servicio con dos Firefox | 0,38 s |
+
+**Límites:**
+
+| Límite | Efecto |
+|---|---|
+| El contrato no tiene evento de diálogo | Un `alert` descartado no aparece en `status` |
+| Una página en un bucle infinito | `cancel` responde, pero las órdenes siguientes agotan sus 10 s. BiDi no puede interrumpirla: hay que cerrar el espacio |
+| Una página que se cierra con `window.close()` | Firefox termina y el espacio queda `crashed` |
+| `reload`, `back`, `forward`, `snapshot`, `evidence`, datos sensibles | Rechazados por nombre, como en cualquier ejecutor |
+| Texto con caracteres de uso privado U+E000–U+E05D | Rechazado: WebDriver los toma por teclas especiales |
+| Sin Safe Browsing ni listas de certificados revocados (CRLite) | Se apagan con la red de fondo. Firefox no avisa de sitios peligrosos conocidos; los certificados se validan igual. Es un motor para pruebas y no recibe datos sensibles |
+| Puerto BiDi en loopback | Otro proceso local puede adelantarse a la sesión; entonces el espacio no se abre. Una página web no puede conectarse (comprobado) |
+| El motivo de un arranque fallido | No llega al cliente (C12 de la 058) |
+| Solo Linux | En Windows y macOS el crate compila y el ejecutor se niega a arrancar |
+
+No se ha medido la estabilidad en sesiones largas ni el comportamiento sin espacios de nombres de usuario.
+
+## Fase 2 de Firefox: instalación y publicación (2026-12-28, Linux x86_64)
+
+Solo en el paquete ligero. Uso y publicación en [`docs/release-linux.md`](../docs/release-linux.md#firefox-spec-047).
+
+**Decisiones:**
+
+- **Firefox no se redistribuye** (D4 de la 056). El *runtime* es el archivo oficial de Mozilla y cada usuario lo descarga de `archive.mozilla.org/pub/firefox/releases/`, el único origen nuevo que acepta `nautaz-download`, también tras una redirección (hoy responde 200 sin redirigir). Nuestra firma cubre su URL, tamaño, hash y cada archivo extraído. La ficha `packaging/engines/firefox.json` es la única fuente.
+- **Identidad.** El build de la carpeta de motores es `162.0.2-nautaz<V>-<contenido>`, como en Chromium, porque el adaptador cambia con cada Nautaz. El `BuildID` de Firefox va en el campo opcional `engineBuild`, y con él se compara el saludo. Un ejecutor también exige la versión exacta de Nautaz.
+- **`.tar.xz`** con `lzma-rust2` (Rust puro, Apache-2.0). El formato se declara en `archive.format`, no se adivina; sin él es `tar.gz`. Mismas reglas de extracción que antes, y un diccionario de 64 MiB como máximo, el que usa Mozilla.
+- **Licencia.** El archivo de Mozilla no trae un texto suelto: `licenseUrl` lo sustituye, y solo se admite en el *runtime* de un ejecutor. Nuestras piezas siguen obligadas a incluir sus licencias.
+- **Sin reinicio.** Firefox corre aparte y el enrutador lo encuentra al momento, también en una ventana sin Chromium.
+- **Solo sin ventana.** El descriptor declara `headless`. `default firefox` se aplica a ese modo y dice que el de la ventana no cambia; pedirlo para la ventana da `ENGINE_MODE_UNSUPPORTED`.
+- **Los paquetes completos siguen sin gestionar motores** (`ENGINE_PLATFORM_UNSUPPORTED`). El ejecutable completo compila otra ruta de arranque y no lleva el código que instala desde el release; abrirlo exigiría que dos Chromium (el incluido y uno instalado) compartieran reglas de elección, actualización y borrado. Desde el 2026-12-28 el `.deb` es ligero e instala Firefox como la copia ligera (E16–E18 de la 055); siguen fuera el `tar.gz` completo y el AppImage.
+
+| Prueba | Resultado |
+| --- | --- |
+| `e2e_s3_engines_firefox047.py` (compilación de depuración, versiones 0.11.0 y 0.11.1) | 84/0: instalar desde el servidor HTTPS local y con `--from`, hash y firma falsos, origen no permitido, cortes al extraer y al probar, archivo alterado y reparado, en uso, predeterminado, borrar; actualizar con solo Firefox y con los dos motores descargando solo los adaptadores; `rollback`; la página la abre el Firefox instalado; sin procesos restantes |
+| La misma, solo `local`, con los paquetes de release del contenedor | 21/0 |
+| `e2e_s3_engines_firefox_ui.py` (DP-0) | 26/0, capturas claro/oscuro y ES/EN revisadas; el número varía en uno porque comprueba cada fase del progreso que llega a ver |
+| Descarga real de `archive.mozilla.org` con el cliente de producción | Correcta, el hash coincide con la ficha |
+| Firma de `SHA256SUMS` de Mozilla | Correcta, clave `14F2 6682 D091 6CDD 81E3 7B6D 61B7 B526 D98F 0353` |
+| Ubuntu 24.04 limpio (contenedor, sin privilegios) | Se instala con GTK 3, ALSA y D-Bus; sin ellos, `ENGINE_DEPENDENCY_MISSING` nombra las 27 bibliotecas y no se activa nada |
+| Regresiones | `e2e_s3_firefox047.py` 99/0, `e2e_s3_engine_router047.py` 74/0, `e2e_s3_engines055.py` 88/0, `e2e_s3_no_engine057.py` 54/0, `e2e_s3_updates059.py --only light,base` 59/0, `e2e_s3_engines_ui.py` 55/0, `e2e_s3_updates_ui.py` 25/0 |
+| glibc de los paquetes | 2.30 como máximo |
+
+| Medida (compilación de release, disco local) | Resultado |
+| --- | --- |
+| Descarga: Mozilla · adaptador | 93,1 MB · 0,7 MB |
+| En disco: Firefox · adaptador | 347,7 MB · 1,9 MB |
+| `engines install --from`: comprobar, extraer 51 archivos, probar una página y activar | 6,1 s (Chromium, 4,8 s) |
+| Memoria máxima de Nautaz al instalar | 74 MiB, casi todo el diccionario xz (Chromium, 11 MiB) |
+
+**Compatibilidad con la 0.11.0 publicada.** Con su paquete ligero real, descargado del release: `update verify-release` acepta un manifiesto con los dos motores y `engines install --from` instala el Chromium de los paquetes nuevos. Rechaza el descriptor de Firefox con `ENGINE_PACKAGE_INVALID` y no instala nada. No conoce Firefox, así que actualiza solo Chromium, como hasta ahora.
+
+**Límites:**
+
+| Límite | Efecto |
+| --- | --- |
+| Volver a la 0.11.0 con Firefox instalado | Esa versión lo lista como `incomplete` y sigue con Chromium. Si Firefox era el predeterminado sin ventana, hay que quitarlo con `engines default --unset` |
+| Una pieza dañada durante `update install` | Falla antes de cambiar nada; la repara `nautaz engines install <motor>`, que comprueba los hashes y descarga solo esa pieza |
+| Firefox depende de que Mozilla conserve el archivo | Si lo retira, no se instala hasta otra versión de Nautaz; el ya instalado sigue |
+| Los parches de seguridad de Firefox llegan con cada versión de Nautaz | D5 de la 056 sigue abierta |
+| Predeterminado ausente | Con solo Firefox y sin elegirlo, un espacio sin `engine` da `ENGINE_NOT_SELECTED` |
+| Sin Chromium, la ventana | Mantiene desactivado lo que necesita su propio motor, aunque Firefox esté instalado |
+| Bibliotecas del sistema | Un servidor sin escritorio necesita GTK 3, ALSA y D-Bus; Nautaz dice cuáles faltan, no las instala |
+| Sin ejecutar | Los jobs de CI, la firma con la clave de release y la publicación |
 
 ## TDD, evidencia y final del spike
 

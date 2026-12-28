@@ -3,8 +3,9 @@
 # The packages are built inside an ubuntu:20.04 container (scripts/package-linux-container.sh,
 # glibc 2.31) so they run on Ubuntu 20.04 and newer; GitHub no longer offers ubuntu-20.04 runners.
 # The tests run on the ubuntu-22.04 host: GitHub's ubuntu-24.04 image restricts unprivileged user
-# namespaces via AppArmor, which the bundle tarball does not configure (the .deb does; see
-# docs/release-linux.md).
+# namespaces via AppArmor, which only the .deb can configure. No runner nor container shows that
+# case: examples/e2e_s3_deb_vm055.py does, in a virtual machine, before a release
+# (docs/release-linux.md).
 #
 # Branching model (docs/release-linux.md, "Flujo de ramas y releases"):
 # - pull_request to main (only from develop): full validation, packages uploaded as workflow
@@ -191,17 +192,16 @@ jobs:
       - name: Build and package in ubuntu:20.04 (cargo build --release --locked)
         run: |
           scripts/package-linux-container.sh --image ubuntu:20.04 --cache-dir "$CONTAINER_CACHE" \
-            --base-binary target/base/nautaz --features "$RELEASE_FEATURES" --out-dir dist
+            --base-binary target/base/nautaz --firefox-executor target/base/nautaz-firefox-executor \
+            --features "$RELEASE_FEATURES" --out-dir dist
       - name: Packaged files match the Cargo.toml version
         run: |
           test -f "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
-          test -f "dist/nautaz_${VERSION}_amd64.deb"
           test -f "dist/nautaz-$VERSION-x86_64.AppImage"
       - name: Every ELF needs glibc <= ${{ env.GLIBC_MAX }} (Ubuntu 20.04)
         run: |
           scripts/check-glibc.sh --max "$GLIBC_MAX" \
-            "dist/nautaz-$VERSION-linux-x86_64.tar.gz" "dist/nautaz_${VERSION}_amd64.deb" \
-            "dist/nautaz-$VERSION-x86_64.AppImage"
+            "dist/nautaz-$VERSION-linux-x86_64.tar.gz" "dist/nautaz-$VERSION-x86_64.AppImage"
       - name: Package smoke from an extracted temp dir (headless)
         run: env -u DISPLAY -u WAYLAND_DISPLAY scripts/smoke-linux-package.sh "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
       - name: Headless S3 suite against the packaged launcher
@@ -219,35 +219,58 @@ jobs:
           cd "$(mktemp -d)"
           env -u DISPLAY -u WAYLAND_DISPLAY -u LD_LIBRARY_PATH APPIMAGE_EXTRACT_AND_RUN=1 \
             "$GITHUB_WORKSPACE/dist/nautaz-$VERSION-x86_64.AppImage" healthcheck
-      - name: Clean Ubuntu containers (.deb and tar.gz)
-        run: |
-          scripts/smoke-linux-docker.sh "dist/nautaz-$VERSION-linux-x86_64.tar.gz" "dist/nautaz_${VERSION}_amd64.deb" \
-            --image ubuntu:24.04 --image ubuntu:22.04 --image ubuntu:20.04
       # Same container, same binary (--no-build); the AppImage is not compared (not verified
       # bit for bit, docs/release-linux.md).
       - name: Reproducibility (repackage the same binary in the same container)
         run: |
           scripts/package-linux-container.sh --image ubuntu:20.04 --cache-dir "$CONTAINER_CACHE" \
             --features "$RELEASE_FEATURES" --no-build --no-appimage --out-dir dist-again >/dev/null
-          (cd dist && sha256sum -- *.tar.gz *.deb) > first.sha256
-          (cd dist-again && sha256sum -- *.tar.gz *.deb) > second.sha256
+          (cd dist && sha256sum -- *.tar.gz) > first.sha256
+          (cd dist-again && sha256sum -- *.tar.gz) > second.sha256
           diff first.sha256 second.sha256
-      # Specs 055/056: the light base and Chromium as its own package, from the same binaries.
+      # Spec 047: Mozilla's own archive, unmodified and never published by us. The key is the pin,
+      # so it is downloaded once per version of Firefox; fetch checks its size and SHA-256 always.
+      - name: Firefox cache (Mozilla's archive)
+        uses: actions/cache@v4
+        with:
+          path: target/firefox
+          key: firefox-archive-${{ hashFiles('packaging/engines/firefox.json') }}
+      - name: Firefox from Mozilla (pinned, sha256-verified)
+        run: echo "FIREFOX_ARCHIVE=$(python3 -B scripts/firefox_pin.py fetch "$PWD/target/firefox")" >> "$GITHUB_ENV"
+      # Specs 047/055/056: the .deb, the light base and the engines as their own packages, from the same binaries.
       # After the comparison above, which looks at every tar.gz of dist/. Unsigned: this job runs
       # in pull requests and never gets the key.
-      - name: Light base and Chromium engine packages
+      - name: The .deb, the light base and the engine packages
         run: |
           cargo fetch --locked
           python3 scripts/package_linux_engines.py --out-dir dist --base-binary target/base/nautaz \
-            --full-bundle "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
-          scripts/check-glibc.sh --max "$GLIBC_MAX" "dist/nautaz-base-$VERSION-linux-x86_64.tar.gz" \
-            "dist/nautaz-engine-chromium-adapter-$VERSION-linux-x86_64.tar.gz"
+            --full-bundle "dist/nautaz-$VERSION-linux-x86_64.tar.gz" \
+            --firefox-executor target/base/nautaz-firefox-executor --firefox-archive "$FIREFOX_ARCHIVE"
+          scripts/check-glibc.sh --max "$GLIBC_MAX" "dist/nautaz_${VERSION}_amd64.deb" \
+            "dist/nautaz-base-$VERSION-linux-x86_64.tar.gz" \
+            "dist/nautaz-engine-chromium-adapter-$VERSION-linux-x86_64.tar.gz" \
+            "dist/nautaz-engine-firefox-adapter-$VERSION-linux-x86_64.tar.gz"
           cd dist
-          for file in nautaz-base-*.tar.gz nautaz-engine-chromium-*.tar.gz; do
+          for file in nautaz_*_amd64.deb nautaz-base-*.tar.gz nautaz-engine-*.tar.gz; do
             sha256sum -- "$file" > "$file.sha256"
           done
+      # Spec 055 (E16): at most 35 MB, no file of a browser, nothing setuid, the same bytes twice.
+      - name: The .deb has no browser and is reproducible
+        run: |
+          python3 scripts/package_linux_engines.py --out-dir deb-again --base-only --base-binary target/base/nautaz >/dev/null
+          cmp "dist/nautaz_${VERSION}_amd64.deb" "deb-again/nautaz_${VERSION}_amd64.deb"
+          scripts/check-light-deb.sh "dist/nautaz_${VERSION}_amd64.deb"
+      - name: Clean Ubuntu containers (.deb with its engine, and tar.gz)
+        run: |
+          scripts/smoke-linux-docker.sh "dist/nautaz-$VERSION-linux-x86_64.tar.gz" "dist/nautaz_${VERSION}_amd64.deb" \
+            --image ubuntu:24.04 --image ubuntu:22.04 --image ubuntu:20.04
       - name: Install the engine, open pages, update and remove it (headless, throwaway keys)
         run: env -u DISPLAY -u WAYLAND_DISPLAY -u LD_LIBRARY_PATH python3 examples/e2e_s3_engines055.py dist
+      # From local files: a release build only downloads from the published addresses.
+      - name: Install Firefox, open pages, roll back and survive cuts (headless, throwaway keys)
+        run: |
+          env -u DISPLAY -u WAYLAND_DISPLAY -u LD_LIBRARY_PATH python3 examples/e2e_s3_engines_firefox047.py dist \
+            --firefox-archive "$FIREFOX_ARCHIVE" --only local
       - name: The light base starts in clean Ubuntu containers
         run: |
           for image in ubuntu:20.04 ubuntu:24.04; do
@@ -503,9 +526,9 @@ jobs:
             0) echo "::error::tag v$VERSION already exists: the version was not bumped"; exit 1 ;;
             *) echo "::error::git ls-remote failed with status $status"; exit 1 ;;
           esac
-      # Spec 059: the engine descriptor and latest.signed.json, with the key compiled into Nautaz as
+      # Spec 059: the engine descriptors and latest.signed.json, with the key compiled into Nautaz as
       # the judge. The website serves latest.signed.json only after this release exists.
-      - name: Sign the engine and latest.signed.json
+      - name: Sign the engines and latest.signed.json
         env:
           NAUTAZ_SIGNING_KEY: ${{ secrets.NAUTAZ_SIGNING_KEY }}
         run: scripts/sign-release.sh "$VERSION" dist "$GITHUB_REPOSITORY"
@@ -532,6 +555,9 @@ jobs:
             "dist/$runtime"
             "dist/$runtime.sha256"
             "dist/nautaz-engine-chromium-$VERSION-linux-x86_64.signed.json"
+            "dist/nautaz-engine-firefox-adapter-$VERSION-linux-x86_64.tar.gz"
+            "dist/nautaz-engine-firefox-adapter-$VERSION-linux-x86_64.tar.gz.sha256"
+            "dist/nautaz-engine-firefox-$VERSION-linux-x86_64.signed.json"
             "dist/latest.signed.json"
           )
           for file in "${required[@]}"; do
@@ -587,9 +613,9 @@ jobs:
       - name: Create GitHub pre-release v<version>-rc.<run>
         run: |
           shopt -s nullglob
-          # The light packages need the signed descriptor of a real release.
-          rm -f dist/nautaz-base-* dist/nautaz-engine-*
-          assets=(dist/*.deb dist/*.tar.gz dist/*.AppImage dist/*.exe dist/*.zip dist/*.dmg \
+          # The .deb and the light packages need the signed engines of a real release.
+          rm -f dist/nautaz_*_amd64.deb* dist/nautaz-base-* dist/nautaz-engine-*
+          assets=(dist/*.tar.gz dist/*.AppImage dist/*.exe dist/*.zip dist/*.dmg \
             dist/*.sha256 dist/*.cdx.json dist/*-THIRD_PARTY_LICENSES.md)
           [[ ${#assets[@]} -gt 0 ]] || { echo "::error::no packages to publish"; exit 1; }
           macos="included"

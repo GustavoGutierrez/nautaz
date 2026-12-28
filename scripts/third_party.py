@@ -84,12 +84,15 @@ def lock_checksums():
     return sums
 
 
-def metadata(features, target):
+def metadata(features, target, package=None):
     cmd = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
     if os.environ.get("NAUTAZ_SBOM_OFFLINE", "1") == "1":
         cmd.append("--offline")
     if features:
         cmd += ["--features", features]
+    if package:
+        # `resolve.root` is then that member of the workspace, with its own dependencies.
+        cmd += ["--manifest-path", str(ROOT / "crates" / package / "Cargo.toml")]
     return json.loads(run(cmd))
 
 
@@ -172,7 +175,7 @@ def sha256(path):
 
 
 def inventory(args):
-    meta = metadata(args.features, args.target)
+    meta = metadata(args.features, args.target, args.package)
     packages = {p["id"]: p for p in meta["packages"]}
     members = set(meta["workspace_members"])
     root, graph = closure(meta)
@@ -403,6 +406,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["sbom", "licenses", "check"])
     parser.add_argument("--features", default="cef-engine")
+    parser.add_argument("--package", help="a crate of crates/ instead of `nautaz`")
     parser.add_argument("--target", default="x86_64-unknown-linux-gnu")
     parser.add_argument("--cef-dir", help="CEF distribution directory (archive.json, include/)")
     parser.add_argument("--version", help="product version override (bundle VERSION)")

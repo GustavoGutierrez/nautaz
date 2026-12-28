@@ -627,7 +627,7 @@ Copy `examples/ci/`: `run-qa.sh SUITE` starts the fixture (or uses `STAGING_URL`
 `READY_PATH` (2xx, `READY_TIMEOUT` s), runs `nautaz serve --headless` from a private socket
 folder and `nautaz gherkin` with JUnit, CTRF, JSON and a `report.html` per scenario under
 `QA_OUT`, and always shuts the daemon down. `.github/workflows/qa-example.yml` installs the
-released `.deb` and uploads `QA_OUT` with `if: always()`.
+released `.deb` with its Chromium (`nautaz engines install chromium --yes`, never with `sudo`) and uploads `QA_OUT` with `if: always()`.
 
 ```bash
 NAUTAZ_BIN=nautaz STAGING_URL=https://staging.example.com NAUTAZ_SECRET_PASSWORD="$PASSWORD" \
@@ -683,8 +683,8 @@ nautaz gherkin --project qa/nautaz.project.json --socket "$SOCK" \
 ```
 
 - `"engines":["chromium","firefox"]` (optional) repeats every cell in each engine
-  (`<suite>-<viewport>-<engine>`). All must be installed or nothing runs. Credentials work only in
-  Chromium.
+  (`<suite>-<viewport>-<engine>`). All must be installed or nothing runs (the user runs
+  `nautaz engines install firefox`, light Linux package). Credentials work only in Chromium.
 - Cells are `<suite>-<viewport>`; up to `concurrency` (1–4) run at once, each feature in its own
   clean spaces at the cell's viewport (over the feature's «a clean space of W by H»).
 - Every run gets its own folder `<artifactsDir>/<name>/<runId>/` (never reused, so two runs at

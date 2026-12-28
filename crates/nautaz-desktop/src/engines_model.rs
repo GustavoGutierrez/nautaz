@@ -8,12 +8,29 @@ use crate::memory_ui::format_bytes;
 use serde_json::{Value, json};
 
 pub const CHROMIUM: &str = "chromium";
-/// Engines a later version may offer (spec 047), after the recommended one.
-pub const UPCOMING: [(&str, &str); 3] = [
-    ("firefox", "Firefox"),
-    ("webkit", "WebKit"),
-    ("servo", "Servo"),
-];
+pub const FIREFOX: &str = "firefox";
+/// The engines with packages, the recommended one first.
+pub const ENGINES: [&str; 2] = [CHROMIUM, FIREFOX];
+/// Engines a later version may offer (spec 047).
+pub const UPCOMING: [(&str, &str); 2] = [("webkit", "WebKit"), ("servo", "Servo")];
+
+/// `name` as one of [`ENGINES`].
+pub fn known(name: &str) -> Option<&'static str> {
+    ENGINES.into_iter().find(|engine| *engine == name)
+}
+
+pub fn title(engine: &str) -> &str {
+    match engine {
+        CHROMIUM => "Chromium",
+        FIREFOX => "Firefox",
+        other => other,
+    }
+}
+
+/// [`tr_eng`] with `{engine}` replaced by the name of `engine`.
+pub fn tr_of(locale: Locale, key: K, engine: &str) -> String {
+    tr_eng(locale, key).replace("{engine}", title(engine))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Manage {
@@ -68,6 +85,10 @@ pub struct Engines {
     /// Build the window would run on if it started now.
     pub next: Option<String>,
     pub running: Option<Running>,
+    /// `false`: the system does not let the engines isolate their pages (spec 055, E18).
+    pub isolates: bool,
+    /// This Debian package replaced the one that had Chromium inside (E17).
+    pub from_full: bool,
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -111,33 +132,35 @@ impl Engines {
                 build: text(&list["running"]["buildId"]),
                 version: text(&list["running"]["version"]).unwrap_or_default(),
             }),
+            isolates: list["userNamespaces"] != false,
+            from_full: list["replacedFullPackage"] == true,
         }
     }
 
-    fn build(&self, wanted: impl Fn(&Build) -> bool) -> Option<&Build> {
-        self.builds
-            .iter()
-            .find(|build| build.engine == CHROMIUM && wanted(build))
+    pub fn active(&self, engine: &str) -> Option<&Build> {
+        let mut builds = self.builds.iter();
+        builds.find(|build| build.engine == engine && build.active)
     }
 
-    pub fn active(&self) -> Option<&Build> {
-        self.build(|build| build.active)
-    }
-
-    pub fn previous(&self) -> Option<&Build> {
-        self.build(|build| build.previous)
+    pub fn previous(&self, engine: &str) -> Option<&Build> {
+        let mut builds = self.builds.iter();
+        builds.find(|build| build.engine == engine && build.previous)
     }
 
     /// Whether this very window runs on `build`.
     pub fn runs(&self, build: &Build) -> bool {
-        self.running
-            .as_ref()
-            .is_some_and(|running| running.build.as_deref() == Some(build.id.as_str()))
+        self.running.as_ref().is_some_and(|running| {
+            running.engine == build.engine && running.build.as_deref() == Some(build.id.as_str())
+        })
     }
 
-    fn usage(&self, build: &Build) -> Option<K> {
+    /// Who uses `build`, as the reason why it cannot be removed.
+    pub fn usage(&self, build: &Build) -> Option<K> {
         if self.runs(build) {
             Some(K::WhyUsedHere)
+        } else if build.engine != CHROMIUM {
+            // Its process belongs to a space, of this window or of another Nautaz.
+            build.in_use.then_some(K::WhyUsedSpace)
         } else {
             build.in_use.then_some(K::WhyUsedElsewhere)
         }
@@ -149,6 +172,8 @@ impl Engines {
             return None;
         }
         match &self.running {
+            // It would end where this start did.
+            None if !self.isolates => None,
             None => Some(Restart::First),
             Some(running) if running.build.as_deref() != Some(next) => Some(Restart::Switch),
             Some(_) => None,
@@ -159,14 +184,51 @@ impl Engines {
     pub fn missing(&self) -> K {
         if self.restart().is_some() {
             K::NeedsRestart
-        } else if self.active().is_some() {
+        } else if self.active(CHROMIUM).is_some() {
             K::NeedsRepair
+        } else if self.active(FIREFOX).is_some() {
+            K::NeedsChromium
         } else {
             K::NeedsEngine
         }
     }
 
-    pub fn actions(&self, busy: bool) -> Actions {
+    /// Whether to explain where Chromium went.
+    pub fn lost_chromium(&self) -> bool {
+        self.from_full && self.running.is_none() && self.active(CHROMIUM).is_none()
+    }
+
+    /// What the person has to know before installing the first engine.
+    pub fn before_installing(&self) -> K {
+        match (self.isolates, self.lost_chromium()) {
+            (false, _) => K::FailSandbox,
+            (_, true) => K::FromFull,
+            _ => K::EmptyBody,
+        }
+    }
+
+    /// The engines that can be the default of `mode`, and the one chosen, if it is known.
+    pub fn choices(&self, mode: &str) -> Vec<&'static str> {
+        let chosen = self.default(mode);
+        let ready = |engine: &&str| {
+            self.active(engine).is_some_and(|build| {
+                build.state == "ready" && build.modes.iter().any(|known| known == mode)
+            })
+        };
+        ENGINES
+            .into_iter()
+            .filter(|engine| ready(engine) || chosen == Some(*engine))
+            .collect()
+    }
+
+    pub fn default(&self, mode: &str) -> Option<&str> {
+        match mode {
+            "headless" => self.default_headless.as_deref(),
+            _ => self.default_desktop.as_deref(),
+        }
+    }
+
+    pub fn actions(&self, engine: &str, busy: bool) -> Actions {
         let gate = |why: Option<K>| match (busy, why) {
             (true, _) => Availability::Disabled(K::WhyBusy),
             (false, Some(why)) => Availability::Disabled(why),
@@ -175,7 +237,7 @@ impl Engines {
         if self.manage != Manage::Managed {
             return Actions::hidden();
         }
-        let Some(active) = self.active() else {
+        let Some(active) = self.active(engine) else {
             return Actions {
                 install: gate(None),
                 set_default: Availability::Disabled(K::WhyNotInstalled),
@@ -185,19 +247,19 @@ impl Engines {
         let any_used = self
             .builds
             .iter()
-            .filter(|build| build.engine == CHROMIUM)
+            .filter(|build| build.engine == engine)
             .filter_map(|build| self.usage(build));
         // «This window» explains more than «another Nautaz».
         let used = any_used.max_by_key(|why| *why == K::WhyUsedHere);
         Actions {
             install: gate(None),
             verify: gate(None),
-            rollback: match self.previous() {
+            rollback: match self.previous(engine) {
                 Some(_) => gate(None),
                 None => Availability::Hidden,
             },
             remove: gate(used),
-            remove_previous: match self.previous() {
+            remove_previous: match self.previous(engine) {
                 Some(previous) => gate(self.usage(previous)),
                 None => Availability::Hidden,
             },
@@ -304,6 +366,8 @@ pub fn state_key(state: &str) -> K {
 pub struct Preview {
     /// Names this review to the engine manager.
     pub id: u64,
+    /// One of [`ENGINES`].
+    pub engine: &'static str,
     pub version: String,
     /// `None`: a published package, whose descriptor is downloaded with it (spec 059).
     pub build: Option<String>,
@@ -313,6 +377,9 @@ pub struct Preview {
     pub modes: Vec<String>,
     /// `(part, bytes on disk, already installed)`.
     pub parts: Vec<(K, u64, bool)>,
+    /// `(server, bytes)`, if it was published.
+    pub origins: Vec<(String, u64)>,
+    pub license: Option<String>,
     pub needed: u64,
     pub free: Option<u64>,
     pub active: Option<String>,
@@ -323,6 +390,7 @@ impl Preview {
         let parts = result["components"].as_array()?;
         Some(Self {
             id: result["preview"].as_u64()?,
+            engine: known(result["engine"].as_str()?)?,
             version: text(&result["version"])?,
             build: text(&result["buildId"]),
             download: result["downloadBytes"].as_u64(),
@@ -343,6 +411,13 @@ impl Preview {
                     (name, size, part["reused"] == true)
                 })
                 .collect(),
+            origins: result["origins"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|origin| Some((text(&origin["host"])?, origin["bytes"].as_u64()?)))
+                .collect(),
+            license: text(&result["licenseUrl"]),
             needed: result["neededBytes"].as_u64()?,
             free: result["freeBytes"].as_u64(),
             active: text(&result["active"]),
@@ -363,13 +438,20 @@ impl Preview {
         if let Some(bytes) = self.download {
             lines.push((label(K::Download), format_bytes(locale, bytes)));
         }
+        if !self.origins.is_empty() {
+            let origin = |(host, bytes): &(String, u64)| {
+                format!("{host} ({})", format_bytes(locale, *bytes))
+            };
+            let origins: Vec<String> = self.origins.iter().map(origin).collect();
+            lines.push((label(K::Origin), origins.join(", ")));
+        }
         for (part, bytes, reused) in &self.parts {
             let value = if *reused {
                 label(K::PartReused)
             } else {
                 tr_eng_n(locale, K::PartNew, format_bytes(locale, *bytes))
             };
-            lines.push((label(*part), value));
+            lines.push((tr_of(locale, *part, self.engine), value));
         }
         lines.push((label(K::Needed), format_bytes(locale, self.needed)));
         lines.push((
@@ -378,6 +460,9 @@ impl Preview {
                 .map_or_else(|| label(K::FreeUnknown), |free| format_bytes(locale, free)),
         ));
         lines.push((label(K::SignedBy), self.key_id.clone()));
+        if let Some(license) = &self.license {
+            lines.push((label(K::License), license.clone()));
+        }
         lines
     }
 }
@@ -438,18 +523,22 @@ impl Work {
         })
     }
 
-    /// The sentence for a finished work.
-    pub fn done(self, locale: Locale, result: &Value) -> Option<String> {
+    /// The sentence for a finished work with `engine`.
+    pub fn done(self, locale: Locale, engine: &str, result: &Value) -> Option<String> {
         let freed = || format_bytes(locale, result["freedBytes"].as_u64().unwrap_or(0));
         Some(match self {
             Work::Review | Work::Find => return None,
             Work::Install if result["outcome"] == "alreadyInstalled" => {
-                tr_eng(locale, K::DoneAlready).into()
+                tr_of(locale, K::DoneAlready, engine)
             }
-            Work::Install => tr_eng(locale, K::DoneInstalled).into(),
+            Work::Install if engine != CHROMIUM => {
+                let installed = tr_of(locale, K::DoneInstalled, engine);
+                format!("{installed} {}", tr_eng(locale, K::DoneChooseIt))
+            }
+            Work::Install => tr_of(locale, K::DoneInstalled, engine),
             Work::Verify => tr_eng(locale, K::DoneVerified).into(),
             Work::Rollback => tr_eng(locale, K::DoneRolledBack).into(),
-            Work::Remove => tr_eng_n(locale, K::DoneRemoved, freed()),
+            Work::Remove => tr_of(locale, K::DoneRemoved, engine).replace("{n}", &freed()),
             Work::RemovePrevious => tr_eng_n(locale, K::DoneRemovedPrevious, freed()),
             Work::Default => tr_eng(locale, K::DoneDefault).into(),
         })
@@ -461,13 +550,16 @@ impl Work {
 pub struct Failure {
     pub code: String,
     pub message: String,
+    /// The engine the operation was about.
+    pub engine: &'static str,
     /// The engine the operation was about is the one this window runs on.
     pub used_here: bool,
 }
 
 impl Failure {
-    pub fn parse(error: &Value, used_here: bool) -> Self {
+    pub fn parse(error: &Value, engine: &'static str, used_here: bool) -> Self {
         Self {
+            engine,
             code: text(&error["code"]).unwrap_or_else(|| "ENGINE_IO".into()),
             message: text(&error["message"]).unwrap_or_default(),
             used_here,
@@ -480,12 +572,14 @@ impl Failure {
         Self {
             code: code.into(),
             message: message.into(),
+            engine: CHROMIUM,
             used_here: false,
         }
     }
 
     pub fn key(&self) -> K {
         match self.code.as_str() {
+            "ENGINE_IN_USE" if self.engine != CHROMIUM => K::WhyUsedSpace,
             "ENGINE_IN_USE" if self.used_here => K::FailInUseHere,
             "ENGINE_IN_USE" => K::FailInUse,
             "ENGINE_SIGNATURE_INVALID" | "BAD_SIGNATURE" | "UNKNOWN_KEY" => K::FailSignature,
@@ -503,6 +597,7 @@ impl Failure {
             "ENGINE_DISK_FULL" => K::FailDisk,
             "ENGINE_HEALTHCHECK_FAILED" => K::FailHealth,
             "ENGINE_DEPENDENCY_MISSING" => K::FailDependency,
+            "ENGINE_SANDBOX_UNAVAILABLE" => K::FailSandbox,
             "ENGINE_VERSION_MISMATCH" => K::FailVersion,
             "ENGINE_PLATFORM_UNSUPPORTED" => K::FailPlatform,
             "ENGINE_PREFERENCES_INVALID" => K::FailPreferences,
@@ -511,6 +606,10 @@ impl Failure {
             "NAUTAZ_RESTART_FAILED" => K::FailRestart,
             _ => K::FailOther,
         }
+    }
+
+    pub fn text(&self, locale: Locale) -> String {
+        tr_of(locale, self.key(), self.engine)
     }
 
     pub fn detail(&self) -> String {

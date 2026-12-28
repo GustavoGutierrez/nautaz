@@ -100,6 +100,8 @@ fn agent(roots: ureq::tls::RootCerts) -> ureq::Agent {
         .max_redirects(0)
         .max_redirects_will_error(false)
         .user_agent("nautaz")
+        // A connection kept from one file to the next fails if the server closes it meanwhile.
+        .max_idle_connections(0)
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_recv_response(Some(RESPONSE_TIMEOUT))
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots).build())
@@ -238,5 +240,41 @@ fn copy(
             Err(RecvTimeoutError::Timeout) if last.elapsed() < STALL_TIMEOUT => {}
             Err(_) => return Err(failed(url, "the server stopped sending")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run it after changing `packaging/engines/firefox.json`, by hand:
+    /// `cargo test --locked -p nautaz-download -- --ignored`, and compare the SHA-256.
+    #[test]
+    #[ignore = "downloads Firefox (93 MB) from Mozilla"]
+    fn m16_the_pinned_firefox_comes_from_mozillas_server() {
+        let pin = include_str!("../../../packaging/engines/firefox.json");
+        let text = |key: &str| {
+            let after = pin.split(&format!("\"{key}\": ")).nth(1).unwrap();
+            let end = after.find([',', '\n']).unwrap();
+            after[..end].trim_matches('"').to_owned()
+        };
+        let file = RemoteFile {
+            name: "firefox.tar.xz".into(),
+            url: text("url"),
+            size: text("size").parse().unwrap(),
+            sha256: text("sha256"),
+            installed_size: None,
+        };
+        let to = std::env::temp_dir().join(format!("nautaz-firefox-{}.tar.xz", std::process::id()));
+        let https = Https {
+            release_url: RELEASE_URL.into(),
+            origins: Origins::published(),
+            agent: agent(ureq::tls::RootCerts::WebPki),
+        };
+        let done = https.file(&file, &to, &mut |_| (), &AtomicBool::new(false));
+        let size = std::fs::metadata(&to).map(|found| found.len());
+        eprintln!("{}: expected SHA-256 {}", to.display(), file.sha256);
+        done.unwrap();
+        assert_eq!(size.unwrap(), file.size);
     }
 }

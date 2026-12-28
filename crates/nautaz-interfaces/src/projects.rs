@@ -765,26 +765,31 @@ fn preflight(entry: &Entry, socket: &Path) -> Result<Project, CommandError> {
         .with_details(json!({"problems": inspected["problems"]})));
     }
     let capabilities = crate::client::daemon_call(socket, "capabilities", &Value::Null, "project")?;
-    if crate::client::says_no_engine(&capabilities) {
-        let mut missing = nautaz_protocol::engine_not_installed();
-        missing.message = format!("this project needs Chromium: {}", missing.message);
-        return Err(missing.with_details(json!({"engine": ENGINE.as_str()})));
-    }
     // Spec 056 (M03): every engine of the profile, before the first cell runs.
     let project = load(entry)?;
+    let needs = |engine: EngineName| {
+        error(
+            nautaz_protocol::ENGINE_NOT_INSTALLED,
+            format!(
+                "this project needs {}, which is not installed; {}",
+                engine.title(),
+                nautaz_protocol::how_to_install(engine)
+            ),
+        )
+        .with_details(json!({
+            "engine": engine,
+            "suggestedCommand": nautaz_protocol::install_command(engine),
+        }))
+    };
+    if crate::client::says_no_engine(&capabilities) {
+        return Err(needs(project.engines.first().copied().unwrap_or(ENGINE)));
+    }
     let installed = capabilities["engines"].as_array();
     let is_installed = |engine: &&EngineName| {
         installed.is_some_and(|all| all.iter().any(|it| it["name"] == engine.as_str()))
     };
     if let Some(missing) = project.engines.iter().find(|engine| !is_installed(engine)) {
-        return Err(error(
-            nautaz_protocol::ENGINE_NOT_INSTALLED,
-            format!(
-                "this project needs {}, which is not installed",
-                missing.as_str()
-            ),
-        )
-        .with_details(json!({"engine": missing})));
+        return Err(needs(*missing));
     }
     if let Some(names) = inspected["secrets"]["missing"]
         .as_array()

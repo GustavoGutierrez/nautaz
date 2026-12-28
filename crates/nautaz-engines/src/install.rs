@@ -9,8 +9,9 @@
 //! behind is swept by the next install, rollback or removal.
 
 use crate::descriptor::{
-    self, Archive, Component, DESCRIPTOR_FILE, Descriptor, ENVELOPE_FILE, Execution, FileEntry,
-    MAX_ENVELOPE_BYTES, Role, Verified, ancestors, is_component_id, is_name, is_safe_path,
+    self, Archive, ArchiveFormat, Component, DESCRIPTOR_FILE, Descriptor, ENVELOPE_FILE, Execution,
+    FileEntry, MAX_ENVELOPE_BYTES, Role, Verified, ancestors, is_component_id, is_name,
+    is_safe_path,
 };
 use crate::registry::{BuildRecord, Registry};
 use crate::select::{BuildState, compatibility};
@@ -56,6 +57,7 @@ impl Phase {
 /// What the health check runs: the exact pair about to be active.
 #[derive(Debug, Clone)]
 pub struct HealthTarget {
+    /// What the engine has to say of itself.
     pub engine: EngineIdentity,
     pub execution: Execution,
     pub entrypoint: PathBuf,
@@ -401,11 +403,7 @@ fn test_pair(
     let work = staging.0.join("work");
     create_private(&work).map_err(|error| io_error("create", &work, error))?;
     (env.health)(&HealthTarget {
-        engine: EngineIdentity {
-            name: descriptor.engine_name().expect("validated"),
-            version: descriptor.version.clone(),
-            build: descriptor.build_id.clone(),
-        },
+        engine: descriptor.identity(),
         execution: descriptor.execution,
         entrypoint,
         runtime,
@@ -552,6 +550,20 @@ fn open_archive(path: &Path, expected: &Archive) -> Result<File> {
     Ok(file)
 }
 
+/// The biggest xz dictionary accepted, the one of Mozilla's archives: it is held in memory.
+const MAX_XZ_DICTIONARY: u32 = 64 << 20;
+
+fn decompress<'a>(format: ArchiveFormat, archive: impl Read + 'a) -> Box<dyn Read + 'a> {
+    match format {
+        ArchiveFormat::TarGz => Box::new(flate2::read::GzDecoder::new(archive)),
+        ArchiveFormat::TarXz => {
+            // In KiB, with a little for the decoder itself.
+            let memory = MAX_XZ_DICTIONARY / 1024 + 1024;
+            Box::new(lzma_rust2::XzReader::new_mem_limit(archive, false, memory))
+        }
+    }
+}
+
 /// Writes exactly the listed files. Names, modes and sizes come from the signed descriptor;
 /// the archive only brings bytes, and anything else in it is an error.
 fn extract(archive: File, component: &Component, root: &Path) -> Result<()> {
@@ -568,7 +580,8 @@ fn extract(archive: File, component: &Component, root: &Path) -> Result<()> {
     }
     // Headers and padding on top of the content; a compression bomb stops here.
     let limit = component.expanded_bytes() + (1 << 20) + 4096 * component.files.len() as u64;
-    let content = flate2::read::GzDecoder::new(io::BufReader::new(archive)).take(limit);
+    let archive = io::BufReader::new(archive);
+    let content = decompress(component.archive.format, archive).take(limit);
     let mut tar = tar::Archive::new(content);
     let broken = |error: io::Error| invalid(format!("archive: {error}"));
     for entry in tar.entries().map_err(broken)? {
