@@ -42,6 +42,7 @@ Reunir en un solo sitio los defectos y comprobaciones pendientes que aparezcan a
 | C22 | En Windows y macOS, Nautaz solo busca la versión nueva y abre la página de descarga | 059 | Decidir si se instala desde la ventana (instalador al cerrar, intercambio de la app); requiere equipos reales (034) |
 | C23 | Con carga, Chromium descarta a veces la navegación de un clic que empieza unos 30 ms después de una descarga cancelada: la página recibe el clic (evento de confianza, sin `preventDefault`), pero no se hace la petición. Hace fallar `e2e_s2_files.py` al ejecutarlo varias veces a la vez; por separado pasa | 058, al medir C4 | Causa confirmada en Chromium y decisión: esperar a que termine la navegación cancelada o documentar el límite |
 | C24 | En `serve`, `capabilities` y `nautaz doctor` esperan a que termine la orden en curso; con una espera de más de 20 s, el cliente agota su plazo. En la ventana está corregido (C20) | 058, al corregir C20 | `capabilities` contesta en `serve` durante un `wait` largo, o el límite queda documentado |
+| C25 | En macOS, `SOCKET_BUSY` todavía puede aparecer un momento al reabrir Nautaz: `shutdown` no cierra un socket que escucha si un proceso hijo a medio arrancar conserva la copia. En Linux está corregido (C1) | CI de la 0.11.0 (2026-12-28) | Decidir si se reintenta el enlace en macOS; requiere equipo real (034) |
 
 ## Correcciones de la 0.11.0 (2026-12-27, Linux)
 

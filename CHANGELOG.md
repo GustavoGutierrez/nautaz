@@ -52,7 +52,8 @@ Nautaz no longer needs a browser engine to start: Chromium becomes a separate, o
 - The first click after a page loads could be lost, above all on a busy computer, and
   `focus.after` could come back empty (spec 058).
 - The window could close by itself when Chromium sampled the stack of a running command.
-- `PROFILE_BUSY` and `SOCKET_BUSY` could appear for a moment after closing Nautaz.
+- `PROFILE_BUSY` and `SOCKET_BUSY` could appear for a moment after closing Nautaz
+  (`SOCKET_BUSY` still can on macOS).
 - The service could take long to exit with a busy disk, and the window answers `capabilities` at
   once while another command is waiting.
 

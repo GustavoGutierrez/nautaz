@@ -55,7 +55,8 @@ Nautaz ya no necesita un motor de navegador para arrancar: Chromium pasa a ser u
   `focus.after` podía llegar vacío (spec 058).
 - La ventana podía cerrarse sola cuando Chromium tomaba una muestra de la pila de una orden en
   curso.
-- `PROFILE_BUSY` y `SOCKET_BUSY` podían aparecer un momento después de cerrar Nautaz.
+- `PROFILE_BUSY` y `SOCKET_BUSY` podían aparecer un momento después de cerrar Nautaz
+  (`SOCKET_BUSY` todavía puede ocurrir en macOS).
 - El servicio podía tardar en terminar con el disco ocupado, y la ventana responde a
   `capabilities` al momento aunque otra orden esté esperando.
 
