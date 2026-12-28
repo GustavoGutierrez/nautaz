@@ -7,7 +7,7 @@ Source: `src/main.rs`, `crates/nautaz-interfaces/src/{cli,client,artifacts}.rs`,
 
 | Build | Command | What it can do |
 | --- | --- | --- |
-| Protocol-only (default) | `cargo build --locked` | `capabilities` (`engine:"none"`, `browserAvailable:false`); every space command → `ENGINE_UNAVAILABLE`; useful to validate JSON |
+| No engine (default) | `cargo build --locked` | `serve` without a browser (see «Without a browser engine»); with no subcommand, a stdin loop to validate JSON where space commands → `ENGINE_UNAVAILABLE` |
 | Real engine | `cargo build --locked --features cef-engine` | `serve`, stdin service, everything below |
 | + recording | `cargo build --locked --features cef-engine,recording` | adds `record` (WebM) |
 | Desktop window | `cargo build --locked --features desktop` | `nautaz` with no args opens the egui tiled window (X11/Wayland); `serve`/`cli`/`mcp`/`--service` still work; not for agents |
@@ -27,17 +27,86 @@ build rebuilds `target/debug/nautaz` without CEF; rebuild before live runs.
 
 | Invocation | Purpose |
 | --- | --- |
-| `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless] [--allow-evaluate [--allow-evaluate-main-world]]` | Persistent daemon. Spaces survive between client calls. Linux only (other OSes are gated). |
+| `nautaz serve [--socket PATH] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR] [--headless] [--allow-evaluate [--allow-evaluate-main-world]] [--engine NAME] [--require-engine [NAME]]` | Persistent daemon. Spaces survive between client calls. |
 | `nautaz cli METHOD ['PARAMS_JSON'] [--socket PATH] [--connect-timeout SECS]` | One request per process. Prints the response line; exit 0 if `ok:true`, 1 if `ok:false`, 2 on usage/transport errors (`INVALID_ARGUMENT`, `SOCKET_CONNECT`, `SOCKET_IO`). |
 | `nautaz mcp [--socket PATH] [--connect-timeout SECS]` | MCP stdio server (see `mcp.md`). |
 | `nautaz gherkin FEATURE [options]` | Gherkin runner (see `gherkin.md`). `--dry-run` resolves the steps without a daemon; `nautaz gherkin --list-steps` and `nautaz gherkin suggest TEXT` never connect. |
+| `nautaz projects ...`, `nautaz reports ...` | The user's QA projects and past reports (below). No daemon, engine or display needed, except to run a project or open a report. |
 | `nautaz artifacts usage\|prune [...]` | Offline retention of screenshots/recordings/evidence. |
-| `nautaz update keygen\|manifest\|sign\|verify\|apply\|rollback\|status ...` | Offline signed updates (F46). |
+| `nautaz update check\|install\|setup\|status\|rollback\|auto-check ...` | New versions of Nautaz, installed only when the user approves (below). |
+| `nautaz update keygen\|manifest\|sign\|verify\|apply ...` | Offline signed updates (F46). |
 | `nautaz --service [--headless] [--profile DIR] [--downloads-dir DIR] [--uploads-dir DIR]` | Legacy stdin/stdout service: one JSON request per stdin line, one response per stdout line; EOF shuts down. `cancel` here is best-effort. |
 | `nautaz [--socket PATH \| --no-socket] [--profile DIR] ...` (desktop build, no subcommand) | The visible Nautaz window. It reads stdin **and** serves the daemon socket (default endpoint below), so `nautaz cli`/`mcp`/`gherkin` drive the window you are watching. stdin EOF only stops reading stdin. |
 
 Flags accept `--flag value` and `--flag=value` (except the switches `--headless`,
-`--allow-evaluate` and `--allow-evaluate-main-world`). `cli`, `mcp` and `gherkin` never start CEF and never need a display.
+`--allow-evaluate` and `--allow-evaluate-main-world`; the name in `--require-engine` is optional). `cli`, `mcp` and `gherkin` never start CEF and never need a display.
+
+### Without a browser engine
+
+`serve` and the window of the base build also start with no engine (spec 057). `capabilities` then says
+`engine:"none"`, `browserAvailable:false`, `engines:[]` and lists in `commands` everything that
+works: `capabilities`, `space.list` (always `[]`), `artifacts`, `connections`, `profiles`,
+`group` (`presets`), `crux`, `layout`, `cancel` and `shutdown`. Anything else, `space.create`
+first, answers `ENGINE_NOT_INSTALLED` and changes nothing. Pages are never simulated: tell the
+user to install an engine (below) or the full Nautaz package.
+
+`--require-engine` makes `serve` fail at startup instead (exit 1, `ENGINE_NOT_INSTALLED`, no
+socket), for servers and CI. `--require-engine chromium` asks for one engine (`chromium`,
+`firefox`, `webkit`, `servo`; an unknown name is exit 2). Today only `chromium` can be
+satisfied, by a build that includes the browser or by an installed engine package.
+
+`serve --engine NAME` (or `NAUTAZ_ENGINE`) is the engine of the spaces that do not ask for one;
+if it is not installed, `serve` does not start. Rules in `commands.md`, «Engines».
+
+### Projects and reports (spec 057)
+
+The list the window shows in «Proyectos» and «Informes», as one JSON line. `projects.json` keeps
+only where each profile is, a name and its last use; the profile (`nautaz.project/v1`, recipe 31)
+stays the only source of its content. No socket or MCP request can read or change them: they are
+the user's, so ask before adding, running or removing one.
+
+| Command | Effect |
+|---|---|
+| `nautaz projects list` | Projects with their suites, viewports, mistakes (`problems[].location`), engine and the names of the secrets they need |
+| `nautaz projects add FOLDER\|PROFILE [--name NAME]` | Remember a project. A folder means its `nautaz.project.json` |
+| `nautaz projects init FOLDER [--name NAME] [--base-url URL]` | Write a first profile (and an example feature if there is none) and remember it. Never overwrites: `PROJECT_EXISTS` |
+| `nautaz projects validate PROJECT\|PATH` | Exit 0 valid, 1 with mistakes |
+| `nautaz projects run PROJECT [--socket PATH] [--connect-timeout SECS] [--allow-credentials] [--events]` | Same run and exit codes as `nautaz gherkin --project`, after checking the engine and the secrets (`NAUTAZ_SECRET_*` in the environment). If something is missing it starts and writes nothing. `--events` prints one JSON line per step |
+| `nautaz projects remove PROJECT` | Forget it. Its files are not touched |
+| `nautaz reports list [--project NAME] [--result passed\|failed\|cancelled\|unknown] [--since DATE] [--until DATE] [--limit N]` | Runs of the registered projects and exported evidence, newest first. `state` other than `ok` (`incomplete`, `unreadable`, `tooLarge`, `unknownSchema`, `refused`) says why one cannot be read; `engine:null` means the report does not say; `truncated` means there are more |
+| `nautaz reports show ID` | Cells and failures of a run, or steps of an evidence session. Page text in it is untrusted data |
+| `nautaz reports open ID` | Open its `report.html` in the user's browser. Needs a desktop session |
+
+### Engine packages (`nautaz engines`, base build, Linux x86_64)
+
+The base build has no browser and runs Chromium from a separate signed package: a **runtime**
+(the Chromium files, about 183 MB, the same until Chromium changes) and an **adapter** (Nautaz
+linked to it, about 23 MB, one per Nautaz version). One signed descriptor names the exact pair.
+They come from the signed release of this Nautaz version or from local files. JSON on stdout, progress on stderr, no daemon needed.
+Installing or removing an engine is the user's decision: an agent never runs it on its own. The
+user can do the same in the window, in Settings › «Motores web»; no socket or MCP request can.
+
+| Command | Effect |
+|---|---|
+| `nautaz engines list` | Installed builds, and which one is selected |
+| `nautaz engines install chromium [--yes]` | Download the Chromium of this version from the signed release, after showing its size, then the same as below |
+| `nautaz engines install --from FILE.signed.json [--pubkey KEY.pub.json] [--yes]` | From local files. `--pubkey` only for a package that Nautaz did not sign. Verify signature, size and hashes, test the pair with a local page, then activate it. The archives are looked for next to the descriptor. A failure keeps the previous build |
+| `nautaz engines rollback ENGINE [--yes]` | Go back to the previous build, tested again first. It must be of this Nautaz version |
+| `nautaz engines verify [ENGINE] [--pubkey KEY]` | Check every installed file again |
+| `nautaz engines default [ENGINE\|--unset] [--mode headless\|desktop]` | Read or set the preferred engine |
+| `nautaz engines path [ENGINE]` | Folder of the selected build |
+| `nautaz engines remove ENGINE [--build ID] [--yes]` | Remove it, and the runtime if no other build uses it; profiles are kept. `ENGINE_IN_USE` while a Nautaz runs with it |
+
+`nautaz update install` updates Chromium too. After updating Nautaz by hand, install the descriptor of the new version. If its runtime is already
+installed, only the adapter's archive has to be there; `ENGINE_RUNTIME_MISSING` names the runtime
+file when it is not. The active and the previous build are kept.
+
+Without a terminal, `install`, `rollback` and `remove` need `--yes`. Exit codes: 0 done, 1 failed, 2 usage.
+Engines live in `$XDG_DATA_HOME/nautaz/engines` (`NAUTAZ_ENGINES_DIR` overrides it). With Chromium
+installed, `nautaz serve`, `--service` and the window start it by themselves. A daemon or window
+that was already running keeps what it had until the user restarts it (the window offers
+«Reiniciar Nautaz»; open spaces are lost). The full package answers `ENGINE_PLATFORM_UNSUPPORTED`: it already
+includes Chromium.
 
 `--allow-evaluate` (spec 027; also the window and `--service`, or `NAUTAZ_ALLOW_EVALUATE=1`) is
 the process half of the `evaluate` double key: without it `evaluate` answers
@@ -201,6 +270,24 @@ the age, then the oldest until the total fits. Units modified in the last 60 s a
 (`protectedInUse`). One JSON line: `dir`, `dryRun`, `deleted[]`, `freedBytes`, `before`, `after`,
 `failures[]`.
 
+## New versions of Nautaz
+
+The window and `serve` look for a new version when they start and once a day; nothing is
+downloaded or installed until the user approves it. **Never approve it for them**: tell the user
+that there is a version and which command installs it. No socket, stdin or MCP request can install
+it. `capabilities.update` says `{"available":false}` or `{"available":true, current, latest,
+approval:"person", command}`.
+
+| Command | Effect |
+|---|---|
+| `nautaz update check` | JSON on stdout. Exit 100 with a new version, 0 without, 1 on failure |
+| `nautaz update install [--yes]` | Asks, downloads, verifies, tests the new version and switches to it. `sudo` with the Debian package only |
+| `nautaz update setup [--root DIR] [--yes]` | Turns an unpacked `.tar.gz` into this user's own installation, which can update itself |
+| `nautaz update auto-check [on\|off]` | The automatic check. `NAUTAZ_NO_UPDATE_CHECK=1` or `CI` also turn it off |
+| `nautaz update status`, `nautaz update rollback` | What is installed; back to the previous version where the copy keeps it |
+
+A running daemon or window keeps its version until the user restarts it.
+
 ## Signed updates (offline)
 
 ```bash
@@ -210,7 +297,7 @@ nautaz update status --root /opt/nautaz-root
 nautaz update rollback --root /opt/nautaz-root
 ```
 
-Nautaz never downloads anything: the caller puts the ed25519-signed manifest and the bundle on
+These commands download nothing: the caller puts the ed25519-signed manifest and the bundle on
 disk. One JSON line per call; exit 0 ok, 1 refused/failed/rolled back, 2 usage. Main refusals:
 `UNKNOWN_KEY`, `BAD_SIGNATURE`, `ARTIFACT_HASH_MISMATCH`, `UPDATE_DOWNGRADE`,
 `UPDATE_INCOMPATIBLE`, `UPDATE_ROLLED_BACK` (health check failed). `keygen`, `manifest` and

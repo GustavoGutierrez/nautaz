@@ -172,6 +172,8 @@ env -u WAYLAND_DISPLAY NAUTAZ_HEADLESS=1 DISPLAY=:97 python3 examples/e2e_s2_pla
 | `e2e_s2_dialogs.py`, `e2e_s2_files.py`, `e2e_s2_cancel.py`, `e2e_s2_profiles.py` | dialogs/popups, downloads/uploads, cancellation, profiles |
 | `e2e_s2_evidence.py`, `e2e_s2_recording.py` | evidence replay, WebM recording (needs `recording` build, ffprobe) |
 | `e2e_s3_report044.py` | portable report: preview/export/`EXPORT_CHANGED`, redaction, CSP, CTRF, ZIP, saved brands, MCP (`--shots DIR`) |
+| `e2e_s3_library057.py` | `nautaz projects` and `nautaz reports` with no engine (binary without CEF): registry, refused run, damaged and linked-out reports, inert text, opening |
+| `e2e_s3_engine_router047.py` | several engines in one daemon: real Chromium next to the simulated engine of the tests (`nautaz-test-executor`, debug builds only): choice, refusals, refs, leases, crash, hang, cancel, limit, reports, no orphans; `NAUTAZ_BASE_BIN` adds a build without CEF. `e2e_s3_engine_panels_ui.py`: its panels in the window |
 | `e2e_s2_gaps005.py`, `e2e_s2_refs007.py` | networkQuiet, scroll-into-view, truncation marks, stable refs |
 | `e2e_s3_linux.py`, `e2e_s3_update.py` | headless/service/quotas (spec 004), signed updates on a bundle |
 | `gate_s2_all.py` | the S2 gates (keyboard, parallel spaces, search, DOM changes, SPA/WebSocket, secrets, cancel/lease, crash, CLI vs MCP parity); results in `docs/gates-s2.md` |

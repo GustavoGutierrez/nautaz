@@ -64,8 +64,8 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 
 | Method | Params | Lease | Result |
 | --- | --- | --- | --- |
-| `capabilities` | none | no | `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `commands` (omits `capabilities` and `plan`), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `window` (`present`, `control`, `socket.{path,status,error}`; status `listening`/`busy`/`disabled`/`error` in the desktop window; desktop also `monitors[]` `{name,x,y,width,height,primary}` and `monitor` `{requested,source:flag\|env\|saved\|cursor,saved,placed,placement,fallback,backend,detectError,focus}`), `maxSpaces`, `protocol` |
-| `space.create` | `viewport` {width,height} (default 1280×800), `profile?` (QA profile name, spec 042-B), `name?` (`[a-z0-9-]`, 1–48, unique among open spaces; spec 053), `reuse?` (with `name`: return the open space of that name) | no | `{space}` (`status.profile` names the profile); with `name` also `name` and `reused` |
+| `capabilities` | none | no | The window answers it at once, even while another command waits (`serve` queues it). `engine` (`cef`/`none`), `browserAvailable` (only `none` builds), `engines` (every engine a space can use: `name`, `version`, `build`, `execution` `embedded`/`executor`, `modes`, `sensitiveData`, `commands` {method: `verified`/`unsupported`/`unknown`}; `[]` without engines), `defaultEngine` (`{engine, source}`), `commands` (omits `capabilities` and `plan`; without an engine, exactly what works), `profileMode`, `display`, `refs`, `frames`, `touch`, `emulation`, `recording`, `downloads`, `uploads`, `artifacts`, `layout`, `window` (`present`, `control`, `socket.{path,status,error}`; status `listening`/`busy`/`disabled`/`error` in the desktop window; desktop also `monitors[]` `{name,x,y,width,height,primary}` and `monitor` `{requested,source:flag\|env\|saved\|cursor,saved,placed,placement,fallback,backend,detectError,focus}`), `maxSpaces`, `update` (`available`; with a new version also `current`, `latest`, `approval:"person"` and the `command` for the user), `protocol` |
+| `space.create` | `viewport` {width,height} (default 1280×800), `profile?` (QA profile name, spec 042-B), `name?` (`[a-z0-9-]`, 1–48, unique among open spaces; spec 053), `reuse?` (with `name`: return the open space of that name), `engine?` (`chromium`, `firefox`, `webkit`, `servo`; see «Engines»), `engineBuild?` (that build exactly; needs `engine`) | no | `{space, engine, engineVersion, engineBuild, engineSource}` (`status.profile` names the profile); with `name` also `name` and `reused` |
 | `space.list` | none | no | array of status objects |
 | `space.close` | `space`, `lease?` | yes | `{closing:true}` |
 | `status` | `space` | no | see below |
@@ -80,6 +80,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 {"method":"space.create","params":{}}
 {"method":"space.create","params":{"viewport":{"width":390,"height":844}}}
 {"method":"space.create","params":{"name":"checkout","reuse":true}}
+{"method":"space.create","params":{"engine":"chromium"}}
 {"method":"space.list"}
 {"method":"status","params":{"space":"SP"}}
 {"method":"viewport","params":{"space":"SP","viewport":{"width":1024,"height":700}}}
@@ -98,7 +99,7 @@ working. Use `scripts/nautaz_client.py` (timeout 130 s) for longer plans.
 `dialog` (pending dialog or null), `dialogEvents`, `popupEvents`, `openerSpace`, `consentEvents`,
 `downloads` (≤ 32), `downloadBytesUsed`, `uploadArmed`, `fileChooserEvents`, `recording`,
 `layout`, `memory` (see `memory` below), `leaseOwner`, `leaseExpiresAt` (never the token), `name`
-(spec 053, when the space has one), `handoff` (null or the latest handoff, see below),
+(spec 053, when the space has one), `engine`, `engineVersion`, `engineBuild`, `engineSource`, `handoff` (null or the latest handoff, see below),
 `handoffEvents` (transitions), each event list
 with a `*Dropped` counter.
 URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
@@ -108,11 +109,36 @@ URLs are redacted (`token`, `pin`, `otp`, `pass*`, fragments `#k=v`, …).
 It does not release a lease. In `serve` a listener thread answers it even while the UI thread is
 busy; in `--service` stdin mode it is best-effort.
 
+### Engines (specs 047 and 056)
+
+A space keeps its engine and build until it closes. Only Chromium exists as a package today;
+asking for another name answers `ENGINE_NOT_INSTALLED` and nothing is opened. The rules below hold
+for any engine installed later.
+
+- **Choice**: `engine` in the request > `serve --engine` > `NAUTAZ_ENGINE` > the user's default
+  (`nautaz engines default`) > Chromium if installed. `engineSource` says which one decided
+  (`request`, `serve`, `env`, `preference`, `recommended`). With only other engines installed and
+  no choice, `ENGINE_NOT_SELECTED` lists them. Nautaz never uses another engine instead.
+- **Same space, other engine**: `ENGINE_MISMATCH`, also with `reuse:true`.
+- **Fewer commands**: every engine but Chromium runs in its own process and answers `navigate`,
+  `viewport`, `find`, `click`, `type`, `press`, `fill`, `clear`, `wait`, `text`, `expect` and
+  `screenshot` of the viewport. Anything else is `ENGINE_CAPABILITY_UNSUPPORTED` before it acts;
+  read `capabilities.engines[].commands` first. There is no `snapshot`, `act` or `plan`: locate
+  with `find`.
+- **No secrets**: `login`, `fill` with a credential, `cookies`, `state`, `storage` and QA profiles
+  are refused there (`sensitiveData:true` in the error).
+- **Refs** never work in another space or engine (`STALE_REFERENCE`).
+- **Visual baselines** belong to one engine: `EXPECT_BASELINE_ENGINE_MISMATCH`. Use one baseline name per engine.
+- **The window** does not show those pages live, only the last `screenshot`, and nobody can take
+  control there: `handoff` needs `allowHeadless:true`.
+- **If the engine dies**, only its space is lost (`ENGINE_WORKER_EXITED`, `phase:"crashed"`). Close
+  it and open another; with `effectsMayHaveApplied:true`, check before repeating the action.
+
 ## Connections and QA profiles (spec 042-B; no space, no lease)
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `connections` | `action` `list` (default) / `pause` / `resume` / `revoke`, `connection` (id, not with `list`) | `{connections:[{id, client, via, version, state, firstSeenAt, lastSeenAt, requests, rejected, spaces, changedAt, inFlight:[{method, space, startedAt}], afterPause?}], authority}` or `{connection:{…}, authority}`. A command already running when its client is paused or revoked finishes; `afterPause` `{method, space, state, applied:full\|partial\|none, completedSteps?, totalSteps?}` says what it applied (cleared on `resume`) |
+| `connections` | `action` `list` (default) / `pause` / `resume` / `revoke`, `connection` (id, not with `list`) | `{connections:[{id, client, via, version, state, firstSeenAt, lastSeenAt, requests, rejected, spaces, changedAt, earlierRun, inFlight:[{method, space, startedAt}], afterPause?}], authority}` or `{connection:{…, saved}, authority}`. A command already running when its client is paused or revoked finishes; `afterPause` `{method, space, state, applied:full\|partial\|none, completedSteps?, totalSteps?}` says what it applied (cleared on `resume`) |
 | `profiles` | `action` `list` (default) / `create` / `delete`, `name` (`[a-z0-9][a-z0-9_-]{0,39}`), `confirm:true` for `delete` | `{profiles:[{name, createdAt, lastUsedAt, busy, space?}], max:32, created?\|deleted?}` |
 
 ```json
@@ -136,6 +162,13 @@ busy; in `--service` stdin mode it is best-effort.
   client reconnects (a new MCP session = a new connection id). A command already running is never
   interrupted: it ends, or `cancel` stops it. Never pause or revoke another agent on your own: it is
   the user's control.
+- **Restarts**: pauses and revocations are kept in `<config>/agent-stops.json` (`saved:true`) for
+  the window and `serve`. After a restart they apply to every session of that agent (same `via` and
+  client name; without a name, same id) until the person runs `resume`, revocations included
+  (`earlierRun:true`). If the file is damaged, every identified client starts paused until it is
+  resumed, and the damaged file is kept as `agent-stops.json.damaged`. The name is still what the
+  client says of itself: this is not a barrier against a program that lies about it or can run
+  `nautaz cli`.
 - **QA profiles**: a browser data folder of its own (cookies, storage) kept between restarts, in
   `NAUTAZ_QA_PROFILES_DIR` > `$XDG_DATA_HOME/nautaz/qa-profiles` > `~/.local/share/nautaz/qa-profiles`
   (0700). The user signs in once in the window («Ajustes → Perfiles de QA → Abrir espacio», then
@@ -730,7 +763,7 @@ held, `false` when sent at the bound.
 
 | Method | Params (defaults) | Result |
 | --- | --- | --- |
-| `click` | `ref` (+`revision?`) **or** `x`+`y` **or** `locator`; `button` `left`/`right`/`middle` (left); `clickCount` 1–3 (1); `modifiers` {shift,control,alt,meta} | `{accepted, point, button, clickCount, target, focus:{before,after}}` |
+| `click` | `ref` (+`revision?`) **or** `x`+`y` **or** `locator`; `button` `left`/`right`/`middle` (left); `clickCount` 1–3 (1); `modifiers` {shift,control,alt,meta} | `{accepted, received, point, button, clickCount, target, focus:{before,after}}` |
 | `type` | `text`; `ref?`+`revision?` (else the focused field) | `{accepted, target, focus}`; inserts at the caret, does not clear |
 | `fill` | `text`; `ref?`+`revision?`; **or** `credential`+`field` (`username`/`password`/`totp`) + `ref` (spec 052, below) | replaces the whole value |
 | `clear` | `ref?`+`revision?` | empties the field |
@@ -784,6 +817,12 @@ Failures before any input is sent: `NO_TARGET` (point hits nothing actionable), 
 (`type`/`fill`/`clear` without an editable focus), `STALE_REFERENCE`, `TARGET_OBSCURED`,
 `OUT_OF_VIEWPORT`, `USE_PRESS` (control char in text), `INVALID_KEY`. Click a field first and
 check `focus.after.editable:true` before `type` without a ref.
+
+In Chromium, input waits (up to 2 s) for the first frame of a page that has just loaded, and `click`
+answers when the page reports the click: `received:true`, and `focus.after` is read after it
+(`received:null` only while the list of a native `<select>` is open, which takes the click). If the
+page does not report it in 2 s the error is `INPUT_NOT_RECEIVED`: it was sent once, never repeated,
+and may still arrive (`effectsMayHaveApplied:true`), so read the page before clicking again.
 
 ### `touch` gestures
 

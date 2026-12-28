@@ -9,8 +9,8 @@
 El **protocolo** (contrato JSON + validación + operaciones puras) no depende de nada; el
 **runtime** (daemon, espacios, leases, cancelación) depende solo del protocolo; el **adaptador
 CEF** implementa un único trait `BrowserEngine`; las **interfaces** (CLI, MCP, Gherkin) hablan el
-protocolo por socket; la **UI** consume el motor concreto porque necesita sus frames; el
-**binario** solo compone.
+protocolo por socket; la **UI** ve el motor por el puerto `WindowEngine`, que amplía
+`BrowserEngine` con frames, entrada y bombeo, y nunca enlaza CEF; el **binario** solo compone.
 
 ## 2. Comparativa arquitectónica
 
@@ -101,6 +101,11 @@ nautaz/
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── engine.rs            # trait BrowserEngine
+│   │       ├── window.rs            # trait WindowEngine: lo que la ventana necesita de un motor
+│   │       ├── no_engine.rs         # NoEngine: ambos puertos sin nada detrás
+│   │       ├── router.rs            # EngineRouter: un motor por espacio
+│   │       ├── worker.rs            # un espacio cuyo motor corre en otro proceso
+│   │       ├── executor.rs          # ese proceso: arranque, canal privado y cierre
 │   │       ├── spaces.rs            # SpaceState, lease policy
 │   │       ├── daemon.rs            # bucle de peticiones genérico sobre E: BrowserEngine
 │   │       ├── transport/
@@ -138,14 +143,14 @@ nautaz/
 │   │       ├── mcp.rs               # feature "mcp"
 │   │       └── gherkin.rs           # feature "gherkin"
 │   ├── nautaz-desktop/              # UI egui/wgpu
-│   │   ├── Cargo.toml               # eframe, wgpu, nautaz-cef, nautaz-protocol, nautaz-theme
+│   │   ├── Cargo.toml               # eframe, wgpu, nautaz-runtime, nautaz-protocol, nautaz-theme
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── app.rs               # bucle egui + drenaje de canales
 │   │       ├── mosaic.rs            # layout de espacios
 │   │       └── viewer.rs            # texturas, estados, cursor
 │   └── nautaz/                      # binario
-│       ├── Cargo.toml               # features cef-engine, cef-check, desktop, mcp, gherkin
+│       ├── Cargo.toml               # features cef-engine, cef-check, window, desktop, mcp, gherkin
 │       ├── src/main.rs              # ~120 líneas: parsear + componer + ejecutar
 │       └── tests/architecture.rs    # verifica el grafo de dependencias permitido
 ├── docs/arquitectura/               # este paquete
@@ -173,7 +178,6 @@ flowchart TD
   BIN --> CEF
   BIN --> RT
   BIN --> TH
-  UI --> CEF
   UI --> RT
   UI --> P
   UI --> TH
@@ -190,19 +194,21 @@ Reglas (verificadas por `tests/architecture.rs`, no por convención):
 | Crate | Puede depender de | Prohibido |
 |---|---|---|
 | `nautaz-protocol` | serde, serde_json, url | `cef`, `ureq`, `gherkin`, `eframe`, `std::fs`, `std::net`, `std::process` |
-| `nautaz-runtime` | `nautaz-protocol`, `ureq` (feature `crux`) | `cef`, `eframe`, `gherkin` |
+| `nautaz-runtime` | `nautaz-protocol`, `ureq` (feature `crux`), `png` (capturas y referencias de cualquier motor) | `cef`, `eframe`, `gherkin` |
 | `nautaz-theme` | `nautaz-protocol` | `cef`, `eframe`, `wgpu` |
 | `nautaz-cef` | `nautaz-protocol`, `nautaz-runtime`, `nautaz-theme`, `nautaz-import`, `cef`, `png` | `nautaz-interfaces`, `nautaz-desktop`, `ureq` directo |
 | `nautaz-interfaces` | `nautaz-protocol`, `nautaz-runtime`, `nautaz-import` (spec 052: `nautaz credentials` sobre la bóveda sellada), `gherkin` (feature) | `nautaz-cef`, `nautaz-desktop` |
-| `nautaz-desktop` | `nautaz-protocol`, `nautaz-cef`, `nautaz-theme`, `nautaz-import` (spec 052: sección «Credenciales» sobre la bóveda sellada), `eframe`, `wgpu` | `nautaz-interfaces` |
+| `nautaz-desktop` | `nautaz-protocol`, `nautaz-runtime` (puerto `WindowEngine`), `nautaz-theme`, `nautaz-import` (spec 052: sección «Credenciales» sobre la bóveda sellada), `eframe`, `wgpu` | `cef`, `nautaz-cef` (tampoco de forma transitiva; spec 056, M17), `nautaz-engines`, `nautaz-interfaces` |
 | `nautaz-update` | `ed25519-dalek`, `sha2`, `tar`, `flate2` (F46, hoja sin dependencias internas) | `cef`, `ureq`, `eframe`, `wgpu`, `nautaz-cef`, `nautaz-runtime`; nunca red |
+| `nautaz-download` | `nautaz-update` (puerto `fetch::Fetch`), `ureq` (spec 059: descarga `latest.json` y los archivos de una versión, solo HTTPS y solo de los orígenes de Nautaz) | `cef`, `eframe`, `wgpu`, `nautaz-engines`, `nautaz-runtime`; ni decide ni instala |
+| `nautaz-engines` | `nautaz-protocol`, `nautaz-update` (sobre firmado), `ed25519-dalek`, `sha2`, `tar`, `flate2` (specs 055 y 056: motores como paquetes firmados) | `cef`, `ureq`, `eframe`, `wgpu`, `nautaz-cef`, `nautaz-runtime`, `nautaz-interfaces`, `nautaz-desktop`; nunca red |
 | `nautaz-import` | `nautaz-protocol`, `rusqlite` (bundled), `aes`/`cbc`/`pbkdf2`/`sha1`/`sha2`, `zbus` (Linux) (spec 017: lee perfiles de navegadores Chromium; hoja) | `cef`, `ureq`, `eframe`, `wgpu`, `gherkin`, `nautaz-cef`, `nautaz-runtime`; nunca red |
 | `nautaz` (bin) | todos | lógica de negocio propia |
 
 **Dirección:** las flechas apuntan siempre hacia el núcleo. El núcleo no conoce a nadie. El
 adaptador conoce al puerto; el puerto no conoce al adaptador.
 
-## 5. El único puerto
+## 5. El puerto del motor
 
 ```rust
 // crates/nautaz-runtime/src/engine.rs
@@ -231,12 +237,46 @@ Por qué este trait y no otros:
   Tracewright: un trait por bifurcación real, no por estética.
 - **Es síncrono a propósito.** CEF exige el hilo UI y bombea su propio message loop. Un
   `async_trait` mentiría sobre el modelo de ejecución y añadiría `Send` innecesario.
-- **Despacho estático.** `serve<E: BrowserEngine>` monomorfiza: cero coste en runtime. Si algún día
-  hace falta elegir motor en ejecución, `Box<dyn BrowserEngine>` se decide **solo** en el punto de
-  composición.
-- **No incluye `surfaces()` ni texturas.** Eso es contrato de la UI con el motor concreto; forzarlo
-  en el puerto obligaría a `nautaz-runtime` a conocer tipos de CEF. La UI usa `CefEngine`
-  directamente y el trait para ejecutar comandos.
+- **Despacho estático en el servicio.** `serve<E: BrowserEngine>` monomorfiza.
+- **No incluye superficies ni entrada.** Solo las usa la ventana; van en el puerto siguiente.
+
+### Lo que añade la ventana: `WindowEngine`
+
+`crates/nautaz-runtime/src/window.rs` define `WindowEngine: BrowserEngine` con lo mínimo que la
+ventana necesita: superficies pintadas (`PageSurface`), entrada local a una página (`InputLane`),
+bombeo (`Pump`), órdenes de la persona y lecturas del inspector. Son tipos neutrales. Lo
+implementan `nautaz-cef` y `NoEngine`, y por eso la misma ventana abre con Chromium o sin motor.
+
+- **Objetos trait, no un genérico.** `Viewer` es un solo tipo con métodos en unos veinte archivos;
+  un parámetro `E` llegaría a todas esas firmas y compilaría la ventana dos veces. Hay un motor dentro
+  del proceso y se elige al arrancar. El coste es una llamada indirecta por operación.
+- **Sin copias nuevas.** La ventana toma prestado el `Frame` con el mismo `Mutex` que usa el motor
+  para pintar, y lo sube a la textura igual que antes.
+- **Los motores instalados no pasan por aquí.** «Motores web» usa el puerto `EngineManager` de
+  `nautaz-desktop`, que implementa el crate raíz sobre `nautaz-engines` (como `AgentConnect`).
+- **Los proyectos y los informes, tampoco.** «Proyectos» e «Informes» usan el puerto `Library`, que
+  el crate raíz implementa sobre `nautaz-interfaces`. Cada ejecución es un proceso hijo
+  (`nautaz projects run --events`) que habla con el socket de la ventana.
+
+### Varios motores: `EngineRouter`
+
+`crates/nautaz-runtime/src/router.rs` implementa `WindowEngine` y se coloca entre `HostEngine` y el
+motor del proceso (`CefEngine` o `NoEngine`):
+
+```text
+daemon / ventana → HostEngine → EngineRouter ─┬→ CefEngine (en el proceso) o NoEngine
+                                              └→ Worker por espacio → Executor → proceso del motor
+```
+
+- **Un motor por espacio, fijo.** El enrutador elige el motor, rechaza lo que no admite y aplica el
+  límite de espacios. Leases, cesiones y pausas ya se comprobaron en `HostEngine`.
+- **Dos formas de motor.** Chromium sigue dentro del proceso porque CEF lo exige y así no pierde
+  velocidad. Los demás van en un proceso por espacio: su caída no afecta a otros.
+- **El contrato es pequeño.** `nautaz-protocol/src/executor.rs` define navegar, cambiar el tamaño,
+  evaluar un probe, entrada y captura. El significado de cada comando se queda en
+  `nautaz-runtime/src/worker.rs`, con las mismas funciones puras y probes que usa `nautaz-cef`.
+- **Sin aristas nuevas.** El crate raíz (`src/engines.rs`) lee las preferencias y los paquetes con
+  `nautaz-engines` y los entrega al enrutador por el trait `ExecutorSource`.
 
 ### Lo que NO se abstrae
 
@@ -247,7 +287,7 @@ Por qué este trait y no otros:
 | Condiciones de espera | `enum WaitCondition` | Variantes cerradas; el matching es puro |
 | Acciones de `act` | `enum ActAction` | Reutiliza el despacho de comandos |
 | Resultados de error | `CommandError` con código estable | Contrato JSON ya publicado |
-| Estrategia de motor | Feature de compilación (`cef-engine`, `desktop`) | La selección ocurre al compilar, no en runtime |
+| Estrategia de motor | Feature de compilación (`cef-engine`, `window`, `desktop`) y, en la base, relevo al ejecutable del motor instalado (055) | Un proceso lleva dentro un motor o ninguno; los demás van aparte |
 
 ## 6. Flujo de una petición
 
@@ -318,16 +358,15 @@ flowchart LR
 | Socket, framing, permisos | `runtime::transport` | Transporte |
 | CLI/MCP/Gherkin | `interfaces` | Adaptadores de entrada |
 
-**No se abstrae el motor para soportar WebView2/WKWebView.** No hay necesidad de producto y la
-abstracción costaría más de lo que ahorra. Lo que sí se aísla es **todo** lo específico de CEF en
-un crate, de modo que un futuro motor CDP sea un crate nuevo que implemente el mismo puerto.
+Todo lo específico de CEF está en un crate. Otro motor no implementa `BrowserEngine`: corre en un
+proceso propio y habla el contrato del ejecutor (§5).
 
 ## 8. Estado: quién posee qué
 
 | Estado | Dueño final | Se serializa | Notas |
 |---|---|---|---|
 | `SpaceState` (fase, URL, título, revisión, lease, buffers) | `runtime::spaces` | Solo mediante `StatusView` | Modelo interno, no DTO |
-| `Frame` BGRA + generación | `cef::page` | No | Copia acotada, `Arc<Mutex<Surface>>` |
+| `Frame` BGRA + generación | `cef::page` | No | La ventana lo lee prestado como `SharedSurface` (`Arc<Mutex<dyn PageSurface>>`) |
 | Registro de espacios | `runtime::spaces` | No | Una sola fuente; se elimina `Registry` duplicado |
 | Perfil (lock, ruta, modo) | `runtime::profile` | No | `ProfileGuard` RAII |
 | Cancelación (generaciones) | `runtime::cancel` | No | Token por espacio y global |
@@ -391,7 +430,8 @@ binario, y `protocol: 1` permite evolucionar sin romper.
 **Rendimiento**
 
 - Sin runtime asíncrono: hilos + `mpsc` + message loop de CEF. Es el modelo que CEF espera.
-- Despacho estático del motor: sin `dyn` en el camino caliente.
+- El servicio usa despacho estático. La ventana usa `dyn WindowEngine`: una llamada indirecta por
+  superficie y frame; los píxeles no se copian.
 - Un `Arc<Mutex<Surface>>` por espacio, no un lock global. Se conserva.
 - La matemática de captura (stitch, cursor, límites) vive en `protocol`: pura, paralelizable y
   testeable sin CEF.

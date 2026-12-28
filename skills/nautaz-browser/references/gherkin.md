@@ -45,6 +45,7 @@ nautaz gherkin features/signup.feature --base-url http://127.0.0.1:8765 --ci
 | `--base-url URL` | http(s) base for fixture paths, relative `navigate` URLs and `the URL is` |
 | `--secret NAME=VALUE` | repeatable; names are upper-cased, non-alphanumerics become `_` |
 | `--allow-credentials` | spec 052: set `policy credentials:"allow"` on each space the run creates, so its `login`/credential steps may use the user's vault. Without it those steps fail with `POLICY_DENY` and a hint naming the flag. Only the user passes it; also with `--project` |
+| `--engine NAME` | engine of every space of the run (default: the daemon's); with `--project` it replaces the profile's `engines`. A missing one is exit 3. JSON, JUnit (`nautaz.engine*` properties) and CTRF say the engine, version and build of each scenario |
 | `--ci` | spec 053: no person is there: a `a person {string}` step fails at once with `HANDOFF_NO_PERSON` (class `infrastructure`, exit 3) instead of waiting |
 | `--allow-console-error TEXT` | repeatable; console errors containing TEXT are ignored by the console step |
 | `--tags EXPR` | repeatable. Separate flags are AND; commas inside one flag are OR; `~@tag` excludes. `@` is optional. Also filters `--dry-run` |
@@ -55,7 +56,7 @@ nautaz gherkin features/signup.feature --base-url http://127.0.0.1:8765 --ci
 | `--ctrf FILE` | CTRF 0.3.0 results (one test per scenario; written even when scenarios fail) |
 | `--retries N` | 0–3: re-run a scenario that failed an assertion or timed out (never after a cancel or an infrastructure failure, never a `@shared-space` scenario). Passing later = flaky (still exit 0); the failed attempts stay in JUnit/CTRF/JSON |
 | `--evidence` | record each scenario's space and export its portable `report.html` (and `timeline.json`) into the daemon's evidence folder; paths in the JSON (`evidence`) and as CTRF attachments. `--report-locale en\|es` (needs `--evidence`) |
-| `--project FILE` | run a `nautaz.project/v1` profile instead of one FEATURE: suites × viewports in parallel cells, retries and evidence policy from the profile (recipe 31). With `--dry-run`, resolves every suite. Only `--socket`, `--secret`, `--tags`, `--base-url`, `--connect-timeout` and `--artifacts-dir DIR` (overrides `artifactsDir`) combine with it; an invalid profile exits 2 with `PROJECT_INVALID` before any daemon call. Each failed attempt of a retried scenario keeps its own evidence report |
+| `--project FILE` | run a `nautaz.project/v1` profile instead of one FEATURE: suites × viewports (× `engines`) in parallel cells, retries and evidence policy from the profile (recipe 31). With `--dry-run`, resolves every suite. Only `--socket`, `--engine`, `--secret`, `--tags`, `--base-url`, `--connect-timeout` and `--artifacts-dir DIR` (overrides `artifactsDir`) combine with it; an invalid profile exits 2 with `PROJECT_INVALID` before any daemon call. Each failed attempt of a retried scenario keeps its own evidence report |
 | `--dry-run` | parse, expand Outlines and resolve every step against the registry; JSON to stdout; no daemon, no browser |
 | `--list-steps` | print `{steps, parameterTypes, roles}` as JSON; takes no FEATURE |
 | `suggest TEXT` | print `{text, matches, suggestions}`: up to 3 closest definitions by edit distance |
@@ -71,7 +72,7 @@ real run).
 | 0 | every selected scenario passed, flaky ones included (`--dry-run`: every step resolved) |
 | 1 | assertion: at least one scenario failed on the page (`UNKNOWN_STEP`, `AMBIGUOUS_STEP`, argument/parameter errors, element not found, `EXPECT_FAILED`, a `PLAN_FAILED` stopped by an assertion, `MISSING_BASE_URL`, `SECRET_NOT_FOUND`, …); `--dry-run` with an unresolved step |
 | 2 | could not run: `GHERKIN_IO` (file), `GHERKIN_PARSE`, `INVALID_FEATURE` (bad Examples, `@shared-space` outside a `Rule`), `INVALID_TAG`, `INVALID_SECRET`, `INVALID_STEPS_FILE` (`--steps`), invalid `--base-url` or `--step-timeout` (`INVALID_ARGUMENT`), unknown option, report write failure (`GHERKIN_REPORT`) |
-| 3 | infrastructure: the daemon, socket or engine failed (`SOCKET_CONNECT`, `GHERKIN_DAEMON`, `CLI_INVALID_RESPONSE`, `ENGINE_UNAVAILABLE`, `RENDERER_CRASHED`, `SPACE_LIMIT`, a failed `space.close`), or a person step had no one to hand over to (`HANDOFF_NO_PERSON` with `--ci`, `NO_DESKTOP` without a window) |
+| 3 | infrastructure: the daemon, socket or engine failed (`SOCKET_CONNECT`, `GHERKIN_DAEMON`, `CLI_INVALID_RESPONSE`, `ENGINE_UNAVAILABLE`, `ENGINE_NOT_INSTALLED` (the daemon has no browser engine, or not the one asked for: no scenario runs), the other `ENGINE_*` failures of the engine's process, `RENDERER_CRASHED`, `SPACE_LIMIT`, a failed `space.close`), or a person step had no one to hand over to (`HANDOFF_NO_PERSON` with `--ci`, `NO_DESKTOP` without a window) |
 | 4 | timeout: `WAIT_TIMEOUT`, `ACT_TIMEOUT`, `PLAN_TIMEOUT`, `EVALUATE_TIMEOUT` (also inside a plan) |
 | 5 | cancelled: `CANCELLED`/`PLAN_CANCELLED`, or the runner got SIGINT/SIGTERM (it sends `cancel` for the running space) |
 

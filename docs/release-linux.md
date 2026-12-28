@@ -96,6 +96,44 @@ Nautaz nunca pasa `--no-sandbox` ni corre como root (`nautaz-healthcheck` se nie
 
 En contenedores Docker, el seccomp por defecto bloquea el `clone` con user namespace y el contenedor no tiene `CAP_SYS_ADMIN` para el helper setuid. Con `--seccomp default` el smoke falla (medido: el `tar.gz` aborta con el mensaje del helper SUID; el `.deb` sale con `Zygote process exited prematurely`). Con `--security-opt seccomp=unconfined` solo se relaja el filtro del contenedor y Chromium usa su sandbox de namespaces.
 
+## Paquete base y motor Chromium aparte (specs 055 y 056)
+
+Segunda forma de distribuir, en Linux x86_64, desde la 0.11.0: un paquete base sin CEF y Chromium aparte, firmado, que se instala desde archivos locales. Chromium va en dos piezas para que actualizar Nautaz no obligue a bajar CEF otra vez. El paquete completo no cambia.
+
+```bash
+scripts/package_linux_engines.py --out-dir <dir> [--sign-key KEY.json]     # compila base y completo
+scripts/package_linux_engines.py --out-dir <dir> --base-binary <nautaz sin CEF> --full-bundle <nautaz-<V>-linux-x86_64.tar.gz>
+```
+
+| Archivo | Contenido | Descarga | En disco |
+| --- | --- | --- | --- |
+| `nautaz-base-<V>-linux-x86_64.tar.gz` | `bin/nautaz` con la ventana y sin CEF (`--features window`), `nautaz-healthcheck`, `.desktop`, iconos, licencias y SBOM propios | 18,6 MB | 47,8 MB |
+| `nautaz-engine-chromium-adapter-<V>-linux-x86_64.tar.gz` | adaptador: el binario de Nautaz enlazado con CEF, licencias y SBOM propios. Cambia con cada versión | 24,0 MB | 60,8 MB |
+| `nautaz-engine-chromium-runtime-<CEF>-<contenido>-linux-x86_64.tar.gz` | *runtime*: archivos de CEF, `CREDITS.html`, licencia y SBOM propios. Cambia solo con CEF | 182,8 MB | 576,8 MB |
+| `nautaz-engine-chromium-<V>-linux-x86_64.engine.json` / `.signed.json` | descriptor `nautaz.engine/v1` y su sobre firmado `nautaz.engine.signed/v1` | — | — |
+
+Actualizar solo Nautaz son la base y el adaptador: 42,6 MB de descarga, frente a 225,3 MB con el *runtime*.
+
+Las dos piezas salen del bundle completo, así que el binario con CEF se compila una sola vez. El *runtime* no lleva versión, commit ni fecha de Nautaz: con el mismo CEF, cada versión genera el mismo archivo. El descriptor firmado nombra la pareja exacta (`components[]`: `runtime` y `adapter`) por el sha256 de su contenido. Sin `--sign-key` solo se escribe el descriptor, y se firma después con `nautaz engines sign <descriptor> --key KEY.json --out F`. Nautaz confía en su clave de release (id `e4a40da3b243f467`); un paquete firmado con otra exige `--pubkey`, y no existe ninguna opción para aceptar uno sin firma.
+
+**Instalación.** `nautaz engines install chromium` descarga el de la versión en uso, tras confirmar el tamaño ([spec 059](#latestjson-lo-que-instala-nautaz-spec-059)). `nautaz engines install --from F.signed.json [--pubkey K]` lo instala sin red: busca los archivos junto al descriptor y solo necesita los de las piezas que falten. Una pieza ya instalada se comprueba entera contra la lista firmada y se usa donde está, sin reescribirla. De las demás comprueba tamaño y sha256, las extrae en una carpeta privada del mismo volumen, comprueba cada archivo y las deja en solo lectura. Después abre una página local con esa pareja exacta y solo entonces sustituye `registry.json`. Un fallo o un corte en cualquier punto conserva la pareja anterior. Si falta el *runtime* que pide el adaptador, el error es `ENGINE_RUNTIME_MISSING` y nombra el archivo; otro *runtime* de la misma versión no sirve, aunque lo firme la misma clave. Los motores van en `$XDG_DATA_HOME/nautaz/engines` (`NAUTAZ_ENGINES_DIR` la cambia; se rechaza si es de otro usuario o si otros pueden escribir en ella).
+
+**Actualización.** `nautaz update install` actualiza base y adaptador juntos. Si solo se cambia la base a mano, el adaptador antiguo da `ENGINE_VERSION_MISMATCH`, que avisa cuando basta con instalar el adaptador nuevo. Se conservan la pareja activa y la anterior. `nautaz engines rollback chromium` vuelve a la anterior si es de la misma versión de Nautaz, y la prueba antes. Si se vuelve a una base anterior, esta encuentra sola su pareja.
+
+**Limpieza.** Un *runtime* se guarda una sola vez y se borra con el último build que lo usa. Lo que deja un corte, o lo que seguía en uso, lo borra la siguiente instalación, reversión o borrado. Las carpetas `/tmp/nautaz-eh-*` de una comprobación interrumpida con `kill -9` las borra la siguiente comprobación, si son de este usuario y ya no las usa ningún proceso.
+
+**Ejecución.** `nautaz serve`, `--service` y la ventana hacen `exec` del binario del adaptador con la carpeta del *runtime* al principio de `LD_LIBRARY_PATH`: mismo PID, sin proceso intermedio. Mientras corre, mantiene un `flock` compartido sobre su build y las dos piezas, y por eso `engines remove` responde `ENGINE_IN_USE`. El adaptador debe ser de la misma versión de Nautaz.
+
+**Ventana.** Sin motor, `nautaz` abre la ventana y dice qué falta. Ajustes › «Motores web» hace lo mismo que `nautaz engines` sobre la misma carpeta: revisar el paquete, instalar, comprobar, elegir predeterminado, revertir y borrar. Un motor solo se carga al arrancar, así que después ofrece «Reiniciar Nautaz»: cierra la ventana y el socket, y el mismo proceso vuelve a ejecutar la base con los mismos argumentos. Si el motor instalado no puede arrancar, la ventana se abre sin él y explica el motivo.
+
+**Servidor.** El ejecutable base solo enlaza `libc`, `libm` y `libgcc_s`: las bibliotecas gráficas se cargan al abrir la ventana. Sin pantalla funcionan `serve`, `cli`, `mcp` y `engines`; sin subcomando termina con `DISPLAY_REQUIRED` y salida 1. El build por defecto (`cargo build`, sin ventana) conserva el bucle de diagnóstico por stdin, que usa `check_examples.py`.
+
+**Sandbox.** Medido en Ubuntu 22.04: los renderers tienen seccomp (modo 2), `NoNewPrivs` y namespaces propios de usuario, PID y red, igual que en el paquete completo. Con las dos piezas en carpetas distintas, Chromium lee sus recursos y busca `chrome-sandbox` junto a `libcef.so`; no hacen falta enlaces. En una carpeta del usuario `chrome-sandbox` nunca es setuid: hacen falta user namespaces y, sin ellos, Chromium aborta en vez de arrancar sin sandbox. En 24.04 no se ha probado; allí AppArmor los restringe y el perfil del `.deb` solo cubre `/opt/nautaz`.
+
+**Carpeta `extensions`.** Chromium intenta crearla junto a su ejecutable al arrancar (`mkdir`, visto con `strace`, también en el paquete completo). Como lo instalado es de solo lectura, el `mkdir` falla sin consecuencias y la carpeta no cambia.
+
+**Pendiente:** variantes `.deb`. Compilada fuera del contenedor `ubuntu:20.04`, la base pide la glibc del equipo.
+
 ## SBOM y licencias
 
 `scripts/third_party.py` usa solo `cargo metadata --locked --offline` (o con red si `NAUTAZ_SBOM_OFFLINE=0`) y la biblioteca estándar de Python 3.10:
@@ -115,7 +153,7 @@ La licencia del código propio no está definida en el repositorio (proyecto pri
 
 ## Actualización firmada (F46)
 
-Todo es local: Nautaz nunca descarga el artefacto ni el manifiesto; quien distribuya los ficheros los deja en disco y `nautaz update` los verifica. No hay clave privada en el repositorio: los tests y el E2E generan claves desechables.
+Esta es la vía local (`update verify`/`apply`): los ficheros ya están en disco y `nautaz update` los verifica. La que descarga es `nautaz update install` ([spec 059](#latestjson-lo-que-instala-nautaz-spec-059)). No hay clave privada en el repositorio: los tests y el E2E generan claves desechables.
 
 ### Manifiesto y sobre firmado
 
@@ -177,6 +215,70 @@ nautaz update status --root ~/.local/opt/nautaz
 
 `--pubkey` acepta un fichero o base64 inline y se puede repetir (rotación de claves). Salida: una línea JSON en stdout; exit 0 éxito, 1 rechazo/fallo/rollback, 2 uso. El layout con symlinks es solo Unix (`UNSUPPORTED_PLATFORM` en Windows). Es para el bundle de usuario; el `.deb` se actualiza con apt.
 
+## `latest.json`: lo que instala Nautaz (spec 059)
+
+`https://nautaz.dev/latest.json` es un sobre firmado `nautaz.release.signed/v1` con el manifiesto `nautaz.release/v1`: versión, fecha, novedades, versión mínima compatible y, por archivo, nombre, URL, tamaño y SHA-256, también de los paquetes de Chromium. Nautaz lo lee al arrancar y una vez al día, y no descarga nada más hasta que la persona lo aprueba. Solo acepta la firma de una clave compilada en `crates/nautaz-update/src/trusted.rs`. No es el `latest.json` del GitHub Release: ese es el [índice público](#latestjson-índice-público-de-descargas), sin firma, y nunca sirve para instalar. Para no confundirlos, el release adjunta el firmado como `latest.signed.json`, y la web lo publica como `latest.json`.
+
+### Qué escribe cada uno
+
+| Copia | Actualizar | Volver atrás |
+| --- | --- | --- |
+| Ligera o completa instalada con `update setup` | botón de la ventana o `nautaz update install` | `nautaz update rollback` |
+| `.deb` | botón (el sistema pide permiso) o `sudo nautaz update install` | `nautaz update rollback` da la orden exacta de `apt` |
+| AppImage | botón o `nautaz update install`; se reemplaza en su sitio | `nautaz update rollback` |
+| `tar.gz` extraído a mano | `<carpeta>/bin/nautaz update setup`, una vez | — |
+| Windows, macOS o copia no reconocida | página de descarga | — |
+
+```bash
+nautaz update check                 # JSON; salida 100 si hay versión nueva, 0 si no, 1 si falla
+nautaz update install [--yes]       # pide confirmación en la terminal
+nautaz update auto-check off        # o NAUTAZ_NO_UPDATE_CHECK=1; con CI definido tampoco busca
+nautaz update status
+```
+
+### Servidor con el paquete ligero
+
+Con el usuario del servicio, sin root:
+
+```bash
+tar -xzf nautaz-base-<V>-linux-x86_64.tar.gz
+nautaz-base-<V>-linux-x86_64/bin/nautaz update setup --yes      # ~/.local/share/nautaz/app y ~/.local/bin/nautaz
+~/.local/bin/nautaz engines install chromium --yes
+```
+
+```ini
+# ~/.config/systemd/user/nautaz.service
+[Service]
+ExecStart=%h/.local/bin/nautaz serve --headless --require-engine chromium
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+`loginctl enable-linger <usuario>` lo mantiene sin sesión abierta. `serve` anuncia la versión nueva en stderr y en `capabilities.update`, y no se reinicia solo: tras `nautaz update install` sigue con la versión anterior hasta `systemctl --user restart nautaz`. En una copia gestionada, una prueba en curso no se corta. El `.deb` cambia los archivos en disco al momento, así que conviene actualizarlo sin pruebas en marcha.
+
+### Publicarlo
+
+`release-linux.yml` lo hace en este orden:
+
+1. **`package`** (PR y manual, sin la clave): el contenedor `ubuntu:20.04` compila también la base (`package-linux-container.sh --base-binary`) y `package_linux_engines.py` escribe la base, el adaptador, el *runtime* y el descriptor sin firmar. Comprueba glibc, instala el motor y abre páginas (`e2e_s3_engines055.py`, claves desechables) y arranca la base en contenedores limpios 20.04 y 24.04.
+2. **`signing`** (solo manual sobre `develop`): ensaya la firma con el secreto real y descarta el resultado. Un secreto que no corresponde a la clave compilada falla aquí, antes de fusionar.
+3. **`publish`** (solo `main`): `scripts/sign-release.sh` firma el descriptor, genera y firma `latest.signed.json`, lo verifica con la clave compilada y compara cada archivo. Después crea el GitHub Release. El *runtime* se sube siempre, aunque no cambie: su URL es la de esa versión. `.engine.json` no se publica.
+4. **Web, a mano, cuando el release ya existe** (skill `nautaz-website`):
+
+   ```bash
+   gh release download v<V> -p latest.signed.json -O website/public/latest.json --clobber
+   nautaz update verify-release website/public/latest.json
+   (cd website && pnpm run deploy)
+   ```
+
+   Hasta este paso ninguna copia ve la versión nueva, y así nunca se anuncia un archivo que aún no existe.
+
+El secreto `NAUTAZ_SIGNING_KEY` es el contenido del `.key.json`. Solo lo reciben los pasos de firma, que lo escriben en una carpeta temporal privada y la borran al terminar.
+
+`--min-compatible` es `0.11.0` por defecto, la primera versión que se actualiza sola. **Rotar la clave:** publicar una versión que confíe en la antigua y en la nueva, y firmar con la nueva cuando los usuarios ya la tengan.
+
 ## Flujo de ramas y releases
 
 **Push a `develop` no ejecuta nada; abrir PR `develop`→`main` ejecuta toda la validación y empaquetado; al fusionarlo se publica el release.**
@@ -217,7 +319,7 @@ Cada release lleva un asset `latest.json` (esquema `nautaz.latest/v1`), así que
 | `files[]` | `id` (`linux-deb-x86_64`, `linux-appimage-x86_64`, `linux-tar-x86_64`, `windows-setup-x64`, `windows-zip-x64`, `macos-dmg-arm64`), `os`, `arch`, `kind`, `name`, `url`, `size`, `sha256`, `recommended` (uno por sistema: `.deb`, instalador `.exe`, `.dmg`) y `status` |
 | `extras[]` | SBOM y licencias, con la misma forma |
 
-Relación con F46: **`latest.json` no está firmado y nada se instala a partir de él.** Sirve a la sección de descargas de nautaz.dev y a quien quiera automatizar una descarga (que debe comprobar el SHA-256). Gafira firma su `latest.json` porque su app se actualiza con él; en Nautaz ese papel lo cumple el manifiesto firmado `nautaz.update/v1` ([Actualización firmada](#actualización-firmada-f46)), que no cambia. El macOS es opcional (si su job falla, el `.dmg` no aparece); Linux y Windows son obligatorios.
+Relación con F46: **este `latest.json`, el del GitHub Release, no está firmado y nada se instala a partir de él.** Sirve a la sección de descargas de nautaz.dev y a quien quiera automatizar una descarga (que debe comprobar el SHA-256). Gafira firma su `latest.json` porque su app se actualiza con él; en Nautaz ese papel lo cumple el [`latest.json` firmado de nautaz.dev](#latestjson-lo-que-instala-nautaz-spec-059). El macOS es opcional (si su job falla, el `.dmg` no aparece); Linux y Windows son obligatorios.
 
 Para un release ya publicado (la copia de respaldo de la web, `website/data/latest.fallback.json`): `python3 scripts/release_manifest.py github --tag vX.Y.Z --notes-ref main --repo GustavoGutierrez/nautaz --out website/data/latest.fallback.json` (lee los assets con `gh api`, incluido su `digest`). `python3 scripts/release_manifest.py check <archivo>` valida un `latest.json`. Pruebas: `python3 -B -m unittest discover -s scripts -p 'test_release_tools.py'` (las ejecuta el job `version`).
 
@@ -237,7 +339,7 @@ Es un envoltorio de `scripts/package-linux.sh`; acepta `--features` y pasa el re
 | `ci.yml` | PR a `main`, manual | `checks` (fmt, clippy, pureza de crates, `cargo test`, `cef-check` + clippy de CEF/desktop, en un solo runner) |
 | `supply-chain.yml` | PR a `main`, manual | `audit` (`cargo deny` + SBOM) |
 | `libvpx-source-build.yml` | PR a `main` que toca `Cargo.lock`, `crates/nautaz-cef/**` o el propio workflow; manual | `source-build` (~11 min) |
-| `release-linux.yml` | PR a `main`, push a `main` (fusión), manual | PR y manual: `version`, `package`, `windows`, `macos` (con `cargo test` nativo y smoke del motor; spec 028/034, [guía](release-windows-macos.md)). Push a `main`: solo `version` y `publish` |
+| `release-linux.yml` | PR a `main`, push a `main` (fusión), manual | PR y manual: `version`, `package`, `windows`, `macos` (manual en `develop`: también `signing`; con `cargo test` nativo y smoke del motor; spec 028/034, [guía](release-windows-macos.md)). Push a `main`: solo `version` y `publish` |
 
 - Ya no hay ejecuciones programadas: el escaneo semanal de avisos RustSec (`supply-chain`) y el build semanal de libvpx desde fuente **no se ejecutan solos**. Para ver avisos nuevos sin cambiar código, lanzarlos a mano (`gh workflow run supply-chain.yml --ref main`, o desde la pestaña Actions).
 - **Cada release compila una sola vez.** Al fusionar, `publish` no recompila: busca el run `pull_request` de `release-linux` de la cabeza del PR, comprueba que `main` tiene exactamente ese árbol, espera a que termine si sigue en marcha (hasta ~170 min) y publica sus artefactos (retención 14 días). Exige `package` y `windows` en verde; **no cancelar el run de release del PR**: si se cancela o falla, relanzarlo y luego relanzar `publish`. Si `main` difiere de la cabeza del PR, falla sin publicar.
@@ -247,7 +349,7 @@ Es un envoltorio de `scripts/package-linux.sh`; acepta `--features` y pasa el re
 - Sin bucles: no hay disparador por tags; el tag lo crea `gh release create` con `GITHUB_TOKEN`, cuyos eventos no lanzan workflows. `contents: write` solo lo tiene el job `publish`.
 - Features del bundle publicado: `RELEASE_FEATURES` en `release-linux.yml` (`desktop,recording`, igual que el build local).
 - Job `package`: compila y empaqueta en `ubuntu:20.04` con `scripts/package-linux-container.sh` (caché `target/ubuntu2004`, aparte de la del host), comprueba `GLIBC_MAX` (2.31) con `scripts/check-glibc.sh` y ejecuta las pruebas en el host 22.04: smoke del paquete, `e2e_s3_linux.py`, `e2e_s3_update.py`, `healthcheck` del AppImage y contenedores 24.04/22.04/20.04. La reproducibilidad reempaqueta el mismo binario en el mismo contenedor (`--no-build`; `tar.gz` y `.deb`).
-- Firma F46 en CI: no hay. El manifiesto firmado se genera a mano con `--sign-key` y una clave fuera del repositorio; nunca se commitean claves.
+- Firma: `publish` y el ensayo `signing` usan el secreto `NAUTAZ_SIGNING_KEY` ([spec 059](#publicarlo)); los jobs de los PR nunca lo reciben. El manifiesto `nautaz.update/v1` (F46) sigue siendo manual con `--sign-key`. Nunca se commitean claves.
 - `actionlint` (contenedor `rhysd/actionlint`, 1.7.12, incluye `shellcheck` de los bloques `run`) pasa en local.
 
 ### Protección de `main` (pendiente de aplicar; no la cambia ningún script)
@@ -284,7 +386,7 @@ Que el PR venga de `develop` lo comprueba el check requerido `version`; la prote
 
 - **F39**: smoke en una máquina Ubuntu limpia real (aquí: contenedores Docker sobre el kernel 6.8 de un host 22.04, que no reproducen la restricción AppArmor de 24.04), sesión de escritorio X11 y Wayland, y el perfil AppArmor cargado de verdad (en los contenedores no hay AppArmor, así que el `postinst` no lo instaló).
 - **Releases anteriores a `latest.json`**: la v0.1.5, la v0.2.0 y la v0.3.0 no tienen el asset `latest.json` (se añadió después); `releases/latest/download/latest.json` responde 404 hasta el siguiente release, y la web usa mientras tanto `website/data/latest.fallback.json`.
-- **F46**: canal de publicación (servidor/URL, firma con una clave real guardada fuera del repo, rotación), caducidad o “freeze” de manifiestos (hoy un manifiesto válido no caduca; la regla anti-downgrade cubre la repetición de versiones viejas), migración de perfil entre versiones y equivalentes en Windows/macOS (instalador firmado, sin symlinks).
+- **F46**: los manifiestos no caducan, por decisión, con el riesgo descrito en la [spec 059](../specs/059-actualizacion-con-aprobacion.md); migración de perfil entre versiones y equivalentes en Windows/macOS (instalador firmado, sin symlinks).
 - **Reproducibilidad** del binario entre máquinas (`--remap-path-prefix`) y del `.deb` con otra versión de `dpkg-deb`.
 - **CI**: ninguna ejecución todavía; Windows/macOS, `source-build` de libvpx y el job de release solo tendrán evidencia tras el primer PR `develop`→`main` (y `publish`, tras su fusión).
 - Windows/macOS: los paquetes se compilan en el CI de release desde la [spec 028](../specs/done/028-windows-y-macos.md) ([guía](release-windows-macos.md)); ejecución real, firma y notarización (F40/F41) siguen bloqueadas por máquinas y certificados ([spec 034](../specs/backlog/034-windows-y-macos-ejecucion-y-firma.md)).

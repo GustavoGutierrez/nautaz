@@ -12,8 +12,22 @@ timed-out mutation as possibly applied (inspect the page).
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `INVALID_ARGUMENT` ✓ | Value out of range or inconsistent (limits, `x`/`y` vs `ref`, `select` value+label, snapshot `scope` not found: message `SCOPE_NOT_FOUND: <sel>`) | Fix the params using `commands.md` limits |
-| `COMMAND_ERROR` ✓ | Generic: serde errors (unknown field/method, missing `params`), `Unknown space`, `Maximum 8 live/closing spaces`, `Only HTTP(S) without credentials`, `ENGINE_UNAVAILABLE: …` (protocol-only build) | Read the message. Unknown space → `space.list`. Space limit → close spaces. Engine unavailable → build with `--features cef-engine` |
-| `UNSUPPORTED_ACTION` | Feature not compiled in or not available on this platform (e.g. `crux` without the feature, `serve` without CEF) | Use a build/platform that supports it |
+| `COMMAND_ERROR` ✓ | Generic: serde errors (unknown field/method, missing `params`), `Unknown space`, `Maximum 8 live/closing spaces`, `Only HTTP(S) without credentials`, `ENGINE_UNAVAILABLE: …` (stdin loop of a build without an engine) | Read the message. Unknown space → `space.list`. Space limit → close spaces. Engine unavailable → build with `--features cef-engine` |
+| `UNSUPPORTED_ACTION` | Feature not compiled in or not available on this platform (e.g. `crux` without the feature) | Use a build/platform that supports it |
+| `ENGINE_NOT_INSTALLED` ✓ | The daemon runs but this build has no browser engine, and the command needs one; nothing was changed. Also `serve --require-engine` without a matching engine | Do not retry. Tell the user to install Chromium (`nautaz engines install chromium`, Linux) and restart Nautaz, or the full Nautaz package. `capabilities.commands` lists what works meanwhile |
+| `ENGINE_NOT_SELECTED` | Engines are installed, none is Chromium and nobody chose one; the message lists them. No space was opened | Pass `engine`, or ask the user for a default |
+| `ENGINE_UNKNOWN` | No engine has that name | `chromium`, `firefox`, `webkit` or `servo` |
+| `ENGINE_MISMATCH` | The named space runs another engine or build | Another name, or close that space |
+| `ENGINE_CAPABILITY_UNSUPPORTED` | The space's engine cannot do that, or (`sensitiveData:true`) is not trusted with secrets. Nothing was done; `capability` names it | Do not work around it: use a command it has (`capabilities.engines[]`) or a Chromium space |
+| `ENGINE_WORKER_BUSY` | Another command of that space is still running | Wait for it or `cancel` it |
+| `ENGINE_WORKER_EXITED`, `ENGINE_WORKER_TIMEOUT` | The engine's process died, or did not answer and was closed. Only its space is lost. `effectsMayHaveApplied`: the action may have happened | Close the space, open another and check the effect before repeating |
+| `ENGINE_START_FAILED`, `ENGINE_IPC_INCOMPATIBLE` | The engine did not start, or speaks another contract version. No space was opened | Tell the user: reinstall the engine of this Nautaz version |
+| `ENGINE_PLATFORM_UNSUPPORTED` | Not available on this platform or in this package | Use Chromium |
+| `ENGINE_VERSION_MISMATCH` | The installed engine belongs to another Nautaz version; the message names both, and says when only the small adapter package is needed. Nothing was started | Tell the user to install the engine of this Nautaz version |
+| `ENGINE_RUNTIME_MISSING` | `engines install` found the adapter but not the runtime it was signed for, neither installed nor next to the descriptor; the message names the file. Nothing was installed | The user puts that file next to the descriptor and repeats |
+| `ENGINE_NO_PREVIOUS` | `engines rollback` with no earlier build kept | Nothing to go back to |
+| `ENGINE_IN_USE` | `engines remove` (or replacing a build) while a Nautaz runs with it | The user closes that Nautaz first |
+| `ENGINE_SIGNATURE_INVALID`, `ENGINE_HASH_MISMATCH`, `ENGINE_PACKAGE_INVALID` | The engine package is unsigned, signed with another key, altered or truncated; nothing was installed | Do not work around it: the user gets the package again from its publisher |
 | `UNSUPPORTED_CONDITION` ✓ | `wait` `response` condition | Use `networkQuiet`, `selector` or `text` |
 | `UNSUPPORTED_FORMAT` | Screenshot format other than png | Use png |
 | `USE_PRESS` ✓ | Control character (`\n`, `\t`…) in `type`/`fill` text | Split text and send `press` `Enter`/`Tab` |
@@ -34,7 +48,7 @@ timed-out mutation as possibly applied (inspect the page).
 | `INVALID_TARGET` | `select` ref is not a `<select>` | Pick the `combobox` node of the select |
 | `OPTION_NOT_FOUND` ✓ | `select` value/label not among the options | Snapshot the `<select>` and use an existing option |
 | `UNSUPPORTED_FRAME` | Cross-origin ref used for `screenshot` element or `consent`, or frames nested > 4 cross-origin levels | Use clip capture / a same-origin target |
-| `PROBE_FAILED` | The in-page probe did not answer | Check `status` (`phase`, `dialog`); retry later; do not guess targets |
+| `PROBE_FAILED` | The in-page probe did not answer, or the page navigated while it was being read (nothing was sent) | Check `status` (`phase`, `dialog`); retry later; do not guess targets |
 | `DIALOG_OPEN` ✓ | A JS dialog blocks the page | `status.dialog`, then `dialog` accept/dismiss, or set `policy.dialogs` |
 | `RENDERER_CRASHED` | Renderer process died (`phase:"crashed"`) | `navigate` or `reload` to recover; recordings stop with `rendererCrashed` |
 | `ELEMENT_NOT_FOUND` | `click`/`hover`/`scrollTo`/`drag`/`act` `locator` matched no visible element (spec 041); with an exact name, `details.near` lists up to 5 `{ref, role, name}` whose name contains it | Use a `near` ref or `"exact":false`; check the role with `find` |
@@ -47,9 +61,11 @@ timed-out mutation as possibly applied (inspect the page).
 | --- | --- | --- |
 | `WAIT_TIMEOUT` ✓ | Condition not met in `timeoutMs` | Snapshot to see the real state; raise the timeout only with a reason |
 | `ACT_TIMEOUT` ✓ | `act` wait/frame not reached; `actionApplied:true` | The action was sent: inspect before repeating |
+| `INPUT_NOT_RECEIVED` ✓ | `click`: the page did not report it in 2 s (`waitedMs`, `effectsMayHaveApplied:true`); it was sent once and may still arrive | Read the page; click again only if nothing changed |
 | `CANCELLED` | `cancel` hit a running `wait`/`act`/`expect` (`cancelledAt`, `effectsMayHaveApplied`, `actionCompleted`) | Inspect the page |
 | `EXPECT_FAILED` | `expect` assertion not met in `timeoutMs`; details `reason` (`mismatch`/`noMatch`/`ambiguous`/`sizeMismatch`/`environmentMismatch`), `expected`, `actual` (sensitive values `[redacted]`), `attempts`, `candidates?`, `lastProbeError?`; visual failures add `actualPath`/`diffPath` | Read `actual` and `candidates`; `ambiguous` → tighten the locator; `noMatch` → pick a candidate; do not just raise the timeout |
 | `EXPECT_BASELINE_MISSING` | Visual `expect` without `<baselines>/<baseline>.png` (default `<screenshots>/baselines`, configurable with `artifacts setDirs` `baselines`; `path` in details) | Create it once with `updateBaseline:true` (needs the lease if the space is claimed); after moving the folder, copy the old PNG + JSON pairs |
+| `EXPECT_BASELINE_ENGINE_MISMATCH` | The baseline was painted by another engine (one without a record counts as Chromium) | Use another baseline name for this engine |
 | `EXPECT_BASELINE_INVALID` | The baseline file is not a readable PNG | Recreate it with `updateBaseline:true` |
 | `PLAN_TIMEOUT` ✓ | Plan deadline exceeded (inside `planError`) | Read `steps`; resume from `stoppedAt` |
 | `PLAN_CANCELLED` | Plan cancelled (`cancelled`, `completedSteps`, `effectsMayHaveApplied`) | Inspect the page |
@@ -58,8 +74,8 @@ timed-out mutation as possibly applied (inspect the page).
 | `LEASE_REQUIRED` ✓ | Space is claimed; no `lease` sent | Send your token, or wait for the owner |
 | `LEASE_MISMATCH` | Wrong token | Use the token from your own `space.claim` |
 | `LEASE_BUSY` | Another owner holds the lease | Use another space or wait for expiry |
-| `CONNECTION_PAUSED` | The user paused this client (spec 042-B): the mutation was refused before reaching the page (nothing sent); reads still work | Stop mutating and tell the user; only they resume it (`connections resume`) |
-| `CONNECTION_REVOKED` | The user revoked this client: every request is refused until it reconnects | Stop; tell the user. Do not reconnect to get around it |
+| `CONNECTION_PAUSED` | The user paused this client (spec 042-B): the mutation was refused before reaching the page (nothing sent); reads still work. Kept across restarts of Nautaz | Stop mutating and tell the user; only they resume it (`connections resume`) |
+| `CONNECTION_REVOKED` | The user revoked this client: every request is refused until it reconnects or, once Nautaz has restarted, until the user resumes it | Stop; tell the user. Do not reconnect to get around it |
 | `CONNECTION_NOT_FOUND` | `connections` with an unknown id | `connections list` |
 | `HANDOFF_PENDING` ✓ | The space waits for a person (spec 053): the mutation was refused, nothing sent; details `reason`, `state` (`requested`/`taken`), `elapsedMs`, `requestedBy`. Reads still work | `wait {condition:{kind:"handoff"}}`; never retry the mutation in a loop |
 | `HANDOFF_STATE` ✓ | Invalid handoff transition: a second `request` while one is pending, `cancel` after the person took it, `take`/`return` without a pending one, or a handoff `wait` on a space with none | `handoff {action:"status"}` / `status.handoff` |
@@ -155,6 +171,12 @@ timed-out mutation as possibly applied (inspect the page).
 | `EXPORT_CHANGED` | `evidence export` `expect` differs from the current manifest (new evidence, files or options) | `exportPreview` again with the same options, review, export with the new `manifestHash` |
 | `COMPARE_NOT_FOUND` | `evidence export` `compare` names a session with no exported `diagnostics.json`/`timeline.json` in the evidence folder | export the base run first and pass its `session` id |
 | `PROJECT_INVALID` | `nautaz gherkin --project` profile is not valid JSON, misses a field, has an unknown key, a value out of range, an absolute or `..` path or a missing feature file (exit 2, before any daemon call) | fix the field named in the message; check with `--project FILE --dry-run` |
+| `PROJECT_NOT_FOUND`, `PROJECT_MISSING`, `PROJECT_AMBIGUOUS` | `nautaz projects`/`reports`: no such project or profile, a registered one whose file is gone, or a name two projects share | `nautaz projects list`; use the `id` |
+| `PROJECT_EXISTS` | `nautaz projects init` found a profile (or the example's file) already there; nothing was changed | `nautaz projects add` that folder |
+| `PROJECT_SECRETS_MISSING` | `nautaz projects run`: `details.missing` names the secrets | Ask the user to set `NAUTAZ_SECRET_<NAME>`; never write a value in a file |
+| `PROJECTS_FILE_INVALID`, `PROJECTS_FILE_NEWER` | `projects.json` cannot be read, or a later Nautaz wrote it | The first is kept aside when a project is added again; update Nautaz for the second |
+| `REPORT_NOT_FOUND`, `REPORT_HTML_MISSING`, `REPORT_REFUSED` | `nautaz reports`: unknown id, no page to open, or a link that leaves its folder | `nautaz reports list` again |
+| `NO_DESKTOP_SESSION`, `OPEN_FAILED` | `nautaz reports open` has no display, or the system could not open the file | Give the user the path in the message |
 | `BRAND_NOT_FOUND` | Unknown report brand id (`artifacts` or `evidence export` `brand`) | `artifacts` `reportBrands` |
 | `BRAND_READ_ONLY` | Tried to change or delete the built-in `nautaz` brand | Save a new id |
 | `BRAND_LIMIT` | Already 32 saved report brands | Delete one |
@@ -234,3 +256,18 @@ daemon). Each failing step in the JSON report has `code` and redacted `details`.
 `ROLLBACK_UNAVAILABLE`, `VERSION_INVALID`, `JOURNAL_INVALID`, `INSTALL_IO`, `WRITE_FAILED`,
 `UNSUPPORTED_PLATFORM`. These are release-engineering errors: report them, never bypass a
 signature or downgrade check. Rules table in `docs/release-linux.md`.
+
+`nautaz update check`/`install` and `nautaz engines install chromium` (spec 059); the installed
+version keeps working after any of them:
+
+| Code | Meaning |
+|---|---|
+| `UPDATE_NOT_PUBLISHED`, `UPDATE_OFFLINE`, `UPDATE_SERVER` | No release published, no connection, or the server failed. Try later |
+| `UPDATE_ORIGIN` | A file or a redirect points outside the expected servers; refused |
+| `RELEASE_INVALID`, `RELEASE_OLDER_THAN_SEEN` | The signed release is malformed, or older than one already seen; refused |
+| `UPDATE_NEEDS_ROOT`, `UPDATE_AS_ITS_USER`, `UPDATE_NO_PERMISSION` | Wrong user for this copy; the message has the exact command |
+| `UPDATE_BY_HAND`, `UPDATE_TOO_OLD`, `UPDATE_FILE_MISSING` | This copy cannot update itself; the message has the page or the command |
+| `UPDATE_DISK_FULL`, `UPDATE_IO` | Not enough space (checked before downloading), or a file problem |
+| `UPDATE_TEST_FAILED`, `UPDATE_PACKAGE_FAILED` | The new version did not pass its test, or `apt` refused it |
+| `CONFIRMATION_REQUIRED`, `CANCELLED` | Nobody approved it: the user runs it in a terminal |
+| `SETUP_EXISTS`, `SETUP_NOT_A_PACKAGE` | `update setup` on a copy already installed, or not run from an unpacked package |
