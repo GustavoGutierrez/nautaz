@@ -354,6 +354,8 @@ mod tests {
         assert_eq!(original_library_path(None), None);
     }
 
+    // The helpers are found in `/proc`; separate engines are only packaged for Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn n02_a_restart_leaves_no_zombie_behind() {
         // In a process of its own: collecting every child would disturb other tests.
@@ -449,7 +451,13 @@ mod tests {
             .into_iter()
             .filter_map(leased_build)
             .collect();
-        assert_eq!(named, ["a"], "the lease says which build runs");
+        // Read from `/proc`: elsewhere the build is not named, only leased.
+        let expected: &[&str] = if cfg!(target_os = "linux") {
+            &["a"]
+        } else {
+            &[]
+        };
+        assert_eq!(named, expected, "the lease says which build runs");
         let remove = || install::remove(&folder, "chromium", None, &mut || {});
         assert_eq!(remove().unwrap_err().code, "ENGINE_IN_USE");
         // A build being removed is never started.

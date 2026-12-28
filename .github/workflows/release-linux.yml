@@ -388,7 +388,8 @@ jobs:
           key: release-macos-${{ hashFiles('Cargo.lock') }}
           restore-keys: release-macos-
       - name: cargo test (default members, Unix socket transport on macOS)
-        run: cargo test --locked
+        # Every failure in one run: macOS cannot be tested on the development machine.
+        run: cargo test --locked --no-fail-fast
       - name: Build and package (.app, .dmg)
         run: packaging/macos/build.sh --features "$MACOS_FEATURES" --out-dir dist
       - name: Packaged file matches the Cargo.toml version and its layout
