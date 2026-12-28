@@ -180,7 +180,8 @@ def light(world, url):
     shelf.requests.clear()
     status, answer, _ = world.run(nautaz, "update", "check")
     found = answer["result"]
-    runtime, adapter = (next(p for p in world.new.iterdir() if f"-{role}-" in p.name) for role in ("runtime", "adapter"))
+    runtime, adapter = (next(p for p in world.new.iterdir() if p.name.startswith(f"nautaz-engine-chromium-{role}-"))
+                        for role in ("runtime", "adapter"))
     base = world.one(world.new, "nautaz-base-*")
     small = adapter.stat().st_size + base.stat().st_size
     check("A01 a new version: exit 100, versions, notes and key", status == 100 and found["latest"] == world.v_new
@@ -252,7 +253,7 @@ def light(world, url):
     document = json.loads(good)
     forged = json.loads(world.publisher.sign(shelf, world.v_new, world.releases[world.v_new], key=other))
     altered = base.name
-    descriptor, = world.releases[world.v_new].glob("*.signed.json")
+    descriptor, = world.releases[world.v_new].glob("nautaz-engine-chromium-*.signed.json")
 
     def attack(name, expected, *args):
         status, answer, _ = world.run(nautaz, "update", *(args or ("install", "--yes")))

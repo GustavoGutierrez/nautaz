@@ -114,16 +114,17 @@ class Publisher:
         return self.work / name
 
     def prepare(self, packages, appimage=None):
-        """The release folder of `packages`, with its engine signed and its AppImage."""
-        engine, = packages.glob("nautaz-engine-chromium-*.engine.json")
-        version = json.loads(engine.read_text())["nautazVersion"]
+        """The release folder of `packages`, with its engines signed and its AppImage."""
+        engines = list(packages.glob("nautaz-engine-*.engine.json"))
+        version, = {json.loads(engine.read_text())["nautazVersion"] for engine in engines}
         folder = self.work / f"release-{version}"
         folder.mkdir()
         for path in packages.iterdir():
-            if path != engine:
+            if path not in engines:
                 (folder / path.name).symlink_to(path)
-        signed = folder / engine.name.replace(".engine.json", ".signed.json")
-        self.nautaz("engines", "sign", engine, "--key", f"{self.key}.key.json", "--out", signed)
+        for engine in engines:
+            signed = folder / engine.name.replace(".engine.json", ".signed.json")
+            self.nautaz("engines", "sign", engine, "--key", f"{self.key}.key.json", "--out", signed)
         image = folder / f"nautaz-{version}-x86_64.AppImage"
         image.write_bytes(appimage or b"not built here")
         image.chmod(0o755)
@@ -140,6 +141,8 @@ class Publisher:
         """The bytes of a signed latest.json whose files are on `shelf`."""
         plain = self.unsigned(version, folder)
         text = plain.read_text().replace(f"https://github.com/{REPO}/releases/download", shelf.base)
+        # Firefox comes from another server (spec 047); a debug build only knows this one.
+        text = text.replace("https://archive.mozilla.org", shelf.base)
         if change:
             document = json.loads(text)
             change(document)

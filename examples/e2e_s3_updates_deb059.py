@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Spec 059 E2E: the Debian package updates itself, in a clean container (docker), never on the host.
+"""Specs 055 (E17) and 059 E2E: the .deb of 0.11.0, with Chromium inside, updates itself to the
+light one, in a clean container (docker), never on the host.
 
 The container installs the older .deb with apt. Then: a user without permission gets the exact
 command; root installs with `nautaz update install`; and the window of the package, on a
@@ -8,7 +9,10 @@ virtual display, installs through a stand-in for `pkexec` that a `sudoers` rule 
 
     python3 examples/e2e_s3_updates_deb059.py OLD NEW [--image ubuntu:24.04]
 
-OLD and NEW as in e2e_s3_updates059.py. The container shares the host's network only to reach
+OLD and NEW as in e2e_s3_updates059.py, but the .deb of OLD is the published one of 0.11.0 with
+its executable (/opt/nautaz/lib/nautaz/nautaz) built from the same commit with debug assertions:
+the real one only believes the real key. A light .deb with engines, and real sudo and pkexec,
+are in e2e_s3_deb_vm055.py. The container shares the host's network only to reach
 the test's server; nothing is published and the container is deleted at the end.
 """
 import argparse
@@ -121,6 +125,11 @@ def body(world, box, env, check):
     left = box.sh("find /var/lib/nautaz-updates -name '*.deb'; stat -c '%a %U' /var/lib/nautaz-updates").stdout.decode().split("\n")
     check("A09 root's folder is its own and keeps no package", left[0] == "700 root", left)
     check("A07 the new package works as a user", box.sh("nautaz-healthcheck", "tester").returncode == 0)
+    check("E17 nothing of Chromium is left", box.sh("ls -d /opt/nautaz/lib /opt/nautaz/bin/*cef*").stdout == b"")
+    done = box.sh("mkdir -pm700 /tmp/run; cd /tmp/run; nautaz serve --headless --socket /tmp/run/n.sock 2>/dev/null >&2 & "
+                  "nautaz cli space.create '{}' --socket /tmp/run/n.sock; nautaz cli shutdown --socket /tmp/run/n.sock", "tester")
+    check("E17 opening a page says how to install Chromium", b"ENGINE_NOT_INSTALLED" in done.stdout
+          and b"nautaz engines install chromium" in done.stdout, done.stdout)
     status, answer, _ = box.nautaz("update rollback")
     check("A10 rollback says how to return", code(answer) == "ROLLBACK_UNAVAILABLE" and "--allow-downgrades" in answer["error"]["message"], answer)
 
