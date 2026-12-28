@@ -136,7 +136,27 @@ fn m04_support_by_engine() {
     assert_eq!(test["commands"]["login"], "unsupported");
     assert_eq!(test["sensitiveData"], false);
     // Known but not certified: said, not promised.
-    assert_eq!(of(Firefox)["commands"]["navigate"], "unknown");
+    assert_eq!(of(Webkit)["commands"]["navigate"], "unknown");
+    // Spec 047: `examples/e2e_s3_firefox047.py` runs each of these in a real Firefox.
+    let firefox = of(Firefox);
+    for command in [
+        "navigate",
+        "viewport",
+        "click",
+        "type",
+        "press",
+        "fill",
+        "clear",
+        "screenshot",
+        "find",
+        "text",
+        "expect",
+        "wait",
+    ] {
+        assert_eq!(firefox["commands"][command], "verified", "{command}");
+    }
+    assert_eq!(firefox["commands"]["reload"], "unsupported");
+    assert_eq!(firefox["sensitiveData"], false);
 }
 
 #[test]

@@ -4,12 +4,13 @@
 //!
 //! 1. every file is downloaded and verified;
 //! 2. the new base is unpacked next to the current one, which stays in use, and tested;
-//! 3. the *new* base installs and tests its engine. The pair of the current base stays
-//!    registered as the previous one, and a base always finds the pair of its own version;
+//! 3. the *new* base installs and tests its engines, one after the other. The pair of the
+//!    current base stays registered as the previous one of each engine, and a base always
+//!    finds the pair of its own version;
 //! 4. `current` changes with one rename.
 //!
-//! So a cut before 4 leaves the old base with its old engine, and after it the new base with
-//! its new one.
+//! So a cut before 4 leaves the old base with its old engines, and after it the new base with
+//! its new ones. The Debian package follows the same order (see [`super::deb`]).
 
 use super::files::Downloads;
 use super::{Found, Installation, Plan, Progress, Step, cut, engine_error, too_old};
@@ -19,6 +20,7 @@ use nautaz_update::installed::Copy;
 use nautaz_update::release::Offer;
 use nautaz_update::{Result, UpdateError, current_platform, single};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -36,6 +38,7 @@ impl Installation {
         found: &Found,
         cancel: &AtomicBool,
         progress: Progress<'_>,
+        window: bool,
     ) -> Result<Value> {
         let release = &found.release.release;
         match found.offer {
@@ -48,6 +51,10 @@ impl Installation {
         if let Some(obstacle) = self.obstacle() {
             return Err(obstacle.error());
         }
+        let asker = match &self.copy {
+            Copy::Deb { .. } if !super::is_root() => Some(super::deb::asker(window)?),
+            _ => None,
+        };
         let plan = self.plan(release)?;
         let downloads = Downloads::open(self.cache.as_deref(), &release.version)?;
         self.download(fetch, &plan, &downloads, cancel, progress)?;
@@ -68,18 +75,37 @@ impl Installation {
             Copy::Managed { root, .. } => {
                 self.replace_managed(root, found, &plan, &downloads, progress)?;
             }
-            Copy::Deb => {
-                progress(Step::Installing, 0, 0);
-                super::deb::install(&downloads.path(&plan.file), &plan.file)?;
-            }
+            Copy::Deb { .. } => match asker {
+                Some(asker) => {
+                    let send = |envelope: &[u8], package: &Path| {
+                        super::deb::send(Path::new(asker), envelope, package)
+                    };
+                    self.replace_package(found, &plan, &downloads, progress, &send)?;
+                }
+                None => {
+                    progress(Step::Installing, 0, 0);
+                    super::deb::install(&downloads.path(&plan.file), &plan.file)?;
+                }
+            },
             _ => unreachable!("an obstacle"),
         }
         downloads.discard();
+        let engines: BTreeMap<&str, &str> = plan
+            .engines
+            .iter()
+            .map(|plan| (plan.engine.as_str(), plan.version.as_str()))
+            .collect();
         Ok(json!({
             "outcome": "installed",
             "version": release.version,
             "previous": self.version.to_string(),
-            "engine": plan.engine.map(|engine| engine.version),
+            // `engine`: only Chromium, as 0.11.0 wrote it.
+            "engine": engines.get("chromium"),
+            "engines": engines,
+            // Root cannot know which users of the system have engines.
+            "next": (matches!(self.copy, Copy::Deb { .. }) && asker.is_none()).then_some(
+                "each user with an engine installs the one of this version, without sudo: nautaz engines install chromium"
+            ),
             // What is running goes on with the version it started with.
             "restart": "Restart Nautaz to use it",
         }))
@@ -99,10 +125,20 @@ impl Installation {
                 installs.push((path.parent().unwrap_or(path), plan.file.size));
             }
             Copy::Managed { root, .. } => installs.push((root.as_path(), plan.file.on_disk())),
-            _ => installs.push((Path::new("/opt"), plan.file.on_disk())),
+            _ => {
+                installs.push((Path::new("/opt"), plan.file.on_disk()));
+                if !super::is_root() {
+                    // Unpacked there to be tested.
+                    installs.push((downloads.folder(), plan.file.on_disk()));
+                }
+            }
         }
-        if let (Some(engine), Some(root)) = (&plan.engine, &self.engines) {
-            installs.push((root, engine.disk_bytes()));
+        if let Some(root) = &self.engines {
+            installs.extend(
+                plan.engines
+                    .iter()
+                    .map(|it| (root.as_path(), it.disk_bytes())),
+            );
         }
         let files: Vec<_> = plan.files().collect();
         downloads.get(fetch, &files, &installs, cancel, progress)
@@ -119,7 +155,7 @@ impl Installation {
         if managed::status(root)?.interrupted {
             managed::rollback(root)?;
         }
-        self.align_engine()?;
+        self.align_engines()?;
         let platform = current_platform();
         let artifact = downloads.path(&plan.file);
         managed::install(InstallRequest {
@@ -133,16 +169,7 @@ impl Installation {
             prepare: &mut |new| {
                 progress(Step::Testing, 0, 0);
                 cut("testing");
-                let check = Command::new(new.join(managed::BUNDLED_HEALTH_CHECK));
-                run(check, TEST_TIMEOUT, "the new version")?;
-                if let Some(engine) = &plan.engine {
-                    cut("engine");
-                    let mut command = Command::new(new.join("bin/nautaz"));
-                    command
-                        .args(["engines", "install", "--yes", "--from"])
-                        .arg(downloads.path(&engine.descriptor));
-                    run(command, ENGINE_TIMEOUT, "the Chromium of the new version")?;
-                }
+                self.test_new(new, plan, downloads)?;
                 progress(Step::Installing, 0, 0);
                 cut("installing");
                 Ok(())
@@ -151,11 +178,30 @@ impl Installation {
         .map(drop)
     }
 
+    /// The new version starts, and installs and tests the engines it needs.
+    pub(super) fn test_new(&self, new: &Path, plan: &Plan, downloads: &Downloads) -> Result<()> {
+        let check = Command::new(new.join(managed::BUNDLED_HEALTH_CHECK));
+        run(check, TEST_TIMEOUT, "the new version")?;
+        for engine in &plan.engines {
+            cut("engine");
+            let mut command = Command::new(new.join("bin/nautaz"));
+            command
+                .args(["engines", "install", "--yes", "--from"])
+                .arg(downloads.path(&engine.descriptor));
+            let what = format!("the {} of the new version", engine.engine.title());
+            run(command, ENGINE_TIMEOUT, &what)?;
+        }
+        Ok(())
+    }
+
     /// See [`nautaz_engines::install::align`].
-    fn align_engine(&self) -> Result<()> {
-        if let Some(store) = self.store()? {
-            let host = nautaz_engines::Host::current(&self.version.to_string());
-            nautaz_engines::install::align(&store, "chromium", &host).map_err(engine_error)?;
+    pub(super) fn align_engines(&self) -> Result<()> {
+        let host = nautaz_engines::Host::current(&self.version.to_string());
+        for engine in self.installed_engines()? {
+            if let Some(store) = self.store()? {
+                nautaz_engines::install::align(&store, engine.as_str(), &host)
+                    .map_err(engine_error)?;
+            }
         }
         Ok(())
     }
@@ -169,10 +215,10 @@ impl Installation {
             }
             Copy::Managed { root, .. } => {
                 let report = managed::rollback(root)?;
-                self.align_engine()?;
+                self.align_engines()?;
                 serde_json::to_value(report).expect("report serializes")
             }
-            Copy::Deb => {
+            Copy::Deb { .. } => {
                 return Err(UpdateError::new(
                     "ROLLBACK_UNAVAILABLE",
                     "the system does not keep the previous package; download it from https://github.com/GustavoGutierrez/nautaz/releases and install it with: sudo apt install --allow-downgrades ./<file>.deb",

@@ -23,8 +23,16 @@ impl Updates {
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut value = this.describe(&found);
         #[cfg(unix)]
-        if asks_permission(this) && value["install"]["code"] == "UPDATE_NEEDS_ROOT" {
-            value["install"] = json!({"ready": true, "asksPassword": true});
+        if is_package(this) {
+            if super::deb::asker(true).is_ok() {
+                value["install"]["asksPassword"] = json!(value["install"]["ready"] == true);
+            } else if value["install"]["ready"] == true {
+                value["install"] = json!({
+                    "ready": false,
+                    "code": "UPDATE_NEEDS_ROOT",
+                    "command": "nautaz update install",
+                });
+            }
         }
         *self.found.lock().unwrap() = Some(found);
         Ok(value)
@@ -46,10 +54,7 @@ impl Updates {
         let mut progress = |step: Step, done: u64, total: u64| progress(step.as_str(), done, total);
         #[cfg(unix)]
         {
-            if asks_permission(this) {
-                return this.install_with_permission(fetch, found, cancel, &mut progress);
-            }
-            this.install(fetch, found, cancel, &mut progress)
+            this.install(fetch, found, cancel, &mut progress, true)
         }
         #[cfg(not(unix))]
         {
@@ -62,12 +67,10 @@ impl Updates {
     }
 }
 
-/// The Debian package from a user's window, where the system can ask for permission.
+/// The Debian package from a user's window: the system has to ask for permission.
 #[cfg(unix)]
-fn asks_permission(this: &Installation) -> bool {
-    this.copy == nautaz_update::installed::Copy::Deb
-        && !super::is_root()
-        && std::path::Path::new(super::deb::PKEXEC).is_file()
+fn is_package(this: &Installation) -> bool {
+    matches!(this.copy, nautaz_update::installed::Copy::Deb { .. }) && !super::is_root()
 }
 
 impl Updater for Updates {

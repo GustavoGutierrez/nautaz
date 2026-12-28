@@ -4,6 +4,7 @@
 //! - [`registry`]: which builds are installed and which one is active.
 //! - [`preferences`]: the user's default engine per mode.
 //! - [`select`]: pure choice of the build to run.
+//! - `sandbox`: whether this system lets the engines isolate their pages.
 //! - [`store`]: the engines folder: ownership checks, build state and in-use locks.
 //! - [`install`]: transactional install from a local file, and removal.
 //! - [`handoff`]: replaces the base process with the engine's executable.
@@ -21,6 +22,8 @@ pub mod handoff;
 pub mod install;
 pub mod preferences;
 pub mod registry;
+#[cfg(unix)]
+pub mod sandbox;
 pub mod select;
 #[cfg(unix)]
 pub mod store;
@@ -39,6 +42,19 @@ pub const CONTRACT_VERSION: u32 = 1;
 pub const CHROMIUM_VERSION: &str = "154.0.34+g14c5a08+chromium-154.0.8037.98";
 /// The CEF part of [`CHROMIUM_VERSION`].
 pub const CHROMIUM_CEF: (i32, i32, i32) = (154, 0, 34);
+
+/// Mozilla's trademark rules: said wherever Nautaz offers to install Firefox.
+pub const FIREFOX_NOTICE: &str = "Firefox is a trademark of the Mozilla Foundation in the U.S. and other countries; Nautaz is not affiliated with Mozilla.";
+
+/// Where the licence of an engine that Nautaz does not serve itself is published.
+pub fn license(engine: nautaz_protocol::EngineName) -> Option<&'static str> {
+    (engine == nautaz_protocol::EngineName::Firefox).then_some("https://www.mozilla.org/MPL/2.0/")
+}
+
+/// What has to be said of an engine that Nautaz does not serve itself.
+pub fn notice(engine: nautaz_protocol::EngineName) -> Option<&'static str> {
+    (engine == nautaz_protocol::EngineName::Firefox).then_some(FIREFOX_NOTICE)
+}
 
 /// Error with a stable code, printed as `{"ok":false,"error":{...}}`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,0 +1,25 @@
+[package]
+name = "nautaz-firefox"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Executor that drives an unmodified Firefox over WebDriver BiDi (spec 047)"
+
+[[bin]]
+name = "nautaz-firefox-executor"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+base64 = "0.23"
+nautaz-protocol = { path = "../nautaz-protocol" }
+png = "0.18"
+serde_json = "1"
+# WebDriver BiDi is a WebSocket on the loopback interface: no TLS, no async runtime.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+# The error pages of Firefox carry the address that failed (already in the tree).
+url = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

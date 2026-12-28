@@ -113,19 +113,24 @@ fn install(yes: bool) -> Result<Value> {
         if let Some(obstacle) = this.obstacle() {
             return Err(obstacle.error());
         }
+        if matches!(this.copy, nautaz_update::installed::Copy::Deb { .. }) && !super::is_root() {
+            // Before the question: afterwards it is late to say that nobody can answer.
+            super::deb::asker(false)?;
+        }
         let plan = this.plan(release)?;
-        let engine = plan.engine.as_ref().map_or(String::new(), |engine| {
-            let parts: Vec<&str> = engine
-                .missing
-                .iter()
-                .map(|(role, _)| role.as_str())
-                .collect();
-            format!(", with its Chromium ({})", parts.join(" and "))
-        });
+        let engines: Vec<String> = plan
+            .engines
+            .iter()
+            .map(super::EnginePlan::summary)
+            .collect();
+        let engines = match engines.as_slice() {
+            [] => String::new(),
+            engines => format!(", with its {}", engines.join(" and its ")),
+        };
         confirm(
             yes,
             &format!(
-                "Update Nautaz {} to {}{engine}? It downloads {}. What is running goes on until you restart it.",
+                "Update Nautaz {} to {}{engines}? It downloads {}. What is running goes on until you restart it.",
                 this.version,
                 release.version,
                 size(plan.download_bytes())
@@ -137,6 +142,7 @@ fn install(yes: bool) -> Result<Value> {
         &found,
         &std::sync::atomic::AtomicBool::new(false),
         &mut progress(),
+        false,
     )
 }
 

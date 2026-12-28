@@ -483,6 +483,10 @@ impl Viewer {
             _ => tr_up_n(locale, K::Installed, version),
         };
         small(ui, &line, fill(palette.text));
+        let engines = self.engines.engines();
+        if engines.is_some_and(crate::engines_model::Engines::lost_chromium) {
+            note(ui, tr_up(locale, K::LostChromium), palette);
+        }
         if let State::CheckFailed(failure) = &self.updates.state {
             failure_lines(ui, failure, locale, palette);
         }

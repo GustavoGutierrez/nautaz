@@ -1,14 +1,25 @@
 //! Spec 059 (A07, A09): the Debian package, which only root can replace.
 //!
-//! In a terminal the whole command runs under `sudo`. The window keeps running as the user
-//! and starts `pkexec /usr/bin/nautaz update install-deb`: it sends the signed release and
-//! the package through a pipe. Root takes no path, option or variable from it; it writes its
-//! own copy where only root can and verifies signature, version, size and hash there.
+//! `nautaz update install` and the window run as the user and only ask for permission at the
+//! end, for `/usr/bin/nautaz update install-deb` (with `sudo` or `pkexec`): they send the
+//! signed release and the package through a pipe. Root takes no path, option or variable from
+//! them; it writes its own copy where only root can and verifies signature, version, size and
+//! hash there.
+//!
+//! The engines of the light package (spec 055, E16) belong to each user, and root never
+//! touches a user's folder. So the order is the one of [`super::install`]: the new base is
+//! unpacked in the user's downloads and there it is tested and installs and tests its
+//! engines, all without permission. A failure or a cut until then changes nothing in use: the
+//! current base always finds the engines of its own version. The last step is the package.
+//! (Chromium's sandbox works from there too: the AppArmor profile of `/opt/nautaz` goes with
+//! every program that this one starts.)
+//!
+//! `sudo nautaz update install` still works, and replaces only the package: each user with
+//! engines gets `ENGINE_VERSION_MISMATCH` with the command that brings the new ones.
 
 use super::files::{self, Downloads};
-use super::{Found, Installation, Progress, Step};
+use super::{Found, Installation, Plan, Progress, Step, cut};
 use nautaz_update::artifact::verify_artifact;
-use nautaz_update::fetch::Fetch;
 use nautaz_update::installed::{Copy, DEB_COMMAND};
 use nautaz_update::release::{self, MAX_RELEASE_BYTES, Offer, RemoteFile};
 use nautaz_update::{Result, UpdateError};
@@ -16,11 +27,11 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicBool;
 
 /// Of root only.
 pub const STATE_DIR: &str = "/var/lib/nautaz-updates";
 pub const PKEXEC: &str = "/usr/bin/pkexec";
+const SUDO: &str = "/usr/bin/sudo";
 pub const PRIVILEGED: &str = "install-deb";
 
 fn failed(why: impl std::fmt::Display) -> UpdateError {
@@ -57,10 +68,10 @@ pub fn install(package: &Path, file: &RemoteFile) -> Result<()> {
 
 /// The privileged side: root reads the release and the package from `input`.
 pub fn receive(this: &Installation, input: &mut dyn BufRead) -> Result<Value> {
-    if !super::is_root() || this.copy != Copy::Deb {
+    if !super::is_root() || !matches!(this.copy, Copy::Deb { .. }) {
         return Err(UpdateError::new(
             "UPDATE_NEEDS_ROOT",
-            "this command is for the window of the Debian package; use `sudo nautaz update install`",
+            "this is a step of `nautaz update install` with the Debian package; use that command",
         ));
     }
     let (release, file) = read_release(this, input)?;
@@ -113,43 +124,81 @@ pub(super) fn read_release(
     Ok((release.version, file))
 }
 
+/// Whether this system has a way to ask for permission.
+pub fn can_ask() -> bool {
+    [SUDO, PKEXEC]
+        .iter()
+        .any(|program| Path::new(program).is_file())
+}
+
+/// The program that asks for permission now, before anything is downloaded.
+pub fn asker(window: bool) -> Result<&'static str> {
+    let there = |program: &str| Path::new(program).is_file();
+    // Both ask at the terminal of the process, not at its stdin.
+    let terminal = || std::fs::File::open("/dev/tty").is_ok();
+    let without_password = || {
+        Command::new(SUDO)
+            .args(["-n", "true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if window && there(PKEXEC) {
+        return Ok(PKEXEC);
+    }
+    if there(SUDO) && (terminal() || without_password()) {
+        return Ok(SUDO);
+    }
+    if there(PKEXEC) && terminal() {
+        return Ok(PKEXEC);
+    }
+    Err(UpdateError::new(
+        "UPDATE_NEEDS_ROOT",
+        "the Debian package belongs to the system and there is no terminal to ask for permission; run this in one: nautaz update install",
+    ))
+}
+
 impl Installation {
-    /// From the window: downloads as the user, and root installs its own copy.
-    #[cfg_attr(not(feature = "window"), allow(dead_code))]
-    pub fn install_with_permission(
+    /// As the user, with everything downloaded. `privileged` gets the signed release and the
+    /// package.
+    pub(super) fn replace_package(
         &self,
-        fetch: &dyn Fetch,
         found: &Found,
-        cancel: &AtomicBool,
+        plan: &Plan,
+        downloads: &Downloads,
         progress: Progress<'_>,
-    ) -> Result<Value> {
-        let release = &found.release.release;
-        let plan = self.plan(release)?;
-        let downloads = Downloads::open(self.cache.as_deref(), &release.version)?;
-        self.download(fetch, &plan, &downloads, cancel, progress)?;
+        privileged: &dyn Fn(&[u8], &Path) -> Result<()>,
+    ) -> Result<()> {
+        self.align_engines()?;
+        progress(Step::Testing, 0, 0);
+        let package = downloads.path(&plan.file);
+        let unpacked = downloads.unpack(&package)?;
+        cut("testing");
+        self.test_new(&unpacked.join("opt/nautaz"), plan, downloads)?;
         progress(Step::Installing, 0, 0);
-        // On failure the download stays for the next attempt.
-        send(
-            Path::new(PKEXEC),
-            &found.envelope,
-            &downloads.path(&plan.file),
-        )?;
-        downloads.discard();
-        Ok(json!({"outcome": "installed", "version": release.version}))
+        cut("installing");
+        let done = privileged(&found.envelope, &package);
+        if done.is_err()
+            && let Err(error) = self.align_engines()
+        {
+            tracing::warn!(%error, "the engines of this version are not the active ones");
+        }
+        done
     }
 }
 
-/// The user's side: asks for permission with `pkexec` and sends everything.
-#[cfg_attr(not(feature = "window"), allow(dead_code))]
-pub fn send(pkexec: &Path, envelope: &[u8], package: &Path) -> Result<()> {
+/// The user's side: asks for permission with `asker` and sends everything.
+pub fn send(asker: &Path, envelope: &[u8], package: &Path) -> Result<()> {
     let mut package = std::fs::File::open(package).map_err(failed)?;
-    let mut command = Command::new(pkexec);
+    let mut command = Command::new(asker);
     command
         .args([DEB_COMMAND, "update", PRIVILEGED])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     let mut child = nautaz_runtime::file_lock::spawn_written(&mut command)
-        .map_err(|error| failed(format!("{}: {error}", pkexec.display())))?;
+        .map_err(|error| failed(format!("{}: {error}", asker.display())))?;
     let mut input = child.stdin.take().expect("piped");
     // It ends early if permission is not given: the exit code says why.
     let _ = writeln!(input, "{}", envelope.len())
@@ -160,8 +209,10 @@ pub fn send(pkexec: &Path, envelope: &[u8], package: &Path) -> Result<()> {
     if output.status.success() {
         return Ok(());
     }
-    // pkexec: 126 is the dialog closed, 127 is not authorized.
-    if matches!(output.status.code(), Some(126 | 127)) {
+    // pkexec: 126 is the dialog closed, 127 is not authorized. sudo: 1, as Nautaz, which
+    // always answers something.
+    let code = output.status.code();
+    if matches!(code, Some(126 | 127)) || code == Some(1) && output.stdout.is_empty() {
         return Err(UpdateError::new(
             "CANCELLED",
             "permission to install was not given",

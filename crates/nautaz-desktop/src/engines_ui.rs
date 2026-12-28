@@ -9,7 +9,8 @@
 
 use crate::engines_i18n::{EngKey as K, tr_eng, tr_eng_n};
 use crate::engines_model::{
-    self as model, Availability, Build, CHROMIUM, Engines, Failure, Manage, Preview, Restart, Work,
+    self as model, Availability, Build, CHROMIUM, Engines, FIREFOX, Failure, Manage, Preview,
+    Restart, Work, tr_of,
 };
 use crate::engines_port::{self as port, EngineRequest};
 use crate::file_chooser::Chooser;
@@ -72,6 +73,8 @@ pub(crate) struct EnginesUi {
     listed_at: Option<Instant>,
     /// Reading the list with no job running.
     listing: bool,
+    /// The engine of the job, the form, the confirmation and the last result: one at a time.
+    engine: &'static str,
     /// The job on the worker, with the phase shown.
     work: Option<(Work, K)>,
     /// Percent of the download.
@@ -98,6 +101,7 @@ impl EnginesUi {
             list: None,
             listed_at: None,
             listing: false,
+            engine: CHROMIUM,
             work: None,
             downloaded: None,
             rx: None,
@@ -114,7 +118,7 @@ impl EnginesUi {
         }
     }
 
-    fn engines(&self) -> Option<&Engines> {
+    pub fn engines(&self) -> Option<&Engines> {
         self.list.as_ref()?.as_ref().ok()
     }
 
@@ -125,9 +129,9 @@ impl EnginesUi {
     /// Why the installed engine is not running in this window, once nothing else fixed it.
     fn start_failure(&self) -> Option<Failure> {
         let line = port::start_error().filter(|_| !self.browser)?;
-        let fixed = self
-            .engines()
-            .is_some_and(|engines| engines.restart().is_some() || engines.active().is_none());
+        let fixed = self.engines().is_some_and(|engines| {
+            engines.restart().is_some() || engines.active(CHROMIUM).is_none()
+        });
         (!fixed).then(|| Failure::from_line(line))
     }
 
@@ -208,7 +212,8 @@ impl EnginesUi {
         };
         form.preview = None;
         if form.published {
-            return self.start(ctx, Work::Find, EngineRequest::PreviewPublished);
+            let engine = self.engine.to_owned();
+            return self.start(ctx, Work::Find, EngineRequest::PreviewPublished { engine });
         }
         let key = form.key.trim();
         let request = EngineRequest::Preview {
@@ -225,16 +230,17 @@ impl EnginesUi {
         self.list = Some(if list["ok"] == true {
             Ok(Engines::parse(&list["result"]))
         } else {
-            Err(Failure::parse(&list["error"], false))
+            Err(Failure::parse(&list["error"], CHROMIUM, false))
         });
         let Some(work) = work else {
             return;
         };
         if answer["ok"] != true {
-            let here = self
-                .engines()
-                .is_some_and(|engines| engines.running.is_some());
-            self.failure = Some(Failure::parse(&answer["error"], here));
+            let here = self.engine == CHROMIUM
+                && self
+                    .engines()
+                    .is_some_and(|engines| engines.running.is_some());
+            self.failure = Some(Failure::parse(&answer["error"], self.engine, here));
             if work == Work::Install
                 && let Some(form) = self.form.as_mut()
             {
@@ -243,7 +249,9 @@ impl EnginesUi {
             }
         } else if matches!(work, Work::Review | Work::Find) {
             let preview = Preview::parse(&answer["result"]);
-            if preview.is_none() {
+            if let Some(preview) = &preview {
+                self.engine = preview.engine;
+            } else {
                 self.failure = Some(Failure::from_line("ENGINE_IO: unexpected answer"));
             }
             if let Some(form) = self.form.as_mut() {
@@ -321,9 +329,10 @@ impl EnginesUi {
         self.focus = Some(Focus::Descriptor);
     }
 
-    /// Spec 059: the main way to install Chromium. Shows sizes and signature first.
-    fn open_published(&mut self, ctx: &egui::Context) {
+    /// Spec 059: the main way to install an engine. Shows sizes, origin and signature first.
+    fn open_published(&mut self, ctx: &egui::Context, engine: &'static str) {
         self.open_form(ctx);
+        self.engine = engine;
         if let Some(form) = self.form.as_mut() {
             form.published = true;
         }
@@ -331,7 +340,8 @@ impl EnginesUi {
     }
 
     /// Asks before removing: the focus goes to «Cancelar», which also scrolls it into view.
-    fn ask(&mut self, confirm: Confirm) {
+    fn ask(&mut self, confirm: Confirm, engine: &'static str) {
+        self.engine = engine;
         self.confirm = Some(confirm);
         self.focus = Some(Focus::Cancel);
         self.failure = None;
@@ -459,7 +469,7 @@ impl Viewer {
         let button = tool_button(ui, None, label, true, true, label, palette, true);
         self.claim_first_focus(&button);
         if button.clicked() {
-            self.open_engines(ui.ctx(), why == K::NeedsEngine, button.has_focus());
+            self.open_engines(ui.ctx(), needs_install(why), button.has_focus());
         }
         true
     }
@@ -473,7 +483,7 @@ impl Viewer {
             self.view.prefs_keyboard = keyboard;
         }
         if install && self.engines.form.is_none() && !self.engines.busy() {
-            self.engines.open_published(ctx);
+            self.engines.open_published(ctx, CHROMIUM);
         }
     }
 
@@ -514,7 +524,14 @@ impl Viewer {
         }
     }
 
-    fn start_engines(&mut self, ctx: &egui::Context, work: Work, request: EngineRequest) {
+    fn start_engines(
+        &mut self,
+        ctx: &egui::Context,
+        engine: &'static str,
+        work: Work,
+        request: EngineRequest,
+    ) {
+        self.engines.engine = engine;
         self.engines.keyboard = self.view.prefs_focus_in_panel;
         self.engines.confirm = None;
         self.engines.start(ctx, work, request);
@@ -522,16 +539,23 @@ impl Viewer {
 
     fn install_reviewed(&mut self, ctx: &egui::Context) {
         let preview = self.engines.form.as_ref().and_then(|f| f.preview.as_ref());
-        if let Some(preview) = preview.map(|preview| preview.id) {
-            self.start_engines(ctx, Work::Install, EngineRequest::Install { preview });
+        if let Some((preview, engine)) = preview.map(|preview| (preview.id, preview.engine)) {
+            self.start_engines(
+                ctx,
+                engine,
+                Work::Install,
+                EngineRequest::Install { preview },
+            );
         }
     }
 
     fn remove_engine(&mut self, ctx: &egui::Context, what: Confirm) {
+        let name = self.engines.engine;
         let build = match what {
             Confirm::Remove => None,
             Confirm::RemovePrevious => {
-                let previous = self.engines.engines().and_then(Engines::previous);
+                let engines = self.engines.engines();
+                let previous = engines.and_then(|engines| engines.previous(name));
                 match previous {
                     Some(previous) => Some(previous.id.clone()),
                     None => return,
@@ -542,16 +566,16 @@ impl Viewer {
             Confirm::Remove => Work::Remove,
             Confirm::RemovePrevious => Work::RemovePrevious,
         };
-        let engine = CHROMIUM.to_owned();
-        self.start_engines(ctx, work, EngineRequest::Remove { engine, build });
+        let engine = name.to_owned();
+        self.start_engines(ctx, name, work, EngineRequest::Remove { engine, build });
     }
 
-    fn set_default_engine(&mut self, ctx: &egui::Context, mode: &str, chromium: bool) {
+    fn set_default_engine(&mut self, ctx: &egui::Context, mode: &str, name: Option<&'static str>) {
         let request = EngineRequest::Default {
-            engine: chromium.then(|| CHROMIUM.to_owned()),
+            engine: name.map(str::to_owned),
             mode: mode.to_owned(),
         };
-        self.start_engines(ctx, Work::Default, request);
+        self.start_engines(ctx, name.unwrap_or(CHROMIUM), Work::Default, request);
     }
 
     /// The person's order (N02): the window closes in order and its caller starts Nautaz
@@ -566,7 +590,7 @@ impl Viewer {
         // Only looks at one file: no worker needed.
         let answer = port.run(&EngineRequest::CheckRestart, &mut |_| {});
         if answer["ok"] != true {
-            self.engines.failure = Some(Failure::parse(&answer["error"], false));
+            self.engines.failure = Some(Failure::parse(&answer["error"], CHROMIUM, false));
             return;
         }
         self.engines.restarting = true;
@@ -587,6 +611,10 @@ impl Viewer {
         let muted = fill(palette.text_muted);
         small(ui, tr_eng(locale, K::Intro), muted);
         ui.add_space(8.0);
+        if self.engines.engines().is_some_and(Engines::lost_chromium) {
+            warning_line(ui, tr_eng(locale, K::FromFull), palette);
+            ui.add_space(8.0);
+        }
         // Spec 059: the folder already has the engine of the version installed just now.
         if self.updates.ready() {
             let text = tr_up(locale, UpKey::ReadyEngines);
@@ -608,14 +636,28 @@ impl Viewer {
                 }
             }
             Some(Ok(engines)) => {
-                self.chromium_block(ui, &engines, locale, palette);
-                if engines.manage == Manage::Managed {
-                    let set_default = engines.actions(self.engines.busy()).set_default;
-                    if self.engines.form.is_none() && set_default != Availability::Hidden {
-                        self.engine_defaults(ui, Some(&engines), set_default, locale, palette);
+                if self.engines.form.is_some() {
+                    self.install_form(ui, locale, palette);
+                } else {
+                    self.engine_block(ui, CHROMIUM, &engines, locale, palette);
+                    let busy = self.engines.busy();
+                    let installed =
+                        |engine: &&str| engines.actions(engine, busy).set_default.enabled() || busy;
+                    let any = model::ENGINES
+                        .iter()
+                        .any(|engine| engines.active(engine).is_some());
+                    if engines.manage == Manage::Managed {
+                        let availability = match (any, model::ENGINES.iter().any(installed)) {
+                            (false, _) => Availability::Disabled(K::WhyNotInstalled),
+                            (_, false) => Availability::Disabled(K::WhyNotReady),
+                            _ => Availability::Enabled,
+                        };
+                        self.engine_defaults(ui, Some(&engines), availability, locale, palette);
                     }
-                }
-                if self.engines.form.is_none() {
+                    subheading(ui, tr_eng(locale, K::OtherEngines), palette);
+                    ui.add_space(8.0);
+                    self.engine_block(ui, FIREFOX, &engines, locale, palette);
+                    ui.add_space(8.0);
                     upcoming_engines(ui, locale, palette);
                     if let Some(dir) = &engines.dir {
                         ui.add_space(12.0);
@@ -640,7 +682,7 @@ impl Viewer {
         }
         let mut said = None;
         if let Some((_, phase)) = self.engines.work {
-            let text = tr_eng(locale, phase);
+            let text = &tr_of(locale, phase, self.engines.engine);
             if let Some(percent) = self.engines.downloaded {
                 strong(ui, text, 13.0, palette);
                 ui.horizontal_wrapped(|ui| {
@@ -668,12 +710,12 @@ impl Viewer {
             said = Some(text.to_owned());
         } else if let Some(failure) = &self.engines.failure {
             failure_lines(ui, failure, locale, palette);
-            said = Some(tr_eng(locale, failure.key()).to_owned());
+            said = Some(failure.text(locale));
         } else if let Some(text) = self
             .engines
             .done
             .as_ref()
-            .and_then(|(work, result)| work.done(locale, result))
+            .and_then(|(work, result)| work.done(locale, self.engines.engine, result))
         {
             ui.horizontal_top(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
@@ -771,38 +813,56 @@ impl Viewer {
         }
     }
 
-    /// Chromium: what is installed and what can be done with it.
-    fn chromium_block(
+    /// One engine: what is installed and what can be done with it.
+    fn engine_block(
         &mut self,
         ui: &mut Ui,
+        engine: &'static str,
         engines: &Engines,
         locale: Locale,
         palette: &theme::Theme,
     ) {
-        if self.engines.form.is_some() {
-            self.install_form(ui, locale, palette);
-            return;
-        }
         let muted = fill(palette.text_muted);
+        let recommended = engine == CHROMIUM;
+        if !recommended && std::mem::take(&mut self.view.prefs_reveal_firefox) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         ui.horizontal_wrapped(|ui| {
-            strong(ui, "Chromium", 16.0, palette);
-            badge(ui, tr_eng(locale, K::Recommended), palette);
+            strong(ui, model::title(engine), 16.0, palette);
+            if recommended {
+                badge(ui, tr_eng(locale, K::Recommended), palette);
+            }
         });
-        small(ui, tr_eng(locale, K::RecommendedWhy), muted);
+        let what = match recommended {
+            true => K::RecommendedWhy,
+            false => K::FirefoxWhat,
+        };
+        small(ui, tr_eng(locale, what), muted);
+        if !recommended {
+            small(ui, tr_eng(locale, K::FirefoxNotice), muted);
+        }
+        if engines.manage == Manage::Managed && !engines.isolates {
+            let text = match recommended {
+                true => K::FailSandbox,
+                false => K::FirefoxReduced,
+            };
+            warning_line(ui, tr_eng(locale, text), palette);
+        }
         ui.add_space(6.0);
         if engines.manage != Manage::Managed {
             let status = match engines.manage {
+                _ if !recommended => K::LightOnly,
                 Manage::Included => K::StatusIncluded,
                 _ => K::PlatformUnsupported,
             };
-            if let Some(running) = &engines.running {
+            if let Some(running) = engines.running.as_ref().filter(|it| it.engine == engine) {
                 let version = model::short_version(&running.version).to_owned();
                 facts(ui, &[(tr_eng(locale, K::Version).into(), version)], palette);
             }
             small(ui, tr_eng(locale, status), fill(palette.text));
             return;
         }
-        match engines.active() {
+        match engines.active(engine) {
             None => {
                 small(
                     ui,
@@ -822,7 +882,7 @@ impl Viewer {
                     warning_line(ui, status, palette);
                     // The section already starts with it when it kept the engine from starting.
                     if let Some(reason) = &active.reason
-                        && self.engines.start_failure().is_none()
+                        && (!recommended || self.engines.start_failure().is_none())
                     {
                         small(ui, reason, muted);
                     }
@@ -836,46 +896,53 @@ impl Viewer {
                     line(K::Modes, model::modes_text(locale, &active.modes)),
                 ];
                 facts(ui, &lines, palette);
-                if let Some(previous) = engines.previous() {
+                if let Some(previous) = engines.previous(engine) {
                     small(ui, &tr_eng_n(locale, K::Previous, &previous.id), muted);
                 }
             }
         }
         ui.add_space(8.0);
-        self.chromium_actions(ui, engines, locale, palette);
-        self.remove_confirmation(ui, engines, locale, palette);
+        self.engine_actions(ui, engine, engines, locale, palette);
+        if self.engines.engine == engine {
+            self.remove_confirmation(ui, engines, locale, palette);
+        }
     }
 
-    fn chromium_actions(
+    fn engine_actions(
         &mut self,
         ui: &mut Ui,
+        engine: &'static str,
         engines: &Engines,
         locale: Locale,
         palette: &theme::Theme,
     ) {
         let ctx = ui.ctx().clone();
-        let actions = engines.actions(self.engines.busy());
-        let installed = engines.active().is_some();
+        let actions = engines.actions(engine, self.engines.busy());
+        let installed = engines.active(engine).is_some();
+        let recommended = engine == CHROMIUM;
         ui.horizontal_wrapped(|ui| {
-            let label = tr_eng(
-                locale,
-                if installed {
-                    K::InstallOther
-                } else {
-                    K::Install
-                },
-            );
-            if let Some(button) = action(ui, label, actions.install, !installed, locale, palette) {
+            let key = if installed {
+                K::InstallOther
+            } else {
+                K::Install
+            };
+            let label = &tr_of(locale, key, engine);
+            let primary = !installed && recommended;
+            if let Some(button) = action(ui, label, actions.install, primary, locale, palette) {
                 if actions.install.enabled() {
-                    self.claim_first_focus(&button);
-                    self.engines.take_focus(Focus::Main, &button);
+                    if recommended {
+                        self.claim_first_focus(&button);
+                    }
+                    if self.engines.engine == engine {
+                        self.engines.take_focus(Focus::Main, &button);
+                    }
                 }
                 if button.clicked() {
                     if installed {
                         self.engines.open_form(&ctx);
                     } else {
                         self.engines.keyboard = self.view.prefs_focus_in_panel;
-                        self.engines.open_published(&ctx);
+                        self.engines.open_published(&ctx, engine);
                     }
                 }
             }
@@ -886,20 +953,20 @@ impl Viewer {
             {
                 self.engines.open_form(&ctx);
             }
-            let engine = || CHROMIUM.to_owned();
+            let named = || engine.to_owned();
             let label = tr_eng(locale, K::Verify);
             if action(ui, label, actions.verify, false, locale, palette)
                 .is_some_and(|button| button.clicked())
             {
-                let request = EngineRequest::Verify { engine: engine() };
-                self.start_engines(&ctx, Work::Verify, request);
+                let request = EngineRequest::Verify { engine: named() };
+                self.start_engines(&ctx, engine, Work::Verify, request);
             }
             let label = tr_eng(locale, K::Rollback);
             if action(ui, label, actions.rollback, false, locale, palette)
                 .is_some_and(|button| button.clicked())
             {
-                let request = EngineRequest::Rollback { engine: engine() };
-                self.start_engines(&ctx, Work::Rollback, request);
+                let request = EngineRequest::Rollback { engine: named() };
+                self.start_engines(&ctx, engine, Work::Rollback, request);
             }
             for (key, availability, confirm) in [
                 (
@@ -913,12 +980,14 @@ impl Viewer {
                 if action(ui, label, availability, false, locale, palette)
                     .is_some_and(|button| button.clicked())
                 {
-                    self.engines.ask(confirm);
+                    self.engines.ask(confirm, engine);
                 }
             }
         });
         // A disabled button only explains itself on hover: say it when it matters most.
-        if let Availability::Disabled(why @ (K::WhyUsedHere | K::WhyUsedElsewhere)) = actions.remove
+        if let Availability::Disabled(
+            why @ (K::WhyUsedHere | K::WhyUsedElsewhere | K::WhyUsedSpace),
+        ) = actions.remove
         {
             small(ui, tr_eng(locale, why), fill(palette.text_muted));
         }
@@ -934,8 +1003,13 @@ impl Viewer {
         let Some(confirm) = self.engines.confirm else {
             return;
         };
-        let (question, label) = match (confirm, engines.previous()) {
-            (Confirm::Remove, _) => (tr_eng(locale, K::RemoveConfirm).to_owned(), K::RemoveNow),
+        let engine = self.engines.engine;
+        let remove = match engine {
+            CHROMIUM => K::RemoveConfirm,
+            _ => K::RemoveFirefoxConfirm,
+        };
+        let (question, label) = match (confirm, engines.previous(engine)) {
+            (Confirm::Remove, _) => (tr_eng(locale, remove).to_owned(), K::RemoveNow),
             (Confirm::RemovePrevious, Some(previous)) => (
                 tr_eng_n(locale, K::RemovePreviousConfirm, &previous.id),
                 K::RemovePreviousNow,
@@ -948,7 +1022,7 @@ impl Viewer {
         ui.add_space(8.0);
         warning_line(ui, &question, palette);
         ui.horizontal_wrapped(|ui| {
-            let label = tr_eng(locale, label);
+            let label = &tr_of(locale, label, engine);
             if tool_button(ui, None, label, true, true, label, palette, true).clicked() {
                 self.remove_engine(ui.ctx(), confirm);
             }
@@ -967,12 +1041,13 @@ impl Viewer {
         let idle = !self.engines.busy();
         let muted = fill(palette.text_muted);
         let published = self.engines.form.as_ref().is_some_and(|f| f.published);
-        let (title, hint) = if published {
-            (K::PublishedTitle, K::PublishedHint)
-        } else {
-            (K::FormTitle, K::FormHint)
+        let engine = self.engines.engine;
+        let (title, hint) = match (published, engine) {
+            (false, _) => (K::FormTitle, K::FormHint),
+            (true, FIREFOX) => (K::PublishedTitle, K::PublishedFirefoxHint),
+            (true, _) => (K::PublishedTitle, K::PublishedHint),
         };
-        strong(ui, tr_eng(locale, title), 15.0, palette);
+        strong(ui, &tr_of(locale, title, engine), 15.0, palette);
         small(ui, tr_eng(locale, hint), muted);
         let mut browse = None;
         let chooser = self.engines.chooser.backend();
@@ -1062,7 +1137,7 @@ impl Viewer {
                     } else {
                         K::InstallNow
                     };
-                    let label = tr_eng(locale, label);
+                    let label = &tr_of(locale, label, preview.engine);
                     if let Some(button) = action(ui, label, ready, true, locale, palette) {
                         self.engines.take_focus(Focus::InstallNow, &button);
                         if button.clicked() {
@@ -1072,7 +1147,8 @@ impl Viewer {
                 }
                 None => {
                     let ready = availability((!filled).then_some(K::WhyFields));
-                    let label = tr_eng(locale, if published { K::Install } else { K::Review });
+                    let key = if published { K::Install } else { K::Review };
+                    let label = &tr_of(locale, key, engine);
                     if action(ui, label, ready, true, locale, palette)
                         .is_some_and(|button| button.clicked())
                     {
@@ -1114,43 +1190,48 @@ impl Viewer {
             ("headless", K::DefaultHeadless, K::DefaultHeadlessHint),
             ("desktop", K::DefaultDesktop, K::DefaultDesktopHint),
         ] {
-            let saved = engines.map(|engines| match mode {
-                "headless" => engines.default_headless.is_some(),
-                _ => engines.default_desktop.is_some(),
+            // `None`: nothing is marked; `Some(None)`: automatic.
+            let saved = engines.map(|engines| match engines.default(mode) {
+                None => Some(None),
+                Some(name) => model::known(name).map(Some),
             });
+            let choices = engines.map_or(vec![CHROMIUM], |engines| engines.choices(mode));
             let title = tr_eng(locale, title);
-            let segments = [
-                (Some(false), tr_eng(locale, K::Automatic)),
-                (Some(true), "Chromium"),
-            ]
-            .map(|(value, label)| Segment {
-                value,
-                icon: None,
-                label: label.to_owned(),
-                tooltip: match availability {
-                    Availability::Disabled(why) => tr_eng(locale, why).to_owned(),
-                    _ => format!("{title}: {label}"),
-                },
-            });
+            let segments: Vec<_> = std::iter::once(None)
+                .chain(choices.into_iter().map(Some))
+                .map(|engine| {
+                    let label = engine.map_or(tr_eng(locale, K::Automatic), model::title);
+                    Segment {
+                        value: Some(engine),
+                        icon: None,
+                        label: label.to_owned(),
+                        tooltip: match availability {
+                            Availability::Disabled(why) => tr_eng(locale, why).to_owned(),
+                            _ => format!("{title}: {label}"),
+                        },
+                    }
+                })
+                .collect();
             setting_row(
                 ui,
                 title,
                 Some(tr_eng(locale, hint)),
-                vec2(2.0 * 96.0 + 4.0, 36.0),
+                vec2(segments.len() as f32 * 96.0 + 4.0, 36.0),
                 palette,
                 |ui| {
                     let id = egui::Id::new(("nautaz-engine-default", mode));
+                    let saved = saved.flatten();
                     let picked = segmented(
                         ui, id, &segments, saved, enabled, palette, false, 96.0, true,
                     );
-                    if let Some(chromium) = picked.flatten() {
-                        choice = Some((mode, chromium));
+                    if let Some(engine) = picked.flatten() {
+                        choice = Some((mode, engine));
                     }
                 },
             );
         }
-        if let Some((mode, chromium)) = choice {
-            self.set_default_engine(&ctx, mode, chromium);
+        if let Some((mode, engine)) = choice {
+            self.set_default_engine(&ctx, mode, engine);
         }
     }
 
@@ -1176,7 +1257,12 @@ impl Viewer {
                 let body = failure.map_or(K::StatusIncomplete, |failure| failure.key());
                 (K::EmptyProblemTitle, tr_eng(locale, body))
             }
-            _ => (K::EmptyTitle, tr_eng(locale, K::EmptyBody)),
+            K::NeedsChromium => (K::EmptyTitle, tr_eng(locale, K::NeedsChromium)),
+            _ => {
+                let engines = self.engines.engines();
+                let body = engines.map_or(K::EmptyBody, Engines::before_installing);
+                (K::EmptyTitle, tr_eng(locale, body))
+            }
         };
         text(
             ui,
@@ -1199,15 +1285,15 @@ impl Viewer {
             ui.add_space(8.0);
             text(
                 ui,
-                tr_eng(locale, phase),
+                &tr_of(locale, phase, self.engines.engine),
                 13.0,
                 FAMILY_SEMIBOLD,
                 fill(palette.text),
             );
         } else if let Some(failure) = &self.engines.failure {
             ui.add_space(8.0);
-            let words = tr_eng(locale, failure.key());
-            text(ui, words, 13.0, FAMILY_SEMIBOLD, fill(palette.danger));
+            let words = failure.text(locale);
+            text(ui, &words, 13.0, FAMILY_SEMIBOLD, fill(palette.danger));
         }
         true
     }
@@ -1226,13 +1312,25 @@ impl Viewer {
             })
         };
         let engines = ui.engines();
+        let active = |name| engines.and_then(|e| e.active(name).map(|b| build(b, e)));
+        let previous = |name| engines.and_then(|e| e.previous(name).map(|b| build(b, e)));
+        let actions = |name| engines.map(|e| e.actions(name, ui.busy()).to_json());
         json!({
             "browser": ui.browser,
             "missing": self.engine_missing(locale),
             "loaded": ui.list.is_some() && !ui.listing,
             "manage": engines.map(|engines| engines.manage.id()),
-            "active": engines.and_then(|e| e.active().map(|b| build(b, e))),
-            "previous": engines.and_then(|e| e.previous().map(|b| build(b, e))),
+            // Of Chromium; the other engines have a member of their own.
+            "active": active(CHROMIUM),
+            "previous": previous(CHROMIUM),
+            "firefox": {
+                "active": active(FIREFOX),
+                "previous": previous(FIREFOX),
+                "actions": actions(FIREFOX),
+            },
+            "engine": ui.engine,
+            "isolates": engines.map(|engines| engines.isolates),
+            "lostChromium": engines.map(Engines::lost_chromium),
             "running": engines.and_then(|e| e.running.as_ref()).map(|running| json!({
                 "buildId": running.build,
                 "version": model::short_version(&running.version),
@@ -1241,20 +1339,24 @@ impl Viewer {
                 "headless": engines.default_headless,
                 "desktop": engines.default_desktop,
             })),
-            "actions": engines.map(|engines| engines.actions(ui.busy()).to_json()),
+            "choices": engines.map(|engines| json!({
+                "headless": engines.choices("headless"),
+                "desktop": engines.choices("desktop"),
+            })),
+            "actions": actions(CHROMIUM),
             "work": ui.work.map(|(work, phase)| json!({
                 "id": work.id(),
                 "phase": format!("{phase:?}"),
-                "text": tr_eng(locale, phase),
+                "text": tr_of(locale, phase, ui.engine),
                 "percent": ui.downloaded,
             })),
-            "notice": ui.done.as_ref().and_then(|(work, result)| work.done(locale, result)),
+            "notice": ui.done.as_ref().and_then(|(work, result)| work.done(locale, ui.engine, result)),
             "failure": ui.failure.clone()
                 .or(ui.list.as_ref().and_then(|list| list.as_ref().err()).cloned())
                 .or(ui.start_failure())
                 .map(|failure| json!({
                     "code": failure.code,
-                    "text": tr_eng(locale, failure.key()),
+                    "text": failure.text(locale),
                     "detail": failure.detail(),
                 })),
             "restart": engines.and_then(Engines::restart).map(|restart| match restart {
@@ -1292,7 +1394,11 @@ impl Viewer {
     ///   `review: true` and `install: true` are its buttons;
     /// - `verify`, `rollback`, `remove`, `removePrevious`: `true`, the buttons of the
     ///   engine; `confirm: true` and `cancel: true` answer the confirmation;
-    /// - `default: {mode, chromium}`; `restart: true`.
+    /// - `default: {mode, chromium: bool}` or `default: {mode, engine: name|null}`;
+    ///   `restart: true`.
+    ///
+    /// `engine: "firefox"` next to `published`, `verify`, `rollback`, `remove` or
+    /// `removePrevious` is the button of that engine; without it, Chromium's.
     ///
     /// A button that is disabled answers with its reason. Without params it reports: poll
     /// until `work` is `null`.
@@ -1322,23 +1428,27 @@ impl Viewer {
         locale: Locale,
     ) -> Result<(), String> {
         let asked = |name: &str| params[name] == true;
+        let name = match params["engine"].as_str() {
+            Some(name) => model::known(name).ok_or("no such engine")?,
+            None => CHROMIUM,
+        };
         let actions = self
             .engines
             .engines()
-            .map(|engines| engines.actions(self.engines.busy()));
+            .map(|engines| engines.actions(name, self.engines.busy()));
         let allow = |pick: fn(model::Actions) -> Availability| match actions.map(pick) {
             Some(Availability::Enabled) => Ok(()),
             Some(Availability::Disabled(why)) => Err(tr_eng(locale, why).to_owned()),
             Some(Availability::Hidden) | None => Err("that action is not offered".to_owned()),
         };
-        let engine = CHROMIUM.to_owned();
+        let engine = name.to_owned();
         if asked("open") {
             self.open_engines(ctx, false, false);
         } else if asked("refresh") {
             self.engines.refresh(ctx);
         } else if asked("published") {
             allow(|a| a.install)?;
-            self.engines.open_published(ctx);
+            self.engines.open_published(ctx, name);
         } else if asked("cancelDownload") {
             cancel_download();
         } else if asked("form") {
@@ -1375,28 +1485,42 @@ impl Viewer {
             self.install_reviewed(ctx);
         } else if asked("verify") {
             allow(|a| a.verify)?;
-            self.start_engines(ctx, Work::Verify, EngineRequest::Verify { engine });
+            self.start_engines(ctx, name, Work::Verify, EngineRequest::Verify { engine });
         } else if asked("rollback") {
             allow(|a| a.rollback)?;
-            self.start_engines(ctx, Work::Rollback, EngineRequest::Rollback { engine });
+            self.start_engines(
+                ctx,
+                name,
+                Work::Rollback,
+                EngineRequest::Rollback { engine },
+            );
         } else if asked("remove") {
             allow(|a| a.remove)?;
-            self.engines.ask(Confirm::Remove);
+            self.engines.ask(Confirm::Remove, name);
         } else if asked("removePrevious") {
             allow(|a| a.remove_previous)?;
-            self.engines.ask(Confirm::RemovePrevious);
+            self.engines.ask(Confirm::RemovePrevious, name);
         } else if asked("confirm") {
             let confirm = self.engines.confirm.ok_or("nothing to confirm")?;
             self.remove_engine(ctx, confirm);
         } else if asked("cancel") {
             self.engines.confirm = None;
         } else if let Some(default) = params.get("default") {
-            // Also the way to repair preferences that cannot be read.
-            if self.engines.engines().is_some() {
-                allow(|a| a.set_default)?;
-            }
             let mode = default["mode"].as_str().unwrap_or("headless").to_owned();
-            self.set_default_engine(ctx, &mode, default["chromium"] == true);
+            let engine = match default["engine"].as_str() {
+                Some(name) => Some(model::known(name).ok_or("no such engine")?),
+                None => (default["chromium"] == true).then_some(CHROMIUM),
+            };
+            // Also the way to repair preferences that cannot be read.
+            if let Some(engines) = self.engines.engines() {
+                if self.engines.busy() {
+                    return Err(tr_eng(locale, K::WhyBusy).into());
+                }
+                if engine.is_some_and(|name| !engines.choices(&mode).contains(&name)) {
+                    return Err("that engine is not offered for this mode".into());
+                }
+            }
+            self.set_default_engine(ctx, &mode, engine);
         } else if asked("restart") {
             let offered = self.engines.engines().and_then(Engines::restart);
             offered.ok_or("no restart is needed")?;
@@ -1409,24 +1533,28 @@ impl Viewer {
 /// Button that leads to «Motores web» from a place that needs an engine.
 pub(crate) fn engines_label(why: K) -> K {
     match why {
-        K::NeedsEngine => K::InstallEngine,
+        why if needs_install(why) => K::InstallEngine,
         _ => K::ManageEngines,
     }
 }
 
+/// Whether installing Chromium is what fixes it.
+pub(crate) fn needs_install(why: K) -> bool {
+    matches!(why, K::NeedsEngine | K::NeedsChromium)
+}
+
 fn status_text(engines: &Engines, active: &Build, status: &str, locale: Locale) -> String {
-    let used = if engines.runs(active) {
-        K::UsedHere
-    } else if active.in_use {
-        K::UsedElsewhere
-    } else {
-        return status.to_owned();
+    let used = match engines.usage(active) {
+        None => return status.to_owned(),
+        Some(K::WhyUsedHere) => K::UsedHere,
+        Some(K::WhyUsedSpace) => K::UsedSpace,
+        Some(_) => K::UsedElsewhere,
     };
     format!("{status} · {}", tr_eng(locale, used))
 }
 
 fn failure_lines(ui: &mut Ui, failure: &Failure, locale: Locale, palette: &theme::Theme) {
-    warning_line(ui, tr_eng(locale, failure.key()), palette);
+    warning_line(ui, &failure.text(locale), palette);
     ui.add(
         egui::Label::new(
             RichText::new(failure.detail())
@@ -1455,6 +1583,14 @@ fn preview_card(ui: &mut Ui, preview: &Preview, locale: Locale, palette: &theme:
             strong(ui, tr_eng(locale, K::PreviewTitle), 14.0, palette);
             ui.add_space(4.0);
             facts(ui, &preview.lines(locale), palette);
+            if preview.engine == FIREFOX {
+                ui.add_space(4.0);
+                small(
+                    ui,
+                    tr_eng(locale, K::FirefoxNotice),
+                    fill(palette.text_muted),
+                );
+            }
             let note = match &preview.active {
                 Some(active) if Some(active) == preview.build.as_ref() => Some(K::Same),
                 Some(_) => Some(K::Replaces),
@@ -1472,11 +1608,8 @@ fn preview_card(ui: &mut Ui, preview: &Preview, locale: Locale, palette: &theme:
 
 /// Engines Nautaz cannot use yet: names only, nothing to press.
 fn upcoming_engines(ui: &mut Ui, locale: Locale, palette: &theme::Theme) {
-    subheading(ui, tr_eng(locale, K::OtherEngines), palette);
-    for (index, (id, name)) in model::UPCOMING.into_iter().enumerate() {
-        if index > 0 {
-            row_divider(ui, palette);
-        }
+    for (id, name) in model::UPCOMING {
+        row_divider(ui, palette);
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             strong(ui, name, 14.0, palette);

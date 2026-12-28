@@ -76,6 +76,10 @@ impl Downloads {
         Ok(Self { dir, _lock: lock })
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn path(&self, file: &RemoteFile) -> PathBuf {
         self.dir.join(&file.name)
     }
@@ -128,6 +132,26 @@ impl Downloads {
         progress(Step::Verifying, 0, 0);
         cut("verifying");
         Ok(())
+    }
+
+    /// The files of a verified Debian package, in this private folder. Nothing of it runs here.
+    pub fn unpack(&self, package: &Path) -> Result<PathBuf> {
+        let to = self.dir.join("package");
+        let _ = fs::remove_dir_all(&to);
+        let done = std::process::Command::new("/usr/bin/dpkg-deb")
+            .arg("--extract")
+            .args([package, &to])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|error| io("unpack", package, error))?;
+        if done.status.success() {
+            return Ok(to);
+        }
+        let why = String::from_utf8_lossy(&done.stderr);
+        Err(UpdateError::new(
+            "UPDATE_PACKAGE_FAILED",
+            format!("unpack {}: {}", package.display(), why.trim()),
+        ))
     }
 
     /// The update is installed: nothing here is needed any more.

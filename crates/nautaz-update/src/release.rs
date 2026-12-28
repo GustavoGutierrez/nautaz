@@ -384,6 +384,46 @@ pub(crate) mod tests {
         assert_eq!(error.code, "RELEASE_OLDER_THAN_SEEN");
     }
 
+    /// Spec 047: 0.11.0 reads the list, takes "chromium" and looks at no origin until it
+    /// downloads a file of its own. Its rules are the ones of this module.
+    #[test]
+    fn a01_a_release_with_two_engines_reads_as_one_with_chromium() {
+        let key = keys::generate().unwrap();
+        let mut release = sample("0.12.0");
+        let engine = |name: &str, version: &str, runtime: RemoteFile| ReleaseEngine {
+            engine: name.into(),
+            platform: "linux-x86_64".into(),
+            version: version.into(),
+            descriptor: remote(&format!("{name}.signed.json")),
+            components: vec![
+                EngineComponent {
+                    role: "runtime".into(),
+                    id: format!("runtime-{}", "a".repeat(64)),
+                    file: runtime,
+                },
+                EngineComponent {
+                    role: "adapter".into(),
+                    id: format!("adapter-{}", "b".repeat(64)),
+                    file: remote(&format!("{name}-adapter.tar.gz")),
+                },
+            ],
+        };
+        let mozilla = RemoteFile {
+            url: "https://archive.mozilla.org/pub/firefox/releases/162.0.2/linux-x86_64/en-US/firefox-162.0.2.tar.xz".into(),
+            ..remote("firefox-162.0.2.tar.xz")
+        };
+        release.engines = vec![
+            engine("chromium", "154", remote("chromium.tar.gz")),
+            engine("firefox", "162.0.2", mozilla),
+        ];
+        let trusted = [key.verifying_key()];
+        let read = verify(&signed(&release, &key), &trusted).unwrap().release;
+        let chromium = read.engine("chromium", "linux-x86_64").unwrap();
+        assert_eq!(chromium.version, "154");
+        let firefox = read.engine("firefox", "linux-x86_64").unwrap();
+        assert!(firefox.components[0].file.url.contains("mozilla.org"));
+    }
+
     #[test]
     fn a01_unknown_fields_are_for_later_versions() {
         let mut value = serde_json::to_value(sample("0.12.0")).unwrap();

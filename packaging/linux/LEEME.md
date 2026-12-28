@@ -20,9 +20,9 @@ bin/nautaz cli capabilities --socket "$XDG_RUNTIME_DIR/nautaz/nautaz.sock"
 - Sandbox: con user namespaces sin privilegios (por defecto en Ubuntu 22.04) no hace falta nada.
   Si el sistema los desactiva (`kernel.unprivileged_userns_clone=0`, o Ubuntu 24.04 con la
   restricción de AppArmor para binarios no confinados), un administrador puede instalar el
-  helper setuid con `sudo ./install-sandbox.sh`, o usar el paquete `.deb`, que instala el
-  helper setuid y un perfil AppArmor con `userns`.
-- Dependencias del sistema: las del campo `Depends` del `.deb` (NSS, ATK, GBM, X11/xcb,
+  helper setuid con `sudo ./install-sandbox.sh`. El paquete `.deb` trae un perfil de AppArmor para
+  ese caso y no lleva Chromium dentro: se instala aparte.
+- Dependencias del sistema: las que necesita Chromium (NSS, ATK, GBM, X11/xcb,
   cups, asound, pango, cairo, dbus, udev, xkbcommon); en headless no se abre ninguna
   conexión X11/Wayland, pero `libcef.so` las enlaza.
 - Contenido: `bin/` (lanzador y health check), `lib/nautaz/` (binario y runtime CEF),

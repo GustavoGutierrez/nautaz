@@ -3,11 +3,12 @@
 #
 #   scripts/build-local-linux.sh [--features desktop,recording] [package-linux.sh options...]
 #
-# Thin wrapper around scripts/package-linux.sh: default features desktop,recording (native
-# window + headless/serve/cli/mcp), output in dist/. Prints the exact install command and the
-# sha256 of the .deb. It never bumps the version and never touches git; the version comes from
-# Cargo.toml as in CI. Extra options (--no-appimage, --no-strip, --cef-dir DIR, ...) are passed
-# through to package-linux.sh.
+# Writes to dist/ the full bundle, the .deb (no browser inside, spec 055) and Chromium as its own
+# package. The published engines only fit published versions, so the local one is signed with a
+# throwaway key made in target/local-engine-key, and only installs with its --pubkey. Prints the
+# exact install commands. It never bumps the version and never touches git; the version comes from
+# Cargo.toml as in CI. Extra options (--no-appimage, --no-strip, --cef-dir DIR, ...) go to
+# package-linux.sh.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,27 +25,38 @@ while [[ $# -gt 0 ]]; do
         --out-dir|--version)
             echo "build-local-linux: $1 is fixed here (dist/, version from Cargo.toml); use scripts/package-linux.sh" >&2
             exit 1 ;;
-        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
         *) passthrough+=("$1"); shift ;;
     esac
 done
 
-summary=$(scripts/package-linux.sh --features "$features" --out-dir "$root/dist" "${passthrough[@]}")
+release=${CARGO_TARGET_DIR:-$root/target}/release
+base="$root/target/base/nautaz"
+key="$root/target/local-engine-key/local"
+# Copied aside at once: the full build writes the same target/release/nautaz.
+cargo build --release --locked --features window
+mkdir -p "$(dirname "$base")"
+cp "$release/nautaz" "$base"
+if [[ ! -f "$key.key.json" ]]; then
+    mkdir -p -m 0700 "$(dirname "$key")"
+    "$base" update keygen --out "$key" >/dev/null
+fi
+
+full=$(scripts/package-linux.sh --features "$features" --out-dir "$root/dist" "${passthrough[@]}")
+bundle=$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["tarball"]["path"])' "$full")
+summary=$(python3 scripts/package_linux_engines.py --out-dir "$root/dist" --base-binary "$base" \
+    --full-bundle "$bundle" --sign-key "$key.key.json")
+echo "$full"
 echo "$summary"
 
-read -r version deb_path deb_sha < <(python3 -c '
-import json, sys
-s = json.loads(sys.argv[1])
-deb = s.get("deb") or {}
-print(s["version"], deb.get("path", "-"), deb.get("sha256", "-"))
-' "$summary")
-
-echo
-if [[ "$deb_path" == "-" ]]; then
-    echo "No .deb was built (dpkg-deb missing?). Bundle: dist/nautaz-$version-linux-x86_64.tar.gz" >&2
-    exit 1
-fi
-echo "Nautaz $version ($features)"
-echo "sha256 $deb_sha  dist/$(basename "$deb_path")"
-echo "Install:"
-echo "  sudo apt install --reinstall ./dist/nautaz_${version}_amd64.deb"
+python3 - "$summary" "$key.pub.json" <<'PY'
+import json, os, sys
+summary, key = json.loads(sys.argv[1]), sys.argv[2]
+deb, engine = (os.path.relpath(path) for path in (summary["deb"]["path"], summary["signedDescriptor"]))
+print(f"""
+Nautaz {summary["version"]}
+sha256 {summary["deb"]["sha256"]}  {deb}
+Install:
+  sudo apt install --reinstall ./{deb}
+  nautaz engines install --from {engine} --pubkey {os.path.relpath(key)} --yes""")
+PY

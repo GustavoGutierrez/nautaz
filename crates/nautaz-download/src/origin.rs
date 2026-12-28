@@ -17,7 +17,8 @@ pub struct Origins {
 
 impl Origins {
     /// `latest.json` on nautaz.dev; the files on this project's GitHub releases, which
-    /// GitHub serves by redirecting to its assets host.
+    /// GitHub serves by redirecting to its assets host; and Firefox from Mozilla, which
+    /// Nautaz never serves itself (spec 047). The signed release names each file and its hash.
     pub fn published() -> Self {
         let at = |host: &str, path: &str| (host.to_owned(), path.to_owned());
         Self {
@@ -28,6 +29,7 @@ impl Origins {
                     "release-assets.githubusercontent.com",
                     "/github-production-release-asset/",
                 ),
+                at("archive.mozilla.org", "/pub/firefox/releases/"),
             ],
         }
     }
@@ -125,6 +127,9 @@ mod tests {
         assert!(allowed(asset, File));
         let served = "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=x";
         assert!(allowed(served, File));
+        let mozilla = "https://archive.mozilla.org/pub/firefox/releases/162.0.2/linux-x86_64/en-US/firefox-162.0.2.tar.xz";
+        assert!(allowed(mozilla, File));
+        assert!(!allowed(mozilla, Release));
         // Each purpose has its own.
         assert!(!allowed(asset, Release));
         assert!(!allowed("https://nautaz.dev/latest.json", File));
@@ -138,6 +143,14 @@ mod tests {
             "https://github.com@evil.dev/GustavoGutierrez/nautaz/releases/download/v1/n.deb",
             "https://GITHUB.com/GustavoGutierrez/nautaz/releases/download/v1/n.deb",
             "https://raw.githubusercontent.com/GustavoGutierrez/nautaz/main/n.deb",
+            // Mozilla's releases and nothing else of Mozilla.
+            "http://archive.mozilla.org/pub/firefox/releases/1/f.tar.xz",
+            "https://archive.mozilla.org/pub/firefox/nightly/1/f.tar.xz",
+            "https://archive.mozilla.org/pub/firefox/releases",
+            "https://archive.mozilla.org/pub/firefox/releases/../nightly/f.tar.xz",
+            "https://archive.mozilla.org/pub/thunderbird/releases/1/f.tar.xz",
+            "https://download.mozilla.org/pub/firefox/releases/1/f.tar.xz",
+            "https://archive.mozilla.org.evil.dev/pub/firefox/releases/1/f.tar.xz",
             "file:///etc/passwd",
             "",
         ] {

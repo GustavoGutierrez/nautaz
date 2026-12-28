@@ -9,6 +9,7 @@ members = [
     "crates/nautaz-update",
     "crates/nautaz-download",
     "crates/nautaz-engines",
+    "crates/nautaz-firefox",
     "crates/nautaz-import",
 ]
 # Fast, platform-neutral suite. CEF and desktop are compiled by the
@@ -22,6 +23,7 @@ default-members = [
     "crates/nautaz-update",
     "crates/nautaz-download",
     "crates/nautaz-engines",
+    "crates/nautaz-firefox",
     "crates/nautaz-import",
 ]
 resolver = "2"

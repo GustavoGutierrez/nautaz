@@ -26,9 +26,12 @@ pub enum EngineRequest {
         descriptor: PathBuf,
         key: Option<PathBuf>,
     },
-    /// Spec 059: the same for the Chromium published with this version, with what it
-    /// downloads (`downloadBytes`). Nothing but the signed release is downloaded yet.
-    PreviewPublished,
+    /// Spec 059: the same for the engine published with this version, with what it
+    /// downloads (`downloadBytes`) and from where (`origins`). Nothing but the signed release
+    /// is downloaded yet.
+    PreviewPublished {
+        engine: String,
+    },
     /// Installs the package of that preview and no other, downloading it if it was published.
     Install {
         preview: u64,

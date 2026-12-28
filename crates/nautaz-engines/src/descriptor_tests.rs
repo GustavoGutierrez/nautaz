@@ -345,3 +345,115 @@ fn m16_only_chromium_enters_the_process_of_nautaz() {
         );
     }
 }
+
+/// Firefox as Mozilla publishes it, with our executor (spec 047).
+pub(crate) fn firefox() -> Value {
+    let mut value = sample();
+    value["engine"] = "firefox".into();
+    value["version"] = "162.0.2".into();
+    value["buildId"] = "162.0.2-nautaz0.10.0-0123456789ab".into();
+    value["engineBuild"] = "20261218144139".into();
+    value["execution"] = "executor".into();
+    value["modes"] = json!(["headless"]);
+    value["contractVersion"] = nautaz_protocol::EXECUTOR_CONTRACT.into();
+    value["libraryDir"] = ".".into();
+    let runtime = &mut value["components"][0];
+    runtime["archive"]["file"] = "firefox-162.0.2.tar.xz".into();
+    runtime["archive"]["format"] = "tar.xz".into();
+    runtime["files"][0]["path"] = "firefox/firefox".into();
+    runtime["files"][1]["path"] = "firefox/omni.ja".into();
+    runtime["licenses"] = json!([]);
+    runtime["licenseUrl"] = "https://www.mozilla.org/MPL/2.0/".into();
+    value.identified()
+}
+
+#[test]
+fn m16_an_unmodified_runtime_says_where_its_licence_is() {
+    assert_eq!(code(&firefox()), "ok");
+    let with = |pointer: &str, value: Value| {
+        let mut changed = firefox();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        code(&changed)
+    };
+    for bad in [
+        json!(null),
+        json!(""),
+        json!("http://www.mozilla.org/MPL/2.0/"),
+        json!("https://"),
+        json!("https://example.com/a b"),
+        json!("https://example.com/\n"),
+        json!("LICENSE"),
+    ] {
+        let found = with("/components/0/licenseUrl", bad.clone());
+        assert_eq!(found, "ENGINE_PACKAGE_INVALID", "{bad}");
+    }
+    // Our own component always carries its licences, and so does everything Nautaz builds.
+    for engine in [firefox(), sample()] {
+        for part in [0, 1] {
+            let mut changed = engine.clone();
+            changed["components"][part]["licenses"] = json!([]);
+            changed["components"][part]["licenseUrl"] = "https://example.com/".into();
+            let foreign = engine["engine"] == "firefox" && part == 0;
+            let expected = if foreign {
+                "ok"
+            } else {
+                "ENGINE_PACKAGE_INVALID"
+            };
+            assert_eq!(code(&changed), expected, "{} {part}", engine["engine"]);
+        }
+    }
+    // A licence that is named still has to be there.
+    let named = with("/components/0/licenses", json!(["firefox/LICENSE"]));
+    assert_eq!(named, "ENGINE_PACKAGE_INVALID");
+}
+
+#[test]
+fn m09_the_archive_format_is_declared_and_old_descriptors_stay_the_same() {
+    let read = |value: &Value| Descriptor::parse(value.to_string().as_bytes()).unwrap();
+    let old = read(&sample());
+    let new = read(&firefox());
+    let format = |descriptor: &Descriptor, role| descriptor.component(role).archive.format;
+    assert_eq!(format(&old, Role::Runtime), ArchiveFormat::TarGz);
+    assert_eq!(format(&new, Role::Runtime), ArchiveFormat::TarXz);
+    assert_eq!(format(&new, Role::Adapter), ArchiveFormat::TarGz);
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("engineBuild").is_none());
+    assert!(written["components"][0].get("licenseUrl").is_none());
+    assert!(written["components"][0]["archive"].get("format").is_none());
+    assert_eq!(
+        code(&with("/components/0/archive", {
+            let mut archive = sample()["components"][0]["archive"].clone();
+            archive["format"] = "zip".into();
+            archive
+        })),
+        "ENGINE_PACKAGE_INVALID"
+    );
+}
+
+#[test]
+fn m16_the_engine_says_its_own_build_and_the_store_another() {
+    let read = |value: &Value| Descriptor::parse(value.to_string().as_bytes()).unwrap();
+    let firefox_ = read(&firefox());
+    assert_eq!(firefox_.build_id, "162.0.2-nautaz0.10.0-0123456789ab");
+    let identity = firefox_.identity();
+    assert_eq!(identity.name, EngineName::Firefox);
+    assert_eq!(
+        (&*identity.version, &*identity.build),
+        ("162.0.2", "20261218144139")
+    );
+    // Without it, the build id is what the engine says, as before.
+    let old = read(&sample());
+    assert_eq!(old.identity().build, old.build_id);
+    let mut bad = firefox();
+    bad["engineBuild"] = "../x".into();
+    assert_eq!(code(&bad), "ENGINE_PACKAGE_INVALID");
+}
+
+#[test]
+fn m16_only_an_executor_gets_its_runtime_folder_whole() {
+    assert_eq!(code(&firefox()), "ok");
+    assert_eq!(
+        code(&with("/libraryDir", json!("."))),
+        "ENGINE_PACKAGE_INVALID"
+    );
+}

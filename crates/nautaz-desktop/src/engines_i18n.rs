@@ -39,6 +39,9 @@ strings! {
         "The engine is installed. Nautaz needs to restart.";
     EmptyProblemTitle: "El motor instalado no se puede usar.",
         "The installed engine cannot be used.";
+    // After the Debian package that had it inside.
+    FromFull: "El paquete .deb de Nautaz ya no trae Chromium dentro. Instálalo aquí para abrir páginas. Tus ajustes y perfiles se conservan.",
+        "The Nautaz .deb package no longer has Chromium inside. Install it here to open pages. Your settings and profiles are kept.";
     InstallEngine: "Instalar motor", "Install engine";
     ManageEngines: "Motores web", "Web engines";
     NeedsEngine: "Necesita un motor web y no hay ninguno instalado.",
@@ -47,6 +50,9 @@ strings! {
         "The installed engine will be used after restarting Nautaz.";
     NeedsRepair: "El motor instalado no se puede usar.",
         "The installed engine cannot be used.";
+
+    NeedsChromium: "La ventana necesita Chromium. Firefox ya está instalado, para pruebas y servidor.",
+        "The window needs Chromium. Firefox is installed, for tests and server.";
 
     // The section.
     Intro: "Los motores son los navegadores con los que Nautaz abre páginas. Todos son opcionales y ninguno se instala sin que lo pidas.",
@@ -59,6 +65,14 @@ strings! {
     NotAvailable: "Aún no disponible en Nautaz", "Not available in Nautaz yet";
     WebkitNote: "WebKit no es Safari: Safari se prueba aparte.",
         "WebKit is not Safari: Safari is tested separately.";
+    FirefoxWhat: "El navegador Firefox, para probar páginas en otro motor. Admite menos funciones que Chromium y no muestra la página en vivo: su panel enseña la última captura.",
+        "The Firefox browser, to test pages in another engine. It supports fewer features than Chromium and does not show the page live: its panel shows the last capture.";
+    FirefoxNotice: "Se descarga de Mozilla sin modificar. Firefox es una marca de la Mozilla Foundation en EE. UU. y otros países; Nautaz no está afiliado a Mozilla.",
+        "Downloaded from Mozilla, unmodified. Firefox is a trademark of the Mozilla Foundation in the U.S. and other countries; Nautaz is not affiliated with Mozilla.";
+    FirefoxReduced: "En este sistema Firefox funciona con menos aislamiento. El paquete .deb de Nautaz no tiene ese límite.",
+        "On this system Firefox runs with less isolation. The Nautaz .deb package does not have that limit.";
+    LightOnly: "Esta copia de Nautaz trae Chromium dentro y no admite otros motores. Para Linux, el paquete .deb y nautaz-base sí.",
+        "This copy of Nautaz has Chromium inside and takes no other engines. On Linux, the .deb package and nautaz-base do.";
     StatusIncluded: "Incluido en esta instalación. No se puede borrar por separado.",
         "Included in this installation. It cannot be removed separately.";
     StatusNotInstalled: "No instalado", "Not installed";
@@ -72,6 +86,7 @@ strings! {
         "There are no separate engines for this system yet.";
     UsedHere: "En uso por esta ventana", "In use by this window";
     UsedElsewhere: "En uso por otro Nautaz", "In use by another Nautaz";
+    UsedSpace: "En uso por un espacio", "In use by a space";
     Version: "Versión", "Version";
     Build: "Compilación", "Build";
     Size: "Tamaño", "Size";
@@ -83,7 +98,7 @@ strings! {
     Loading: "Leyendo los motores instalados…", "Reading the installed engines…";
 
     // Actions.
-    Install: "Instalar Chromium", "Install Chromium";
+    Install: "Instalar {engine}", "Install {engine}";
     InstallOther: "Instalar otro paquete…", "Install another package…";
     Verify: "Comprobar archivos", "Check files";
     Rollback: "Volver a la anterior", "Go back to the previous one";
@@ -96,17 +111,21 @@ strings! {
         "This window is using it. To remove it, close Nautaz and run “nautaz engines remove chromium” in a terminal.";
     WhyUsedElsewhere: "Lo usa otro Nautaz. Ciérralo y vuelve a intentarlo.",
         "Another Nautaz is using it. Close it and try again.";
+    WhyUsedSpace: "Lo usa un espacio abierto. Ciérralo y vuelve a intentarlo.",
+        "An open space is using it. Close it and try again.";
     WhyNotInstalled: "Primero instala el motor.", "Install the engine first.";
     WhyNotReady: "El motor instalado no se puede usar.", "The installed engine cannot be used.";
     RemoveConfirm: "¿Borrar Chromium? Se conservan los perfiles y los ajustes. Nautaz no podrá abrir páginas hasta que instales un motor.",
         "Remove Chromium? Profiles and settings are kept. Nautaz cannot open pages until you install an engine.";
+    RemoveFirefoxConfirm: "¿Borrar Firefox? Los demás motores y los ajustes se conservan.",
+        "Remove Firefox? The other engines and the settings are kept.";
     RemovePreviousConfirm: "¿Borrar la compilación {n}? No podrás volver a ella sin su paquete.",
         "Remove build {n}? You cannot go back to it without its package.";
-    RemoveNow: "Borrar Chromium", "Remove Chromium";
+    RemoveNow: "Borrar {engine}", "Remove {engine}";
     RemovePreviousNow: "Borrar la anterior", "Remove the previous one";
 
     // Install form and preview.
-    FormTitle: "Instalar Chromium desde un paquete", "Install Chromium from a package";
+    FormTitle: "Instalar un motor desde un paquete", "Install an engine from a package";
     FormHint: "Descarga los archivos del paquete en una misma carpeta. Nautaz no usa la red para instalarlos.",
         "Download the package files into one folder. Nautaz does not use the network to install them.";
     Descriptor: "Descriptor firmado (.signed.json)", "Signed descriptor (.signed.json)";
@@ -126,7 +145,7 @@ strings! {
     Review: "Revisar paquete", "Review package";
     WhyFields: "Elige el descriptor.", "Choose the descriptor.";
     PreviewTitle: "Se va a instalar", "What will be installed";
-    PartRuntime: "Navegador Chromium", "Chromium browser";
+    PartRuntime: "Navegador {engine}", "{engine} browser";
     PartAdapter: "Adaptador de Nautaz", "Nautaz adapter";
     PartReused: "ya instalado, se reutiliza", "already installed, reused";
     PartNew: "{n} en disco", "{n} on disk";
@@ -141,19 +160,23 @@ strings! {
     NoSpace: "No hay espacio suficiente en el disco.", "There is not enough space on the disk.";
     // Spec 059: the package published with this version.
     InstallFile: "Instalar desde un archivo…", "Install from a file…";
-    PublishedTitle: "Instalar Chromium", "Install Chromium";
+    PublishedTitle: "Instalar {engine}", "Install {engine}";
+    PublishedFirefoxHint: "Nautaz descarga Firefox del servidor de Mozilla y su adaptador de la página de Nautaz, y comprueba los dos con su firma.",
+        "Nautaz downloads Firefox from Mozilla's server and its adapter from the Nautaz page, and checks both against its signature.";
+    Origin: "Origen", "Origin";
+    License: "Licencia", "License";
     PublishedHint: "Nautaz descarga de su página el Chromium preparado para esta versión y comprueba su firma.",
         "Nautaz downloads the Chromium prepared for this version from its page and checks its signature.";
     Download: "Descarga", "Download";
     DownloadNow: "Descargar e instalar", "Download and install";
     CancelDownload: "Cancelar la descarga", "Cancel the download";
-    PhaseFinding: "Buscando el Chromium de esta versión…", "Looking for the Chromium of this version…";
-    PhaseDownloading: "Descargando Chromium…", "Downloading Chromium…";
-    FailOffline: "No hay conexión con el servidor de Nautaz.", "The Nautaz server cannot be reached.";
-    FailNotPublished: "Todavía no hay un Chromium publicado para esta versión. Puedes instalarlo desde un archivo.",
-        "There is no Chromium published for this version yet. You can install it from a file.";
+    PhaseFinding: "Buscando el {engine} de esta versión…", "Looking for the {engine} of this version…";
+    PhaseDownloading: "Descargando {engine}…", "Downloading {engine}…";
+    FailOffline: "No hay conexión con el servidor de la descarga.", "The download server cannot be reached.";
+    FailNotPublished: "Todavía no hay un {engine} publicado para esta versión. Puedes instalarlo desde un archivo.",
+        "There is no {engine} published for this version yet. You can install it from a file.";
     FailCancelled: "Descarga cancelada. No se ha instalado nada.", "Download cancelled. Nothing was installed.";
-    InstallNow: "Instalar Chromium", "Install Chromium";
+    InstallNow: "Instalar {engine}", "Install {engine}";
 
     // Work.
     PhaseReviewing: "Comprobando la firma del paquete…", "Checking the package signature…";
@@ -168,13 +191,15 @@ strings! {
     PhaseSaving: "Guardando…", "Saving…";
     WorkHint: "Puedes cerrar los ajustes: el trabajo continúa.",
         "You can close the settings: the work goes on.";
-    DoneInstalled: "Chromium instalado y probado.", "Chromium installed and tested.";
-    DoneAlready: "Chromium ya estaba instalado y sus archivos están bien.",
-        "Chromium was already installed and its files are fine.";
+    DoneInstalled: "{engine} instalado y probado.", "{engine} installed and tested.";
+    DoneChooseIt: "Puedes elegirlo abajo para las pruebas o pedirlo al abrir un espacio.",
+        "You can choose it below for tests or ask for it when opening a space.";
+    DoneAlready: "{engine} ya estaba instalado y sus archivos están bien.",
+        "{engine} was already installed and its files are fine.";
     DoneVerified: "Los archivos coinciden con los del paquete firmado.",
         "The files match those of the signed package.";
     DoneRolledBack: "La versión anterior está activa otra vez.", "The previous version is active again.";
-    DoneRemoved: "Chromium borrado. Se han liberado {n}.", "Chromium removed. {n} freed.";
+    DoneRemoved: "{engine} borrado. Se han liberado {n}.", "{engine} removed. {n} freed.";
     DoneRemovedPrevious: "Versión anterior borrada. Se han liberado {n}.",
         "Previous version removed. {n} freed.";
     DoneDefault: "Motor por defecto guardado.", "Default engine saved.";
@@ -221,6 +246,8 @@ strings! {
         "The engine failed its test and was not activated.";
     FailDependency: "Falta una biblioteca del sistema que el motor necesita.",
         "A system library the engine needs is missing.";
+    FailSandbox: "Este sistema no deja que esta copia de Nautaz aísle las páginas de Chromium, y sin ese aislamiento no se abre. En Ubuntu 24.04 o posterior, instala Nautaz con su paquete .deb.",
+        "This system does not let this copy of Nautaz isolate the pages of Chromium, and it does not open without that. On Ubuntu 24.04 or later, install Nautaz with its .deb package.";
     FailVersion: "El paquete es de otra versión de Nautaz.", "The package is for another version of Nautaz.";
     FailPlatform: "El paquete es para otro sistema.", "The package is for another system.";
     FailPreferences: "No se pueden leer los motores por defecto. Elige uno abajo para corregirlo; se guarda una copia del archivo.",
@@ -244,6 +271,7 @@ mod tests {
             let [es, en] = [Locale::Es, Locale::En].map(|locale| tr_eng(locale, *key));
             assert!(!es.trim().is_empty() && !en.trim().is_empty(), "{key:?}");
             assert_eq!(es.contains("{n}"), en.contains("{n}"), "{key:?}");
+            assert_eq!(es.contains("{engine}"), en.contains("{engine}"), "{key:?}");
         }
     }
 }

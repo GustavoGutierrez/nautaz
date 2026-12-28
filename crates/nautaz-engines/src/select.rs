@@ -49,11 +49,11 @@ impl BuildState {
             } => EngineError::new(
                 "ENGINE_VERSION_MISMATCH",
                 format!(
-                    "the {engine} engine is for {installed}; this is {required}. {}",
+                    "the {engine} engine is for {installed}; this is {required}. Install the one of this version: nautaz engines install {engine}{}",
                     if *adapter_only {
-                        "Only the small adapter package of this Nautaz is needed: the installed runtime already has that CEF"
+                        " (it downloads only the small adapter: the installed runtime already has that CEF)"
                     } else {
-                        "Install the matching package"
+                        ""
                     }
                 ),
             ),
@@ -112,9 +112,19 @@ pub fn compatibility(descriptor: &Descriptor, host: &Host) -> BuildState {
             descriptor.contract_version
         ));
     }
-    // An executor has no Nautaz core inside: the messages are all they share.
+    // An executor has no Nautaz core inside, but it is built and tested with one Nautaz.
     if descriptor.execution == Execution::Executor {
-        return BuildState::Ready;
+        if descriptor.nautaz_version == host.nautaz_version {
+            return BuildState::Ready;
+        }
+        return BuildState::VersionMismatch {
+            installed: format!(
+                "Nautaz {} with {} {}",
+                descriptor.nautaz_version, descriptor.engine, descriptor.version
+            ),
+            required: format!("Nautaz {}", host.nautaz_version),
+            adapter_only: false,
+        };
     }
     // The entrypoint carries the Nautaz core: another version would answer the user's
     // commands with other code than the base they installed.
@@ -153,8 +163,9 @@ pub fn choose(
                 Some(_) => Err(EngineError::new(
                     nautaz_protocol::ENGINE_NOT_INSTALLED,
                     format!(
-                        "{name} is the default engine for {} but it is not installed; install it, or clear the choice with `nautaz engines default --unset`",
-                        mode.as_str()
+                        "{name} is the default engine for {} but it is not installed; {}, or clear the choice with `nautaz engines default --unset`",
+                        mode.as_str(),
+                        nautaz_protocol::how_to_install(engine)
                     ),
                 )),
             };
@@ -258,6 +269,10 @@ mod tests {
                 message.contains("0.9.0") && message.contains("0.10.0"),
                 "{message}"
             );
+            assert!(
+                message.ends_with(": nautaz engines install chromium"),
+                "{message}"
+            );
         }
     }
 
@@ -352,16 +367,14 @@ mod tests {
     }
 
     #[test]
-    fn m16_an_executor_matches_by_platform_and_contract_only() {
+    fn m16_an_executor_runs_only_with_its_own_nautaz_and_contract() {
         let host = Host {
-            nautaz_version: "9.9.9".into(),
+            nautaz_version: "0.10.0".into(),
+            // Not a Chromium: its version says nothing.
             chromium_version: "0".into(),
             platform: "linux-x86_64".into(),
         };
-        let mut sample = crate::descriptor::tests::sample();
-        sample["engine"] = "firefox".into();
-        sample["execution"] = "executor".into();
-        sample["modes"] = serde_json::json!(["headless"]);
+        let sample = crate::descriptor::tests::firefox();
         let state = |pointer: &str, value: serde_json::Value| {
             let mut changed = sample.clone();
             *changed.pointer_mut(pointer).unwrap() = value;
@@ -382,5 +395,12 @@ mod tests {
                 "{pointer}"
             );
         }
+        let old = state("/nautazVersion", "0.9.0".into());
+        let message = old.error("firefox", "a").message;
+        assert_eq!(old.as_str(), "versionMismatch");
+        for part in ["0.9.0", "0.10.0", "162.0.2"] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert!(!message.contains("CEF"), "{message}");
     }
 }

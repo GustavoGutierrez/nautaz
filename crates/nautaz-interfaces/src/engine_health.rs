@@ -133,6 +133,8 @@ fn delete_stale(root: &Path) {
 
 struct Engine {
     child: Child,
+    entrypoint: PathBuf,
+    runtime: PathBuf,
     socket: PathBuf,
     stderr: PathBuf,
     exit: Option<ExitStatus>,
@@ -201,6 +203,8 @@ impl Engine {
             .map_err(|error| failed("start", error))?;
         Ok(Self {
             child,
+            entrypoint: entrypoint.into(),
+            runtime: runtime.into(),
             socket,
             stderr,
             exit: None,
@@ -266,12 +270,12 @@ impl Engine {
     fn explain(&mut self, error: CommandError) -> CommandError {
         let log = tail(&self.stderr);
         if let Some(library) = missing_library(&log) {
-            return CommandError::new(
-                "ENGINE_DEPENDENCY_MISSING",
-                format!(
-                    "this system lacks {library}, which the engine needs; install the package that provides it"
-                ),
-            );
+            // The loader stops at the first one.
+            let mut all = not_found_by(&self.entrypoint, &self.runtime);
+            if all.is_empty() {
+                all.push(library.to_owned());
+            }
+            return dependencies_missing(&all);
         }
         let mut message = error.message;
         if self.exited()
@@ -316,6 +320,79 @@ fn tail(path: &Path) -> String {
 /// [`check`] for an engine that runs as an executor (spec 056, M16): its process, driven by
 /// this one through the same router as in use.
 pub fn check_executor(launch: Launch, work: &Path) -> Result<(), CommandError> {
+    let runtime = launch.library_dir.clone();
+    open_page(launch, work).map_err(|error| {
+        // The executor speaks for its browser, but not why the system could not load it.
+        let missing = runtime
+            .map(|dir| missing_libraries(&dir))
+            .unwrap_or_default();
+        if missing.is_empty() {
+            return error;
+        }
+        dependencies_missing(&missing)
+    })
+}
+
+fn dependencies_missing(libraries: &[String]) -> CommandError {
+    CommandError::new(
+        "ENGINE_DEPENDENCY_MISSING",
+        format!(
+            "this system lacks {}, which the engine needs; install the packages that provide them",
+            libraries.join(", ")
+        ),
+    )
+}
+
+/// The loader of every glibc system of the only platform with executors.
+const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+
+/// What the libraries of a runtime need and the system does not have. The loader only lists:
+/// nothing of the engine runs.
+fn missing_libraries(runtime: &Path) -> Vec<String> {
+    let mut dirs = vec![runtime.to_owned()];
+    let children = std::fs::read_dir(runtime).into_iter().flatten().flatten();
+    dirs.extend(
+        children
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir()),
+    );
+    let mut missing = std::collections::BTreeSet::new();
+    for dir in &dirs {
+        let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        for file in files.map(|entry| entry.path()) {
+            if file.extension().is_some_and(|extension| extension == "so") {
+                missing.extend(not_found_by(&file, dir));
+            }
+        }
+    }
+    missing.into_iter().collect()
+}
+
+/// What a program or library needs, all of it, and is neither in `libraries` nor in the system.
+fn not_found_by(file: &Path, libraries: &Path) -> Vec<String> {
+    let list = Command::new(LOADER)
+        .arg(file)
+        .env_clear()
+        // As `ldd` does: with `--list` the loader stops at the first one missing.
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        .env("LD_LIBRARY_PATH", libraries)
+        .stdin(Stdio::null())
+        .output();
+    list.map_or_else(
+        |_| Vec::new(),
+        |list| not_found(&String::from_utf8_lossy(&list.stdout)),
+    )
+}
+
+/// The names of `libx.so.1 => not found` in the list of the loader.
+fn not_found(list: &str) -> Vec<String> {
+    list.lines()
+        .filter_map(|line| line.trim().strip_suffix("=> not found"))
+        .map(|name| name.trim().to_owned())
+        .collect()
+}
+
+fn open_page(launch: Launch, work: &Path) -> Result<(), CommandError> {
     struct One(EngineIdentity, Mutex<Option<Launch>>);
     impl ExecutorSource for One {
         fn list(&self) -> Vec<EngineIdentity> {
@@ -421,6 +498,15 @@ fn use_page(call: &Call<'_>) -> Result<(), CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m09_the_missing_libraries_of_an_executor_are_named() {
+        let list = "\tlinux-vdso.so.1 (0x00007ffd)\n\tlibgtk-3.so.0 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x7f)\n\tlibasound.so.2 => not found\n";
+        assert_eq!(not_found(list), ["libgtk-3.so.0", "libasound.so.2"]);
+        assert!(not_found("").is_empty());
+        assert!(missing_libraries(Path::new("/nonexistent")).is_empty());
+    }
+
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 

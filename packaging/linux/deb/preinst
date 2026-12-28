@@ -1,0 +1,14 @@
+#!/bin/sh
+# Nautaz .deb preinst. Until 0.11.0 this package had Chromium inside: remembers that it was
+# there, so that the window can say where it went (spec 055, E17). Forgotten with the next update.
+set -e
+marker=/var/lib/nautaz/replaced-full-package
+if [ "$1" = install ] || [ "$1" = upgrade ]; then
+    if [ -e /opt/nautaz/lib/nautaz/libcef.so ]; then
+        mkdir -p /var/lib/nautaz
+        echo "${2:-unknown}" > "$marker"
+    else
+        rm -f "$marker"
+    fi
+fi
+exit 0

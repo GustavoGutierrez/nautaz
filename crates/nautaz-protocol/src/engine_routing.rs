@@ -115,11 +115,16 @@ pub fn select_engine(
         return Err(CommandError::new(
             ENGINE_NOT_INSTALLED,
             format!(
-                "{} is {by}, but it is not installed; {available}",
-                engine.as_str()
+                "{} is {by}, but it is not installed; {available}; {}",
+                engine.as_str(),
+                how_to_install(engine)
             ),
         )
-        .with_details(json!({"engine": engine, "installed": installed})));
+        .with_details(json!({
+            "engine": engine,
+            "installed": installed,
+            "suggestedCommand": install_command(engine),
+        })));
     }
     if installed.contains(&EngineName::Chromium) {
         return Ok((EngineName::Chromium, EngineSource::Recommended));
@@ -283,8 +288,8 @@ fn sensitive_data_certified(engine: EngineName) -> bool {
 /// Engines whose executor passed the fixtures of its commands.
 fn commands_certified(engine: EngineName) -> bool {
     match engine {
-        EngineName::Chromium | EngineName::Test => true,
-        EngineName::Firefox | EngineName::Webkit | EngineName::Servo => false,
+        EngineName::Chromium | EngineName::Firefox | EngineName::Test => true,
+        EngineName::Webkit | EngineName::Servo => false,
     }
 }
 

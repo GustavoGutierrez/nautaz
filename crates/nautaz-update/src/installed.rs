@@ -29,7 +29,10 @@ pub enum Copy {
     AppImage {
         path: PathBuf,
     },
-    Deb,
+    /// Light since the version after 0.11.0; the ones before had Chromium inside.
+    Deb {
+        variant: Variant,
+    },
     /// `<root>/versions/<v>` with `<root>/current` (`nautaz update setup` or `apply`).
     Managed {
         root: PathBuf,
@@ -49,7 +52,7 @@ impl Copy {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::AppImage { .. } => "appimage",
-            Self::Deb => "deb",
+            Self::Deb { .. } => "deb",
             Self::Managed { .. } => "managed",
             Self::Unpacked { .. } => "unpacked",
             Self::Development => "development",
@@ -59,16 +62,19 @@ impl Copy {
 
     pub fn variant(&self) -> Variant {
         match self {
-            Self::Managed { variant, .. } | Self::Unpacked { variant, .. } => *variant,
+            Self::Deb { variant }
+            | Self::Managed { variant, .. }
+            | Self::Unpacked { variant, .. } => *variant,
             _ => Variant::Full,
         }
     }
 
-    /// The file of the release this copy is updated with: always its own variant.
+    /// The file of the release this copy is updated with. There is one Debian package: the
+    /// light one, also for who has an older one with Chromium inside.
     pub fn file_id(&self) -> Option<&'static str> {
         match self {
             Self::AppImage { .. } => Some("linux-appimage-x86_64"),
-            Self::Deb => Some("linux-deb-x86_64"),
+            Self::Deb { .. } => Some("linux-deb-x86_64"),
             Self::Managed { variant, .. } => Some(match variant {
                 Variant::Light => "linux-base-x86_64",
                 Variant::Full => "linux-tar-x86_64",
@@ -81,7 +87,7 @@ impl Copy {
     pub fn command(&self) -> Option<PathBuf> {
         match self {
             Self::AppImage { path } => Some(path.clone()),
-            Self::Deb => Some(DEB_COMMAND.into()),
+            Self::Deb { .. } => Some(DEB_COMMAND.into()),
             Self::Managed { root, .. } => Some(root.join("current/bin/nautaz")),
             _ => None,
         }
@@ -125,7 +131,7 @@ pub fn detect(facts: &Facts<'_>) -> Copy {
         return Copy::Unknown;
     }
     if dir == Path::new(DEB_DIR) && (facts.is_file)(Path::new(DEB_LIST)) {
-        return Copy::Deb;
+        return Copy::Deb { variant };
     }
     if let Some(versions) = dir.parent()
         && versions.file_name().is_some_and(|name| name == "versions")
@@ -213,17 +219,22 @@ mod tests {
     }
 
     #[test]
-    fn a07_the_deb_needs_the_package_database() {
-        let exe = "/opt/nautaz/lib/nautaz/nautaz";
+    fn a07_e16_the_deb_needs_the_package_database_and_says_its_variant() {
         let files = &["/opt/nautaz/VERSION", DEB_LIST];
-        assert_eq!(
-            at(World {
+        let light = "/opt/nautaz/bin/nautaz";
+        for (exe, variant) in [
+            (light, Variant::Light),
+            ("/opt/nautaz/lib/nautaz/nautaz", Variant::Full),
+        ] {
+            let copy = at(World {
                 exe,
                 files,
                 ..WORLD
-            }),
-            Copy::Deb
-        );
+            });
+            assert_eq!((copy.kind(), copy.variant()), ("deb", variant));
+            assert_eq!(copy.file_id(), Some("linux-deb-x86_64"));
+        }
+        let exe = light;
         let files = &["/opt/nautaz/VERSION"];
         assert_eq!(
             at(World {

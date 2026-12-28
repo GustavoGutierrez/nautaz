@@ -1,10 +1,17 @@
-# Nautaz (F39): allow unprivileged user namespaces for the Chromium namespace sandbox on
-# AppArmor 4 (Ubuntu 24.04+). Unconfined otherwise, like the profiles Ubuntu ships for
-# other Chromium-based browsers. Installed by the .deb postinst only when abi/4.0 exists.
+# Nautaz (spec 055, E18): user namespaces for the sandbox of the browser engines, on systems
+# with AppArmor 4 that deny them to programs without a profile (Ubuntu 23.10 and later).
+#
+# It names only this package's own program, which only root can change. The engines live in
+# each user's folder and get the permission because Nautaz starts them: a program started by an
+# unconfined profile keeps it. No path that a user can write is named here, and nothing else of
+# the system changes. What it grants: `userns` to Nautaz and to what Nautaz starts.
+#
+# The profile keeps the name, and its file the path, of the package that had Chromium inside
+# (up to 0.11.0), so that updating replaces it and going back to that package does too.
 abi <abi/4.0>,
 include <tunables/global>
 
-profile nautaz /opt/nautaz/lib/nautaz/nautaz flags=(unconfined) {
+profile nautaz /opt/nautaz/bin/nautaz flags=(unconfined) {
   userns,
 
   include if exists <local/opt.nautaz.lib.nautaz.nautaz>

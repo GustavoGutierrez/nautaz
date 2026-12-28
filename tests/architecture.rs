@@ -62,6 +62,8 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     // Specs 055/056: engine packages from local files; names from the protocol, signatures
     // from `nautaz-update`.
     ("nautaz-engines", &["nautaz-protocol", "nautaz-update"]),
+    // Spec 047: the Firefox executor only shares the contract with Nautaz.
+    ("nautaz-firefox", &["nautaz-protocol"]),
     // Spec 017: reads browser profiles; only the wire types of the protocol.
     ("nautaz-import", &["nautaz-protocol"]),
 ];
@@ -119,6 +121,22 @@ const FORBIDDEN: &[(&str, &[&str])] = &[
             "zbus",
             "nautaz-cef",
             "nautaz-desktop",
+            "nautaz-interfaces",
+            "nautaz-runtime",
+        ],
+    ),
+    // Spec 047: a process of its own that only talks to the Firefox it starts.
+    (
+        "nautaz-firefox",
+        &[
+            "cef",
+            "eframe",
+            "gherkin",
+            "ureq",
+            "wgpu",
+            "nautaz-cef",
+            "nautaz-desktop",
+            "nautaz-engines",
             "nautaz-interfaces",
             "nautaz-runtime",
         ],
@@ -256,6 +274,7 @@ fn n01_engine_less_crates_never_reach_cef() {
     let seen = reachable(&[
         "nautaz-download",
         "nautaz-engines",
+        "nautaz-firefox",
         "nautaz-interfaces",
         "nautaz-runtime",
         "nautaz-update",

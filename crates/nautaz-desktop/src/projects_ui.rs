@@ -751,7 +751,11 @@ impl Viewer {
         let label = crate::engines_i18n::tr_eng(locale, label);
         let button = button(ui, label, true, None, palette);
         if button.clicked() {
-            self.open_engines(ui.ctx(), why == EngKey::NeedsEngine, button.has_focus());
+            self.open_engines(
+                ui.ctx(),
+                crate::engines_ui::needs_install(why),
+                button.has_focus(),
+            );
         }
     }
 }

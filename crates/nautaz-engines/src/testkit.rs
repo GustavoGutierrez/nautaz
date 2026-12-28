@@ -2,12 +2,14 @@
 
 use crate::Host;
 use crate::descriptor::{
-    Archive, Component, Descriptor, ENVELOPE_SCHEMA, FileEntry, Role, SCHEMA, content_sha256, sign,
+    Archive, ArchiveFormat, Component, Descriptor, ENVELOPE_SCHEMA, Execution, FileEntry, Role,
+    SCHEMA, content_sha256, sign,
 };
 use crate::{CONTRACT_VERSION, Mode};
 use nautaz_update::artifact::{hex, sha256_file};
 use nautaz_update::keys::generate;
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -58,6 +60,7 @@ pub fn file(name: &str, data: &[u8]) -> Entry {
 pub const LIBRARY: &str = "lib/libcef.so";
 pub const CREDITS: &str = "share/CREDITS.html";
 pub const ENTRYPOINT: &str = "bin/nautaz";
+pub const FIREFOX: &str = "firefox/firefox";
 /// Sizes of the default components of a build with a one-letter name.
 pub const RUNTIME_BYTES: u64 = 14;
 pub const ADAPTER_BYTES: u64 = 12;
@@ -80,12 +83,26 @@ fn header(kind: tar::EntryType, size: u64, name: &str) -> tar::Header {
     header
 }
 
-fn write_archive(path: &Path, entries: &[Entry]) {
-    let file = std::fs::File::create(path).unwrap();
-    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
-        file,
-        flate2::Compression::fast(),
-    ));
+/// The bytes of a `.tar` compressed as `format` says.
+pub fn compress(format: ArchiveFormat, tar: &[u8], dictionary: u32) -> Vec<u8> {
+    match format {
+        ArchiveFormat::TarGz => {
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gzip.write_all(tar).unwrap();
+            gzip.finish().unwrap()
+        }
+        ArchiveFormat::TarXz => {
+            let mut options = lzma_rust2::XzOptions::with_preset(0);
+            options.lzma_options.dict_size = dictionary;
+            let mut xz = lzma_rust2::XzWriter::new(Vec::new(), options).unwrap();
+            xz.write_all(tar).unwrap();
+            xz.finish().unwrap()
+        }
+    }
+}
+
+fn write_archive(path: &Path, format: ArchiveFormat, entries: &[Entry]) {
+    let mut tar = tar::Builder::new(Vec::new());
     for entry in entries {
         let (mut header, data): (_, &[u8]) = match entry {
             Entry::File(name, data) => (
@@ -108,7 +125,8 @@ fn write_archive(path: &Path, entries: &[Entry]) {
         header.set_cksum();
         tar.append(&header, data).unwrap();
     }
-    tar.into_inner().unwrap().finish().unwrap();
+    let tar = tar.into_inner().unwrap();
+    std::fs::write(path, compress(format, &tar, 1 << 20)).unwrap();
 }
 
 /// What a test package contains. By default every build has the same runtime and an adapter
@@ -118,6 +136,10 @@ pub struct Make<'a> {
     pub library: &'a [u8],
     /// What the runtime archive really has, if not what the descriptor lists.
     pub runtime_entries: Option<Vec<Entry>>,
+    /// An unmodified Firefox and its executor (spec 047) instead of a Chromium.
+    pub firefox: bool,
+    /// How the runtime is really compressed, if not as the descriptor says.
+    pub runtime_format: Option<ArchiveFormat>,
     /// Changes to the descriptor before signing it.
     pub edit: &'a dyn Fn(&mut Descriptor),
 }
@@ -128,7 +150,16 @@ impl<'a> Make<'a> {
             build,
             library: b"library",
             runtime_entries: None,
+            firefox: false,
+            runtime_format: None,
             edit: &|_| {},
+        }
+    }
+
+    pub fn firefox(build: &'a str) -> Self {
+        Self {
+            firefox: true,
+            ..Self::new(build)
         }
     }
 
@@ -136,10 +167,16 @@ impl<'a> Make<'a> {
         let dir = dir.join(format!("package-{}", self.build));
         std::fs::create_dir_all(&dir).unwrap();
         let component = |role: Role, contents: [(&str, &[u8]); 2], entries: Option<Vec<Entry>>| {
-            let archive = dir.join(format!("{}.tar.gz", role.as_str()));
+            let format = match role {
+                Role::Runtime if self.firefox => ArchiveFormat::TarXz,
+                _ => ArchiveFormat::TarGz,
+            };
+            let name = format!("{}.{}", role.as_str(), format.as_str());
+            let archive = dir.join(&name);
             let entries =
                 entries.unwrap_or_else(|| contents.map(|(name, data)| file(name, data)).into());
-            write_archive(&archive, &entries);
+            let written = self.runtime_format.filter(|_| role == Role::Runtime);
+            write_archive(&archive, written.unwrap_or(format), &entries);
             let (sha256, size) = sha256_file(&archive).unwrap();
             let files: Vec<FileEntry> = contents
                 .iter()
@@ -147,27 +184,36 @@ impl<'a> Make<'a> {
                     path: path.to_string(),
                     size: data.len() as u64,
                     sha256: hex(&Sha256::digest(data)),
-                    executable: *path == ENTRYPOINT,
+                    executable: [ENTRYPOINT, FIREFOX].contains(path),
                 })
                 .collect();
             let archive_entry = Archive {
-                file: format!("{}.tar.gz", role.as_str()),
+                file: name,
+                format,
                 size,
                 sha256,
             };
+            let foreign = role == Role::Runtime && self.firefox;
             let part = Component {
                 role,
                 content_sha256: content_sha256(&files),
                 archive: archive_entry,
                 files,
-                licenses: vec![contents[1].0.into()],
+                licenses: match foreign {
+                    true => Vec::new(),
+                    false => vec![contents[1].0.into()],
+                },
+                license_url: foreign.then(|| "https://www.mozilla.org/MPL/2.0/".into()),
             };
             (archive, part)
         };
         let engine = format!("engine-{}", self.build);
         let (runtime, runtime_part) = component(
             Role::Runtime,
-            [(LIBRARY, self.library), (CREDITS, b"credits")],
+            match self.firefox {
+                true => [(FIREFOX, self.library), ("firefox/omni.ja", b"content")],
+                false => [(LIBRARY, self.library), (CREDITS, b"credits")],
+            },
             self.runtime_entries,
         );
         let (adapter, adapter_part) = component(
@@ -188,8 +234,18 @@ impl<'a> Make<'a> {
             entrypoint: ENTRYPOINT.into(),
             library_dir: "lib".into(),
             components: vec![runtime_part, adapter_part],
+            engine_build: None,
             provenance: serde_json::Value::Null,
         };
+        if self.firefox {
+            descriptor.engine = "firefox".into();
+            descriptor.version = "162.0.2".into();
+            descriptor.engine_build = Some("20261218144139".into());
+            descriptor.contract_version = nautaz_protocol::EXECUTOR_CONTRACT;
+            descriptor.execution = Execution::Executor;
+            descriptor.modes = vec![Mode::Headless];
+            descriptor.library_dir = ".".into();
+        }
         (self.edit)(&mut descriptor);
         let key = generate().unwrap();
         let signed = sign(&serde_json::to_vec(&descriptor).unwrap(), &key).unwrap();

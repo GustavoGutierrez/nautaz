@@ -11,7 +11,7 @@
 
 use crate::{EngineError, Mode, Result};
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use nautaz_protocol::EngineName;
+use nautaz_protocol::{EngineIdentity, EngineName};
 use nautaz_update::envelope::{self, Envelope};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,7 +40,12 @@ pub struct Descriptor {
     pub version: String,
     /// The Nautaz whose core is inside the entrypoint.
     pub nautaz_version: String,
+    /// Folder name in the store: names the engine version, its Nautaz and the content.
     pub build_id: String,
+    /// What the engine itself says its build is (Firefox's `BuildID`), if that is not
+    /// `build_id`: the executor has to greet with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_build: Option<String>,
     pub platform: String,
     /// Of the hand-off ([`crate::CONTRACT_VERSION`]) or of the executor messages
     /// ([`nautaz_protocol::EXECUTOR_CONTRACT`]), as `execution` says.
@@ -50,7 +55,8 @@ pub struct Descriptor {
     pub modes: Vec<Mode>,
     /// Executable, relative to the adapter's folder.
     pub entrypoint: String,
-    /// Folder of the shared libraries, relative to the runtime's folder.
+    /// Folder of the shared libraries, relative to the runtime's folder. An executor may
+    /// take the runtime's folder itself, `.`.
     pub library_dir: String,
     /// One of each [`Role`].
     pub components: Vec<Component>,
@@ -97,6 +103,10 @@ pub struct Component {
     pub files: Vec<FileEntry>,
     /// Paths (in `files`) of the licences and notices.
     pub licenses: Vec<String>,
+    /// Where the licence is published. Only for a runtime that is somebody else's file,
+    /// unmodified, and does not carry its licence as a file of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
 }
 
 impl Component {
@@ -109,7 +119,8 @@ impl Component {
         self.files.iter().map(|file| file.size).sum()
     }
 
-    fn validate(&self) -> Result<()> {
+    /// `foreign`: the unmodified files of an engine that Nautaz does not build.
+    fn validate(&self, foreign: bool) -> Result<()> {
         let archive = &self.archive;
         // Joined to the descriptor's folder.
         if !is_name(&archive.file) {
@@ -134,7 +145,10 @@ impl Component {
                 return Err(invalid(format!("{file:?} is both a file and a folder")));
             }
         }
-        if self.licenses.is_empty() || !self.licenses.iter().all(|l| paths.contains(l.as_str())) {
+        let published = foreign && self.license_url.as_deref().is_some_and(is_https_url);
+        if (self.licenses.is_empty() && !published)
+            || !self.licenses.iter().all(|l| paths.contains(l.as_str()))
+        {
             return Err(invalid("licenses must name files of the component"));
         }
         if self.content_sha256 != content_sha256(&self.files) {
@@ -172,10 +186,36 @@ pub fn content_sha256(files: &[FileEntry]) -> String {
     nautaz_update::artifact::hex(&hasher.finalize())
 }
 
+/// Declared and signed, never guessed from the content or the name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArchiveFormat {
+    #[default]
+    #[serde(rename = "tar.gz")]
+    TarGz,
+    /// As Mozilla publishes Firefox.
+    #[serde(rename = "tar.xz")]
+    TarXz,
+}
+
+impl ArchiveFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TarGz => "tar.gz",
+            Self::TarXz => "tar.xz",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Archive {
     pub file: String,
+    #[serde(default, skip_serializing_if = "ArchiveFormat::is_default")]
+    pub format: ArchiveFormat,
     pub size: u64,
     pub sha256: String,
 }
@@ -220,6 +260,10 @@ impl Descriptor {
             ("version", &self.version),
             ("nautazVersion", &self.nautaz_version),
             ("buildId", &self.build_id),
+            (
+                "engineBuild",
+                self.engine_build.as_ref().unwrap_or(&self.build_id),
+            ),
             ("platform", &self.platform),
         ] {
             if !is_name(value) {
@@ -254,14 +298,16 @@ impl Descriptor {
             return Err(invalid(format!("the files add up to {total} bytes")));
         }
         for component in &self.components {
-            component.validate()?;
+            let foreign = self.execution == Execution::Executor && component.role == Role::Runtime;
+            component.validate(foreign)?;
         }
         let entrypoint = |file: &FileEntry| file.path == self.entrypoint && file.executable;
         if !self.component(Role::Adapter).files.iter().any(entrypoint) {
             return Err(invalid("entrypoint is not an executable of the adapter"));
         }
         let library = |file: &FileEntry| ancestors(&file.path).next() == Some(&self.library_dir);
-        if !self.component(Role::Runtime).files.iter().any(library) {
+        let whole = self.execution == Execution::Executor && self.library_dir == ".";
+        if !whole && !self.component(Role::Runtime).files.iter().any(library) {
             return Err(invalid("libraryDir is not a folder of the runtime"));
         }
         Ok(())
@@ -278,6 +324,15 @@ impl Descriptor {
 
     pub fn expanded_bytes(&self) -> u64 {
         self.components.iter().map(Component::expanded_bytes).sum()
+    }
+
+    /// What the engine says of itself when it starts.
+    pub fn identity(&self) -> EngineIdentity {
+        EngineIdentity {
+            name: self.engine_name().expect("validated"),
+            version: self.version.clone(),
+            build: self.engine_build.as_ref().unwrap_or(&self.build_id).clone(),
+        }
     }
 
     /// Always `Some` after [`Descriptor::parse`].
@@ -315,6 +370,14 @@ fn check_sha256(what: &str, sha: &str) -> Result<()> {
     Err(invalid(format!(
         "sha256 of {what:?} is not 64 lowercase hex digits"
     )))
+}
+
+fn is_https_url(url: &str) -> bool {
+    url.len() <= 512
+        && url.bytes().all(|b| b.is_ascii_graphic())
+        && url
+            .strip_prefix("https://")
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
 }
 
 /// One path component that is safe to use as a folder name.

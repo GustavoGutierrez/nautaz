@@ -1,6 +1,6 @@
 use super::preview as cli_preview;
 use super::*;
-use crate::testkit::{ADAPTER_BYTES, Package, RUNTIME_BYTES, Temp, host, package};
+use crate::testkit::{ADAPTER_BYTES, Make, Package, RUNTIME_BYTES, Temp, host, package};
 use std::cell::RefCell;
 
 struct Fixture {
@@ -365,9 +365,13 @@ fn e05_list_explains_why_a_build_cannot_run() {
     assert_eq!(list["engines"][0]["state"], "versionMismatch");
     let reason = list["engines"][0]["reason"].as_str().unwrap();
     assert!(
-        ["0.10.0", "0.11.0", "Only the small adapter"]
-            .iter()
-            .all(|part| reason.contains(part)),
+        [
+            "0.10.0",
+            "0.11.0",
+            "nautaz engines install chromium (it downloads only the small adapter"
+        ]
+        .iter()
+        .all(|part| reason.contains(part)),
         "{reason}"
     );
     assert_eq!(
@@ -476,5 +480,107 @@ fn m15_the_preview_refuses_other_keys_and_missing_files() {
             Err(Failure::Error(error)) => assert_eq!(error.code, code, "{error}"),
             other => panic!("{envelope:?} {key:?}: {other:?}"),
         }
+    }
+}
+
+fn install_firefox(fixture: &Fixture, build: &str) -> Value {
+    let args = fixture.install_args(&Make::firefox(build).write(&fixture.temp.0));
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    args.push("--yes");
+    fixture.ok(&args)
+}
+
+#[test]
+fn m12_a_default_without_a_mode_takes_the_modes_the_engine_has() {
+    let fixture = Fixture::new();
+    install_firefox(&fixture, "f");
+    // Without an engine for the window, Firefox does not become it.
+    let changed = fixture.ok(&["default", "firefox"]);
+    assert_eq!(
+        changed["defaults"],
+        json!({"headless": "firefox", "desktop": null})
+    );
+    assert_eq!(changed["unchanged"], json!(["desktop"]));
+    for args in [
+        &["default", "firefox", "--mode", "desktop"][..],
+        &["default", "firefox", "--mode=desktop"],
+    ] {
+        assert_eq!(fixture.code(args), "ENGINE_MODE_UNSUPPORTED");
+    }
+    fixture.install("c");
+    let changed = fixture.ok(&["default", "chromium"]);
+    assert_eq!(
+        changed["defaults"],
+        json!({"headless": "chromium", "desktop": "chromium"})
+    );
+    assert_eq!(changed["unchanged"], json!([]));
+    let changed = fixture.ok(&["default", "firefox"]);
+    assert_eq!(
+        changed["defaults"],
+        json!({"headless": "firefox", "desktop": "chromium"})
+    );
+    let removed = fixture.ok(&["remove", "firefox", "--yes"]);
+    assert_eq!(removed["clearedDefaults"], json!(["headless"]));
+    assert_eq!(fixture.ok(&["list"])["engines"][0]["engine"], "chromium");
+}
+
+#[test]
+fn m15_both_engines_live_together_and_the_question_says_whose_files_they_are() {
+    let fixture = Fixture::new();
+    fixture.install("c");
+    let signed = Make::firefox("f").write(&fixture.temp.0);
+    let args = fixture.install_args(&signed);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    assert_eq!(fixture.code(&args), "CONFIRMATION_REQUIRED");
+    let question = fixture.questions.borrow().last().unwrap().clone();
+    for part in ["firefox 162.0.2", "https://www.mozilla.org/MPL/2.0/"] {
+        assert!(question.contains(part), "{question}");
+    }
+    fixture.ok(&[&args[..], &["--yes"]].concat());
+    let list = fixture.ok(&["list"]);
+    let names: Vec<_> = list["engines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["engine"])
+        .collect();
+    assert_eq!(names, ["chromium", "firefox"]);
+    assert_eq!(list["engines"][1]["state"], "ready");
+    assert_eq!(list["selected"]["headless"]["engine"], "chromium");
+    assert_eq!(
+        fixture.ok(&["verify"])["verified"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fixture.ok(&["path", "firefox"])["buildId"], "f");
+    // The archives are named by the descriptor, whatever they are compressed with.
+    let archive = signed.runtime.display().to_string();
+    fixture.usage(&["install", "--from", &archive]);
+}
+
+#[test]
+fn m15_engines_to_download_are_named_and_nothing_else_reaches_the_network() {
+    let read = |line: &str| {
+        let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        published(&args)
+    };
+    let (chromium, firefox) = (EngineName::Chromium, EngineName::Firefox);
+    assert_eq!(read("install firefox"), Some((vec![firefox], false)));
+    assert_eq!(
+        read("install chromium --yes firefox chromium"),
+        Some((vec![chromium, firefox], true))
+    );
+    for line in [
+        "",
+        "install",
+        "install --yes",
+        "install gecko",
+        "install firefox gecko",
+        "install --from x firefox",
+        "verify firefox",
+    ] {
+        assert_eq!(read(line), None, "{line}");
     }
 }

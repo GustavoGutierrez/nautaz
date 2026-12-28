@@ -18,4 +18,9 @@ sha2 = "0.10"
 [target.'cfg(unix)'.dependencies]
 flate2 = "1"
 libc = "0.2"
+# Mozilla publishes Firefox as `.tar.xz` (spec 047). Pure Rust, with a memory limit.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 tar = "0.4"
+
+[target.'cfg(unix)'.dev-dependencies]
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "encoder"] }
