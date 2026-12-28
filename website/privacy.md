@@ -21,8 +21,9 @@ the MCP server), why they are processed and how you can exercise your rights.
 
 In short: the site only loads Google Analytics, through Google Tag Manager, if you accept it in
 the cookie notice; if you do not, it sets no cookies and loads nothing from Google. It shows no
-advertising. The software runs on your computer, has no telemetry or accounts and sends no data to
-the author.
+advertising. The software runs on your computer, has no telemetry or accounts and sends the author
+none of your data. It asks nautaz.dev once a day whether there is a new version, and you can turn
+that off (section 8).
 
 ## 1. Data controller
 
@@ -164,15 +165,22 @@ content of your message (and any data you choose to include in it).
 ## 8. The Nautaz Browser software
 
 Nautaz Browser runs **on your computer**. It has no telemetry and no user accounts, and it sends
-no data to the controller.
+the controller none of your data.
 
 - **Your data stay on your computer and under your control:** browsing profiles, screenshots,
   recordings, evidence, reports, the cookies and `localStorage` you import from a browser installed
   on your computer (only for the domains you choose; values are never printed in outputs) and the
   encrypted state files, whose key is kept in the operating system's keyring.
-- **Network traffic only on your initiative:** the pages you or your agent open; CrUX queries to
-  Google with your own API key (`NAUTAZ_CRUX_API_KEY`), if you use them; and the downloads or
-  updates you fetch.
+- **Network traffic on your initiative:** the pages you or your agent open; CrUX queries to
+  Google with your own API key (`NAUTAZ_CRUX_API_KEY`), if you use them; and the updates or the
+  Chromium engine you ask it to download from GitHub.
+- **One automatic request, which you can turn off:** since version 0.11.0, when it starts and once
+  a day, Nautaz downloads the file `https://nautaz.dev/latest.json` to see whether there is a new
+  version. The request carries no identifier, no version number and nothing about you or your use;
+  like any visit to this site, it reaches Cloudflare with your IP address and the program name
+  `nautaz` (section 6). Nothing is downloaded or installed until you approve it. Turn it off in
+  Settings › Updates, with `nautaz update auto-check off`, or with the environment variable
+  `NAUTAZ_NO_UPDATE_CHECK=1`.
 - **AI agents:** the agents you connect (Claude Code, Codex, Cursor or others) are third-party
   products under their own terms and policies. Nautaz does not send them data on its own: your
   agent reads what you let it read.
@@ -321,4 +329,4 @@ This policy is published in Spanish and English. The Spanish version prevails.
 
 ---
 
-**Version 1.1** · Effective as of 9 December 2026 (version 1.0 of the same day, without Google Analytics).
+**Version 1.2** · Effective from the release of Nautaz Browser 0.11.0, which adds the update check (version 1.1: 9 December 2026).
