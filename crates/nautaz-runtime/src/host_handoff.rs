@@ -438,6 +438,7 @@ impl<E: BrowserEngine> HostEngine<E> {
     ) -> Result<u64, CommandError> {
         let client = client.map(ClientTag::sanitize).transpose()?;
         let provenance = nautaz_protocol::provenance(source, client.as_ref());
+        self.engine_gate(&command, client.as_ref(), source, &provenance)?;
         let command = self.names.resolve_command(command)?;
         self.admit(client.as_ref(), &command, source, &provenance)?;
         self.refresh_handoffs();
@@ -559,11 +560,14 @@ impl<E: BrowserEngine> HostEngine<E> {
         let Command::Create {
             name: Some(name),
             reuse,
+            engine,
+            engine_build,
             ..
         } = &command
         else {
             return Err(CommandError::invalid_argument("space.create needs a name"));
         };
+        self.check_opening(name)?;
         let name = name.clone();
         let decision = match self.names.decide(&name, *reuse) {
             // The named space may have been closed without the host seeing it.
@@ -589,6 +593,12 @@ impl<E: BrowserEngine> HostEngine<E> {
         };
         match decision {
             NameDecision::Reuse(id) => {
+                if engine.is_some() {
+                    let status = self.inner.observe_status(&id)?;
+                    let engine = engine.as_deref().map(nautaz_protocol::parse_engine);
+                    let build = engine_build.as_deref();
+                    nautaz_protocol::check_engine_reuse(&status, engine.transpose()?, build)?;
+                }
                 let result = Ok(json!({"space": id, "name": name, "reused": true}));
                 self.record(
                     &id,

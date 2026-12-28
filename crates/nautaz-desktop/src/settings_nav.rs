@@ -11,7 +11,7 @@ use crate::i18n::{Key, Locale, tr};
 
 /// Default modal size and the margin it keeps from the window edges.
 pub const MODAL_WIDTH: f32 = 880.0;
-pub const MODAL_HEIGHT: f32 = 600.0;
+pub const MODAL_HEIGHT: f32 = 640.0;
 pub const MODAL_MARGIN: f32 = 24.0;
 /// Width of the navigation column (labels) and of the icon-only column.
 pub const NAV_WIDTH: f32 = 252.0;
@@ -27,6 +27,8 @@ pub enum Section {
     Window,
     /// Spec 043-A: the viewport presets of «Grupo responsive».
     Viewports,
+    /// Spec 056: installed browser engines and the defaults.
+    Engines,
     /// Spec 042-B: connected clients (pause, resume, revoke).
     Agents,
     /// Spec 054: the agent activity glow over the page panels.
@@ -40,15 +42,18 @@ pub enum Section {
     Data,
     /// Spec 044-A: saved report brands.
     Reports,
+    /// Spec 059: new versions of Nautaz.
+    Updates,
     Shortcuts,
 }
 
 impl Section {
     /// Navigation order (groups are contiguous).
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 14] = [
         Section::Appearance,
         Section::Window,
         Section::Viewports,
+        Section::Engines,
         Section::Agents,
         Section::AgentGlow,
         Section::Profiles,
@@ -57,6 +62,7 @@ impl Section {
         Section::Recordings,
         Section::Data,
         Section::Reports,
+        Section::Updates,
         Section::Shortcuts,
     ];
 
@@ -66,6 +72,7 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Window => "window",
             Section::Viewports => "viewports",
+            Section::Engines => "engines",
             Section::Agents => "agents",
             Section::AgentGlow => "agentActivity",
             Section::Profiles => "profiles",
@@ -74,6 +81,7 @@ impl Section {
             Section::Recordings => "recordings",
             Section::Data => "data",
             Section::Reports => "reports",
+            Section::Updates => "updates",
             Section::Shortcuts => "shortcuts",
         }
     }
@@ -86,7 +94,8 @@ impl Section {
     pub fn group(self) -> u8 {
         match self {
             Section::Appearance | Section::Window | Section::Viewports => 0,
-            Section::Agents
+            Section::Engines
+            | Section::Agents
             | Section::AgentGlow
             | Section::Profiles
             | Section::Sessions
@@ -94,7 +103,7 @@ impl Section {
             | Section::Recordings
             | Section::Data
             | Section::Reports => 1,
-            Section::Shortcuts => 2,
+            Section::Updates | Section::Shortcuts => 2,
         }
     }
 
@@ -103,6 +112,7 @@ impl Section {
             Section::Appearance => Key::PrefsAppearance,
             Section::Window => Key::SettingsNavWindow,
             Section::Viewports => Key::SettingsNavViewports,
+            Section::Engines => Key::SettingsNavEngines,
             Section::Agents => Key::SettingsNavAgents,
             Section::AgentGlow => Key::SettingsNavAgentGlow,
             Section::Profiles => Key::SettingsNavProfiles,
@@ -111,6 +121,7 @@ impl Section {
             Section::Recordings => Key::ArtifactsSection,
             Section::Data => Key::SettingsNavData,
             Section::Reports => Key::SettingsNavReports,
+            Section::Updates => Key::SettingsNavUpdates,
             Section::Shortcuts => Key::ShortcutsHeading,
         }
     }
@@ -143,6 +154,11 @@ impl Section {
                 Key::ViewportsWidth,
                 Key::ViewportsHeight,
                 Key::ViewportsTouch,
+            ],
+            Section::Engines => &[
+                Key::EnginesKeywordBrowsers,
+                Key::EnginesKeywordInstall,
+                Key::EnginesKeywordDefault,
             ],
             Section::Agents => &[
                 Key::AgentsPause,
@@ -193,6 +209,7 @@ impl Section {
                 Key::ReportsLogoKeyword,
                 Key::ReportsLanguageKeyword,
             ],
+            Section::Updates => &[Key::UpdatesKeyword],
             Section::Shortcuts => &[
                 Key::ShortcutInspector,
                 Key::ShortcutTabs,
@@ -296,6 +313,7 @@ mod tests {
                 "appearance",
                 "window",
                 "viewports",
+                "engines",
                 "agents",
                 "agentActivity",
                 "profiles",
@@ -304,6 +322,7 @@ mod tests {
                 "recordings",
                 "data",
                 "reports",
+                "updates",
                 "shortcuts"
             ]
         );
@@ -313,7 +332,7 @@ mod tests {
         assert_eq!(Section::parse("agents"), Some(Section::Agents));
         assert_eq!(Section::parse("connections"), None);
         let groups: Vec<u8> = Section::ALL.iter().map(|s| s.group()).collect();
-        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2]);
+        assert_eq!(groups, [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2]);
         // Groups are contiguous (one divider between consecutive groups).
         assert!(groups.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(Section::default(), Section::Appearance);
@@ -363,6 +382,13 @@ mod tests {
         assert_eq!(visible(Locale::Es, "contrasena"), [Credentials]);
         assert_eq!(visible(Locale::Es, "credenciales"), [Credentials]);
         assert_eq!(visible(Locale::En, "totp"), [Credentials]);
+        // Spec 056: web engines.
+        assert_eq!(visible(Locale::Es, "chromium"), [Engines]);
+        assert_eq!(visible(Locale::Es, "motores"), [Engines]);
+        assert_eq!(visible(Locale::En, "install engine"), [Engines]);
+        // Spec 059: updates.
+        assert_eq!(visible(Locale::Es, "version nueva"), [Updates]);
+        assert_eq!(visible(Locale::En, "update"), [Updates]);
         // Spec 054: the agent activity glow.
         assert_eq!(visible(Locale::Es, "halo"), [AgentGlow]);
         assert_eq!(visible(Locale::Es, "micropuntos"), [AgentGlow]);
@@ -399,7 +425,7 @@ mod tests {
 
     #[test]
     fn modal_size_is_clamped_to_the_window_with_a_margin() {
-        assert_eq!(modal_size(1400.0, 900.0), (880.0, 600.0));
+        assert_eq!(modal_size(1400.0, 900.0), (880.0, 640.0));
         assert_eq!(modal_size(800.0, 500.0), (752.0, 452.0));
         assert_eq!(modal_size(20.0, 20.0), (0.0, 0.0));
     }

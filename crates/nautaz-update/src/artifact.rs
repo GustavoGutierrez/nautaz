@@ -3,18 +3,26 @@
 use crate::manifest::ArtifactRef;
 use crate::{Result, UpdateError, io_error};
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::Path;
 
-/// Streaming sha256 (lowercase hex) and byte count of a file.
-pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
-    let mut file = std::fs::File::open(path).map_err(|e| {
+fn open(path: &Path) -> Result<File> {
+    File::open(path).map_err(|e| {
         io_error(
             "ARTIFACT_UNREADABLE",
             &format!("open {}", path.display()),
             e,
         )
-    })?;
+    })
+}
+
+/// Streaming sha256 (lowercase hex) and byte count of a file.
+pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
+    hash(&mut open(path)?, path)
+}
+
+fn hash(file: &mut File, path: &Path) -> Result<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 20];
     let mut size = 0u64;
@@ -41,22 +49,27 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The size is compared first (cheap, and a different size can never match the hash).
 pub fn verify_artifact(path: &Path, expected: &ArtifactRef) -> Result<()> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| {
-            io_error(
-                "ARTIFACT_UNREADABLE",
-                &format!("stat {}", path.display()),
-                e,
-            )
-        })?
-        .len();
+    open_verified(path, expected).map(drop)
+}
+
+/// The verified file, open at its start: whoever installs it reads this handle.
+pub fn open_verified(path: &Path, expected: &ArtifactRef) -> Result<File> {
+    let mut file = open(path)?;
+    let unreadable = |what: &str, e| {
+        io_error(
+            "ARTIFACT_UNREADABLE",
+            &format!("{what} {}", path.display()),
+            e,
+        )
+    };
+    let size = file.metadata().map_err(|e| unreadable("stat", e))?.len();
     if size != expected.size {
         return Err(UpdateError::new(
             "ARTIFACT_SIZE_MISMATCH",
             format!("artifact has {size} bytes, manifest says {}", expected.size),
         ));
     }
-    let (sha256, hashed) = sha256_file(path)?;
+    let (sha256, hashed) = hash(&mut file, path)?;
     if hashed != expected.size || sha256 != expected.sha256 {
         return Err(UpdateError::new(
             "ARTIFACT_HASH_MISMATCH",
@@ -66,7 +79,16 @@ pub fn verify_artifact(path: &Path, expected: &ArtifactRef) -> Result<()> {
             ),
         ));
     }
-    Ok(())
+    file.rewind().map_err(|e| unreadable("read", e))?;
+    Ok(file)
+}
+
+/// 64 lowercase hex characters.
+pub fn is_sha256(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(test)]

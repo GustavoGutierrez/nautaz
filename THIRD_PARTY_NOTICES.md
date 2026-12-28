@@ -143,7 +143,7 @@ litigation is filed.
 
 ## Canopy Ruler — LICENSE
 
-Las herramientas `canopy` (spec 015) son un port de la extensión Canopy Ruler, y la ventana muestra su logo (`crates/nautaz-desktop/assets/canopy-ruler-128.png`) en «Acerca de». Aplica a todos los binarios con motor (`cef-engine`/`desktop`), no solo a `recording`.
+Las herramientas `canopy` (spec 015) son un port de la extensión Canopy Ruler, y la ventana muestra su logo (`crates/nautaz-desktop/assets/canopy-ruler-128.png`) en «Acerca de». Aplica a todos los binarios con motor o con ventana (`cef-engine`/`desktop`/`window`), no solo a `recording`.
 
 ```
 MIT License
@@ -171,4 +171,4 @@ SOFTWARE.
 
 ## SQLite y crates de la spec 017
 
-`cookies import` (spec 017, todos los binarios con motor) lee el almacén de cookies de los navegadores con `rusqlite` 0.43 y su SQLite empaquetado (`libsqlite3-sys` 0.40, feature `bundled`). SQLite es de dominio público (<https://sqlite.org/copyright.html>); `rusqlite`/`libsqlite3-sys` son MIT. El descifrado usa `aes`, `cbc`, `pbkdf2`, `hmac`, `sha1` y `sha2` (RustCrypto, MIT OR Apache-2.0) y el Secret Service se consulta con `zbus` 6 (MIT). El informe de licencias completo lo genera `scripts/third_party.py`.
+`cookies import` (spec 017; también va en el ejecutable base sin motor) lee el almacén de cookies de los navegadores con `rusqlite` 0.43 y su SQLite empaquetado (`libsqlite3-sys` 0.40, feature `bundled`). SQLite es de dominio público (<https://sqlite.org/copyright.html>); `rusqlite`/`libsqlite3-sys` son MIT. El descifrado usa `aes`, `cbc`, `pbkdf2`, `hmac`, `sha1` y `sha2` (RustCrypto, MIT OR Apache-2.0) y el Secret Service se consulta con `zbus` 6 (MIT). El informe de licencias completo lo genera `scripts/third_party.py`.

@@ -99,8 +99,9 @@ pub(crate) fn spawn_detached(program: &str, args: &[&str]) -> std::io::Result<()
     Ok(())
 }
 
+/// `url`: a constant of Nautaz or a page of its signed release (HTTPS only, spec 059).
 #[cfg(all(unix, not(target_os = "macos")))]
-fn open_fixed_url(url: &'static str) -> Result<(), String> {
+pub(crate) fn open_fixed_url(url: &str) -> Result<(), String> {
     match spawn_detached("xdg-open", &[url]) {
         Ok(()) => Ok(()),
         Err(first) if first.kind() == std::io::ErrorKind::NotFound => {
@@ -112,17 +113,17 @@ fn open_fixed_url(url: &'static str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn open_fixed_url(url: &'static str) -> Result<(), String> {
+pub(crate) fn open_fixed_url(url: &str) -> Result<(), String> {
     spawn_detached("open", &[url]).map_err(|e| format!("open: {e}"))
 }
 
 #[cfg(windows)]
-fn open_fixed_url(url: &'static str) -> Result<(), String> {
+pub(crate) fn open_fixed_url(url: &str) -> Result<(), String> {
     spawn_detached("explorer.exe", &[url]).map_err(|e| format!("explorer: {e}"))
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_fixed_url(_: &'static str) -> Result<(), String> {
+pub(crate) fn open_fixed_url(_: &str) -> Result<(), String> {
     Err("no system opener on this platform".into())
 }
 

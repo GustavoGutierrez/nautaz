@@ -637,6 +637,7 @@ impl Viewer {
             small(ui, tr(locale, Key::ProfilesEmpty), muted);
         }
         let now = nautaz_protocol::unix_time_ms();
+        let missing = self.engine_missing(locale);
         let mut open: Option<String> = None;
         let mut delete: Option<(String, bool)> = None;
         for row in self.supervision.profiles.clone() {
@@ -680,8 +681,8 @@ impl Viewer {
                         None,
                         tr(locale, Key::ProfilesOpen),
                         false,
-                        free,
-                        tr(locale, Key::ProfilesOpen),
+                        free && missing.is_none(),
+                        missing.unwrap_or(tr(locale, Key::ProfilesOpen)),
                         palette,
                         false,
                     )

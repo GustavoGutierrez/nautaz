@@ -26,14 +26,35 @@ wrap_render_process_handler! {
         fn on_web_kit_initialized(&self) {
             mark_renderer();
         }
-        // Spec 051 (E01): unhandled rejections of each main-world context.
+        // Spec 051 (E01): unhandled rejections of each main-world context. Spec 058 (C4):
+        // receipts of the input that reaches it.
         fn on_context_created(
             &self,
             _browser: Option<&mut cef::Browser>,
             _frame: Option<&mut cef::Frame>,
             context: Option<&mut cef::V8Context>,
         ) {
-            crate::renderer_errors::watch_rejections(context);
+            if let Some(context) = context {
+                crate::renderer_errors::watch_rejections(Some(&mut *context));
+                crate::input_receipts::context_created(context);
+            }
+        }
+        fn on_context_released(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            _frame: Option<&mut cef::Frame>,
+            context: Option<&mut cef::V8Context>,
+        ) {
+            crate::input_receipts::context_released(context);
+        }
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            frame: Option<&mut cef::Frame>,
+            _source: cef::ProcessId,
+            message: Option<&mut cef::ProcessMessage>,
+        ) -> ::std::os::raw::c_int {
+            crate::input_receipts::receive_listen(frame, message)
         }
         // Spec 051 (E01): forward uncaught exceptions with their stack to the browser.
         fn on_uncaught_exception(

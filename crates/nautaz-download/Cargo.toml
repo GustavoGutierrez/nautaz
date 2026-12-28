@@ -1,0 +1,11 @@
+[package]
+name = "nautaz-download"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Nautaz: the only place that downloads releases (spec 059), over HTTPS and from the expected origins"
+
+[dependencies]
+nautaz-update = { path = "../nautaz-update" }
+# The client `nautaz-runtime` already uses for CrUX.
+ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }

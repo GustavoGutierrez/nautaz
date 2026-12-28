@@ -191,13 +191,17 @@ fn row_notice(locale: Locale, c: &Connection) -> Option<String> {
     {
         return Some(tr_n(locale, Key::AgentsInFlight, &running.method));
     }
+    if c.earlier_run && c.state != ConnectionState::Active {
+        return Some(tr(locale, Key::AgentsEarlierRun).to_owned());
+    }
     c.after_pause
         .as_ref()
         .map(|after| after_pause_notice(locale, after))
 }
 
 /// Rows of the «Agentes» section (most recent first, as the registry lists them).
-/// Revoked rows have no buttons: the client reconnects as a new session.
+/// Revoked rows have no buttons: the client reconnects as a new session. One revoked before
+/// a restart holds its new sessions too, so the person can resume it (spec 058).
 pub fn connection_rows(
     locale: Locale,
     connections: &[&Connection],
@@ -209,6 +213,7 @@ pub fn connection_rows(
             let actions = match c.state {
                 ConnectionState::Active => vec![RowAction::Pause, RowAction::Revoke],
                 ConnectionState::Paused => vec![RowAction::Resume, RowAction::Revoke],
+                ConnectionState::Revoked if c.earlier_run => vec![RowAction::Resume],
                 ConnectionState::Revoked => Vec::new(),
             };
             let mut detail = vec![
@@ -346,6 +351,7 @@ mod tests {
             in_flight: vec![],
             after_pause: None,
             epoch: 0,
+            earlier_run: false,
         }
     }
 
@@ -429,6 +435,28 @@ mod tests {
         );
         assert_eq!(RowAction::parse("revoke"), Some(RowAction::Revoke));
         assert_eq!(RowAction::parse("delete"), None);
+    }
+
+    #[test]
+    fn c6_a_row_stopped_before_a_restart_says_so_and_can_be_resumed() {
+        for (state, actions) in [
+            (
+                ConnectionState::Paused,
+                vec![RowAction::Resume, RowAction::Revoke],
+            ),
+            (ConnectionState::Revoked, vec![RowAction::Resume]),
+        ] {
+            let mut stopped = connection("a", "codex", state);
+            stopped.earlier_run = true;
+            for locale in [Locale::Es, Locale::En] {
+                let rows = connection_rows(locale, &[&stopped], 0);
+                assert_eq!(rows[0].actions, actions);
+                assert_eq!(
+                    rows[0].notice.as_deref(),
+                    Some(tr(locale, Key::AgentsEarlierRun))
+                );
+            }
+        }
     }
 
     #[test]

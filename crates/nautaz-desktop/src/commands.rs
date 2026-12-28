@@ -11,7 +11,9 @@
 //! `scrollBy`, `touch` on a space without evidence) runs in the side lane with cloned page
 //! handles ([`InputLane`]), alongside a main job of another space. Per space, arrival order
 //! is always kept. `cancel` never queues (the socket listener answers it on its own thread,
-//! a stdin `cancel` is answered here before anything queued).
+//! a stdin `cancel` is answered here before anything queued), and neither does `capabilities`
+//! from the socket: a client asks it to know the window is there, and the command ahead may
+//! be waiting for a page (spec 058, C20).
 //!
 //! While the main task holds the engine, the UI draws from [`EngineView`], the copy taken
 //! when the engine was last free (surfaces are shared `Arc`s, so pages keep animating);
@@ -20,13 +22,14 @@ use crate::canopy_ui::{self, CanopyAction};
 use crate::insights::FetchStamp;
 use crate::{Viewer, repaint_after};
 use eframe::egui;
-use nautaz_cef::cooperative::{Poll, Task};
-use nautaz_cef::scheduler::{Admission, Planner, Scope, Slice, Start};
-use nautaz_cef::{BrowserEngine, Engine, HostEngine, InputLane, Shared};
 use nautaz_protocol::{
     ActivitySource, AppMemory, CanopyTool, Command, CommandError, ConnectionRegistry, Request,
     Response, SpaceActor, respond,
 };
+use nautaz_runtime::BrowserEngine;
+use nautaz_runtime::cooperative::{Poll, Task};
+use nautaz_runtime::scheduler::{Admission, Planner, Scope, Slice, Start};
+use nautaz_runtime::window::{InputLane, SharedSurface, WindowHost, lane_accepts};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -35,10 +38,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// UI-thread time per frame for command work (the rest of a 60 Hz frame paints).
-pub const COMMAND_SLICE: Duration = nautaz_cef::scheduler::DEFAULT_SLICE;
+pub const COMMAND_SLICE: Duration = nautaz_runtime::scheduler::DEFAULT_SLICE;
 
 /// The engine shared by the UI and the running task.
-pub(crate) type SharedEngine = Rc<RefCell<HostEngine<Engine>>>;
+pub(crate) type SharedEngine = Rc<RefCell<WindowHost>>;
 
 pub(crate) enum Job {
     /// One socket request and the channel its response goes back on.
@@ -153,18 +156,19 @@ pub(crate) struct Runner {
     planner: Planner<Job>,
     active: Option<Active>,
     side: Vec<(String, Active)>,
-    cancel: std::sync::Arc<nautaz_cef::cancel::CancelRegistry>,
+    cancel: std::sync::Arc<nautaz_runtime::cancel::CancelRegistry>,
     /// A global cancel was sent because the window is closing.
     close_cancel_sent: bool,
     /// Side-lane activity entries waiting for the engine to be free.
     activity: Vec<PendingActivity>,
     /// Spec 053 (H04): socket `wait {kind:"handoff"}` requests parked on the host, so the
     /// main lane keeps serving (the person's input, other agents) while they wait.
-    parked: Vec<nautaz_cef::ParkedRequest>,
+    parked: Vec<nautaz_runtime::ParkedRequest>,
+    capabilities: CapabilitiesView,
 }
 
 impl Runner {
-    pub(crate) fn new(cancel: std::sync::Arc<nautaz_cef::cancel::CancelRegistry>) -> Self {
+    pub(crate) fn new(cancel: std::sync::Arc<nautaz_runtime::cancel::CancelRegistry>) -> Self {
         Self {
             planner: Planner::default(),
             active: None,
@@ -173,6 +177,7 @@ impl Runner {
             close_cancel_sent: false,
             activity: Vec::new(),
             parked: Vec::new(),
+            capabilities: CapabilitiesView::default(),
         }
     }
 
@@ -219,7 +224,7 @@ fn request_target(job: &Job) -> Option<(Option<String>, bool)> {
         let value = serde_json::to_value(command).unwrap_or_default();
         (
             value["params"]["space"].as_str().map(str::to_owned),
-            InputLane::accepts(command),
+            lane_accepts(command),
         )
     };
     match job {
@@ -267,11 +272,11 @@ fn job_scope(job: &Job) -> (Scope, bool) {
 /// What the UI reads from the engine every frame, copied while the engine is free.
 #[derive(Default)]
 pub(crate) struct EngineView {
-    pub surfaces: Vec<Shared>,
+    pub surfaces: Vec<SharedSurface>,
     pub app_memory: Option<AppMemory>,
     pub canopy: HashMap<String, Vec<CanopyTool>>,
     /// Spec 016 D1b: side lanes of the spaces that may use one (no evidence).
-    pub lanes: HashMap<String, InputLane>,
+    pub lanes: HashMap<String, Rc<dyn InputLane>>,
     /// Spec 043-A: the host's review groups (`ReviewGroup::view`) and presets.
     pub groups: Vec<Value>,
     pub presets: Value,
@@ -288,17 +293,17 @@ pub(crate) struct EngineView {
 }
 
 impl EngineView {
-    pub(crate) fn refresh(&mut self, engine: &HostEngine<Engine>) {
+    pub(crate) fn refresh(&mut self, engine: &WindowHost) {
         self.groups = engine.groups().groups().iter().map(|g| g.view()).collect();
         self.presets = engine.presets().view();
         let inner = engine.inner();
         self.surfaces = inner.surfaces();
-        self.app_memory = Some(inner.app_memory().clone());
+        self.app_memory = Some(inner.app_memory());
         self.canopy = self
             .surfaces
             .iter()
             .map(|shared| {
-                let id = shared.lock().unwrap().state.id.clone();
+                let id = shared.lock().unwrap().state().id.clone();
                 let active = inner.canopy_active(&id);
                 (id, active)
             })
@@ -332,9 +337,54 @@ impl EngineView {
     }
 }
 
+/// Spec 042-B: the same admission as the host, for what runs while a task holds the engine
+/// (a paused or revoked connection runs nothing here either).
+fn admit(
+    connections: Option<&Arc<Mutex<ConnectionRegistry>>>,
+    request: &Request,
+) -> Result<(), CommandError> {
+    let (Some(tag), Some(connections)) = (&request.client, connections) else {
+        return Ok(());
+    };
+    let client = tag.sanitize()?;
+    let mut registry = connections.lock().unwrap_or_else(|e| e.into_inner());
+    registry.admit(&client, &request.command, nautaz_protocol::unix_time_ms())
+}
+
+/// Spec 058 (C20): the last `capabilities` read with the engine free, for the clients that
+/// ask while a task holds it. Commands of one space do not change it (only the disk usage it
+/// reports, hence the age limit); the global ones may.
+#[derive(Default)]
+struct CapabilitiesView {
+    value: Value,
+    read: Option<Instant>,
+}
+
+impl CapabilitiesView {
+    const MAX_AGE: Duration = Duration::from_secs(1);
+
+    fn due(&self, now: Instant) -> bool {
+        self.read
+            .is_none_or(|read| now.duration_since(read) >= Self::MAX_AGE)
+    }
+
+    /// The answer to `request`, or `None` when there is nothing to answer from.
+    fn answer(
+        &self,
+        request: &Request,
+        connections: Option<&Arc<Mutex<ConnectionRegistry>>>,
+    ) -> Option<Response> {
+        let started = Instant::now();
+        self.value.is_object().then(|| {
+            let result = admit(connections, request).map(|()| self.value.clone());
+            respond(request.id.clone(), started, result)
+        })
+    }
+}
+
 /// The work of a side-lane input job: cloned page handles only, never the engine.
 fn side_work(
-    lane: InputLane,
+    lane: Rc<dyn InputLane>,
     job: Job,
     connections: Option<Arc<Mutex<ConnectionRegistry>>>,
     handoffs: Option<Arc<Mutex<nautaz_protocol::HandoffBoard>>>,
@@ -357,16 +407,8 @@ fn side_work(
             .as_str()
             .unwrap_or("unknown")
             .to_owned();
-        // Spec 042-B: the same admission as the host (a paused or revoked connection runs
-        // nothing here either).
         let client = request.client.clone();
-        let admitted = match (client.as_ref(), connections) {
-            (Some(tag), Some(connections)) => tag.sanitize().and_then(|client| {
-                let mut registry = connections.lock().unwrap_or_else(|e| e.into_inner());
-                registry.admit(&client, &request.command, nautaz_protocol::unix_time_ms())
-            }),
-            _ => Ok(()),
-        };
+        let admitted = admit(connections.as_ref(), &request);
         // Spec 053 (H02): a space waiting for a person refuses the agent's input here too.
         let admitted = admitted.and_then(|()| {
             let Some(handoffs) = &handoffs else {
@@ -413,7 +455,7 @@ fn job_work(engine: SharedEngine, job: Job) -> Box<dyn FnOnce() -> Done> {
     match job {
         Job::Socket(request, reply) => Box::new(move || {
             let mut engine = engine.borrow_mut();
-            let shutdown = nautaz_cef::answer_socket_request(&mut *engine, request, reply);
+            let shutdown = nautaz_runtime::answer_socket_request(&mut *engine, request, reply);
             Done::Socket { shutdown }
         }),
         Job::Stdin(line) => Box::new(move || {
@@ -544,6 +586,19 @@ impl Viewer {
     pub(crate) fn accept_inputs(&mut self) {
         if let Some(socket) = &self.socket {
             while let Ok((request, reply)) = socket.try_recv() {
+                if matches!(request.command, Command::Capabilities)
+                    && !self.runner.planner.closing()
+                {
+                    if let Ok(mut engine) = self.engine.try_borrow_mut() {
+                        nautaz_runtime::answer_socket_request(&mut *engine, request, reply);
+                        continue;
+                    }
+                    let connections = self.engine_view.connections.as_ref();
+                    if let Some(answer) = self.runner.capabilities.answer(&request, connections) {
+                        let _ = reply.send(answer);
+                        continue;
+                    }
+                }
                 // Closing: the request is dropped and its client gets a socket error.
                 let _ = self.runner.submit(Job::Socket(request, reply));
             }
@@ -602,7 +657,7 @@ impl Viewer {
                 respond(
                     request.id,
                     start,
-                    Ok::<Value, CommandError>(nautaz_cef::cancel::cancel_result(
+                    Ok::<Value, CommandError>(nautaz_runtime::cancel::cancel_result(
                         &self.runner.cancel,
                         space,
                         reason,
@@ -639,7 +694,9 @@ impl Viewer {
                 let perf = &mut self.perf;
                 let mut pump = || {
                     let pumped = Instant::now();
-                    nautaz_cef::pump_once();
+                    if let Some(pump) = self.pump {
+                        (pump.once)();
+                    }
                     perf.pump(pumped.elapsed());
                 };
                 let now = Instant::now();
@@ -741,11 +798,15 @@ impl Viewer {
                     ));
                 }
                 Start::Main(job) => {
+                    let global = matches!(job_scope(&job).0, Scope::Global);
+                    if global {
+                        self.runner.capabilities.read = None;
+                    }
                     // Spec 053 (H04): a handoff wait parks on the host instead of holding
                     // the main lane until the person returns control.
                     let job = match job {
                         Job::Socket(request, reply) => {
-                            let parked = nautaz_cef::park_socket_request(
+                            let parked = nautaz_runtime::park_socket_request(
                                 &mut *self.engine.borrow_mut(),
                                 request,
                                 reply,
@@ -915,6 +976,16 @@ impl Viewer {
                             self.closing = true;
                         }
                     }
+                    let now = Instant::now();
+                    if self.runner.capabilities.due(now)
+                        && let Ok(value) = self.engine.borrow_mut().execute(Command::Capabilities)
+                    {
+                        self.runner.capabilities = CapabilitiesView {
+                            value,
+                            // What a global command changes is read again after it.
+                            read: (!global).then_some(now),
+                        };
+                    }
                     let method = job_method(&job);
                     let work = job_work(self.engine.clone(), job);
                     let task = Task::spawn(work).expect("allocate a command task stack");
@@ -951,7 +1022,7 @@ impl Viewer {
                 .inner()
                 .surfaces()
                 .iter()
-                .map(|shared| shared.lock().unwrap().state.id.clone())
+                .map(|shared| shared.lock().unwrap().state().id.clone())
                 .collect();
             engine.retain_group_spaces(&live);
             self.engine_view.refresh(&engine);
@@ -966,6 +1037,10 @@ impl Viewer {
             .or_else(|| self.ui_view_command(line, start))
             .or_else(|| self.ui_command(ctx, line, start))
             .or_else(|| self.ui_connect_command(ctx, line, start))
+            .or_else(|| self.ui_engines_command(ctx, line, start))
+            .or_else(|| self.ui_updates_command(ctx, line, start))
+            .or_else(|| self.ui_projects_command(ctx, line, start))
+            .or_else(|| self.ui_reports_command(ctx, line, start))
             .or_else(|| self.ui_glow_command(line, start))
             .or_else(|| self.ui_handoff_command(line, start))
     }
@@ -1038,7 +1113,7 @@ impl Viewer {
         if self.runner.running() {
             if !self.runner.close_cancel_sent {
                 self.runner.close_cancel_sent = true;
-                let _ = nautaz_cef::cancel::cancel_result(
+                let _ = nautaz_runtime::cancel::cancel_result(
                     &self.runner.cancel,
                     None,
                     Some("window closing".into()),
@@ -1052,7 +1127,7 @@ impl Viewer {
         }
         // Spec 053: parked handoff waits are answered (cancelled) before the window closes.
         if !self.runner.parked.is_empty() {
-            nautaz_cef::drop_parked_requests(
+            nautaz_runtime::drop_parked_requests(
                 &mut *self.engine.borrow_mut(),
                 &mut self.runner.parked,
             );
@@ -1065,7 +1140,7 @@ impl Viewer {
             return;
         }
         if let Ok(mut engine) = self.engine.try_borrow_mut() {
-            nautaz_cef::poll_parked_requests(&mut *engine, &mut self.runner.parked);
+            nautaz_runtime::poll_parked_requests(&mut *engine, &mut self.runner.parked);
         }
         if !self.runner.parked.is_empty() {
             repaint_after(ctx, Duration::from_millis(50));
@@ -1083,12 +1158,12 @@ impl Viewer {
         let now = Instant::now();
         let mut live = std::collections::HashSet::new();
         for shared in &self.engine_view.surfaces {
-            let id = shared.lock().unwrap().state.id.clone();
+            let id = shared.lock().unwrap().state().id.clone();
             let desired = crate::frame_rate::desired_rate(
                 self.drawn.get(&id).copied(),
                 now,
                 self.window_fps,
-                nautaz_cef::DEFAULT_FRAME_RATE,
+                nautaz_runtime::window::DEFAULT_FRAME_RATE,
             );
             if self.frame_rates.get(&id) != Some(&desired)
                 && engine.inner().set_frame_rate(&id, desired)
@@ -1105,5 +1180,40 @@ impl Viewer {
 fn print_reply(reply: &Response) {
     if let Ok(line) = serde_json::to_string(reply) {
         println!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn request(client: Value) -> Request {
+        serde_json::from_value(json!({"id":"1","client":client,"method":"capabilities"})).unwrap()
+    }
+
+    #[test]
+    fn c20_capabilities_are_answered_while_a_command_waits() {
+        let now = Instant::now();
+        let mut view = CapabilitiesView::default();
+        let tag = json!({"id":"s1","kind":"mcp","name":"claude-code"});
+        assert!(view.due(now));
+        assert!(view.answer(&request(tag.clone()), None).is_none());
+        view.value = json!({"product":"Nautaz"});
+        view.read = Some(now);
+        assert!(!view.due(now));
+        assert!(view.due(now + CapabilitiesView::MAX_AGE));
+
+        let registry = Arc::new(Mutex::new(ConnectionRegistry::default()));
+        let reply = view.answer(&request(tag.clone()), Some(&registry)).unwrap();
+        assert_eq!(reply.result.unwrap()["product"], "Nautaz");
+        // The same admission as the host: a revoked connection gets nothing.
+        registry
+            .lock()
+            .unwrap()
+            .set_state("s1", "revoke", 1)
+            .unwrap();
+        let reply = view.answer(&request(tag), Some(&registry)).unwrap();
+        assert_eq!(reply.error.unwrap()["code"], "CONNECTION_REVOKED");
     }
 }

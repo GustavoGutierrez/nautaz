@@ -91,11 +91,13 @@ pub fn page_state_key(phase: &Phase, url_empty: bool) -> Key {
 /// is no frame to scale.
 pub fn footer_text(
     locale: Locale,
+    engine: Option<&str>,
     memory: Option<&str>,
     viewport: (u32, u32),
     percent: Option<u32>,
 ) -> String {
-    let mut parts = Vec::with_capacity(3);
+    let mut parts = Vec::with_capacity(4);
+    parts.extend(engine.map(str::to_owned));
     if let Some(memory) = memory {
         parts.push(memory.to_owned());
     }
@@ -104,6 +106,28 @@ pub fn footer_text(
         parts.push(tr_n(locale, Key::ViewScale, percent));
     }
     parts.join(" · ")
+}
+
+/// Spec 056: an engine by the name people know it.
+pub fn engine_name(engine: nautaz_protocol::EngineName) -> &'static str {
+    use nautaz_protocol::EngineName;
+    match engine {
+        EngineName::Chromium => "Chromium",
+        EngineName::Firefox => "Firefox",
+        EngineName::Webkit => "WebKit",
+        EngineName::Servo => "Servo",
+        EngineName::Test => "Test",
+    }
+}
+
+/// What the panel of a space says instead of showing its page live; `None` when it does.
+pub fn still_text(locale: Locale, engine: &str, live: bool, has_frame: bool) -> Option<String> {
+    let key = match (live, has_frame) {
+        (true, _) => return None,
+        (false, true) => Key::EngineStill,
+        (false, false) => Key::EngineNoPicture,
+    };
+    Some(tr_n(locale, key, engine))
 }
 
 /// Icon drawn before the URL (brand tokens only; see `panel::paint_security`).
@@ -167,6 +191,17 @@ mod tests {
     use super::*;
 
     const ID: &str = "7f2e8268-aaaa-bbbb-cccc-000000000000";
+
+    #[test]
+    fn a_panel_that_is_not_live_names_its_engine() {
+        for locale in [Locale::Es, Locale::En] {
+            for has_frame in [true, false] {
+                let text = still_text(locale, "Firefox", false, has_frame).unwrap();
+                assert!(text.contains("Firefox") && !text.contains('{'), "{text}");
+            }
+            assert_eq!(still_text(locale, "Chromium", true, true), None);
+        }
+    }
 
     #[test]
     fn spec012_reduced_motion_follows_env_then_gnome() {
@@ -286,15 +321,21 @@ mod tests {
     #[test]
     fn spec012_footer_keeps_viewport_and_scale_and_drops_memory_when_narrow() {
         assert_eq!(
-            footer_text(Locale::Es, Some("248 MB"), (1280, 800), Some(45)),
+            footer_text(Locale::Es, None, Some("248 MB"), (1280, 800), Some(45)),
             "248 MB · 1280 × 800 · Vista 45 %"
         );
         assert_eq!(
-            footer_text(Locale::En, None, (390, 844), Some(62)),
+            footer_text(Locale::En, None, None, (390, 844), Some(62)),
             "390 × 844 · View 62 %"
         );
         assert_eq!(
-            footer_text(Locale::Es, Some("RAM no disponible"), (1280, 800), None),
+            footer_text(
+                Locale::Es,
+                None,
+                Some("RAM no disponible"),
+                (1280, 800),
+                None
+            ),
             "RAM no disponible · 1280 × 800"
         );
     }

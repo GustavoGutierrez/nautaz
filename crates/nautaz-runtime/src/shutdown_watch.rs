@@ -2,9 +2,55 @@
 //! and the profile cleanup normally take well under a second. If the process is still alive
 //! at each step of [`STEPS`], one warning on stderr lists this process's threads and its
 //! direct children (pid, state, kernel wait channel, Chromium process type), so a hang
-//! leaves enough to tell what it waits for. It never kills or exits anything.
+//! leaves enough to tell what it waits for.
+//!
+//! Spec 058 (C18): the CEF teardown waits, without any limit, for the disk writes Chromium
+//! still has queued (threads in `rq_qos_wait`/`jbd2_log_wait_commit`): 4-20 s measured on a
+//! busy disk. With a temporary profile those writes are for a folder deleted right after, so
+//! [`Teardown`] gives them [`TEMPORARY_LIMIT`] and then ends the process. A persistent
+//! profile holds the user's sessions: its teardown is never cut short, only described.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
+
+/// How long the teardown of a temporary profile may take (normally well under a second).
+pub const TEMPORARY_LIMIT: Duration = Duration::from_secs(3);
+
+const RUNNING: u8 = 0;
+const FINISHED: u8 = 1;
+const ABANDONED: u8 = 2;
+
+/// The CEF teardown and its limit: exactly one side ends it.
+#[derive(Debug, Clone, Default)]
+pub struct Teardown(Arc<AtomicU8>);
+
+impl Teardown {
+    fn end(&self, how: u8) -> bool {
+        self.0
+            .compare_exchange(RUNNING, how, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// The teardown returned. False when the limit already took over: the process is
+    /// ending and the caller must not touch the profile.
+    pub fn finish(&self) -> bool {
+        self.end(FINISHED)
+    }
+
+    /// Runs `leave` after `limit` unless the teardown finished before.
+    pub fn limit(&self, limit: Duration, leave: impl FnOnce() + Send + 'static) {
+        let teardown = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("nautaz-shutdown-limit".into())
+            .spawn(move || {
+                std::thread::sleep(limit);
+                if teardown.end(ABANDONED) {
+                    leave();
+                }
+            });
+    }
+}
 
 /// Delays after the teardown starts at which the process describes itself.
 pub const STEPS: [Duration; 3] = [
@@ -12,6 +58,18 @@ pub const STEPS: [Duration; 3] = [
     Duration::from_secs(20),
     Duration::from_secs(60),
 ];
+
+/// Ends the process with success without running exit handlers: Chromium's threads are still
+/// using what those would destroy.
+pub fn exit_now() -> ! {
+    #[cfg(unix)]
+    // SAFETY: `_exit` has no preconditions and does not return.
+    unsafe {
+        libc::_exit(0)
+    }
+    #[cfg(not(unix))]
+    std::process::exit(0)
+}
 
 /// `(state, ppid)` from `/proc/<pid>/stat` (fields after the last `)`, the name may hold
 /// spaces and parentheses).
@@ -129,6 +187,26 @@ fn snapshot() -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c18_a_teardown_that_never_returns_is_left_after_its_limit() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let teardown = Teardown::default();
+        teardown.limit(Duration::from_millis(20), move || tx.send(()).unwrap());
+        rx.recv_timeout(Duration::from_secs(10)).expect("left");
+        // Late: the profile belongs to the side that is ending the process.
+        assert!(!teardown.finish());
+    }
+
+    #[test]
+    fn c18_a_teardown_that_returns_in_time_is_never_left() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let teardown = Teardown::default();
+        assert!(teardown.finish());
+        teardown.limit(Duration::ZERO, move || tx.send(()).unwrap());
+        // The closure is dropped without running: the channel closes empty.
+        assert!(rx.recv_timeout(Duration::from_secs(10)).is_err());
+    }
 
     #[test]
     fn stat_state_and_ppid_survive_names_with_parentheses() {

@@ -1,0 +1,21 @@
+[package]
+name = "nautaz-engines"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Nautaz browser engines as separate signed packages: descriptor, registry, install from a file and hand-off (specs 055 and 056)"
+
+[dependencies]
+base64 = "0.23"
+ed25519-dalek = { version = "=3.0.0" }
+nautaz-protocol = { path = "../nautaz-protocol" }
+nautaz-update = { path = "../nautaz-update" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+# Installing and running an engine package is Linux-only for now (spec 055, level 1).
+[target.'cfg(unix)'.dependencies]
+flate2 = "1"
+libc = "0.2"
+tar = "0.4"

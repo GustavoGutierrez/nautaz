@@ -36,6 +36,7 @@ use nautaz_protocol::{
     ArtifactsAction, ArtifactsQuery, BRAND_COLOR_KEYS, BUILTIN_BRAND_ID, CommandError,
     ReportLocale, Response as ProtocolResponse,
 };
+use nautaz_runtime::window::SharedSurface;
 use nautaz_theme as theme;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -819,7 +820,7 @@ impl Viewer {
         ui: &Ui,
         visible: Rect,
         image: Rect,
-        shared: &nautaz_cef::Shared,
+        shared: &SharedSurface,
     ) {
         if !self.brands.armed() {
             return;
@@ -839,7 +840,7 @@ impl Viewer {
         }
         let picked = {
             let surface = shared.lock().unwrap();
-            let frame = &surface.frame;
+            let frame = surface.frame();
             model::pixel_at(
                 [image.left(), image.top(), image.width(), image.height()],
                 (frame.width, frame.height),
@@ -901,11 +902,11 @@ impl Viewer {
             )
             .to_owned(),
             accept: tr_brand(locale, BrandKey::BrowseAccept).to_owned(),
-            images: tr_brand(locale, BrandKey::BrowseFilterImages).to_owned(),
+            wanted: tr_brand(locale, BrandKey::BrowseFilterImages).to_owned(),
             all: tr_brand(locale, BrandKey::BrowseFilterAll).to_owned(),
             start: file_chooser::start_folder(&current),
             parent_xid: data.parent_xid,
-            directory: false,
+            pick: crate::file_chooser_model::Pick::Image,
         };
         let brand = data.selected.clone();
         let opened = data.chooser.open(ctx, field, brand, request);
@@ -2970,11 +2971,11 @@ impl Viewer {
                 .engine_view
                 .surfaces
                 .iter()
-                .find(|s| s.lock().unwrap().state.id == space)
+                .find(|s| s.lock().unwrap().state().id == space)
                 .and_then(|shared| {
                     let surface = shared.lock().unwrap();
-                    let frame = &surface.frame;
-                    let viewport = &surface.state.viewport;
+                    let frame = surface.frame();
+                    let viewport = &surface.state().viewport;
                     nautaz_protocol::frame_pixel(
                         frame.width,
                         frame.height,

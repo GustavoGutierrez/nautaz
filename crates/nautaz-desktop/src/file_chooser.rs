@@ -399,13 +399,13 @@ mod portal {
         let path = model::request_path(&unique, &token);
         let expected = proxy(&connection, &path, REQUEST).await?;
         let mut responses = expected.receive_signal("Response").await?;
-        let filters = model::portal_filters(&request.images, &request.all);
+        let filters = model::portal_filters(request.pick, &request.wanted, &request.all);
         let mut options: HashMap<&str, Variant> = HashMap::new();
         options.insert("handle_token", Variant::from(token.as_str()));
         options.insert("accept_label", Variant::from(request.accept.as_str()));
         options.insert("modal", Variant::from(true));
         options.insert("multiple", Variant::from(false));
-        if request.directory {
+        if request.pick == model::Pick::Folder {
             // FileChooser v3+: a folder instead of a file (older portals ignore it).
             options.insert("directory", Variant::from(true));
         } else {

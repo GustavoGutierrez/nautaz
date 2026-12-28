@@ -484,8 +484,8 @@ impl Viewer {
         for id in due {
             let luma = self.engine_view.surfaces.iter().find_map(|shared| {
                 let surface = shared.lock().ok()?;
-                (surface.state.id == id).then(|| {
-                    let frame = &surface.frame;
+                (surface.state().id == id).then(|| {
+                    let frame = surface.frame();
                     model::page_luma(frame.width, frame.height, &frame.bgra)
                 })?
             });

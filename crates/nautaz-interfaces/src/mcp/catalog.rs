@@ -250,13 +250,14 @@ fn params_schema() -> Value {
 fn workspace() -> Value {
     tool(
         "workspace",
-        "Spaces: create (returns the id; profile opens a QA profile the user signed in to, listed by profiles; name: space \"@name\"), list, close, status. claim returns a lease token (pass it as lease) when agents share the daemon; release frees it. maximize/restore/layout drive the desktop mosaic (no-op without a window; fitViewport resizes the page, needs the lease). group: 2-4 spaces with viewport presets.",
+        "Spaces: create (returns the id; profile opens a QA profile the user signed in to, listed by profiles; name: space \"@name\"), list, close, status. claim returns a lease token (pass it as lease) when agents share the daemon; release frees it. maximize/restore/layout drive the window (no-op without one; fitViewport needs the lease). group: 2-4 spaces with viewport presets.",
         json!({
             "action": strings(&["create", "list", "close", "status", "claim", "release", "maximize", "restore", "layout", "profiles", "group"]),
             "space": string(),
             "profile": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
             "name": string(),
             "reuse": boolean(),
+            "engine": string(),
             "group": command_schema(
                 "{action, ...its params}: commands.md#group; navigate/sync/update via act",
                 &nautaz_protocol::GROUP_MCP_WORKSPACE,

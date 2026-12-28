@@ -9,8 +9,9 @@ use eframe::egui::{
 };
 use i18n::{Key, Locale, tr};
 use monitor::{Backend, Launch, MonitorPref};
-use nautaz_cef::{BrowserEngine, DesktopInputs, Engine, HostEngine, SocketRequest};
 use nautaz_protocol::{Command, LayoutState, Phase, respond};
+use nautaz_runtime::window::{PageSurface, Pump, SharedSurface, WindowHost, WindowInputs};
+use nautaz_runtime::{BrowserEngine, SocketRequest};
 use nautaz_theme::{self as theme, Rgb, density};
 use settings::{LocalePref, Prefs, ThemePref};
 use shell::{Control, SpaceView};
@@ -40,6 +41,10 @@ mod connect_wizard_ui;
 pub mod credentials_i18n;
 pub mod credentials_model;
 mod credentials_ui;
+pub mod engines_i18n;
+pub mod engines_model;
+pub mod engines_port;
+mod engines_ui;
 mod favicon_ui;
 mod file_chooser;
 pub mod file_chooser_model;
@@ -55,6 +60,10 @@ mod insights_ui;
 mod inspector;
 pub mod inspector_model;
 mod layout_ui;
+pub mod library_i18n;
+pub mod library_model;
+pub mod library_port;
+mod library_ui;
 mod memory_ui;
 pub mod monitor;
 mod monitor_ui;
@@ -65,8 +74,10 @@ pub mod observe;
 mod panel;
 pub mod perf;
 mod prefs_ui;
+mod projects_ui;
 pub mod report_brands_model;
 mod report_brands_ui;
+mod reports_ui;
 pub mod review_i18n;
 pub mod review_model;
 mod review_ui;
@@ -78,6 +89,10 @@ mod shell;
 pub mod supervision_model;
 mod supervision_ui;
 pub mod textures;
+pub mod updates_i18n;
+pub mod updates_model;
+pub mod updates_port;
+mod updates_ui;
 pub mod upload_limits_model;
 pub mod workspace;
 
@@ -97,6 +112,8 @@ const MANROPE_BOLD: &[u8] = include_bytes!("../../../docs/manual-marca/assets/Ma
 /// own timers (the 15 fps OSR frame timer, JS timers) run on this pump: a 33 ms timer, as
 /// in cefclient, made page frames arrive 17 or 33+ ms late (measured, spec 010).
 const MAX_PUMP_INTERVAL: Duration = Duration::from_micros(16_667);
+/// Longest sleep of a window with no engine; input, stdin and the socket wake it at once.
+const IDLE_INTERVAL: Duration = Duration::from_millis(250);
 /// Spec 010: frames requested by CEF are at most ~60/s. Pages paint at 15 fps each
 /// (`windowless_frame_rate`), so four spaces fit; honoring every request at once drew
 /// 110-140 frames/s for the same page frames. Input, resize and commands are not capped.
@@ -176,6 +193,8 @@ struct Viewer {
     runner: commands::Runner,
     /// Spec 016: what the UI draws from, copied while the engine is free.
     engine_view: commands::EngineView,
+    /// The engine's message loop; `None` without an engine.
+    pump: Option<Pump>,
     /// Spec 016: `capabilities.window` facts to merge once the engine is free.
     pending_facts: Vec<serde_json::Value>,
     /// Spec 016: when each space was last drawn, and the OSR rate applied to it.
@@ -242,6 +261,11 @@ struct Viewer {
     connect: connect_wizard_ui::ConnectUi,
     /// Spec 052: the «Credenciales» section and the space menu's credentials toggle.
     credentials: credentials_ui::CredentialsUi,
+    /// Specs 055–057: «Motores web», and what the window says without an engine.
+    engines: engines_ui::EnginesUi,
+    updates: updates_ui::UpdatesUi,
+    /// Spec 057: «Inicio», «Proyectos» and «Informes», and the run of a project.
+    library: library_ui::LibraryUi,
     /// Spec 054: the agent activity glow over the page panels (window only).
     glow: agent_glow::GlowUi,
 }
@@ -534,6 +558,16 @@ impl Viewer {
         let params = value.get("params").cloned().unwrap_or_default();
         if let Some(select) = params.get("select") {
             self.view.selected = select.as_str().map(str::to_owned);
+            if select.is_string() {
+                self.open_page(library_ui::Page::Spaces);
+            }
+        }
+        // Spec 057: `"page":"spaces|home|projects|reports"`, as its buttons do.
+        if let Some(page) = params.get("page") {
+            match page.as_str().and_then(library_ui::Page::parse) {
+                Some(page) => self.open_page(page),
+                None => return Some(respond(id, start, Err(format!("invalid page {page}")))),
+            }
         }
         match params.get("zoom").map(|v| v.as_str().unwrap_or("")) {
             None => {}
@@ -736,10 +770,7 @@ impl Viewer {
                 (space.clone(), chip.unwrap_or(serde_json::Value::Null))
             })
             .collect();
-        Some(respond(
-            id,
-            start,
-            Ok::<_, String>(serde_json::json!({
+        let mut report = serde_json::json!({
                 "selected": self.view.selected,
                 "zoom": match self.view.zoom { shell::Zoom::Fit => "fit", shell::Zoom::Actual => "actual" },
                 "filter": self.view.filter,
@@ -758,18 +789,20 @@ impl Viewer {
                 "profiles": self.view.placed.iter().map(|(space, _)| {
                     let profile = self.engine_view.surfaces.iter().find_map(|shared| {
                         let surface = shared.lock().unwrap();
-                        (surface.state.id == *space).then(|| surface.state.profile.clone())
+                        (surface.state().id == *space).then(|| surface.state().profile.clone())
                     }).flatten();
                     (space.clone(), serde_json::json!(profile))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
                 "supervision": self.supervision_report(),
                 // Spec 052 (C10, C13): sign-in chip and credentials policy per drawn panel.
                 "credentials": self.credentials_view(locale),
+                // Spec 057: the engine of the window, or why it has none.
+                "engines": self.engines_report(locale),
                 "network": self.view.placed.iter().map(|(space, _)| {
                     let badge = self.engine_view.surfaces.iter().find_map(|shared| {
                         let surface = shared.lock().unwrap();
-                        (surface.state.id == *space)
-                            .then(|| surface.state.routes.status(surface.state.policies.routes))
+                        (surface.state().id == *space)
+                            .then(|| surface.state().routes.status(surface.state().policies.routes))
                     }).and_then(|routes| network_ui::badge(locale, &routes));
                     (space.clone(), badge.map_or(serde_json::Value::Null, |b| serde_json::json!({"label": b.label, "tooltip": b.tooltip, "icon": network_ui::BADGE_ICON})))
                 }).collect::<serde_json::Map<String, serde_json::Value>>(),
@@ -808,8 +841,13 @@ impl Viewer {
                     "seo": self.insights_report(true),
                     "performance": self.insights_report(false),
                 },
-            })),
-        ))
+        });
+        // Spec 056 (M04): the engine per drawn panel and what the panel says of it.
+        report["updates"] = self.updates_report(locale);
+        report["panelEngines"] = self.panel_engines(locale).into();
+        // Spec 057: the page on screen (apart: the macro above is at its limit).
+        report["library"] = self.page_report(locale);
+        Some(respond(id, start, Ok::<_, String>(report)))
     }
 
     /// Spec 012 §14 keyboard shortcuts (documented in tooltips and the preferences
@@ -1018,17 +1056,17 @@ impl Viewer {
     fn sync_favicon(
         &mut self,
         ctx: &egui::Context,
-        surface: &nautaz_cef::Surface,
+        surface: &dyn PageSurface,
     ) -> Option<(egui::TextureId, Option<f32>)> {
-        let generation = surface.favicon.generation();
+        let generation = surface.favicon().generation();
         let entry = self
             .favicons
-            .entry(surface.state.id.clone())
+            .entry(surface.state().id.clone())
             .or_insert((u64::MAX, None));
         if entry.0 != generation {
-            entry.1 = surface.favicon.image().map(|image| {
+            entry.1 = surface.favicon().image().map(|image| {
                 let texture = ctx.load_texture(
-                    format!("favicon-{}", surface.state.id),
+                    format!("favicon-{}", surface.state().id),
                     egui::ColorImage::from_rgba_unmultiplied(
                         [image.width as usize, image.height as usize],
                         &image.rgba,
@@ -1079,7 +1117,9 @@ impl eframe::App for Viewer {
         let pump = Instant::now();
         if self.runner.busy() {
             // Spec 016: a task holds the engine; keep Chromium (and the pages) moving.
-            nautaz_cef::pump_once();
+            if let Some(pump) = self.pump {
+                (pump.once)();
+            }
         } else {
             self.engine.borrow_mut().tick();
         }
@@ -1091,7 +1131,7 @@ impl eframe::App for Viewer {
             self.poll_parked(ctx);
         }
         // SIGTERM/SIGINT/SIGHUP: close spaces and the window in order, like `serve`.
-        if nautaz_cef::termination_requested() {
+        if nautaz_runtime::signals::termination_requested() {
             self.closing = true;
         }
         let free = !self.runner.running();
@@ -1135,12 +1175,12 @@ impl eframe::App for Viewer {
             .as_ref()
             .map(|memory| memory.view(now_ms))
             .unwrap_or_else(|| nautaz_protocol::AppMemory::unsupported().view(now_ms));
-        let spaces: Vec<SpaceView> = surfaces
+        let mut spaces: Vec<SpaceView> = surfaces
             .iter()
             .map(|shared| {
                 let surface = shared.lock().unwrap();
-                let mut view = space_view(&surface, now_ms, locale);
-                view.favicon = self.sync_favicon(ctx, &surface);
+                let mut view = space_view(&*surface, now_ms, locale);
+                view.favicon = self.sync_favicon(ctx, &*surface);
                 // Spec 015: host state only (no probe), read on frames drawn anyway.
                 view.canopy = self.engine_view.canopy_active(&view.id);
                 // Spec 042-B: who changed the space last, and the manual control.
@@ -1155,6 +1195,12 @@ impl eframe::App for Viewer {
                 view
             })
             .collect();
+        let several = spaces
+            .windows(2)
+            .any(|pair| pair[0].engine != pair[1].engine);
+        for space in &mut spaces {
+            space.name_engine = several;
+        }
         // Spec 043-A: the members of a review group sit together in the mosaic.
         self.refresh_groups();
         let (spaces, surfaces) = {
@@ -1162,7 +1208,7 @@ impl eframe::App for Viewer {
                 &spaces.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
                 &self.groups.current,
             );
-            let mut pairs: Vec<(SpaceView, nautaz_cef::Shared)> =
+            let mut pairs: Vec<(SpaceView, SharedSurface)> =
                 spaces.into_iter().zip(surfaces).collect();
             pairs.sort_by_key(|(space, _)| order.iter().position(|id| *id == space.id));
             pairs.into_iter().unzip::<_, _, Vec<_>, Vec<_>>()
@@ -1224,6 +1270,16 @@ impl eframe::App for Viewer {
             self.supervision.control = None;
         }
         self.manual_control_keys(ctx, modal);
+        // Spec 057: Esc leaves a page before it restores the grid behind it.
+        let paged = self.library.page != library_ui::Page::Spaces;
+        if paged
+            && !modal
+            && !egui::Popup::is_any_open(ctx)
+            && !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.page_back();
+        }
         // Esc restores the grid. The window never forwards keyboard input to pages, so
         // the key cannot reach a page; it is ignored while an egui text field has focus.
         if maximized.is_some()
@@ -1244,7 +1300,7 @@ impl eframe::App for Viewer {
             })
             .map(|(i, _)| i)
             .collect();
-        if !modal {
+        if !modal && !paged {
             self.shortcuts(ctx, &spaces, &visible, maximized.as_deref());
         }
         // The inspector follows the selection; a single space is inspected directly.
@@ -1266,6 +1322,7 @@ impl eframe::App for Viewer {
             .as_deref()
             .and_then(|id| spaces.iter().find(|s| s.id == id))
         {
+            _ if self.shown_page() != library_ui::Page::Spaces => self.page_name(locale).to_owned(),
             Some(space) => format!("{} · {}", tr(locale, Key::BreadcrumbFocus), space.title),
             None => tr(locale, Key::BreadcrumbOverview).to_owned(),
         };
@@ -1299,6 +1356,12 @@ impl eframe::App for Viewer {
                         egui::pos2(full.left() + density::PANEL_GAP - 1.0, full.bottom()),
                     );
                     self.sidebar_splitter(ui, handle, locale, &palette);
+                }
+                // Spec 057: a page takes the place of the toolbar, the spaces and the inspector.
+                if self.library.page != library_ui::Page::Spaces {
+                    self.view.workspace_rect = None;
+                    self.library_page(ui, locale, &palette);
+                    return;
                 }
                 let mixed_possible = workspace::mixed_partition(
                     &visible
@@ -1373,6 +1436,7 @@ impl eframe::App for Viewer {
         for action in actions {
             if let Some(id) = action.select {
                 self.view.selected = Some(id);
+                self.open_page(library_ui::Page::Spaces);
             }
             if let Some(id) = action.console {
                 self.view.selected = Some(id);
@@ -1403,6 +1467,10 @@ impl eframe::App for Viewer {
             }
         }
         self.poll_credentials(ctx);
+        self.poll_engines(ctx);
+        self.poll_updates(ctx);
+        self.poll_library(ctx, locale);
+        self.update_card(ctx, locale, modal);
         self.settings_modal(ctx, locale);
         self.connect_modal(ctx, locale);
         self.report_brands_overlays(ctx, locale);
@@ -1414,7 +1482,15 @@ impl eframe::App for Viewer {
         self.perf.glow(self.glow.cpu, self.glow.panel_count_drawn());
         let size = ctx.content_rect().size();
         self.perf.frame_end(ctx, (size.x, size.y));
-        repaint_after(ctx, MAX_PUMP_INTERVAL);
+        // Without an engine nothing paints by itself: this only polls signals.
+        repaint_after(
+            ctx,
+            if self.pump.is_some() || self.runner.running() || self.closing {
+                MAX_PUMP_INTERVAL
+            } else {
+                IDLE_INTERVAL
+            },
+        );
         if let Some(wait) = self.clock.pending_wait() {
             repaint_after(ctx, wait);
         }
@@ -1437,12 +1513,38 @@ fn family(name: &'static str) -> FontFamily {
     FontFamily::Name(name.into())
 }
 
+impl Viewer {
+    /// Test report: engine, whether the panel is live and its words.
+    fn panel_engines(&self, locale: Locale) -> serde_json::Map<String, serde_json::Value> {
+        let drawn = |id: &str| self.view.placed.iter().any(|(space, _)| space == id);
+        self.engine_view
+            .surfaces
+            .iter()
+            .filter_map(|shared| {
+                let surface = shared.lock().unwrap();
+                let view = space_view(&*surface, 0, locale);
+                drawn(&view.id).then(|| {
+                    let note = observe::still_text(locale, view.engine, view.live, view.has_frame);
+                    let report =
+                        serde_json::json!({"engine": view.engine, "live": view.live, "note": note});
+                    (view.id, report)
+                })
+            })
+            .collect()
+    }
+}
+
 /// Copies what the frame shows of one space out of the engine (spec 012: real data only).
-fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> SpaceView {
-    let state = &surface.state;
+fn space_view(surface: &dyn PageSurface, now_ms: u64, locale: Locale) -> SpaceView {
+    let state = surface.state();
     let memory = state.memory.view(now_ms);
     let viewport = (state.viewport.width, state.viewport.height);
     SpaceView {
+        engine: surface
+            .engine()
+            .map_or("Chromium", |engine| observe::engine_name(engine.name)),
+        live: surface.live(),
+        name_engine: false,
         id: state.id.clone(),
         title: observe::display_title(&state.title, &state.url, &state.id, locale),
         url: state.url.clone(),
@@ -1453,18 +1555,18 @@ fn space_view(surface: &nautaz_cef::Surface, now_ms: u64, locale: Locale) -> Spa
         viewport,
         memory_label: memory_ui::space_label(locale, &memory),
         memory_tooltip: memory_ui::space_tooltip(locale, &memory),
-        recording: surface.recording.is_active(),
+        recording: surface.recording(),
         agent: state.lease_status(now_ms).0.map(str::to_owned),
         kind: observe::viewport_kind(
             viewport,
             state.emulation.user_agent.is_some(),
             state.emulation.touch == Some(true),
         ),
-        has_frame: surface.frame.generation > 0,
+        has_frame: surface.frame().generation > 0,
         // Spec 016: the drawn agent cursor follows the agent's last pointer input.
         cursor: state.pointer.or(state.cursor),
         favicon: None,
-        security: nautaz_protocol::url_security(&state.url, surface.security.as_ref()),
+        security: nautaz_protocol::url_security(&state.url, surface.security()),
         canopy: Vec::new(),
         cookie_sessions: state.cookie_sessions.sessions().to_vec(),
         routes: state.routes.status(state.policies.routes),
@@ -1888,8 +1990,12 @@ fn x11_window(_: &eframe::CreationContext<'_>) -> Option<u32> {
     None
 }
 
-pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), String> {
-    let DesktopInputs { stdin: rx, socket } = inputs;
+pub fn run(mut engine: WindowHost, inputs: WindowInputs) -> Result<(), String> {
+    let WindowInputs {
+        stdin: rx,
+        socket,
+        pump,
+    } = inputs;
     // Spec 012 Details: profile mode/name are application-wide; read them once.
     let profile = engine.execute(Command::Capabilities).ok().and_then(|c| {
         Some((
@@ -1948,10 +2054,12 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
             let waker = cc.egui_ctx.clone();
             let clock = Arc::new(FrameClock::new());
             let waker_clock = clock.clone();
-            nautaz_cef::set_pump_waker(move |delay| {
-                perf::pump_requested(delay);
-                repaint_after(&waker, waker_clock.request(delay));
-            });
+            if let Some(pump) = pump {
+                (pump.set_waker)(Box::new(move |delay| {
+                    perf::pump_requested(delay);
+                    repaint_after(&waker, waker_clock.request(delay));
+                }));
+            }
             let rx = forward_waking(rx, cc.egui_ctx.clone());
             let socket = socket.map(|socket| forward_waking(socket, cc.egui_ctx.clone()));
             let mut engine = engine;
@@ -1975,6 +2083,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let cancel = engine.inner().cancel_registry();
+            let browser = engine.browser_available();
             let engine_view = {
                 let mut view = commands::EngineView::default();
                 view.refresh(&engine);
@@ -1984,6 +2093,7 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 engine: std::rc::Rc::new(std::cell::RefCell::new(engine)),
                 runner: commands::Runner::new(cancel),
                 engine_view,
+                pump,
                 pending_facts: Vec::new(),
                 drawn: HashMap::new(),
                 frame_rates: HashMap::new(),
@@ -2028,6 +2138,9 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
                 brands: report_brands_ui::BrandsUi::with_parent(x11_window(cc)),
                 connect: connect_wizard_ui::ConnectUi::with_parent(x11_window(cc)),
                 credentials: credentials_ui::CredentialsUi::default(),
+                engines: engines_ui::EnginesUi::new(browser, x11_window(cc)),
+                updates: updates_ui::UpdatesUi::default(),
+                library: library_ui::LibraryUi::new(x11_window(cc)),
                 glow: agent_glow::GlowUi::new(
                     match cc.wgpu_render_state.as_ref() {
                         Some(state) => match agent_glow::install(state) {
@@ -2048,6 +2161,8 @@ pub fn run(mut engine: HostEngine<Engine>, inputs: DesktopInputs) -> Result<(), 
             }))
         }),
     );
+    // Spec 057 (N08): a run of a project ends before this process does.
+    library_port::finish_run();
     // The CEF host calls shutdown after this function returns.
     result.map_err(|e| e.to_string())
 }

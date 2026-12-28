@@ -1,0 +1,36 @@
+#!/bin/sh
+# Health check of the base package (spec 055), used by `nautaz update apply` after the swap.
+# Exit 0 when this executable starts the headless service and answers with no engine. The
+# user's engine is left out on purpose: an update of the base is good even if the engine it
+# finds is still the previous version's. No network, no display, no root.
+set -eu
+self=$(readlink -f "$0")
+bundle=$(dirname "$(dirname "$self")")
+nautaz="$bundle/bin/nautaz"
+
+[ "$(id -u)" != 0 ] || { echo "nautaz-healthcheck: refusing to run as root" >&2; exit 1; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/nautaz-health.XXXXXX")
+sock="$work/n.sock"
+pid=""
+cleanup() {
+    [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+fail() {
+    echo "nautaz-healthcheck: $*" >&2
+    tail -n 20 "$work/serve.log" >&2 2>/dev/null || true
+    exit 1
+}
+
+export NAUTAZ_NO_UPDATE_CHECK=1 NAUTAZ_ENGINES_DIR="$work/engines" NAUTAZ_CONFIG_DIR="$work/config" NAUTAZ_ARTIFACTS="$work/artifacts"
+"$nautaz" serve --headless --socket "$sock" --profile "$work/profile" 2>"$work/serve.log" &
+pid=$!
+caps=$("$nautaz" cli capabilities --socket "$sock" --connect-timeout "${NAUTAZ_HEALTH_TIMEOUT:-30}") ||
+    fail "the service did not answer"
+case "$caps" in *'"browserAvailable":false'*) ;; *) fail "unexpected capabilities: $caps" ;; esac
+"$nautaz" cli shutdown --socket "$sock" >/dev/null || fail "shutdown failed"
+wait "$pid" || fail "the service ended with an error"
+pid=""
+echo "nautaz-healthcheck: ok ($(cat "$bundle/VERSION"), base without engine)" >&2

@@ -124,6 +124,26 @@ pub trait BrowserEngine {
         Vec::new()
     }
 
+    /// Spec 057 (N04): `false` when there is no browser behind this port, so the host
+    /// refuses what needs one before doing its own part (profiles, names, quotas).
+    fn browser_available(&self) -> bool {
+        true
+    }
+
+    /// Spec 056 (M04): whether the engine of its space can run `command`. The host asks before
+    /// its own side effects (profiles, quotas); the engine checks again when it executes.
+    fn admits(&self, command: &Command) -> Result<(), CommandError> {
+        let _ = command;
+        Ok(())
+    }
+
+    /// Spec 056 (M16): `command` runs in the process of another engine. [`Self::try_park`]
+    /// takes it, so that process never holds the engine thread.
+    fn runs_apart(&self, command: &Command) -> bool {
+        let _ = command;
+        false
+    }
+
     /// Starts an orderly close of every open space.
     fn close_all(&mut self);
 

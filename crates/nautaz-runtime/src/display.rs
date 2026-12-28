@@ -211,6 +211,23 @@ impl DisplayResolution {
     }
 }
 
+/// F43: `--headless`, `NAUTAZ_HEADLESS`, then auto-detection from DISPLAY (Linux) or the
+/// native window system (Windows/macOS, spec 034).
+pub fn resolve(headless_flag: bool, desktop_ui: bool) -> Result<DisplayResolution, String> {
+    let env = std::env::var(ENV_HEADLESS).ok();
+    let (request, source) = parse_display_request(headless_flag, env.as_deref())?;
+    #[cfg(target_os = "linux")]
+    return resolve_display_mode(
+        request,
+        source,
+        std::env::var_os("DISPLAY").as_deref(),
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        desktop_ui,
+    );
+    #[cfg(not(target_os = "linux"))]
+    resolve_native_display_mode(request, source, desktop_ui)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,12 +5,21 @@ edition = "2024"
 publish = false
 description = "Nautaz application runtime: engine port, daemon and host services"
 
+# Spec 056 (M16): a page simulated in a real process, for the tests of the executor contract.
+# No package builds it, and it refuses to run without debug assertions.
+[[bin]]
+name = "nautaz-test-executor"
+path = "src/bin/nautaz-test-executor.rs"
+test = false
+
 [features]
 default = []
 crux = ["dep:ureq", "dep:url"]
 
 [dependencies]
 nautaz-protocol = { path = "../nautaz-protocol" }
+# The captures and baselines of every engine (spec 056); the version `nautaz-cef` uses.
+png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"

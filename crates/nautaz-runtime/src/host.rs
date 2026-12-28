@@ -103,6 +103,8 @@ pub struct HostEngine<E> {
     /// Spec 053 (H04): handoff waits parked by the transports, by ticket.
     parked: BTreeMap<u64, handoff::ParkedWait>,
     next_parked: u64,
+    /// Spec 056 (M16): commands running in other processes, by ticket: the engine's ticket.
+    apart: BTreeMap<u64, (u64, ApartCommand)>,
     /// Spec 053 (D3): handoff waits running per space (a waiting agent keeps its request).
     waiting: BTreeMap<String, usize>,
     last_lease_check_ms: u64,
@@ -110,6 +112,27 @@ pub struct HostEngine<E> {
 
 #[path = "host_handoff.rs"]
 mod handoff;
+
+/// A command the engine is running, with what the host needs once it answers.
+struct RunningCommand {
+    method: String,
+    space: Option<String>,
+    mutation: bool,
+    profile: Option<String>,
+    started: std::time::Instant,
+    reached_engine: bool,
+    plan_steps: Option<usize>,
+    flight: Option<u64>,
+    source: ActivitySource,
+    provenance: Provenance,
+}
+
+/// Spec 056 (M16): a command running in the process of another engine.
+struct ApartCommand {
+    running: RunningCommand,
+    /// Name the space gets when it opens.
+    name: Option<String>,
+}
 
 /// Wire method and target space of a command (`navigate` + `params.space`).
 fn method_and_space(command: &Command) -> (String, Option<String>) {
@@ -140,6 +163,7 @@ impl<E: BrowserEngine> HostEngine<E> {
             cancel: None,
             parked: BTreeMap::new(),
             next_parked: 0,
+            apart: BTreeMap::new(),
             waiting: BTreeMap::new(),
             last_lease_check_ms: 0,
         }
@@ -151,6 +175,25 @@ impl<E: BrowserEngine> HostEngine<E> {
         let registry = std::mem::take(&mut self.groups.registry);
         self.groups = GroupHost::with_saved_presets();
         self.groups.registry = registry;
+        self
+    }
+
+    /// Spec 058 (C6): starts with the agents the person paused or revoked in an earlier run
+    /// and keeps the next changes in `<config>/agent-stops.json`.
+    pub fn with_saved_stops(self) -> Self {
+        match crate::agent_stops::stops_path(&|name| std::env::var_os(name)) {
+            Some(path) => self.with_stops_file(path),
+            None => self,
+        }
+    }
+
+    /// Spec 058 (C6): the same, in `path` (tests and custom setups).
+    pub fn with_stops_file(self, path: PathBuf) -> Self {
+        let (saved, saver) = crate::agent_stops::open(path);
+        self.connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restore(saved, saver);
         self
     }
 
@@ -472,8 +515,27 @@ impl<E: BrowserEngine> HostEngine<E> {
         Ok(())
     }
 
+    /// Spec 057 (N04): without an engine, a command that needs one is refused before the
+    /// host opens a profile, resolves a name or parks a wait. The connection is admitted
+    /// first: it stays visible in `connections` and a revoked one keeps its own error.
+    fn engine_gate(
+        &mut self,
+        command: &Command,
+        client: Option<&nautaz_protocol::Client>,
+        source: ActivitySource,
+        provenance: &Provenance,
+    ) -> Result<(), CommandError> {
+        if self.inner.browser_available() || !nautaz_protocol::needs_engine(command) {
+            return Ok(());
+        }
+        command.validate()?;
+        self.admit(client, command, source, provenance)?;
+        Err(nautaz_protocol::engine_not_installed())
+    }
+
     fn execute_checked(&mut self, command: Command) -> Result<Value, CommandError> {
         let capabilities = matches!(command, Command::Capabilities);
+        let browser = self.inner.browser_available();
         let mut result = self.inner.execute(command)?;
         if capabilities && let Some(object) = result.as_object_mut() {
             for (key, value) in &self.facts {
@@ -493,7 +555,11 @@ impl<E: BrowserEngine> HostEngine<E> {
                     "actions": ["dirs", "setDirs", "reset", "setDefaults", "uploadLimits", "setUploadLimits"],
                 }),
             );
-            if let Some(commands) = object.get_mut("commands").and_then(Value::as_array_mut) {
+            // Without an engine the list is already complete ([`crate::no_engine`]):
+            // `activity` and `handoff` need a space.
+            if browser
+                && let Some(commands) = object.get_mut("commands").and_then(Value::as_array_mut)
+            {
                 commands.push(json!("activity"));
                 commands.push(json!("artifacts"));
                 commands.push(json!("group"));
@@ -510,6 +576,7 @@ impl<E: BrowserEngine> HostEngine<E> {
                 nautaz_protocol::space_names_capability(),
             );
             object.insert("activity".into(), activity_capability());
+            object.insert("update".into(), crate::update_notice::capability());
             object.insert("group".into(), group_capability());
             object.insert(
                 "connections".into(),
@@ -938,37 +1005,174 @@ impl<E: BrowserEngine> HostEngine<E> {
         }
     }
 
+    /// What every request goes through before it reaches an engine: the client, names,
+    /// admission, a pending handoff and the lent lease.
+    fn prepare(
+        &mut self,
+        command: Command,
+        source: ActivitySource,
+        client: Option<&ClientTag>,
+    ) -> Result<(Command, Provenance), CommandError> {
+        // Spec 042-B: a malformed tag is a bad request; a known one is checked (paused,
+        // revoked) before anything runs, `group` included. The tag only ever restricts,
+        // never grants.
+        let client = client.map(ClientTag::sanitize).transpose()?;
+        let provenance = nautaz_protocol::provenance(source, client.as_ref());
+        self.engine_gate(&command, client.as_ref(), source, &provenance)?;
+        // Spec 053 (N03): a `@name` reference becomes the id before admission or leases.
+        let command = self.names.resolve_command(command)?;
+        let (method, space) = method_and_space(&command);
+        if matches!(command, Command::Shutdown) {
+            self.shutting_down = true;
+        }
+        self.admit(client.as_ref(), &command, source, &provenance)?;
+        // Spec 053: withdraw requests whose lease ended, then H02: a space waiting for a
+        // person refuses what would act on it (`HANDOFF_PENDING`), reads still answer.
+        self.refresh_handoffs();
+        if let Some(space) = &space {
+            self.handoff_guard(space, &command, &method, source, &provenance)?;
+        }
+        // H07: the person who took control acts under the agent's lease.
+        let command = self.lend_lease(command, &provenance)?;
+        // Spec 056 (M04): a command its engine lacks is refused before the host acts on it.
+        // `space.create` is checked once its name is decided.
+        if !matches!(command, Command::Create { .. }) {
+            self.inner.admits(&command)?;
+        }
+        Ok((command, provenance))
+    }
+
+    /// Spec 056 (M16): the command goes to the process of its engine and the caller polls for
+    /// the answer. `None`: it does not run apart (or only reuses a space), execute it.
+    fn park_apart(
+        &mut self,
+        command: &Command,
+        source: ActivitySource,
+        client: Option<&ClientTag>,
+    ) -> Option<Result<u64, CommandError>> {
+        let named = self.names.resolve_command(command.clone()).ok()?;
+        if !self.inner.runs_apart(&named) {
+            return None;
+        }
+        let name = match &named {
+            // Taken, or reused: answered at once.
+            Command::Create {
+                name: Some(name), ..
+            } if self.names.lookup(name).is_some() => {
+                return None;
+            }
+            Command::Create { name, .. } => name.clone(),
+            _ => None,
+        };
+        Some(self.start_apart(named, name, source, client))
+    }
+
+    fn start_apart(
+        &mut self,
+        command: Command,
+        name: Option<String>,
+        source: ActivitySource,
+        client: Option<&ClientTag>,
+    ) -> Result<u64, CommandError> {
+        let (mut command, provenance) = self.prepare(command, source, client)?;
+        command.validate()?;
+        if let Some(name) = &name {
+            self.check_opening(name)?;
+        }
+        let (running, checked) = self.begin_plain(&mut command, source, &provenance)?;
+        let parked = match checked {
+            Ok(()) => self
+                .inner
+                .try_park(&command, source, client)
+                .unwrap_or_else(|| Err(CommandError::new("INTERNAL", "the command was not taken"))),
+            Err(error) => Err(error),
+        };
+        match parked {
+            Ok(ticket) => {
+                self.next_parked += 1;
+                let apart = ApartCommand { running, name };
+                self.apart.insert(self.next_parked, (ticket, apart));
+                Ok(self.next_parked)
+            }
+            Err(error) => Err(self
+                .finish_plain(running, Err(error))
+                .expect_err("an error stays one")),
+        }
+    }
+
+    /// A name whose space is still starting is taken, whatever `reuse` says.
+    fn check_opening(&self, name: &str) -> Result<(), CommandError> {
+        let opening = |(_, apart): &(u64, ApartCommand)| apart.name.as_deref() == Some(name);
+        if self.apart.values().any(opening) {
+            return Err(CommandError::new(
+                "SPACE_NAME_TAKEN",
+                format!("a space named {name:?} is still opening"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn poll_apart(&mut self, id: u64) -> Option<Result<Value, CommandError>> {
+        let ticket = self.apart.get(&id)?.0;
+        let result = self.inner.poll_parked(ticket)?;
+        let (_, apart) = self.apart.remove(&id)?;
+        let mut result = self.finish_plain(apart.running, result);
+        if let (Some(name), Ok(value)) = (apart.name, &mut result)
+            && let Some(space) = value["space"].as_str().map(str::to_owned)
+        {
+            self.names.assign(&name, &space);
+            value["name"] = json!(name);
+            value["reused"] = json!(false);
+        }
+        Some(result)
+    }
+
     /// The command path without group hooks: QA profile, quota, engine, activity (with the
     /// provenance of the request, already admitted).
     fn execute_plain(
         &mut self,
-        command: Command,
+        mut command: Command,
         source: ActivitySource,
         provenance: &Provenance,
     ) -> Result<Value, CommandError> {
-        let (method, space) = method_and_space(&command);
-        let mutation = is_mutation(&command);
+        let (running, checked) = self.begin_plain(&mut command, source, provenance)?;
+        let result = checked.and_then(|()| self.execute_checked(command));
+        self.finish_plain(running, result)
+    }
+
+    /// What the host does before the engine runs a command. The second result is the quota:
+    /// a refusal still goes through [`Self::finish_plain`].
+    fn begin_plain(
+        &mut self,
+        command: &mut Command,
+        source: ActivitySource,
+        provenance: &Provenance,
+    ) -> Result<(RunningCommand, Result<(), CommandError>), CommandError> {
+        // Spec 056 (M04/M06): the engine of the space, before any side effect of ours.
+        self.inner.admits(command)?;
+        let (method, space) = method_and_space(command);
+        let mutation = is_mutation(command);
         // Spec 042-B: a `space.create {profile}` opens the profile before the engine sees
         // it (in use → `PROFILE_BUSY`, nothing created).
-        let profile = match &command {
+        let profile = match command {
             Command::Create {
                 profile: Some(name),
                 ..
             } => {
+                let name = name.clone();
                 command.validate()?;
-                self.open_profile(name)?;
-                Some(name.clone())
+                self.open_profile(&name)?;
+                Some(name)
             }
             _ => None,
         };
         let started = std::time::Instant::now();
-        let mut command = command;
-        let checked = self.check(&mut command);
+        let checked = self.check(command);
         let reached_engine = checked.is_ok();
         // Spec 042-B: a mutation of a tagged connection is in flight until it ends; if the
         // person pauses or revokes the connection meanwhile, it still ends (never
         // interrupted) and the registry keeps what it applied, for the window to show.
-        let plan_steps = match &command {
+        let plan_steps = match command {
             Command::Plan { steps, .. } => Some(steps.len()),
             _ => None,
         };
@@ -983,7 +1187,39 @@ impl<E: BrowserEngine> HostEngine<E> {
             }),
             _ => None,
         };
-        let mut result = checked.and_then(|()| self.execute_checked(command));
+        let running = RunningCommand {
+            method,
+            space,
+            mutation,
+            profile,
+            started,
+            reached_engine,
+            plan_steps,
+            flight,
+            source,
+            provenance: provenance.clone(),
+        };
+        Ok((running, checked))
+    }
+
+    /// What the host does with the answer: connection, QA profile and activity.
+    fn finish_plain(
+        &mut self,
+        running: RunningCommand,
+        mut result: Result<Value, CommandError>,
+    ) -> Result<Value, CommandError> {
+        let RunningCommand {
+            method,
+            space,
+            mutation,
+            profile,
+            started,
+            reached_engine,
+            plan_steps,
+            flight,
+            source,
+            provenance,
+        } = running;
         if let Some(token) = flight
             && let Ok(mut registry) = self.connections.lock()
         {
@@ -1017,7 +1253,7 @@ impl<E: BrowserEngine> HostEngine<E> {
                 &space,
                 &method,
                 source,
-                provenance,
+                &provenance,
                 mutation,
                 &result,
                 duration_ms,
@@ -1062,26 +1298,7 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
         source: ActivitySource,
         client: Option<&ClientTag>,
     ) -> Result<Value, CommandError> {
-        // Spec 042-B: a malformed tag is a bad request; a known one is checked (paused,
-        // revoked) before anything runs, `group` included. The tag only ever restricts,
-        // never grants.
-        let client = client.map(ClientTag::sanitize).transpose()?;
-        let provenance = nautaz_protocol::provenance(source, client.as_ref());
-        // Spec 053 (N03): a `@name` reference becomes the id before admission or leases.
-        let command = self.names.resolve_command(command)?;
-        let (method, space) = method_and_space(&command);
-        if matches!(command, Command::Shutdown) {
-            self.shutting_down = true;
-        }
-        self.admit(client.as_ref(), &command, source, &provenance)?;
-        // Spec 053: withdraw requests whose lease ended, then H02: a space waiting for a
-        // person refuses what would act on it (`HANDOFF_PENDING`), reads still answer.
-        self.refresh_handoffs();
-        if let Some(space) = &space {
-            self.handoff_guard(space, &command, &method, source, &provenance)?;
-        }
-        // H07: the person who took control acts under the agent's lease.
-        let command = self.lend_lease(command, &provenance)?;
+        let (command, provenance) = self.prepare(command, source, client)?;
         if let Command::Handoff(query) = &command {
             command.validate()?;
             return self.execute_handoff(query, source, &provenance);
@@ -1207,16 +1424,28 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
         source: ActivitySource,
         client: Option<&ClientTag>,
     ) -> Option<Result<u64, CommandError>> {
-        nautaz_protocol::handoff_wait_timeout(command)?;
-        Some(self.park_handoff_wait(command.clone(), source, client))
+        if nautaz_protocol::handoff_wait_timeout(command).is_some() {
+            return Some(self.park_handoff_wait(command.clone(), source, client));
+        }
+        self.park_apart(command, source, client)
     }
 
     fn poll_parked(&mut self, id: u64) -> Option<Result<Value, CommandError>> {
+        if self.apart.contains_key(&id) {
+            return self.poll_apart(id);
+        }
         self.poll_parked_wait(id)
     }
 
     fn drop_parked(&mut self) -> Vec<(u64, CommandError)> {
-        self.drop_parked_waits()
+        self.inner.drop_parked();
+        let stopped = || CommandError::new("CANCELLED", "Nautaz is shutting down");
+        let mut dropped = self.drop_parked_waits();
+        for (id, (_, apart)) in std::mem::take(&mut self.apart) {
+            let _ = self.finish_plain(apart.running, Err(stopped()));
+            dropped.push((id, stopped()));
+        }
+        dropped
     }
 
     fn sync_sample(&mut self, space: &str, scroll: bool) -> Result<SyncSample, CommandError> {
@@ -1228,6 +1457,18 @@ impl<E: BrowserEngine> BrowserEngine for HostEngine<E> {
         apply: &ScrollApply,
     ) -> Result<crate::engine::ScrollFollow, CommandError> {
         self.inner.scroll_follow(apply)
+    }
+
+    fn browser_available(&self) -> bool {
+        self.inner.browser_available()
+    }
+
+    fn admits(&self, command: &Command) -> Result<(), CommandError> {
+        self.inner.admits(command)
+    }
+
+    fn runs_apart(&self, command: &Command) -> bool {
+        self.inner.runs_apart(command)
     }
 
     fn close_all(&mut self) {
@@ -1535,6 +1776,38 @@ mod tests {
         assert_eq!(row["afterPause"]["completedSteps"], 1);
         assert_eq!(row["afterPause"]["totalSteps"], 3);
         assert_eq!(row["afterPause"]["space"], "s1");
+    }
+
+    #[test]
+    fn c6_a_paused_agent_is_still_paused_in_the_next_host() {
+        let dir = std::env::temp_dir().join(format!("nautaz-host-{}", uuid::Uuid::new_v4()));
+        let file = dir.join("agent-stops.json");
+        let nav = || {
+            command(json!({"method":"navigate","params":{"space":"s1","url":"https://a.test/"}}))
+        };
+        let action = |action: &str, id: &str| {
+            command(json!({"method":"connections","params":{"action":action,"connection":id}}))
+        };
+        let mut host = counting_host().0.with_stops_file(file.clone());
+        let agent = tag("m-a", "claude-code");
+        host.execute_tagged(nav(), ActivitySource::Socket, Some(&agent))
+            .unwrap();
+        host.execute_from(action("pause", "m-a"), ActivitySource::Socket)
+            .unwrap();
+        drop(host);
+        let (host, seen) = counting_host();
+        let mut host = host.with_stops_file(file);
+        let again = tag("m-b", "claude-code");
+        for agent in [&agent, &again] {
+            let refused = host.execute_tagged(nav(), ActivitySource::Socket, Some(agent));
+            assert_eq!(refused.unwrap_err().code, "CONNECTION_PAUSED");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        host.execute_from(action("resume", "m-b"), ActivitySource::Socket)
+            .unwrap();
+        host.execute_tagged(nav(), ActivitySource::Socket, Some(&agent))
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

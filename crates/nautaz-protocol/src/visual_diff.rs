@@ -65,6 +65,38 @@ pub struct BaselineMeta {
     pub url: String,
     #[serde(default)]
     pub created_at_ms: u64,
+    /// Spec 056 (M07): the engine that painted it. Absent in older files: Chromium.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_version: Option<String>,
+}
+
+/// M07: engines rasterize differently, so a reference of another one proves nothing.
+pub fn check_baseline_engine(
+    baseline: &str,
+    meta: &BaselineMeta,
+    engine: EngineName,
+) -> Result<(), CommandError> {
+    let painted = meta
+        .engine
+        .as_deref()
+        .unwrap_or(EngineName::Chromium.as_str());
+    if painted == engine.as_str() {
+        return Ok(());
+    }
+    Err(CommandError::new(
+        "EXPECT_BASELINE_ENGINE_MISMATCH",
+        format!(
+            "baseline {baseline:?} was captured with {painted}, this space runs {}; keep one baseline per engine",
+            engine.as_str()
+        ),
+    )
+    .with_details(serde_json::json!({
+        "baseline": baseline,
+        "baselineEngine": painted,
+        "engine": engine,
+    })))
 }
 
 /// `[a-z0-9][a-z0-9._-]{0,63}`: a file stem, never a path.
@@ -612,6 +644,8 @@ mod tests {
             user_agent: None,
             url: "http://x/".into(),
             created_at_ms: 0,
+            engine: None,
+            engine_version: None,
         };
         assert!(!environment_mismatch(&meta, 1.0));
         assert!(environment_mismatch(&meta, 2.0));
@@ -620,6 +654,21 @@ mod tests {
         assert!(wire.get("userAgent").is_none());
         let back: BaselineMeta = serde_json::from_value(wire).unwrap();
         assert_eq!(back, meta);
+    }
+
+    #[test]
+    fn m07_a_baseline_belongs_to_one_engine() {
+        let mut meta: BaselineMeta = serde_json::from_value(serde_json::json!({
+            "width": 1, "height": 1, "dpr": 1.0, "mode": "viewport", "url": "http://x/"
+        }))
+        .unwrap();
+        // Written before engines were recorded: Chromium.
+        check_baseline_engine("home", &meta, EngineName::Chromium).unwrap();
+        let error = check_baseline_engine("home", &meta, EngineName::Firefox).unwrap_err();
+        assert_eq!(error.code, "EXPECT_BASELINE_ENGINE_MISMATCH");
+        meta.engine = Some("firefox".into());
+        check_baseline_engine("home", &meta, EngineName::Firefox).unwrap();
+        assert!(check_baseline_engine("home", &meta, EngineName::Chromium).is_err());
     }
 
     /// 6x5 white image with a black block in columns 0..2 and a one-pixel antialiased

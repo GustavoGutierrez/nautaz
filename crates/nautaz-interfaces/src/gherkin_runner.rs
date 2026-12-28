@@ -17,7 +17,10 @@ use crate::gherkin::suggest;
 pub use crate::gherkin_ci::Attempt;
 use crate::gherkin_ci::{Failure, scenario_failure, scenario_status};
 use gherkin::{Feature, GherkinEnv, Scenario, Step};
-use nautaz_protocol::{CommandError, ElementState, MAX_TIMEOUT_MS, is_interactive_role};
+use nautaz_protocol::{
+    CommandError, ENGINE_NOT_INSTALLED, ElementState, EngineName, MAX_TIMEOUT_MS,
+    is_interactive_role,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -107,6 +110,9 @@ pub struct ScenarioResult {
     pub not_run: Option<String>,
     /// Spec 044-B: `--evidence` export of its space (`dir`, `timeline`, `report`, `ctrf`).
     pub evidence: Option<Value>,
+    /// Spec 056 (M07): the engine of its space (`name`, `version`, `build`, `source`), as the
+    /// daemon says; `None` when it never got one or the daemon does not say.
+    pub engine: Option<Value>,
 }
 
 impl ScenarioResult {
@@ -605,6 +611,9 @@ pub fn json_report(feature: &str, path: &str, scenarios: &[ScenarioResult]) -> V
             if let Some(evidence) = &scenario.evidence {
                 entry["evidence"] = evidence.clone();
             }
+            if let Some(engine) = &scenario.engine {
+                entry["engine"] = engine.clone();
+            }
             entry
         }).collect::<Vec<_>>()
     })
@@ -639,8 +648,23 @@ pub fn junit_report(feature: &str, scenarios: &[ScenarioResult]) -> String {
             xml_escape(feature),
             xml_escape(&scenario.name)
         ));
-        if !scenario.tags.is_empty() || scenario.steps.iter().any(StepResult::reported) {
+        if !scenario.tags.is_empty()
+            || scenario.engine.is_some()
+            || scenario.steps.iter().any(StepResult::reported)
+        {
             xml.push_str("    <properties>\n");
+            for (name, field) in [
+                ("nautaz.engine", "name"),
+                ("nautaz.engine.version", "version"),
+                ("nautaz.engine.build", "build"),
+            ] {
+                if let Some(value) = scenario.engine.as_ref().and_then(|it| it[field].as_str()) {
+                    xml.push_str(&format!(
+                        "      <property name=\"{name}\" value=\"{}\"/>\n",
+                        xml_escape(value)
+                    ));
+                }
+            }
             for tag in &scenario.tags {
                 xml.push_str(&format!(
                     "      <property name=\"tag\" value=\"{}\"/>\n",
@@ -873,6 +897,13 @@ struct Runner {
     allow_credentials: bool,
     /// Spec 053 (H10): `--ci`: no person, «a person …» fails at once.
     ci: bool,
+    /// Spec 056 (M03): `--engine`.
+    engine: Option<EngineName>,
+    /// Spec 056 (M07): the engine of the last space opened.
+    space_engine: Mutex<Option<Value>>,
+    /// Spec 057: the daemon could not be reached before the first scenario (the whole
+    /// connect budget was spent), so opening a space does not wait for it again.
+    unreachable: Option<CommandError>,
 }
 
 /// Spec 053 (H10): `--ci` has no person to hand the page to.
@@ -890,8 +921,38 @@ impl Runner {
         daemon_call(&self.socket, method, &params, &id)
     }
 
+    /// Whether some scenario gets as far as opening a space (all its steps resolve).
+    fn needs_daemon(&self, scenarios: &[ExpandedScenario]) -> bool {
+        scenarios.iter().any(|scenario| {
+            scenario
+                .background
+                .iter()
+                .chain(&scenario.steps)
+                .all(|step| prepare_with(step, Ok(self.registry)).resolved.is_ok())
+        })
+    }
+
+    /// Spec 057 (N05): `ENGINE_NOT_INSTALLED` when the daemon has no engine, or the
+    /// connection error when there is no daemon. Any other reply lets the run go on: the
+    /// scenarios report what fails, as always.
+    fn check_engine(&self) -> Result<(), CommandError> {
+        match self.call("capabilities", Value::Null) {
+            Ok(capabilities) if crate::client::says_no_engine(&capabilities) => {
+                Err(nautaz_protocol::engine_not_installed())
+            }
+            Err(error) if error.code == "SOCKET_CONNECT" => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     fn create_space(&self, width: u32, height: u32) -> Result<String, CommandError> {
-        let params = json!({"viewport": {"width": width, "height": height}});
+        if let Some(error) = &self.unreachable {
+            return Err(error.clone());
+        }
+        let mut params = json!({"viewport": {"width": width, "height": height}});
+        if let Some(engine) = self.engine {
+            params["engine"] = json!(engine);
+        }
         for attempt in 0..40 {
             match self.call("space.create", params.clone()) {
                 Ok(created) => {
@@ -904,6 +965,16 @@ impl Runner {
                         })?;
                     if let Ok(mut current) = self.current_space.lock() {
                         *current = Some(space.clone());
+                    }
+                    if let Ok(mut engine) = self.space_engine.lock() {
+                        *engine = created["engine"].is_string().then(|| {
+                            json!({
+                                "name": created["engine"],
+                                "version": created["engineVersion"],
+                                "build": created["engineBuild"],
+                                "source": created["engineSource"],
+                            })
+                        });
                     }
                     // Spec 052 (C10, C12): the user's consent for this run (`--allow-credentials`).
                     if self.allow_credentials {
@@ -1084,6 +1155,11 @@ impl Runner {
             error_code: error.as_ref().map(|_| "GHERKIN_DAEMON".to_string()),
             error,
             evidence,
+            engine: self
+                .space_engine
+                .lock()
+                .ok()
+                .and_then(|engine| engine.clone()),
             ..Default::default()
         })
     }
@@ -1622,6 +1698,15 @@ fn infrastructure_result(
     }
 }
 
+/// Spec 057 (N05): the `ENGINE_NOT_INSTALLED: …` line of a run that stopped before its
+/// first scenario because the daemon has no browser engine.
+pub(crate) fn engine_error(report: &RunReport) -> Option<&str> {
+    let first = report.scenarios.first()?;
+    (first.error_code.as_deref() == Some(ENGINE_NOT_INSTALLED))
+        .then_some(first.error.as_deref())
+        .flatten()
+}
+
 /// Spec 044-B: a scenario left out because the run stopped (cancel or infrastructure).
 fn not_run_result(
     scenario: &ExpandedScenario,
@@ -1736,6 +1821,63 @@ fn select_scenarios(scenarios: Vec<ExpandedScenario>, filter: &TagFilter) -> Vec
 
 fn load(options: &GherkinOptions) -> Result<Loaded, CommandError> {
     load_source(read_feature(&options.feature)?, &options.tags)
+}
+
+/// Spec 057 (N07, N08): what a feature needs and what is wrong with it, without running it.
+#[derive(Debug, Default)]
+pub(crate) struct Inspection {
+    pub scenarios: usize,
+    /// Line, code and message of every step that does not resolve.
+    pub problems: Vec<(usize, String, String)>,
+    /// Names only, as `NAUTAZ_SECRET_<name>` spells them.
+    pub secrets: std::collections::BTreeSet<String>,
+}
+
+pub(crate) fn inspect_source(
+    source: String,
+    steps: Option<&Path>,
+    tags: &[String],
+) -> Result<Inspection, CommandError> {
+    let registry = registry_for(steps)?;
+    let loaded = load_source(source, tags)?;
+    let mut found = Inspection {
+        scenarios: loaded.scenarios.len(),
+        ..Inspection::default()
+    };
+    for scenario in &loaded.scenarios {
+        for step in scenario.background.iter().chain(scenario.steps.iter()) {
+            match prepare_with(step, Ok(registry)).resolved {
+                Ok(resolved) => secret_names(&resolved.action, &mut found.secrets),
+                Err(error) => {
+                    let problem = (step.position.line, error.code, error.message);
+                    // A `Background` step is the same one in every scenario.
+                    if !found.problems.contains(&problem) {
+                        found.problems.push(problem);
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn secret_names(action: &StepAction, names: &mut std::collections::BTreeSet<String>) {
+    match action {
+        StepAction::FillSecret { secret, .. } => {
+            names.insert(canonical_secret_name(secret));
+        }
+        StepAction::RunPlan { params } => names.extend(
+            plan_secret_refs(params)
+                .into_iter()
+                .map(|(_, secret)| canonical_secret_name(&secret)),
+        ),
+        StepAction::Alias { steps, .. } => {
+            for step in steps {
+                secret_names(&step.action, names);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn load_source(source: String, tags: &[String]) -> Result<Loaded, CommandError> {
@@ -1858,7 +2000,7 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
     let registry = registry_for(options.steps.as_deref())?;
     let loaded = load(options)?;
     let secrets = SecretStore::from_cli(&options.secrets)?;
-    let runner = Runner {
+    let mut runner = Runner {
         registry,
         socket: options.socket.clone(),
         base_url: base_url(options)?,
@@ -1870,6 +2012,9 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
         viewport: options.viewport,
         allow_credentials: options.allow_credentials,
         ci: options.ci,
+        engine: options.engine,
+        space_engine: Mutex::new(None),
+        unreachable: None,
     };
     let watcher = CancelWatcher::start(&runner);
     let started_at = std::time::SystemTime::now();
@@ -1877,7 +2022,23 @@ fn execute_run(options: &GherkinOptions) -> Result<Execution, CommandError> {
     let mut results: Vec<ScenarioResult> = Vec::new();
     let mut shared: Option<SharedSpace> = None;
     let mut stopped: Option<String> = None;
-    for scenario in &loaded.scenarios {
+    // Spec 057 (N05): without an engine nothing runs. The first scenario carries the error
+    // and the rest are «not run», like any infrastructure failure, so every report says it.
+    if runner.needs_daemon(&loaded.scenarios) {
+        match runner.check_engine() {
+            Ok(()) => {}
+            Err(error) if error.code == ENGINE_NOT_INSTALLED => {
+                results.push(infrastructure_result(
+                    &loaded.scenarios[0],
+                    &error,
+                    &runner.secrets,
+                ));
+                stopped = Some(error.code);
+            }
+            Err(error) => runner.unreachable = Some(error),
+        }
+    }
+    for scenario in loaded.scenarios.iter().skip(results.len()) {
         if let Some(code) = &stopped {
             results.push(not_run_result(scenario, code, &runner.secrets));
             continue;
@@ -2079,14 +2240,18 @@ fn print_json(value: &Value) {
     );
 }
 
-pub fn run(options: &GherkinOptions) -> i32 {
-    // Spec 042-B: one session per run, shown as «nautaz-gherkin» in the window.
+/// Spec 042-B: one session per run, shown as «nautaz-gherkin» in the window.
+pub(crate) fn tag_session() {
     crate::client::set_client_tag(Some(nautaz_protocol::ClientTag {
         id: crate::client::session_id("gherkin"),
         kind: "gherkin".into(),
         name: Some("nautaz-gherkin".into()),
         version: Some(env!("CARGO_PKG_VERSION").into()),
     }));
+}
+
+pub fn run(options: &GherkinOptions) -> i32 {
+    tag_session();
     match &options.mode {
         GherkinMode::ListSteps => match registry_for(options.steps.as_deref()) {
             Ok(registry) => {
@@ -2137,6 +2302,9 @@ fn run_feature(options: &GherkinOptions) -> i32 {
         Ok(execution) => {
             let report = &execution.report;
             print!("{}", human_summary(report));
+            if let Some(error) = engine_error(report) {
+                eprintln!("{error}");
+            }
             if let Some(path) = &options.json_report {
                 let content = serde_json::to_string_pretty(&json_report(
                     &report.feature,
@@ -2189,6 +2357,8 @@ fn run_feature(options: &GherkinOptions) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::path::PathBuf;
 
     const FEATURE: &str = r#"# language: es
 @smoke
@@ -2720,6 +2890,7 @@ Feature: Messages <demo>
             artifacts_dir: None,
             allow_credentials: false,
             ci: false,
+            engine: None,
         };
         let (value, ok) = dry_run(&options).unwrap();
         std::fs::remove_file(&path).ok();
@@ -2753,6 +2924,9 @@ Feature: Messages <demo>
             viewport: None,
             allow_credentials: false,
             ci: false,
+            engine: None,
+            space_engine: Mutex::new(None),
+            unreachable: None,
         };
         let scenarios = expand_feature(&parse_feature_text(S025_FEATURE).unwrap()).unwrap();
         let result = runner.run_scenario(&scenarios[1], None).unwrap();
@@ -2769,6 +2943,115 @@ Feature: Messages <demo>
             report["summary"]["steps"], 1,
             "skipped steps stay out of the JSON report"
         );
+    }
+
+    /// A daemon double on a Unix socket: answers `capabilities` with `caps`, refuses the
+    /// rest, and reports every method it was asked for.
+    #[cfg(unix)]
+    fn fake_daemon(name: &str, caps: Value) -> (PathBuf, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let path = std::env::temp_dir().join(format!("nautaz-{name}-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                // Parsed like the real daemon does, so a malformed request fails here.
+                serde_json::from_str::<nautaz_protocol::Request>(&line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let method = request["method"].as_str().unwrap().to_string();
+                log.lock().unwrap().push(method.clone());
+                let reply = if method == "capabilities" {
+                    json!({"id": request["id"], "ok": true, "result": caps})
+                } else {
+                    json!({"id": request["id"], "ok": false,
+                        "error": {"code": "RENDERER_CRASHED", "message": "fake"}})
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        (path, seen)
+    }
+
+    #[cfg(unix)]
+    fn run_options(name: &str, socket: PathBuf) -> GherkinOptions {
+        let feature =
+            std::env::temp_dir().join(format!("nautaz-{name}-{}.feature", std::process::id()));
+        std::fs::write(
+            &feature,
+            "Feature: F\n  Scenario: broken step\n    Given nothing like this exists\n  Scenario: one\n    Given a clean space of 800 by 600\n  Scenario: two\n    Given a clean space of 800 by 600\n",
+        )
+        .unwrap();
+        GherkinOptions {
+            mode: GherkinMode::Run,
+            socket,
+            feature,
+            base_url: None,
+            secrets: Vec::new(),
+            allow_console_errors: Vec::new(),
+            tags: Vec::new(),
+            json_report: None,
+            junit_report: None,
+            messages: None,
+            connect_timeout: None,
+            steps: None,
+            step_timeout_ms: STEP_TIMEOUT_MS,
+            ctrf_report: None,
+            retries: 2,
+            evidence: false,
+            report_locale: None,
+            project: None,
+            viewport: None,
+            artifacts_dir: None,
+            allow_credentials: false,
+            ci: false,
+            engine: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn n05_without_an_engine_no_scenario_runs_and_the_exit_is_infrastructure() {
+        let (socket, seen) = fake_daemon(
+            "n05a",
+            json!({"engine": "none", "browserAvailable": false, "engines": []}),
+        );
+        let options = run_options("n05a", socket);
+        let report = execute(&options).unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["capabilities"]);
+        assert_eq!(crate::gherkin_ci::exit_code(&report), 3);
+        assert_eq!(report.scenarios.len(), 3);
+        assert_eq!(
+            report.scenarios[0].error_code.as_deref(),
+            Some("ENGINE_NOT_INSTALLED")
+        );
+        assert!(report.scenarios[0].steps.is_empty());
+        assert!(
+            engine_error(&report)
+                .unwrap()
+                .starts_with("ENGINE_NOT_INSTALLED: ")
+        );
+        for scenario in &report.scenarios[1..] {
+            assert_eq!(scenario.not_run.as_deref(), Some("ENGINE_NOT_INSTALLED"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn n05_with_an_engine_the_run_starts_as_before() {
+        let (socket, seen) = fake_daemon("n05b", json!({"engine": "cef"}));
+        let report = execute(&run_options("n05b", socket)).unwrap();
+        // The unresolved step still fails on its own; the next scenario reaches the daemon.
+        assert_eq!(report.scenarios[0].error_code, None);
+        assert_eq!(
+            report.scenarios[1].error_code.as_deref(),
+            Some("RENDERER_CRASHED")
+        );
+        assert_eq!(*seen.lock().unwrap(), ["capabilities", "space.create"]);
     }
 
     #[test]
@@ -2913,6 +3196,9 @@ Feature: Messages <demo>
             viewport: None,
             allow_credentials: false,
             ci: false,
+            engine: None,
+            space_engine: Mutex::new(None),
+            unreachable: None,
         };
         let text = "Feature: F\n  @shared-space\n  Rule: R\n    Background:\n      Given I clik \"x\"\n\n    Scenario: A\n      Then I see \"a\"\n\n    Scenario: B\n      Then I see \"b\"\n";
         let scenarios = select_scenarios(

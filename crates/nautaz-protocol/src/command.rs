@@ -46,6 +46,16 @@ pub enum Command {
         /// Spec 053 (N02): return the open space with that name instead of a new one.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reuse: bool,
+        /// Spec 056 (M01): the browser engine of the space, fixed until it closes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<String>,
+        /// Spec 056 (M02): one installed build of `engine`, by its exact id.
+        #[serde(
+            default,
+            rename = "engineBuild",
+            skip_serializing_if = "Option::is_none"
+        )]
+        engine_build: Option<String>,
     },
     #[serde(rename = "space.close")]
     Close {
@@ -805,8 +815,16 @@ impl Command {
                 profile,
                 name,
                 reuse,
+                engine,
+                engine_build,
             } => {
                 viewport.validate()?;
+                if let Some(engine) = engine {
+                    parse_engine(engine)?;
+                }
+                if engine_build.is_some() && engine.is_none() {
+                    return Err(CommandError::invalid_argument("engineBuild needs engine"));
+                }
                 if let Some(profile) = profile {
                     validate_qa_profile_name(profile)?;
                 }

@@ -4,6 +4,8 @@
 //! nautaz update keygen --out <prefix>                       # <prefix>.pub.json + <prefix>.key.json (0600)
 //! nautaz update manifest --artifact F --version V --min-compatible V [--url U] [--platform P] [--notes T] [--out F]
 //! nautaz update sign <manifest.json> --key <secret.json> [--out F]
+//! nautaz update sign-release <latest.json> --key <secret.json> [--out F]     # spec 059
+//! nautaz update verify-release <signed.json> [--pubkey K]                      # default: the keys inside
 //! nautaz update verify <signed.json> <artifact> --pubkey K [--installed V] [--platform P]
 //! nautaz update apply <signed.json> <artifact> --pubkey K --root DIR
 //!                     [--health-cmd CMD | --no-health-check] [--health-timeout-secs N]
@@ -19,6 +21,8 @@ use crate::install::{self, ApplyOptions, ApplyOutcome, HealthCheck};
 use crate::keys::{self, key_id};
 use crate::manifest::{self, ArtifactRef, MANIFEST_SCHEMA, Manifest, PRODUCT};
 use crate::policy::{UpdateDecision, check_update};
+use crate::release;
+use crate::trusted;
 use crate::version::Version;
 use crate::{Result, UpdateError, current_platform};
 use serde_json::{Value, json};
@@ -26,7 +30,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: nautaz update keygen|manifest|sign|verify|apply|rollback|status ... (see docs/release-linux.md)";
+const USAGE: &str = "usage: nautaz update keygen|manifest|sign|sign-release|verify|verify-release|apply|rollback|status ... (see docs/release-linux.md)";
 const DEFAULT_HEALTH_TIMEOUT_SECS: u64 = 120;
 
 /// Parsed `--flag value` options and positional arguments.
@@ -123,6 +127,8 @@ pub fn run(args: &[String]) -> i32 {
         "manifest" => make_manifest(&parsed),
         "sign" => sign(&parsed),
         "verify" => verify(&parsed),
+        "sign-release" => sign_release(&parsed),
+        "verify-release" => verify_release(&parsed),
         "apply" => apply(&parsed),
         "rollback" => rollback(&parsed),
         "status" => status(&parsed),
@@ -263,6 +269,42 @@ fn sign(args: &Args) -> Step {
         Ok(Outcome::Ok(
             json!({"keyId": signed.key_id, "out": written, "envelope": signed}),
         ))
+    })())
+}
+
+/// Spec 059 (A11): `latest.json`, for the release job.
+fn sign_release(args: &Args) -> Step {
+    args.allow(&["--key", "--out"], 1)?;
+    let path = PathBuf::from(&args.positional[0]);
+    let key_path = PathBuf::from(args.required("--key")?);
+    let out = args.one("--out")?.map(str::to_string);
+    Ok((|| {
+        let key = keys::load_secret(&key_path)?;
+        let signed = release::sign(&read(&path, "RELEASE_INVALID")?, &key)?;
+        let mut envelope = serde_json::to_vec_pretty(&signed).expect("envelope serializes");
+        envelope.push(b'\n');
+        let written = write_output(out.as_deref(), &envelope)?;
+        Ok(Outcome::Ok(
+            json!({"keyId": signed.key_id, "out": written, "envelope": signed}),
+        ))
+    })())
+}
+
+fn verify_release(args: &Args) -> Step {
+    args.allow(&["--pubkey"], 1)?;
+    let path = PathBuf::from(&args.positional[0]);
+    let keys = if args.all("--pubkey").is_empty() {
+        Ok(trusted::release_keys())
+    } else {
+        keys_from(args)?
+    };
+    Ok((|| {
+        let verified = release::verify(&read(&path, "RELEASE_INVALID")?, &keys?)?;
+        Ok(Outcome::Ok(json!({
+            "verified": true,
+            "keyId": verified.key_id,
+            "release": verified.release,
+        })))
     })())
 }
 

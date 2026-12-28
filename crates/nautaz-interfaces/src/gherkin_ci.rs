@@ -84,11 +84,20 @@ impl Failure {
 pub fn classify_code(code: &str) -> Failure {
     match code {
         "CANCELLED" | "PLAN_CANCELLED" => Failure::Cancelled,
-        "WAIT_TIMEOUT" | "ACT_TIMEOUT" | "PLAN_TIMEOUT" | "EVALUATE_TIMEOUT" => Failure::Timeout,
+        "WAIT_TIMEOUT" | "ACT_TIMEOUT" | "PLAN_TIMEOUT" | "EVALUATE_TIMEOUT"
+        | "INPUT_NOT_RECEIVED" => Failure::Timeout,
         "GHERKIN_DAEMON"
         | "CLI_INVALID_RESPONSE"
         | "DAEMON_ERROR"
         | "ENGINE_UNAVAILABLE"
+        // Spec 057 (N05): the daemon runs, but has no browser engine.
+        | nautaz_protocol::ENGINE_NOT_INSTALLED
+        // Spec 056: no engine for the space, or the process of its engine failed.
+        | nautaz_protocol::ENGINE_NOT_SELECTED
+        | nautaz_protocol::ENGINE_IPC_INCOMPATIBLE
+        | nautaz_protocol::ENGINE_WORKER_EXITED
+        | nautaz_protocol::ENGINE_WORKER_TIMEOUT
+        | "ENGINE_START_FAILED"
         | "RENDERER_CRASHED"
         | "SPACE_LIMIT"
         | "SHUTTING_DOWN"
@@ -318,6 +327,14 @@ pub fn ctrf_run_report(report: &RunReport, start_ms: u64, stop_ms: u64) -> Value
                 }
                 extra.insert("nautaz.evidence".into(), evidence.clone());
             }
+            if let Some(engine) = &scenario.engine {
+                test["browser"] = json!(format!(
+                    "{} {}",
+                    engine["name"].as_str().unwrap_or_default(),
+                    engine["version"].as_str().unwrap_or_default()
+                ));
+                extra.insert("nautaz.engine".into(), engine.clone());
+            }
             if !extra.is_empty() {
                 test["extra"] = Value::Object(extra);
             }
@@ -394,12 +411,21 @@ mod tests {
     }
 
     #[test]
+    fn n05_a_missing_engine_is_infrastructure() {
+        let failure = classify_code("ENGINE_NOT_INSTALLED");
+        assert_eq!(failure, Failure::Infrastructure);
+        assert_eq!(failure.exit_code(), EXIT_INFRASTRUCTURE);
+        assert!(!failure.retryable());
+    }
+
+    #[test]
     fn e05_codes_are_classified() {
         assert_eq!(classify_code("EXPECT_FAILED"), Failure::Assertion);
         assert_eq!(classify_code("ELEMENT_NOT_FOUND"), Failure::Assertion);
         assert_eq!(classify_code("UNKNOWN_STEP"), Failure::Assertion);
         assert_eq!(classify_code("WAIT_TIMEOUT"), Failure::Timeout);
         assert_eq!(classify_code("PLAN_TIMEOUT"), Failure::Timeout);
+        assert_eq!(classify_code("INPUT_NOT_RECEIVED"), Failure::Timeout);
         assert_eq!(classify_code("CANCELLED"), Failure::Cancelled);
         assert_eq!(classify_code("PLAN_CANCELLED"), Failure::Cancelled);
         assert_eq!(classify_code("GHERKIN_DAEMON"), Failure::Infrastructure);
@@ -514,6 +540,28 @@ mod tests {
         );
         let all = [a, scenario("c", Some("CANCELLED")), skipped, flaky];
         assert_eq!(junit_counts(&all), (1, 1, 1));
+    }
+
+    #[test]
+    fn m07_ctrf_and_junit_say_the_engine() {
+        let mut one = scenario("a", None);
+        one.engine = Some(json!({"name": "firefox", "version": "162.0", "build": "b<1>"}));
+        let doc = ctrf_run_report(&report(vec![one.clone(), scenario("b", None)]), 1, 2);
+        nautaz_protocol::validate_ctrf(&doc).unwrap();
+        let tests = &doc["results"]["tests"];
+        assert_eq!(tests[0]["browser"], "firefox 162.0");
+        assert_eq!(tests[0]["extra"]["nautaz.engine"]["build"], "b<1>");
+        assert!(tests[1].get("browser").is_none());
+        let xml = crate::gherkin_runner::junit_report("CI", &[one]);
+        assert!(
+            xml.contains("name=\"nautaz.engine\" value=\"firefox\""),
+            "{xml}"
+        );
+        assert!(xml.contains("name=\"nautaz.engine.build\" value=\"b&lt;1&gt;\""));
+        assert_eq!(
+            classify_code("ENGINE_WORKER_EXITED"),
+            Failure::Infrastructure
+        );
     }
 
     #[test]

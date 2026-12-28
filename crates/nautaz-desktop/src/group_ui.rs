@@ -309,8 +309,10 @@ impl Viewer {
         open: usize,
     ) {
         let room = model::one_click_room(open);
-        let enabled = room.is_ok() && !self.groups.creating;
+        let missing = self.engine_missing(locale);
+        let enabled = room.is_ok() && !self.groups.creating && missing.is_none();
         let tooltip = match room {
+            _ if missing.is_some() => missing.unwrap_or_default().to_owned(),
             _ if self.groups.creating => tr(locale, Key::GroupCreating).to_owned(),
             Ok(()) => tr(locale, Key::GroupCreateTooltip).to_owned(),
             Err(close) => tr_n(locale, Key::GroupCreateNoRoom, close),
@@ -746,6 +748,10 @@ impl Viewer {
             Some(GroupHook::Run(query, id))
         };
         if params.get("create").and_then(Value::as_bool) == Some(true) {
+            // Same refusal as the disabled button.
+            if let Some(why) = self.engine_missing(self.prefs.locale()) {
+                return reply(id, Err(CommandError::new("ENGINE_NOT_INSTALLED", why)));
+            }
             let open = self.engine_view.surfaces.len();
             if let Err(close) = model::one_click_room(open) {
                 return reply(

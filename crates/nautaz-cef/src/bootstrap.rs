@@ -13,14 +13,12 @@ use cef::{
     wrap_browser_process_handler,
 };
 use nautaz_runtime::cancel::CancelRegistry;
-use nautaz_runtime::display::{DisplayResolution, ENV_HEADLESS, parse_display_request};
 use nautaz_runtime::host::HostEngine;
+use nautaz_runtime::options::path_arg;
 use nautaz_runtime::profile::{ENV_PROFILE, ProfileGuard, select_profile};
 use nautaz_runtime::retention::{QuotaPolicy, artifacts_dir, create_private_dir};
-use nautaz_runtime::{
-    ServeOptions, SocketRequest, bind_socket, bind_socket_recovering_stale, read_request, serve,
-    service, spawn_listener,
-};
+use nautaz_runtime::window::{WindowEngine, WindowInputs, WindowRunner, WindowSocket};
+use nautaz_runtime::{ServeOptions, bind_socket, serve, service};
 use serde::Serialize;
 use std::{
     ffi::c_void,
@@ -28,7 +26,6 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicPtr, Ordering},
-        mpsc,
     },
 };
 
@@ -52,6 +49,21 @@ pub const CEF_VERSION: (i32, i32, i32) = (
     sys::CEF_VERSION_MINOR,
     sys::CEF_VERSION_PATCH,
 );
+
+/// What this build of Chromium is, for `status`, reports and `capabilities.engines[]`. The
+/// build id is the installed one when the engine runs from its own package (spec 055).
+pub fn engine_identity() -> nautaz_protocol::EngineIdentity {
+    let full = std::str::from_utf8(sys::CEF_VERSION)
+        .unwrap_or_default()
+        .trim_end_matches('\0');
+    let version = full.rsplit("chromium-").next().unwrap_or(full).to_owned();
+    nautaz_protocol::EngineIdentity {
+        name: nautaz_protocol::EngineName::Chromium,
+        build: nautaz_runtime::router::embedded_build()
+            .unwrap_or_else(|| format!("cef-{}", full.split('+').next().unwrap_or(full))),
+        version,
+    }
+}
 
 #[derive(Debug, Clone)]
 enum RunMode {
@@ -120,22 +132,13 @@ wrap_app! {
     }
 }
 
-/// Command sources of the desktop window: stdin lines (always) and, since spec 009, the
-/// daemon socket (`nautaz cli`/`mcp`/`gherkin`) unless it is disabled or busy.
-pub struct DesktopInputs {
-    pub stdin: mpsc::Receiver<Vec<u8>>,
-    pub socket: Option<mpsc::Receiver<SocketRequest>>,
-}
-
-pub type DesktopRunner = fn(HostEngine<Engine>, DesktopInputs) -> Result<(), String>;
-
 pub fn run() -> Result<(), String> {
     run_with(RunMode::Stdin, None, None, None, flag("--headless"))
 }
 
 /// Desktop window. `socket` is the endpoint it also serves (spec 009); `None` = stdin only.
 pub fn run_with_desktop(
-    desktop: DesktopRunner,
+    desktop: WindowRunner,
     socket: Option<std::path::PathBuf>,
 ) -> Result<(), String> {
     run_with(
@@ -149,23 +152,6 @@ pub fn run_with_desktop(
 
 fn flag(name: &str) -> bool {
     std::env::args().skip(1).any(|arg| arg == name)
-}
-
-/// F43: `--headless`, `NAUTAZ_HEADLESS`, then auto-detection from DISPLAY (Linux) or the
-/// native window system (Windows/macOS, spec 034).
-fn resolve_display(headless_flag: bool, desktop_ui: bool) -> Result<DisplayResolution, String> {
-    let env = std::env::var(ENV_HEADLESS).ok();
-    let (request, source) = parse_display_request(headless_flag, env.as_deref())?;
-    #[cfg(target_os = "linux")]
-    return nautaz_runtime::display::resolve_display_mode(
-        request,
-        source,
-        std::env::var_os("DISPLAY").as_deref(),
-        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-        desktop_ui,
-    );
-    #[cfg(not(target_os = "linux"))]
-    nautaz_runtime::display::resolve_native_display_mode(request, source, desktop_ui)
 }
 
 pub fn run_serve(options: ServeOptions) -> Result<(), String> {
@@ -183,7 +169,7 @@ fn run_with(
     mode: RunMode,
     cli_profile_override: Option<std::path::PathBuf>,
     cli_files: Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>,
-    desktop: Option<(DesktopRunner, Option<std::path::PathBuf>)>,
+    desktop: Option<(WindowRunner, Option<std::path::PathBuf>)>,
     headless_flag: bool,
 ) -> Result<(), String> {
     {
@@ -217,7 +203,7 @@ use `nautaz serve` or `--service`."
                     .into(),
             );
         }
-        let resolution = resolve_display(headless_flag, desktop_ui)?;
+        let resolution = nautaz_runtime::display::resolve(headless_flag, desktop_ui)?;
         let quotas = QuotaPolicy::from_env()?;
         tracing::info!(
             mode = resolution.mode.as_str(),
@@ -259,8 +245,7 @@ use `nautaz serve` or `--service`."
         // Spec 009: the window also serves the daemon socket. Never fatal: a busy or
         // invalid endpoint leaves the window stdin-only with a warning.
         let window_socket = match &desktop {
-            Some((_, Some(path))) if desktop_ui => Some(bind_window_socket(path)),
-            Some((_, None)) if desktop_ui => Some(WindowSocketState::disabled()),
+            Some((_, path)) if desktop_ui => Some(WindowSocket::bind(path.as_deref())),
             _ => None,
         };
         // Spec 042-B: QA profiles are linked under this root (Chromium only accepts a
@@ -377,11 +362,12 @@ use `nautaz serve` or `--service`."
             evaluate: allow_evaluate,
             main_world,
         });
-        let host = |engine, window: serde_json::Value| {
+        let host = |engine: Box<dyn WindowEngine>, window: serde_json::Value| {
             HostEngine::new(engine, quotas, artifacts.clone())
                 .with_cancel(cancel.clone())
                 .with_live_dirs()
                 .with_saved_presets()
+                .with_saved_stops()
                 .with_fact("window", window)
                 .with_fact("display", resolution.to_json())
                 .with_fact(
@@ -389,138 +375,50 @@ use `nautaz serve` or `--service`."
                     serde_json::json!(cfg!(target_os = "linux")),
                 )
         };
+        let embedded = nautaz_runtime::router::Embedded {
+            identity: engine_identity(),
+            modes: if cfg!(all(feature = "desktop", not(target_os = "macos"))) {
+                vec!["headless", "desktop"]
+            } else {
+                vec!["headless"]
+            },
+        };
+        // Spec 056 (M02): the other engines of the machine, each space in its own process.
+        let engine = nautaz_runtime::router::wrap(Box::new(engine), Some(embedded), cancel.clone());
         if let Some(listener) = listener {
             let window = serde_json::json!({"present": false, "control": "socket"});
             serve(host(engine, window), listener, cancel, || {
-                watched_shutdown("serve")
+                watched_shutdown("serve", profile.disposable())
             });
             drop(socket_file);
             finish_profile(profile);
             return Ok(());
         }
-        let (tx, rx) = mpsc::sync_channel(32);
-        std::thread::spawn(move || {
-            let stdin = io::stdin();
-            let mut input = stdin.lock();
-            loop {
-                match read_request(&mut input) {
-                    Ok(Some(line)) => {
-                        if tx.send(line).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "stdin reader failed");
-                        break;
-                    }
-                }
-            }
-        });
-        if let Some((run_desktop, _)) = desktop
-            && desktop_ui
-        {
+        let rx = nautaz_runtime::window::read_stdin();
+        if let (Some((run_desktop, _)), Some(window_socket)) = (desktop, window_socket) {
             tracing::info!("desktop mode");
-            let window_socket = window_socket.unwrap_or_else(WindowSocketState::disabled);
             let window = window_socket.fact();
-            let (listener, socket_rx) = match window_socket.listener {
-                Some(listener) => {
-                    let (handle, requests) = spawn_listener(listener, cancel.clone());
-                    (Some(handle), Some(requests))
-                }
-                None => (None, None),
-            };
-            let inputs = DesktopInputs {
+            let (listener, socket) = window_socket.listen(cancel.clone());
+            let inputs = WindowInputs {
                 stdin: rx,
-                socket: socket_rx,
+                socket,
+                pump: Some(crate::pump::PUMP),
             };
             let result = run_desktop(host(engine, window), inputs);
             // Window closed (button, `shutdown` from stdin/socket, SIGTERM): stop accepting
             // and remove the socket file before tearing CEF down.
-            if let Some(listener) = listener {
-                listener.stop();
-            }
-            drop(window_socket.file);
-            watched_shutdown("window");
+            listener.stop();
+            watched_shutdown("window", None);
             finish_profile(profile);
             return result;
         }
         tracing::info!("stdin service mode");
         let window = serde_json::json!({"present": false, "control": "stdin"});
         service(host(engine, window), rx, output, || {
-            watched_shutdown("service")
+            watched_shutdown("service", profile.disposable())
         });
         finish_profile(profile);
         Ok(())
-    }
-}
-/// Socket of the desktop window (spec 009) and the `capabilities.window` fact.
-struct WindowSocketState {
-    path: Option<std::path::PathBuf>,
-    status: &'static str,
-    error: Option<String>,
-    listener: Option<nautaz_runtime::transport::PlatformListener>,
-    file: Option<nautaz_runtime::SocketFile>,
-}
-
-impl WindowSocketState {
-    fn disabled() -> Self {
-        Self {
-            path: None,
-            status: "disabled",
-            error: None,
-            listener: None,
-            file: None,
-        }
-    }
-
-    fn fact(&self) -> serde_json::Value {
-        serde_json::json!({
-            "present": true,
-            "control": if self.listener.is_some() { "socket+stdin" } else { "stdin" },
-            "socket": {
-                "path": self.path.as_ref().map(|p| p.display().to_string()),
-                "status": self.status,
-                "error": self.error,
-            },
-        })
-    }
-}
-
-fn bind_window_socket(path: &std::path::Path) -> WindowSocketState {
-    match bind_socket_recovering_stale(path) {
-        Ok((listener, file, recovered)) => {
-            if recovered {
-                tracing::warn!(socket = %path.display(), "removed a stale socket left by a previous process");
-            }
-            tracing::info!(socket = %path.display(), "desktop window serving over the socket");
-            WindowSocketState {
-                path: Some(path.to_path_buf()),
-                status: "listening",
-                error: None,
-                listener: Some(listener),
-                file: Some(file),
-            }
-        }
-        Err(error) => {
-            let status = if error.starts_with("SOCKET_BUSY") {
-                "busy"
-            } else {
-                "error"
-            };
-            tracing::warn!(
-                socket = %path.display(),
-                error = %error,
-                "desktop window socket unavailable; the window stays stdin-only (another `nautaz serve` or window owns it? use --socket <path> or --no-socket)"
-            );
-            WindowSocketState {
-                path: Some(path.to_path_buf()),
-                status,
-                error: Some(error),
-                listener: None,
-                file: None,
-            }
-        }
     }
 }
 
@@ -550,26 +448,6 @@ fn string_arg(flag: &str) -> Result<Option<String>, String> {
         .map(|path| path.display().to_string()))
 }
 
-/// `--downloads-dir <dir>` / `--uploads-dir=<dir>` for stdin/desktop mode.
-fn path_arg(flag: &str) -> Result<Option<std::path::PathBuf>, String> {
-    let mut args = std::env::args().skip(1);
-    let prefix = format!("{flag}=");
-    while let Some(arg) = args.next() {
-        let value = if arg == flag {
-            args.next()
-        } else {
-            arg.strip_prefix(&prefix).map(str::to_string)
-        };
-        if arg == flag || arg.starts_with(&prefix) {
-            return match value.filter(|v| !v.is_empty()) {
-                Some(value) => Ok(Some(value.into())),
-                None => Err(format!("INVALID_ARGUMENT: {flag} requires a directory")),
-            };
-        }
-    }
-    Ok(None)
-}
-
 fn output(value: &impl Serialize) {
     let mut stdout = io::stdout().lock();
     let _ = serde_json::to_writer(&mut stdout, value);
@@ -578,11 +456,38 @@ fn output(value: &impl Serialize) {
 }
 
 /// CEF teardown with slow-shutdown evidence on stderr (`shutdown_watch`, armed until the
-/// process exits, so it also covers the profile cleanup).
-fn watched_shutdown(context: &'static str) {
-    nautaz_runtime::shutdown_watch::arm(context);
+/// process exits, so it also covers the profile cleanup). Spec 058 (C18): every space is
+/// closed and saved by now, so with a temporary profile a teardown held by the disk is left
+/// after a limit: the folder is removed and the process ends (Chromium's helpers end with
+/// it). `disposable` = that folder; `None` never cuts the teardown (a persistent profile, or
+/// the window, which may start Nautaz again in this same process).
+fn watched_shutdown(context: &'static str, disposable: Option<std::path::PathBuf>) {
+    use nautaz_runtime::shutdown_watch::{TEMPORARY_LIMIT, Teardown, arm};
+    arm(context);
     let started = std::time::Instant::now();
+    let teardown = Teardown::default();
+    if let Some(folder) = disposable {
+        teardown.limit(TEMPORARY_LIMIT, move || {
+            tracing::warn!(
+                context,
+                "cef shutdown waits for the disk; leaving its temporary profile"
+            );
+            // Chromium may still be writing: what appears meanwhile goes in the next pass.
+            for _ in 0..5 {
+                if std::fs::remove_dir_all(&folder).is_ok() || !folder.exists() {
+                    break;
+                }
+            }
+            nautaz_runtime::shutdown_watch::exit_now();
+        });
+    }
     shutdown();
+    if !teardown.finish() {
+        // The limit is removing the profile and ending the process.
+        loop {
+            std::thread::park();
+        }
+    }
     tracing::info!(
         context,
         ms = started.elapsed().as_millis() as u64,

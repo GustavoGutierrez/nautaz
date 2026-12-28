@@ -596,8 +596,8 @@ impl Viewer {
             .iter()
             .find_map(|shared| {
                 let surface = shared.lock().unwrap();
-                (surface.state.id == space)
-                    .then(|| surface.state.cookie_sessions.sessions().to_vec())
+                (surface.state().id == space)
+                    .then(|| surface.state().cookie_sessions.sessions().to_vec())
             })
             .unwrap_or_default()
     }
@@ -738,7 +738,7 @@ impl Viewer {
             .engine_view
             .surfaces
             .iter()
-            .any(|s| s.lock().unwrap().state.id == space)
+            .any(|s| s.lock().unwrap().state().id == space)
         {
             return reply(id, Err(CommandError::new("UNKNOWN_SPACE", "no such space")));
         }
