@@ -14,7 +14,8 @@ it is worth nothing without the signature of the release key:
 DIST has the packages of the release and the engine package of
 `package_linux_engines.py --sign-key KEY.json`. `check` compares every file of a signed or
 unsigned latest.signed.json with DIST; only `nautaz update verify-release` checks the signature.
-This script never reads a key.
+Firefox itself is not in DIST nor in our release (spec 047): it is Mozilla's file, compared
+with packaging/engines/firefox.json. This script never reads a key.
 """
 
 from __future__ import annotations
@@ -23,12 +24,14 @@ import argparse
 import base64
 import json
 import re
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import firefox_pin  # noqa: E402
 import release_manifest as rm  # noqa: E402
 
 SCHEMA = "nautaz.release/v1"
@@ -49,6 +52,14 @@ FILES = {
     "macos-dmg-arm64": r"Nautaz-{V}-macos-arm64\.dmg",
 }
 REQUIRED = [name for name in FILES if name.startswith("linux-")]
+# In this order: Nautaz 0.11.0 only knows the first one.
+ENGINES = ("chromium", "firefox")
+
+
+def mozilla_file() -> dict:
+    """The only file of a release that we do not publish."""
+    pin = firefox_pin.load()
+    return {"name": pin["file"], "url": pin["url"], "size": pin["size"], "sha256": pin["sha256"]}
 
 
 def payload(document: dict, schema: str) -> dict:
@@ -58,6 +69,9 @@ def payload(document: dict, schema: str) -> dict:
 
 
 def installed_size(path: Path) -> int | None:
+    if path.name.endswith(".deb"):
+        field = subprocess.run(["dpkg-deb", "--field", path, "Installed-Size"], capture_output=True, text=True)
+        return int(field.stdout) * 1024 if field.returncode == 0 else None
     if not path.name.endswith(".tar.gz"):
         return None
     with tarfile.open(path) as archive:
@@ -84,20 +98,34 @@ def build(version: str, repo: str, published: str, folder: Path, notes: dict, mi
         elif file_id in REQUIRED:
             raise rm.ManifestError(f"the release has no {file_id} package of {version}")
 
-    signed = f"nautaz-engine-chromium-{version}-{PLATFORM}.signed.json"
-    if signed not in assets:
-        raise rm.ManifestError(f"{signed} is not in {folder}: a light copy could not update its engine")
-    engine = payload(json.loads((folder / signed).read_text(encoding="utf-8")), ENGINE_SIGNED_SCHEMA)
-    if engine["nautazVersion"] != version or engine["platform"] != PLATFORM:
-        raise rm.ManifestError(f"{signed} is for Nautaz {engine['nautazVersion']} ({engine['platform']})")
-    components = []
-    for component in engine["components"]:
-        archive = component["archive"]
-        found = entry(archive["file"], sum(file["size"] for file in component["files"]))
-        if (found["size"], found["sha256"]) != (archive["size"], archive["sha256"]):
-            raise rm.ManifestError(f"{archive['file']} is not the file that {signed} describes")
-        part = f"{component['role']}-{component['contentSha256'][:32]}"
-        components.append({"role": component["role"], "id": part, **found})
+    def engine(name: str) -> dict:
+        signed = f"nautaz-engine-{name}-{version}-{PLATFORM}.signed.json"
+        if signed not in assets:
+            raise rm.ManifestError(f"{signed} is not in {folder}: a light copy could not update its engine")
+        described = payload(json.loads((folder / signed).read_text(encoding="utf-8")), ENGINE_SIGNED_SCHEMA)
+        found = (described["engine"], described["nautazVersion"], described["platform"])
+        if found != (name, version, PLATFORM):
+            raise rm.ManifestError(f"{signed} is for {found[0]} and Nautaz {found[1]} ({found[2]})")
+        components = []
+        for component in described["components"]:
+            archive = component["archive"]
+            size = sum(file["size"] for file in component["files"])
+            if (name, component["role"]) == ("firefox", "runtime"):
+                file = {**mozilla_file(), "installedSize": size}
+            else:
+                file = entry(archive["file"], size)
+            if (file["name"], file["size"], file["sha256"]) != (archive["file"], archive["size"], archive["sha256"]):
+                raise rm.ManifestError(f"{archive['file']} is not the file that {signed} describes")
+            part = f"{component['role']}-{component['contentSha256'][:32]}"
+            components.append({"role": component["role"], "id": part, **file})
+        return {
+            "engine": name,
+            "platform": PLATFORM,
+            "version": described["version"],
+            "descriptor": entry(signed),
+            "components": components,
+        }
+
     return {
         "schema": SCHEMA,
         "product": "nautaz",
@@ -106,15 +134,7 @@ def build(version: str, repo: str, published: str, folder: Path, notes: dict, mi
         "notes": {lang: notes[lang] for lang in ("en", "es")},
         "minCompatibleVersion": min_version,
         "files": files,
-        "engines": [
-            {
-                "engine": engine["engine"],
-                "platform": PLATFORM,
-                "version": engine["version"],
-                "descriptor": entry(signed),
-                "components": components,
-            }
-        ],
+        "engines": [engine(name) for name in ENGINES],
     }
 
 
@@ -124,6 +144,7 @@ def check(document: dict, folder: Path) -> dict:
     release = payload(document, SIGNED_SCHEMA) if signed else document
     if release.get("schema") != SCHEMA:
         raise rm.ManifestError(f"schema {release.get('schema')!r} is not {SCHEMA}")
+    mozilla = mozilla_file()
     listed = list(release["files"])
     for engine in release["engines"]:
         listed += [engine["descriptor"], *engine["components"]]
@@ -132,6 +153,11 @@ def check(document: dict, folder: Path) -> dict:
             if descriptor["keyId"] != document["keyId"]:
                 raise rm.ManifestError("the engine is signed with another key than the release")
     for file in listed:
+        if not file["url"].startswith("https://github.com/"):
+            # Of the only other origin: exactly the pinned file.
+            if {key: file[key] for key in mozilla} != mozilla:
+                raise rm.ManifestError(f"{file['url']} is not the file of {firefox_pin.PIN.name}")
+            continue
         path = folder / file["name"]
         if not path.is_file():
             raise rm.ManifestError(f"{file['name']} is not in {folder}")

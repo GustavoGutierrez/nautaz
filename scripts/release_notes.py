@@ -44,6 +44,12 @@ PLATFORMS_0_5 = {
     "es": "- **Windows x86_64**: instalador por usuario (`Nautaz-{v}-Setup-x64.exe`, recomendado) y zip portátil. El motor del navegador funciona: ventana (`nautaz.exe`), `nautaz-cli serve` y `--service`. Sin firmar: SmartScreen avisa la primera vez.\n- **macOS Apple Silicon** (vista previa): `.dmg` con firma ad hoc, sin notarizar. El motor funciona como servicio (`Nautaz.app/Contents/MacOS/Nautaz serve`); la ventana todavía no está activada.\n",
 }
 
+# Spec 055, E16 (0.12.0 on): the .deb has no browser inside.
+DEB_LIGHT = {
+    "en": "- **The `.deb` has no browser inside since 0.12.0.** After installing it, or updating from an earlier `.deb`, install Chromium from the window or with `nautaz engines install chromium`. Your settings and profiles are kept. The AppImage and the full `tar.gz` still include it.\n",
+    "es": "- **El `.deb` ya no lleva navegador dentro desde la 0.12.0.** Después de instalarlo, o de actualizar desde un `.deb` anterior, instala Chromium desde la ventana o con `nautaz engines install chromium`. Tus ajustes y perfiles se conservan. El AppImage y el `tar.gz` completo lo siguen incluyendo.\n",
+}
+
 # Specs 055 and 059 (0.11.0 on): the light package, whose Chromium is a separate download.
 LIGHT = {
     "en": "- **Linux x86_64, light** (`nautaz-base-{v}-linux-x86_64.tar.gz`): without a browser engine. Unpack it, run `bin/nautaz update setup` and then `nautaz engines install chromium`. The `nautaz-engine-chromium-*` files are what that command downloads; there is no need to fetch them by hand.\n",
@@ -115,6 +121,8 @@ def _platforms(lang: str, version: str) -> str:
     numbers = _numbers(version)
     if numbers >= (0, 5, 0):
         light = LIGHT[lang].format(v=version) if numbers >= (0, 11, 0) else ""
+        if numbers >= (0, 12, 0):
+            light = DEB_LIGHT[lang] + light
         return light + PLATFORMS_0_5[lang].format(v=version)
     return PREVIEW[lang] if numbers >= (0, 2, 0) else ""
 
@@ -156,12 +164,18 @@ def notes(
 def unwrap(text: str) -> str:
     """Joins hard-wrapped lines: GitHub shows every newline of a release body as a line break."""
     out: list[str] = []
+    code = False
     for line in text.splitlines():
         stripped = line.strip()
-        starts_block = not stripped or stripped.startswith(("#", "- ", "* ", "|", ">", "```")) or re.match(
+        fence = stripped.startswith("```")
+        if code or fence:
+            code = code != fence
+            out.append(line)
+            continue
+        starts_block = not stripped or stripped.startswith(("#", "- ", "* ", "|", ">")) or re.match(
             r"\d+\. ", stripped
         )
-        if out and out[-1].strip() and not out[-1].lstrip().startswith("#") and not starts_block:
+        if out and out[-1].strip() and not out[-1].lstrip().startswith(("#", "```")) and not starts_block:
             out[-1] = out[-1].rstrip() + " " + stripped
         else:
             out.append(line)
