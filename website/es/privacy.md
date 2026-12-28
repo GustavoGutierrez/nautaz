@@ -168,8 +168,9 @@ tus datos al Responsable.
   muestran en las salidas) y los archivos de estado cifrados, cuya clave se guarda en el llavero
   del sistema operativo.
 - **Tráfico de red por iniciativa tuya:** las páginas que abres tú o tu agente; las consultas
-  a CrUX de Google con tu propia clave de API (`NAUTAZ_CRUX_API_KEY`), si las usas; y las
-  actualizaciones o el motor Chromium que le pides descargar de GitHub.
+  a CrUX de Google con tu propia clave de API (`NAUTAZ_CRUX_API_KEY`), si las usas; las
+  actualizaciones o el motor Chromium que le pides descargar de GitHub; y Firefox, si lo pides,
+  que se descarga de Mozilla (`archive.mozilla.org`).
 - **Una petición automática, que puedes apagar:** desde la versión 0.11.0, al arrancar y una vez
   al día, Nautaz descarga el archivo `https://nautaz.dev/latest.json` para saber si hay una
   versión nueva. La petición no lleva ningún identificador, ni el número de tu versión, ni nada
@@ -328,4 +329,4 @@ Esta política se publica en español y en inglés. La versión en español es l
 
 ---
 
-**Versión 1.2** · En vigor desde la publicación de Nautaz Browser 0.11.0, que añade la búsqueda de versiones (versión 1.1: 9 de diciembre de 2026).
+**Versión 1.3** · En vigor desde la publicación de Nautaz Browser 0.12.0, que añade la descarga opcional de Firefox desde Mozilla (versión 1.2: publicación de la 0.11.0, la búsqueda de versiones; versión 1.1: 9 de diciembre de 2026).

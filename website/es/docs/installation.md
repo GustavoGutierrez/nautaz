@@ -13,18 +13,18 @@ contenedor Ubuntu 20.04 (glibc 2.31), así que funcionan en Ubuntu 20.04 o poste
 
 | Paquete | Uso |
 | --- | --- |
-| `nautaz_<versión>_amd64.deb` | Recomendado en Ubuntu y Debian. Instala en `/opt/nautaz` con `/usr/bin/nautaz`, una entrada en el menú, iconos y el ayudante del sandbox de Chromium. |
-| `nautaz-<versión>-linux-x86_64.tar.gz` | Se descomprime donde quieras y se ejecuta `bin/nautaz`, sin root. `bin/nautaz update setup` lo convierte en una instalación que se actualiza desde el propio Nautaz. |
-| `nautaz-base-<versión>-linux-x86_64.tar.gz` | El paquete ligero: unos 19 MB, sin navegador. Chromium se añade después ([cómo](#paquete-ligero)). |
-| `nautaz-<versión>-x86_64.AppImage` | Un solo archivo para cualquier distribución. Necesita FUSE y user namespaces sin privilegios; en Ubuntu 24.04 o posterior mejor el `.deb`. |
+| `nautaz_<versión>_amd64.deb` | Recomendado en Ubuntu y Debian. Instala en `/opt/nautaz` con `/usr/bin/nautaz`, una entrada en el menú e iconos. Unos 19 MB, sin navegador: [lo añades después](#browser). |
+| `nautaz-<versión>-linux-x86_64.tar.gz` | Incluye Chromium. Se descomprime donde quieras y se ejecuta `bin/nautaz`, sin root. `bin/nautaz update setup` lo convierte en una instalación que se actualiza desde el propio Nautaz. |
+| `nautaz-base-<versión>-linux-x86_64.tar.gz` | El paquete ligero: unos 19 MB, sin navegador y sin root ([cómo](#light-package)). |
+| `nautaz-<versión>-x86_64.AppImage` | Un solo archivo para cualquier distribución, con Chromium. Necesita FUSE y user namespaces sin privilegios; en Ubuntu 24.04 o posterior mejor el `.deb`. |
 
 ## Comprueba la descarga
 
 Cada paquete tiene al lado un archivo `.sha256`. Descarga los dos en la misma carpeta y comprueba:
 
 ```bash
-sha256sum -c nautaz_0.11.0_amd64.deb.sha256
-# nautaz_0.11.0_amd64.deb: OK
+sha256sum -c nautaz_0.12.0_amd64.deb.sha256
+# nautaz_0.12.0_amd64.deb: OK
 ```
 
 La sección de descarga también muestra cada suma, lista para copiar.
@@ -34,43 +34,64 @@ La sección de descarga también muestra cada suma, lista para copiar.
 ::: code-group
 
 ```bash [.deb]
-sudo apt install ./nautaz_0.11.0_amd64.deb
-nautaz-healthcheck            # arranque sin pantalla, sandbox y una captura
+sudo apt install ./nautaz_0.12.0_amd64.deb
+nautaz engines install chromium   # el navegador, una vez, sin sudo; se prueba con una página real
 ```
 
 ```bash [tar.gz]
-tar -xzf nautaz-0.11.0-linux-x86_64.tar.gz
-cd nautaz-0.11.0-linux-x86_64
-bin/nautaz-healthcheck
+tar -xzf nautaz-0.12.0-linux-x86_64.tar.gz
+cd nautaz-0.12.0-linux-x86_64
+bin/nautaz-healthcheck            # arranque sin pantalla, sandbox y una captura
 ```
 
 ```bash [AppImage]
-chmod +x nautaz-0.11.0-x86_64.AppImage
-./nautaz-0.11.0-x86_64.AppImage healthcheck
+chmod +x nautaz-0.12.0-x86_64.AppImage
+./nautaz-0.12.0-x86_64.AppImage healthcheck
 ```
 
 :::
 
-Cambia `0.11.0` por la versión que descargaste. La comprobación se niega a ejecutarse como root,
-igual que Nautaz: nunca desactiva el sandbox de Chromium.
+Cambia `0.12.0` por la versión que descargaste. Nautaz se niega a ejecutarse como root y nunca
+desactiva el sandbox de Chromium.
 
-## Paquete ligero
+## Añade un navegador {#browser}
 
-Los demás paquetes incluyen Chromium, que es casi todo lo que pesan. El ligero lo deja fuera y tú
-decides cuándo descargarlo (unos 207 MB). Es para Linux x86_64 y no necesita root:
+El `.deb` y el `tar.gz` ligero no llevan navegador dentro: tú eliges cuál descargar. Ejecuta esto
+una vez con tu propio usuario, sin `sudo`:
 
 ```bash
-tar -xzf nautaz-base-0.11.0-linux-x86_64.tar.gz
-nautaz-base-0.11.0-linux-x86_64/bin/nautaz update setup --yes   # instala ~/.local/bin/nautaz
-~/.local/bin/nautaz engines install chromium                    # muestra el tamaño y pregunta antes
+nautaz engines install chromium     # recomendado; unos 207 MB, muestra el tamaño y pregunta antes
+nautaz engines install firefox      # opcional; unos 94 MB
 ```
 
-También puedes instalarlo desde la ventana, en **Ajustes › Motores web**. Hasta entonces, Nautaz
-se abre y muestra tus proyectos, informes y ajustes, y lo que necesita una página responde
-`ENGINE_NOT_INSTALLED`. Al actualizar, Chromium solo se vuelve a descargar si cambió.
+También puedes hacerlo en la ventana, en **Ajustes › Motores web**. Hasta entonces, Nautaz se abre
+y muestra tus proyectos, informes y ajustes, y lo que necesita una página responde
+`ENGINE_NOT_INSTALLED`. Cada usuario del equipo instala el suyo. Al actualizar, solo se vuelve a
+descargar lo que cambió.
 
-En Ubuntu 24.04 o posterior, de momento mejor el `.deb`: el sistema restringe el sandbox de
-Chromium fuera de `/opt/nautaz`, y Nautaz nunca arranca sin él.
+- **Chromium** es el motor recomendado y lo admite todo.
+- **Firefox** es para pruebas sin ventana: se pide con `nautaz serve --engine firefox` o
+  `nautaz gherkin --engine firefox`. Admite 12 órdenes (navegar, clic, escribir, buscar, comprobar,
+  capturar…) y nunca recibe credenciales ni cookies. Se descarga de Mozilla, sin modificar.
+
+Si instalaste el `.deb` con `--no-install-recommends`, la orden nombra las bibliotecas del sistema
+que faltan.
+
+Firefox es una marca de la Mozilla Foundation en EE. UU. y otros países; Nautaz no está afiliado a
+Mozilla.
+
+## tar.gz ligero {#light-package}
+
+El mismo Nautaz que el `.deb`, para Linux x86_64 y sin root:
+
+```bash
+tar -xzf nautaz-base-0.12.0-linux-x86_64.tar.gz
+nautaz-base-0.12.0-linux-x86_64/bin/nautaz update setup --yes   # instala ~/.local/bin/nautaz
+~/.local/bin/nautaz engines install chromium
+```
+
+En Ubuntu 24.04 o posterior usa el `.deb`: el sistema restringe el sandbox de Chromium fuera de
+`/opt/nautaz`, y Nautaz nunca arranca Chromium sin él.
 
 ## Primer arranque: la ventana
 
@@ -161,9 +182,16 @@ nautaz update auto-check off    # deja de buscar versiones nuevas
 
 | Cómo lo instalaste | Para actualizar |
 | --- | --- |
-| `.deb` | El botón (el sistema pide tu contraseña) o `sudo nautaz update install`. `rollback` muestra la orden de `apt` que hay que ejecutar. |
+| `.deb` | El botón o `nautaz update install`, sin `sudo`: pide tu contraseña solo para sustituir el paquete. `rollback` muestra la orden de `apt` que hay que ejecutar. |
 | AppImage | El botón o `nautaz update install`. |
 | `tar.gz`, completo o ligero | Una vez: `bin/nautaz update setup`. Después, el botón o `nautaz update install`. |
+
+::: warning Actualizar el .deb desde la 0.11.0 o una anterior
+Esas versiones llevaban Chromium dentro y la nueva no. Después de actualizar, ejecuta
+`nautaz engines install chromium` una vez por cada usuario (en un servidor, añade `--yes`) o pulsa
+«Instalar Chromium» en la ventana. Tus ajustes y perfiles se conservan. En la 0.11.0 la orden de
+terminal todavía es `sudo nautaz update install`.
+:::
 
 Un servidor en marcha sigue con su versión hasta que lo reinicias. Las versiones anteriores a la
 0.11.0 no tienen actualizador: instala la 0.11.0 a mano una vez. En Windows y macOS, descarga la

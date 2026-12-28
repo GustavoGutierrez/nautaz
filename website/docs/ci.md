@@ -72,7 +72,8 @@ NAUTAZ_BIN=nautaz STAGING_URL=https://staging.example.com NAUTAZ_SECRET_PASSWORD
 It starts the fixture (or uses `STAGING_URL`), waits for `READY_PATH` to answer 2xx, runs
 `nautaz serve --headless` from a private socket folder, runs the suite with JUnit, CTRF, JSON
 and evidence reports under `QA_OUT`, and always shuts the daemon down. The workflow
-`.github/workflows/qa-example.yml` installs the released `.deb`, runs it and uploads `QA_OUT`
+`.github/workflows/qa-example.yml` installs the released `.deb` and its
+browser, runs it and uploads `QA_OUT`
 with `if: always()`.
 
 ## Run a promoted case in Playwright

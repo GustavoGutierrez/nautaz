@@ -60,10 +60,10 @@ touched without an explicit `consent` command.
 
 ## The Chromium sandbox stays on
 
-Nautaz never passes `--no-sandbox` and refuses to run as root; `nautaz-healthcheck` checks the
-sandbox. Every space has its own browser context and renderer, so spaces never share cookies or
-storage. On Ubuntu 24.04 and newer, the `.deb` installs what the sandbox needs; the AppImage
-needs unprivileged user namespaces.
+Nautaz never passes `--no-sandbox` and refuses to run as root; installing an engine
+tests it with its sandbox before using it. Every space has its own browser context and renderer, so spaces never share cookies or
+storage. On Ubuntu 24.04 and newer, the `.deb` installs the system permission that the
+sandbox of Chromium and Firefox needs; the AppImage needs unprivileged user namespaces.
 
 ## Not supported yet
 

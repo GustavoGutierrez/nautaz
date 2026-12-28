@@ -30,6 +30,8 @@ NAUTAZ_LOG=info nautaz serve --headless  # logs to stderr; stdout stays JSON
 | `DISPLAY_REQUIRED` | Display mode without `DISPLAY`. | Use `--headless` or `serve`. |
 | `PROFILE_BUSY` | A persistent profile or a QA profile is already open elsewhere. | Close that space or process, or use another profile. |
 | `UNSUPPORTED_PLATFORM` | The window on macOS. | Use `serve` and the CLI or MCP. |
+| `ENGINE_NOT_INSTALLED` | The `.deb` and the light `tar.gz` have no browser inside. | Run the command in the error, `nautaz engines install chromium`, without `sudo`. |
+| `ENGINE_SANDBOX_UNAVAILABLE` | The system does not let Chromium create its sandbox. | On Ubuntu 24.04 and newer, use the `.deb`. |
 | `ENGINE_UNAVAILABLE` | A build without the browser engine. | Install a release package, or build with `--features cef-engine`. |
 
 ## Finding and acting on elements

@@ -172,8 +172,9 @@ the controller none of your data.
   on your computer (only for the domains you choose; values are never printed in outputs) and the
   encrypted state files, whose key is kept in the operating system's keyring.
 - **Network traffic on your initiative:** the pages you or your agent open; CrUX queries to
-  Google with your own API key (`NAUTAZ_CRUX_API_KEY`), if you use them; and the updates or the
-  Chromium engine you ask it to download from GitHub.
+  Google with your own API key (`NAUTAZ_CRUX_API_KEY`), if you use them; the updates or the
+  Chromium engine you ask it to download from GitHub; and Firefox, if you ask for it, which is
+  downloaded from Mozilla (`archive.mozilla.org`).
 - **One automatic request, which you can turn off:** since version 0.11.0, when it starts and once
   a day, Nautaz downloads the file `https://nautaz.dev/latest.json` to see whether there is a new
   version. The request carries no identifier, no version number and nothing about you or your use;
@@ -329,4 +330,4 @@ This policy is published in Spanish and English. The Spanish version prevails.
 
 ---
 
-**Version 1.2** · Effective from the release of Nautaz Browser 0.11.0, which adds the update check (version 1.1: 9 December 2026).
+**Version 1.3** · Effective from the release of Nautaz Browser 0.12.0, which adds the optional download of Firefox from Mozilla (version 1.2: release of 0.11.0, the update check; version 1.1: 9 December 2026).

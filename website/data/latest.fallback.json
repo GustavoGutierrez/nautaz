@@ -1,13 +1,13 @@
 {
   "schema": "nautaz.latest/v1",
   "product": "nautaz",
-  "version": "0.11.0",
-  "tag": "v0.11.0",
-  "published": "2026-12-28T06:14:01Z",
+  "version": "0.12.0",
+  "tag": "v0.12.0",
+  "published": "2026-12-28T20:42:27Z",
   "notes": {
-    "release": "https://github.com/GustavoGutierrez/nautaz/releases/tag/v0.11.0",
-    "en": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.md#0110---2026-12-27",
-    "es": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.es.md#0110---2026-12-27"
+    "release": "https://github.com/GustavoGutierrez/nautaz/releases/tag/v0.12.0",
+    "en": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.md#0120---2026-12-28",
+    "es": "https://github.com/GustavoGutierrez/nautaz/blob/main/CHANGELOG.es.md#0120---2026-12-28"
   },
   "page": "https://nautaz.dev/#download",
   "platforms": {
@@ -31,10 +31,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "deb",
-      "name": "nautaz_0.11.0_amd64.deb",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.11.0/nautaz_0.11.0_amd64.deb",
-      "size": 206581800,
-      "sha256": "f1185a80dbe6629d8e6091a6ec09478b13ad8ea76d373389edf4780650611255",
+      "name": "nautaz_0.12.0_amd64.deb",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.12.0/nautaz_0.12.0_amd64.deb",
+      "size": 18596904,
+      "sha256": "a1fd9713439c5eb5b9f975afd7b34431078a01167a7d643f68bd7f41393fc9b6",
       "recommended": true,
       "status": "stable"
     },
@@ -43,10 +43,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "appimage",
-      "name": "nautaz-0.11.0-x86_64.AppImage",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.11.0/nautaz-0.11.0-x86_64.AppImage",
-      "size": 191490552,
-      "sha256": "2262dffd4cb5da86d08c960e4776dc03667ecf964c3f816ec19296fc8942b2bd",
+      "name": "nautaz-0.12.0-x86_64.AppImage",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.12.0/nautaz-0.12.0-x86_64.AppImage",
+      "size": 191556088,
+      "sha256": "7716d99dde367d81b50264241c95072f02b84b35ef77f5530b839e84b4497eaa",
       "recommended": false,
       "status": "stable"
     },
@@ -55,10 +55,10 @@
       "os": "linux",
       "arch": "x86_64",
       "kind": "tar.gz",
-      "name": "nautaz-0.11.0-linux-x86_64.tar.gz",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.11.0/nautaz-0.11.0-linux-x86_64.tar.gz",
-      "size": 206828092,
-      "sha256": "7e8d530fe13fd61a342d6bbc14afdfc86f3aa96cc4ef964bb052eb607e115882",
+      "name": "nautaz-0.12.0-linux-x86_64.tar.gz",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.12.0/nautaz-0.12.0-linux-x86_64.tar.gz",
+      "size": 206913804,
+      "sha256": "bf318d7eca4a689f1826f7c1d1f1a85542f6be06827de13bff55d14d5c045506",
       "recommended": false,
       "status": "stable"
     },
@@ -67,10 +67,10 @@
       "os": "windows",
       "arch": "x86_64",
       "kind": "setup",
-      "name": "Nautaz-0.11.0-Setup-x64.exe",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.11.0/Nautaz-0.11.0-Setup-x64.exe",
-      "size": 151210825,
-      "sha256": "ce6cb5cd75b908103f7b7aeaefae891a904d59119ebd1abc8c6fd312d518a977",
+      "name": "Nautaz-0.12.0-Setup-x64.exe",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.12.0/Nautaz-0.12.0-Setup-x64.exe",
+      "size": 151307396,
+      "sha256": "375bfa2303db92185e1f7ef0bcf2468798e119172fb38b572c2ea8d6cfba3475",
       "recommended": true,
       "status": "stable"
     },
@@ -79,10 +79,10 @@
       "os": "windows",
       "arch": "x86_64",
       "kind": "zip",
-      "name": "nautaz-0.11.0-windows-x64.zip",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.11.0/nautaz-0.11.0-windows-x64.zip",
-      "size": 226753869,
-      "sha256": "0adc404b944f05c13c312aa45abfaab5756f5b29dc85bdea0bab054cb0160008",
+      "name": "nautaz-0.12.0-windows-x64.zip",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.12.0/nautaz-0.12.0-windows-x64.zip",
+      "size": 226791207,
+      "sha256": "0a7032124fe3d714e8cfc8224c6161046ee9d38b74dcefda7d88ba2fba8c67f4",
       "recommended": false,
       "status": "stable"
     },
@@ -91,10 +91,10 @@
       "os": "macos",
       "arch": "arm64",
       "kind": "dmg",
-      "name": "Nautaz-0.11.0-macos-arm64.dmg",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.11.0/Nautaz-0.11.0-macos-arm64.dmg",
-      "size": 285304966,
-      "sha256": "c542c6840c58e46967857e2a874fb3b539c5006f0f8fc88a332c2542024d57eb",
+      "name": "Nautaz-0.12.0-macos-arm64.dmg",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.12.0/Nautaz-0.12.0-macos-arm64.dmg",
+      "size": 284590946,
+      "sha256": "4159f9937570adcb65dd611d254d23873bbb499dfaf91f8956dab48bdf763341",
       "recommended": true,
       "status": "preview"
     }
@@ -103,18 +103,18 @@
     {
       "id": "sbom",
       "kind": "cyclonedx",
-      "name": "nautaz-0.11.0-sbom.cdx.json",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.11.0/nautaz-0.11.0-sbom.cdx.json",
-      "size": 267560,
-      "sha256": "4330c574e6b473e6408c3ddcdc73db89ca0a86a202493cde8cd811d1f1779062"
+      "name": "nautaz-0.12.0-sbom.cdx.json",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.12.0/nautaz-0.12.0-sbom.cdx.json",
+      "size": 269770,
+      "sha256": "715954e13bc35fd5bf06d88fd8957978138ed219645664af27abad63d8bc6cbb"
     },
     {
       "id": "licenses",
       "kind": "markdown",
-      "name": "nautaz-0.11.0-THIRD_PARTY_LICENSES.md",
-      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.11.0/nautaz-0.11.0-THIRD_PARTY_LICENSES.md",
-      "size": 687318,
-      "sha256": "74753bdfe6adf624918dda6edd6ad59d132fe44e25c1e7e989d41b5b75b83195"
+      "name": "nautaz-0.12.0-THIRD_PARTY_LICENSES.md",
+      "url": "https://github.com/GustavoGutierrez/nautaz/releases/download/v0.12.0/nautaz-0.12.0-THIRD_PARTY_LICENSES.md",
+      "size": 689696,
+      "sha256": "c7d59d583d11a322692ac1b08b20f819a67e8fcd586f7ccad23a747a72350949"
     }
   ]
 }

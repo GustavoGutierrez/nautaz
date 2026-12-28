@@ -30,7 +30,7 @@ desactiva).
 | `nautaz connect`, `nautaz doctor` | Configurar y comprobar agentes ([Conectar tu agente](/es/docs/connect)). |
 | `nautaz artifacts usage\|prune` | Uso de disco y retención de capturas, grabaciones y evidencia. |
 | `nautaz update …` | Versiones nuevas, que solo se instalan cuando las apruebas ([actualizaciones](/es/docs/installation#actualizaciones)). |
-| `nautaz engines …` | Instala, comprueba o borra Chromium en el [paquete ligero](/es/docs/installation#paquete-ligero). |
+| `nautaz engines …` | Instala, comprueba o borra [Chromium y Firefox](/es/docs/installation#browser). |
 
 `cli`, `mcp` y `gherkin` nunca arrancan Chromium ni necesitan pantalla.
 

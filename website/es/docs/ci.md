@@ -76,7 +76,8 @@ NAUTAZ_BIN=nautaz STAGING_URL=https://staging.example.com NAUTAZ_SECRET_PASSWORD
 Arranca la aplicación de prueba (o usa `STAGING_URL`), espera a que `READY_PATH` responda 2xx,
 lanza `nautaz serve --headless` desde una carpeta de socket privada, ejecuta la batería con
 informes JUnit, CTRF, JSON y de evidencia en `QA_OUT` y siempre apaga el daemon. El flujo
-`.github/workflows/qa-example.yml` instala el `.deb` publicado, lo ejecuta y sube `QA_OUT` con
+`.github/workflows/qa-example.yml` instala el `.deb` publicado y su
+navegador, lo ejecuta y sube `QA_OUT` con
 `if: always()`.
 
 ## Ejecutar un caso promovido en Playwright

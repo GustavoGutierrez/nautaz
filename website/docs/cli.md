@@ -29,7 +29,7 @@ needed (`--connect-timeout SECS` or `NAUTAZ_CONNECT_TIMEOUT` changes it; `0` tur
 | `nautaz connect`, `nautaz doctor` | Configure and check agents ([Connect your agent](/docs/connect)). |
 | `nautaz artifacts usage\|prune` | Disk usage and retention of screenshots, recordings and evidence. |
 | `nautaz update …` | New versions, installed only when you approve them ([updates](/docs/installation#updates)). |
-| `nautaz engines …` | Install, check or remove Chromium in the [light package](/docs/installation#light-package). |
+| `nautaz engines …` | Install, check or remove [Chromium and Firefox](/docs/installation#browser). |
 
 `cli`, `mcp` and `gherkin` never start Chromium and never need a display.
 

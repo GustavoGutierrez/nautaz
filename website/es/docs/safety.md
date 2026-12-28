@@ -65,10 +65,10 @@ otra cosa. Los banners de consentimiento nunca se tocan sin una orden `consent` 
 
 ## El sandbox de Chromium sigue activo
 
-Nautaz nunca pasa `--no-sandbox` y se niega a ejecutarse como root; `nautaz-healthcheck` comprueba
-el sandbox. Cada espacio tiene su propio contexto de navegador y su renderizador, así que los
+Nautaz nunca pasa `--no-sandbox` y se niega a ejecutarse como root; al instalar un motor
+se prueba con su sandbox antes de usarlo. Cada espacio tiene su propio contexto de navegador y su renderizador, así que los
 espacios nunca comparten cookies ni almacenamiento. En Ubuntu 24.04 y posteriores, el `.deb`
-instala lo que necesita el sandbox; la AppImage necesita *user namespaces* sin privilegios.
+instala el permiso del sistema que necesita el sandbox de Chromium y de Firefox; la AppImage necesita *user namespaces* sin privilegios.
 
 ## Todavía no admitido
 
