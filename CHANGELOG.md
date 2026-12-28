@@ -11,6 +11,56 @@ visible changes raise the middle number and fixes raise the last one
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
+Nautaz no longer needs a browser engine to start: Chromium becomes a separate, optional and recommended package (specs 055, 056 and 057), and Nautaz tells you when there is a new version and installs it once you approve (spec 059).
+
+### Added
+
+- Light package for Linux x86_64 (specs 055 and 057): an 18.6 MB download with the window, the
+  service, the CLI and MCP, and no browser engine. Without one you can still configure agents,
+  manage projects, read earlier reports and manage engines; whatever needs a page answers
+  `ENGINE_NOT_INSTALLED`. The full packages stay as they were.
+- Chromium as its own signed package (specs 055 and 056): `nautaz engines
+  list|install|verify|rollback|remove|default` and "Settings › Web engines". Every file is checked
+  and a real page is opened before the engine is used. Updating Nautaz downloads about 43 MB, not
+  the whole of Chromium again.
+- Updates with your approval (spec 059): a card in the window, and `nautaz update
+  check|install|rollback` on a server without a screen. Works for the `.deb`, the AppImage and the
+  installations made with `nautaz update setup`. Agents can see that there is a new version, but
+  neither MCP nor the socket can approve it. Turn the daily check off in "Settings › Updates" or
+  with `nautaz update auto-check off`.
+- "Home", "Projects" and "Reports" in the window (spec 057), with `nautaz projects` and `nautaz
+  reports` in the CLI: register projects, run them, cancel a run and read earlier results, also
+  without an engine installed.
+- One engine per space (specs 047 and 056): `serve --engine`, `NAUTAZ_ENGINE`, `gherkin --engine`
+  and `engine` in MCP `workspace create`. A missing engine is an error, never replaced by another.
+  Chromium is the only engine available in this version.
+- `capabilities`, reports and visual baselines say which engine and version they were made with.
+
+### Changed
+
+- Nautaz contacts nautaz.dev when it starts and once a day to look for a new version. The request
+  carries no identifier and no version number (privacy policy, section 8).
+- `gherkin` checks that the engine is there before it starts and ends with exit code 3 if not.
+- `click` answers once the page has confirmed that it got the click (`received`), and with
+  `INPUT_NOT_RECEIVED` if it does not in 2 s. It is never sent twice (spec 058).
+- Paused and revoked agents stay so after Nautaz restarts, until you resume them (spec 058).
+
+### Fixed
+
+- The first click after a page loads could be lost, above all on a busy computer, and
+  `focus.after` could come back empty (spec 058).
+- The window could close by itself when Chromium sampled the stack of a running command.
+- `PROFILE_BUSY` and `SOCKET_BUSY` could appear for a moment after closing Nautaz.
+- The service could take long to exit with a busy disk, and the window answers `capabilities` at
+  once while another command is waiting.
+
+### Notes
+
+- 0.10.0 and earlier cannot update themselves: install 0.11.0 by hand once.
+- On Windows and macOS, Nautaz tells you about a new version and opens the download page.
+
 ## [0.10.0] - 2026-12-11
 
 Performance insights, source-mapped errors and heap snapshots (spec 051), a credential vault with sign-in by name (spec 052), handing control to a person with named spaces (spec 053), and an agent activity glow over each controlled space in the window (spec 054).

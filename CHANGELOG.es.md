@@ -11,6 +11,59 @@ los cambios visibles suben el número del medio y las correcciones el último
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
+Nautaz ya no necesita un motor de navegador para arrancar: Chromium pasa a ser un paquete aparte, opcional y recomendado (specs 055, 056 y 057), y Nautaz avisa cuando hay una versión nueva y la instala cuando la apruebas (spec 059).
+
+### Añadido
+
+- Paquete ligero para Linux x86_64 (specs 055 y 057): una descarga de 18,6 MB con la ventana, el
+  servicio, la CLI y MCP, sin motor de navegador. Sin motor se pueden configurar agentes,
+  gestionar proyectos, consultar informes anteriores y administrar motores; lo que necesita una
+  página responde `ENGINE_NOT_INSTALLED`. Los paquetes completos siguen igual.
+- Chromium como paquete propio y firmado (specs 055 y 056): `nautaz engines
+  list|install|verify|rollback|remove|default` y «Ajustes › Motores web». Se comprueba cada archivo
+  y se abre una página real antes de usar el motor. Actualizar Nautaz descarga unos 43 MB, no todo
+  Chromium otra vez.
+- Actualizaciones con tu aprobación (spec 059): una tarjeta en la ventana, y `nautaz update
+  check|install|rollback` en un servidor sin pantalla. Funciona con el `.deb`, el AppImage y las
+  instalaciones hechas con `nautaz update setup`. Los agentes pueden ver que hay una versión nueva,
+  pero ni MCP ni el socket pueden aprobarla. La búsqueda diaria se desactiva en «Ajustes ›
+  Actualizaciones» o con `nautaz update auto-check off`.
+- «Inicio», «Proyectos» e «Informes» en la ventana (spec 057), con `nautaz projects` y `nautaz
+  reports` en la CLI: registrar proyectos, ejecutarlos, cancelar una ejecución y consultar
+  resultados anteriores, también sin motor instalado.
+- Un motor por espacio (specs 047 y 056): `serve --engine`, `NAUTAZ_ENGINE`, `gherkin --engine` y
+  `engine` en `workspace create` de MCP. Un motor que falta es un error, nunca se sustituye por
+  otro. Chromium es el único motor disponible en esta versión.
+- `capabilities`, los informes y las referencias visuales indican con qué motor y versión se
+  hicieron.
+
+### Cambiado
+
+- Nautaz consulta nautaz.dev al arrancar y una vez al día para buscar una versión nueva. La
+  petición no lleva identificadores ni el número de versión (política de privacidad, sección 8).
+- `gherkin` comprueba que el motor existe antes de empezar y, si falta, termina con salida 3.
+- `click` responde cuando la página ha confirmado que recibió el clic (`received`), y con
+  `INPUT_NOT_RECEIVED` si no lo hace en 2 s. Nunca se envía dos veces (spec 058).
+- Los agentes pausados y revocados siguen así tras reiniciar Nautaz, hasta que los reanudes
+  (spec 058).
+
+### Corregido
+
+- El primer clic tras cargar una página podía perderse, sobre todo con el equipo cargado, y
+  `focus.after` podía llegar vacío (spec 058).
+- La ventana podía cerrarse sola cuando Chromium tomaba una muestra de la pila de una orden en
+  curso.
+- `PROFILE_BUSY` y `SOCKET_BUSY` podían aparecer un momento después de cerrar Nautaz.
+- El servicio podía tardar en terminar con el disco ocupado, y la ventana responde a
+  `capabilities` al momento aunque otra orden esté esperando.
+
+### Notas
+
+- La 0.10.0 y las anteriores no se actualizan solas: instala la 0.11.0 a mano una vez.
+- En Windows y macOS, Nautaz avisa de la versión nueva y abre la página de descarga.
+
 ## [0.10.0] - 2026-12-11
 
 Insights de rendimiento, errores con source maps y heap snapshots (spec 051), bóveda de credenciales con inicio de sesión por nombre (spec 052), ceder el control a una persona con espacios con nombre (spec 053) y un brillo de actividad del agente sobre cada espacio controlado en la ventana (spec 054).
