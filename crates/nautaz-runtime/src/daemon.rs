@@ -387,9 +387,12 @@ pub fn answer_socket_request<E: BrowserEngine>(
 }
 
 /// Serve the engine over a bound [`Listener`] (Unix socket or Windows named pipe).
-pub fn serve<E: BrowserEngine, L: Listener>(
+/// `socket_file` goes as soon as nobody answers there: what follows may end the process without
+/// running destructors (spec 058, C26), and a socket left behind is `SOCKET_STALE` for the next.
+pub fn serve<E: BrowserEngine, L: Listener, F>(
     mut engine: E,
     listener: L,
+    socket_file: F,
     cancel: Arc<CancelRegistry>,
     on_shutdown: impl FnOnce(),
 ) {
@@ -414,6 +417,7 @@ pub fn serve<E: BrowserEngine, L: Listener>(
                 tracing::error!(
                     "engine close timeout; terminate process rather than shutdown with live browser references"
                 );
+                drop(socket_file);
                 std::process::exit(1)
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -444,6 +448,7 @@ pub fn serve<E: BrowserEngine, L: Listener>(
         }
     }
     listener.stop();
+    drop(socket_file);
     drop(engine);
     on_shutdown();
 }
@@ -561,7 +566,7 @@ mod tests {
     use super::*;
     use crate::engine::FakeEngine;
     #[cfg(any(unix, windows))]
-    use crate::transport::{SocketFile, bind_socket};
+    use crate::transport::bind_socket;
     use serde_json::json;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -642,11 +647,18 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
-    fn start_daemon(engine: FakeEngine, path: &Path) -> (std::thread::JoinHandle<()>, SocketFile) {
+    fn start_daemon(engine: FakeEngine, path: &Path) -> std::thread::JoinHandle<()> {
         let cancel = Arc::new(CancelRegistry::new());
         let (listener, socket_file) = bind_socket(path).unwrap();
-        let handle = std::thread::spawn(move || serve(engine, listener, cancel, || {}));
-        (handle, socket_file)
+        #[cfg(unix)]
+        let socket = path.to_owned();
+        std::thread::spawn(move || {
+            serve(engine, listener, socket_file, cancel, || {
+                // C26: the teardown may never return.
+                #[cfg(unix)]
+                assert!(!socket.exists());
+            })
+        })
     }
 
     #[cfg(any(unix, windows))]
@@ -664,7 +676,7 @@ mod tests {
             Command::Shutdown => Ok(json!({"closing": true})),
             _ => Err(CommandError::new("UNEXPECTED", "unexpected command")),
         });
-        let (handle, socket) = start_daemon(engine, &path);
+        let handle = start_daemon(engine, &path);
 
         let reply = request(&path, r#"{"id":"1","method":"capabilities"}"#);
         assert_eq!(reply["ok"].as_bool(), Some(true));
@@ -674,7 +686,6 @@ mod tests {
         assert_eq!(reply["ok"].as_bool(), Some(true));
 
         handle.join().unwrap();
-        drop(socket);
     }
 
     #[cfg(any(unix, windows))]
@@ -682,7 +693,7 @@ mod tests {
     fn daemon_rejects_invalid_json_without_dying() {
         let path = temp_socket("invalid");
         let engine = FakeEngine::new(|_| Ok(json!({})));
-        let (handle, socket) = start_daemon(engine, &path);
+        let handle = start_daemon(engine, &path);
 
         let reply = request(&path, "{not json");
         assert_eq!(reply["id"], "invalid");
@@ -690,7 +701,6 @@ mod tests {
 
         let _ = request(&path, r#"{"id":"2","method":"shutdown"}"#);
         handle.join().unwrap();
-        drop(socket);
     }
 
     #[cfg(any(unix, windows))]
@@ -702,7 +712,7 @@ mod tests {
             Command::Shutdown => Ok(json!({})),
             _ => Ok(json!({})),
         });
-        let (handle, socket) = start_daemon(engine, &path);
+        let handle = start_daemon(engine, &path);
 
         let reply = request(
             &path,
@@ -713,7 +723,6 @@ mod tests {
 
         let _ = request(&path, r#"{"id":"2","method":"shutdown"}"#);
         handle.join().unwrap();
-        drop(socket);
     }
 
     /// Spec 009 (desktop window): the UI thread owns the engine and drains the listener
@@ -789,7 +798,7 @@ mod tests {
             Command::Shutdown => Ok(json!({})),
             _ => Ok(json!({})),
         });
-        let (handle, socket) = start_daemon(engine, &path);
+        let handle = start_daemon(engine, &path);
 
         let snapshot_path = path.clone();
         let snapshot = std::thread::spawn(move || {
@@ -817,6 +826,5 @@ mod tests {
 
         let _ = request(&path, r#"{"id":"3","method":"shutdown"}"#);
         handle.join().unwrap();
-        drop(socket);
     }
 }

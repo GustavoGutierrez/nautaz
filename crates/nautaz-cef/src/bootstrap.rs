@@ -387,10 +387,9 @@ use `nautaz serve` or `--service`."
         let engine = nautaz_runtime::router::wrap(Box::new(engine), Some(embedded), cancel.clone());
         if let Some(listener) = listener {
             let window = serde_json::json!({"present": false, "control": "socket"});
-            serve(host(engine, window), listener, cancel, || {
+            serve(host(engine, window), listener, socket_file, cancel, || {
                 watched_shutdown("serve", profile.disposable())
             });
-            drop(socket_file);
             finish_profile(profile);
             return Ok(());
         }
