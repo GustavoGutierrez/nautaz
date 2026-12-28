@@ -291,6 +291,12 @@ def main():
         waiter.start()
         time.sleep(1.0)
         started = time.monotonic()
+        during = cli("capabilities")
+        during_s = time.monotonic() - started
+        r.check(f"C20 capabilities answers while a command waits ({during_s:.2f} s)",
+                during.get("ok") and during["result"].get("window", {}).get("present") is True
+                and during_s < 1.0 and "reply" not in holder, during)
+        started = time.monotonic()
         cancelled = cli("cancel", {"space": space, "reason": "e2e"})
         cancel_s = time.monotonic() - started
         r.check("W3 cancel answered by the listener", cancelled.get("ok"), cancelled)

@@ -291,6 +291,30 @@ def main():
         sup({"profiles": {"action": "delete", "name": "qa-shop"}})
         gone = wait_for(lambda: (lambda x: x if not x["profiles"] else None)(sup()["result"]), 10)
         r.check("W4 delete from the section", gone is not None, sup()["result"])
+
+        # W5 (spec 058, C6) what the person stopped outlives a restart of the window.
+        nav = lambda who: tagged(app.sock, "status", {"space": "none"}, who).get("error", {}).get("code")
+        D = {"id": "mcp-d1", "kind": "mcp", "name": "cursor", "version": "1"}
+        nav(D)
+        sup({"connection": {"id": "mcp-d1", "action": "revoke"}})
+        app.stop()
+        app = App(binary, work, env, window=True, monitor=options.monitor)
+        r.check("W5 the window opens again", app.wait_ready())
+        wid = own_window(app.process.pid) if shots else None
+        settings("dark", "es")
+        row = {c["id"]: c for c in sup()["result"]["connections"]}.get("mcp-d1", {})
+        r.check("W5 the revoked agent is listed before it comes back, with Reanudar",
+                row.get("state") == "revoked" and row.get("actions") == ["resume"]
+                and "antes de reiniciar" in (row.get("notice") or ""), row)
+        D2 = dict(D, id="mcp-d2")
+        r.check("W5 its new session is refused", nav(D2) == "CONNECTION_REVOKED", nav(D2))
+        view({"prefs": {"open": True, "section": "agents"}})
+        view({"prefs": {"reveal": "agents"}})
+        capture("058-agents-earlier-run-dark-es.png")
+        settings("light", "en")
+        capture("058-agents-earlier-run-light-en.png")
+        sup({"connection": {"id": "mcp-d2", "action": "resume"}})
+        r.check("W5 Reanudar gives access back", nav(D2) not in ("CONNECTION_REVOKED", "CONNECTION_PAUSED"), nav(D2))
     finally:
         app.stop()
         server.shutdown()

@@ -102,7 +102,7 @@ def main():
         sys.exit("run as a normal user")
     work = pathlib.Path(tempfile.mkdtemp(prefix="nautaz-e2e-update-"))
     os.chmod(work, 0o700)
-    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "LD_LIBRARY_PATH")}
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "LD_LIBRARY_PATH")} | {"NAUTAZ_NO_UPDATE_CHECK": "1"}
     env["TMPDIR"] = str(work)
     try:
         source = work / "source"

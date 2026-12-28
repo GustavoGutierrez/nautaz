@@ -44,6 +44,9 @@ import threading
 import time
 import zlib
 
+# Spec 059: no E2E looks for updates by itself.
+os.environ.setdefault("NAUTAZ_NO_UPDATE_CHECK", "1")
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FONT = ROOT / "docs/manual-marca/assets/Manrope-Bold.ttf"
 NOTE = "NOTE-OVERLAY-7Q"

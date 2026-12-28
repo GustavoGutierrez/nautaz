@@ -20,6 +20,9 @@ import threading
 import time
 import urllib.parse
 
+# Spec 059: no E2E looks for updates by itself, packages included; its own tests ask for it.
+os.environ.setdefault("NAUTAZ_NO_UPDATE_CHECK", "1")
+
 
 def wait_until(fn, timeout=15.0, interval=0.05):
     end = time.monotonic() + timeout
