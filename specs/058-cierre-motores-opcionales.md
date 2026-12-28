@@ -77,6 +77,8 @@ El primer clic de un proceso recién arrancado tarda ahora unos 290 ms, lo que C
 
 **Corrección.** `file_lock.rs` libera el bloqueo de forma explícita, para todas las copias, en los perfiles y en los perfiles de QA; el socket se cierra con `shutdown`. Dos pruebas detienen un hijo justo entre `fork` y `exec` y fallaban siempre antes. Resultado: de 5 fallos en 100 ejecuciones a **0 en 200**.
 
+**Ampliado (2026-12-28).** El CI de la 0.11.0 falló una vez por la misma causa en la comprobación de salud de los motores. El bloqueo se libera ahora de forma explícita también en la carpeta de motores (`store::Lock`), en esa comprobación y en las descargas de la actualización. Una copia del descriptor lo reproduce siempre en las pruebas, que fallan sin el arreglo.
+
 ### C6 — Pausas y revocaciones entre arranques
 
 Se guardan en `<config>/agent-stops.json` (0600, escritura atómica, con bloqueo entre procesos, 64 agentes como máximo y conservando los campos desconocidos), en la ventana y en `serve`.

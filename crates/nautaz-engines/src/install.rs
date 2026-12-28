@@ -382,7 +382,7 @@ pub fn align(store: &Store, engine: &str, host: &Host) -> Result<bool> {
     Ok(true)
 }
 
-fn lock(store: &Store, env: &mut Environment<'_>) -> Result<File> {
+fn lock(store: &Store, env: &mut Environment<'_>) -> Result<store::Lock> {
     store.lock(&mut || {
         (env.progress)(
             Phase::Waiting,
@@ -515,7 +515,7 @@ fn place(from: &Path, to: &Path, lock: &Path, what: &str) -> Result<()> {
     files::sync_dir(parent).map_err(|error| io_error("sync", parent, error))
 }
 
-fn free_to_replace(lock: &Path, what: &str) -> Result<Option<File>> {
+fn free_to_replace(lock: &Path, what: &str) -> Result<Option<store::Lock>> {
     // Without its descriptor nothing can be running a build through Nautaz.
     if fs::symlink_metadata(lock).is_err() {
         return Ok(None);

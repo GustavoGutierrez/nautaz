@@ -1,6 +1,7 @@
 //! Spec 059 (A09): the private folder of the downloads.
 
 use super::{Progress, Step, cut};
+use nautaz_runtime::file_lock::FileLock;
 use nautaz_update::artifact::verify_artifact;
 use nautaz_update::fetch::Fetch;
 use nautaz_update::release::RemoteFile;
@@ -45,7 +46,7 @@ fn private(dir: &Path) -> Result<()> {
 /// One download or install at a time; the lock goes away with the process.
 pub struct Downloads {
     dir: PathBuf,
-    _lock: File,
+    _lock: FileLock,
 }
 
 impl Downloads {
@@ -62,7 +63,7 @@ impl Downloads {
             .write(true)
             .open(&path)
             .map_err(|error| io("open", &path, error))?;
-        lock.try_lock().map_err(|_| {
+        let lock = FileLock::try_new(lock).ok().flatten().ok_or_else(|| {
             UpdateError::new("UPDATE_BUSY", "another update of this user is in progress")
         })?;
         for entry in fs::read_dir(cache).into_iter().flatten().flatten() {

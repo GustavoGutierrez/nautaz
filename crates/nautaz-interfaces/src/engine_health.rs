@@ -10,6 +10,7 @@ use nautaz_protocol::{CommandError, EngineDefaults, EngineIdentity, EngineName};
 use nautaz_runtime::cancel::CancelRegistry;
 use nautaz_runtime::engine::BrowserEngine;
 use nautaz_runtime::executor::{ExecutorSource, Launch};
+use nautaz_runtime::file_lock::FileLock;
 use nautaz_runtime::no_engine::NoEngine;
 use nautaz_runtime::router::EngineRouter;
 use serde_json::{Value, json};
@@ -58,7 +59,7 @@ fn failed(phase: &str, why: impl std::fmt::Display) -> CommandError {
 /// leaves it behind, and the next one deletes it.
 struct RuntimeDir {
     path: PathBuf,
-    lock: File,
+    lock: FileLock,
 }
 
 const RUNTIME_DIR_PREFIX: &str = "nautaz-eh-";
@@ -95,19 +96,12 @@ impl Drop for RuntimeDir {
 }
 
 /// The exclusive lock of a folder; `None` if somebody has it. Never through a link.
-fn lock_folder(path: &Path) -> io::Result<Option<File>> {
+fn lock_folder(path: &Path) -> io::Result<Option<FileLock>> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)?;
-    // SAFETY: plain syscall on a descriptor that `file` keeps open.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(Some(file));
-    }
-    match io::Error::last_os_error() {
-        error if error.raw_os_error() == Some(libc::EWOULDBLOCK) => Ok(None),
-        error => Err(error),
-    }
+    FileLock::try_new(file)
 }
 
 /// Deletes the folders of checks that were killed: named and created as [`RuntimeDir`] does,
@@ -126,8 +120,8 @@ fn delete_stale(root: &Path) {
         let gone = unsafe { libc::kill(pid, 0) } == -1
             && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
         if gone
-            && let Ok(Some(lock)) = lock_folder(&entry.path())
-            && let Ok(metadata) = lock.metadata()
+            && let Ok(Some(mut lock)) = lock_folder(&entry.path())
+            && let Ok(metadata) = lock.file().metadata()
             // SAFETY: always succeeds, touches no memory.
             && metadata.uid() == unsafe { libc::geteuid() }
             && metadata.mode() & 0o7777 == 0o700
@@ -499,7 +493,9 @@ mod tests {
         let stale = make(format!("nautaz-eh-{dead}-0"), 0o700);
         // Its installer was killed but something it started still runs there.
         let held = make(format!("nautaz-eh-{dead}-1"), 0o700);
-        let holder = lock_folder(&held).unwrap().unwrap();
+        let mut holder = lock_folder(&held).unwrap().unwrap();
+        // What a child between `fork` and `exec` has (spec 058, C1).
+        let _copy = holder.file().try_clone().unwrap();
         let target = make("target".into(), 0o700);
         let link = root.join(format!("nautaz-eh-{dead}-2"));
         std::os::unix::fs::symlink(&target, &link).unwrap();

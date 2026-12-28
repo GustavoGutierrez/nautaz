@@ -27,6 +27,13 @@ impl FileLock {
     }
 }
 
+#[cfg(unix)]
+impl std::os::fd::AsRawFd for FileLock {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
 impl Drop for FileLock {
     fn drop(&mut self) {
         let _ = self.0.unlock();

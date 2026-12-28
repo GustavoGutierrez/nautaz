@@ -96,6 +96,21 @@ fn e05_a_path_the_loader_would_split_is_refused() {
     assert_eq!(Store::create(&root).unwrap_err().code, "INVALID_ARGUMENT");
 }
 
+/// Spec 058 (C1): a child between `fork` and `exec` keeps a copy of the descriptor.
+#[test]
+fn c1_a_dropped_lock_is_free_while_a_copy_of_its_descriptor_is_open() {
+    let temp = Temp::new("copies");
+    let path = temp.0.join("engine.json");
+    std::fs::write(&path, "{}").unwrap();
+    let lease = lock_shared(&path).unwrap().unwrap();
+    let _copy = lease.0.try_clone().unwrap();
+    drop(lease);
+    let removing = lock_exclusive(&path).unwrap().expect("free");
+    let _copy = removing.0.try_clone().unwrap();
+    drop(removing);
+    assert!(lock_shared(&path).unwrap().is_some());
+}
+
 #[test]
 fn m12_leases_exclude_removal_and_die_with_their_holder() {
     let temp = Temp::new("lease");

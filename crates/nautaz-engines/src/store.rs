@@ -285,12 +285,12 @@ impl Store {
                 .map(|part| self.component_dir(&part.id())),
         );
         let locks = paths.iter().map(|path| lock_shared(path));
-        let locks: Option<Vec<File>> = locks.collect::<Result<_>>()?;
+        let locks: Option<Vec<Lock>> = locks.collect::<Result<_>>()?;
         Ok(locks.map(Lease))
     }
 
     /// Waits for the management lock: one install or remove at a time.
-    pub fn lock(&self, waiting: &mut dyn FnMut()) -> Result<File> {
+    pub fn lock(&self, waiting: &mut dyn FnMut()) -> Result<Lock> {
         let path = self.root.join(".lock");
         let failed = |error| io_error("lock", &path, error);
         let file = std::fs::OpenOptions::new()
@@ -303,40 +303,53 @@ impl Store {
             waiting();
             flock(&file, libc::LOCK_EX).map_err(failed)?;
         }
-        Ok(file)
+        Ok(Lock(file))
+    }
+}
+
+/// A `flock` released on drop. Closing the descriptor is not enough: a child process between
+/// `fork` and `exec` has a copy, which would keep it locked until it runs its program
+/// (spec 058, C1). `execve` drops nothing, so a lease handed over to the engine stays.
+#[derive(Debug)]
+pub struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = flock(&self.0, libc::LOCK_UN);
     }
 }
 
 /// Shared locks that keep a build and its components from being deleted.
 #[derive(Debug)]
-pub struct Lease(Vec<File>);
+pub struct Lease(Vec<Lock>);
 
 impl Lease {
     pub fn fds(&self) -> Vec<RawFd> {
-        self.0.iter().map(AsRawFd::as_raw_fd).collect()
+        self.0.iter().map(|lock| lock.0.as_raw_fd()).collect()
     }
 }
 
 /// `None` while someone holds the exclusive lock.
-pub fn lock_shared(path: &Path) -> Result<Option<File>> {
+pub fn lock_shared(path: &Path) -> Result<Option<Lock>> {
     lock_path(path, libc::LOCK_SH)
 }
 
 /// The lock needed to delete `path`; `None` while an engine is using it.
-pub fn lock_exclusive(path: &Path) -> Result<Option<File>> {
+pub fn lock_exclusive(path: &Path) -> Result<Option<Lock>> {
     lock_path(path, libc::LOCK_EX)
 }
 
-fn lock_path(path: &Path, operation: libc::c_int) -> Result<Option<File>> {
+fn lock_path(path: &Path, operation: libc::c_int) -> Result<Option<Lock>> {
     let failed = |error| io_error("lock", path, error);
     let file = File::open(path).map_err(failed)?;
     if !flock(&file, operation | libc::LOCK_NB).map_err(failed)? {
         return Ok(None);
     }
+    let lock = Lock(file);
     // Replaced between opening and locking it: the lock is on what is no longer there.
-    let (locked, current) = (file.metadata().map_err(failed)?, stat(path)?);
+    let (locked, current) = (lock.0.metadata().map_err(failed)?, stat(path)?);
     let same = (locked.dev(), locked.ino()) == (current.dev(), current.ino());
-    Ok(same.then_some(file))
+    Ok(same.then_some(lock))
 }
 
 /// `false` when `LOCK_NB` found the lock taken.
