@@ -119,22 +119,24 @@ class Publisher:
         version, = {json.loads(engine.read_text())["nautazVersion"] for engine in engines}
         folder = self.work / f"release-{version}"
         folder.mkdir()
+        # In the release workflow `packages` has the real AppImage: the stand-in never replaces it
+        # there, nor is it written through a link to it.
+        image = f"nautaz-{version}-x86_64.AppImage"
         for path in packages.iterdir():
-            if path not in engines:
+            if path not in engines and path.name not in (image, f"{image}.sha256"):
                 (folder / path.name).symlink_to(path)
         for engine in engines:
             signed = folder / engine.name.replace(".engine.json", ".signed.json")
             self.nautaz("engines", "sign", engine, "--key", f"{self.key}.key.json", "--out", signed)
-        image = folder / f"nautaz-{version}-x86_64.AppImage"
-        image.write_bytes(appimage or b"not built here")
-        image.chmod(0o755)
+        (folder / image).write_bytes(appimage or b"not built here")
+        (folder / image).chmod(0o755)
         return version, folder
 
     def unsigned(self, version, folder):
         out = self.work / f"release-{version}.unsigned.json"
         subprocess.run([sys.executable, "-B", str(ROOT / "scripts/update_manifest.py"), "build", "--version", version,
                         "--dir", str(folder), "--repo", REPO, "--published", PUBLISHED, "--min-compatible", "0.10.0",
-                        "--out", str(out)], check=True, capture_output=True)
+                        "--out", str(out)], check=True, stdout=subprocess.DEVNULL)
         return out
 
     def sign(self, shelf, version, folder, key=None, change=None):
