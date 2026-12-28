@@ -33,6 +33,26 @@ impl Drop for FileLock {
     }
 }
 
+/// How long a program that was just written may stay busy (`ETXTBSY`) before giving up.
+const BUSY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Starts a program that may have just been written: it stays "busy" while any process
+/// forked in that window still has a copy of its write handle, which clears quickly.
+pub fn spawn_written(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    let started = std::time::Instant::now();
+    loop {
+        match command.spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && started.elapsed() < BUSY_RETRY =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            spawned => return spawned,
+        }
+    }
+}
+
 /// A child process stopped between `fork` and `exec`, with a copy of every descriptor open
 /// at that moment, until it is dropped.
 #[cfg(all(test, unix))]

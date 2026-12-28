@@ -230,13 +230,13 @@ fn run(mut command: Command, timeout: Duration, what: &str) -> Result<()> {
     let output = |log: &std::fs::File| log.try_clone().map(Stdio::from);
     let outputs = output(&log).and_then(|out| Ok((out, output(&log)?)));
     let (stdout, stderr) = outputs.map_err(|error| failed(error.to_string()))?;
-    let mut child = command
+    command
         .env("NAUTAZ_NO_UPDATE_CHECK", "1")
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
-        .process_group(0)
-        .spawn()
+        .process_group(0);
+    let mut child = nautaz_runtime::file_lock::spawn_written(&mut command)
         .map_err(|error| failed(error.to_string()))?;
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -267,14 +267,17 @@ fn run(mut command: Command, timeout: Duration, what: &str) -> Result<()> {
 }
 
 /// A file without a name.
-fn tempfile() -> std::io::Result<std::fs::File> {
+pub(super) fn tempfile() -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    // The clock alone is not enough: two threads can read the same instant.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "nautaz-update-{}-{}",
+        "nautaz-update-{}-{}-{}.log",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos())
+            .map_or(0, |elapsed| elapsed.as_nanos()),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let file = std::fs::OpenOptions::new()
         .read(true)

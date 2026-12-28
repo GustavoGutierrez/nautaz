@@ -203,7 +203,8 @@ impl Engine {
                 Ok(())
             });
         }
-        let child = command.spawn().map_err(|error| failed("start", error))?;
+        let child = nautaz_runtime::file_lock::spawn_written(&mut command)
+            .map_err(|error| failed("start", error))?;
         Ok(Self {
             child,
             socket,

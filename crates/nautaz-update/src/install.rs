@@ -411,6 +411,26 @@ mod unix {
         result
     }
 
+    /// How long a program that was just written may stay busy (`ETXTBSY`) before giving up.
+    const BUSY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// Starts a program that may have just been written: it stays "busy" while any process
+    /// forked in that window still has a copy of its write handle, which clears quickly.
+    fn spawn_written(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+        let started = std::time::Instant::now();
+        loop {
+            match command.spawn() {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && started.elapsed() < BUSY_RETRY =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                spawned => return spawned,
+            }
+        }
+    }
+
     fn run_health(
         layout: &Layout,
         check: &HealthCheck,
@@ -453,7 +473,7 @@ mod unix {
             // Stdout of `nautaz update` is reserved for its JSON line.
             .stdout(stderr_stdio())
             .process_group(0);
-        let mut child = match command.spawn() {
+        let mut child = match spawn_written(&mut command) {
             Ok(child) => child,
             Err(error) => {
                 return HealthOutcome::NotRun {

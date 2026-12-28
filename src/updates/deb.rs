@@ -143,11 +143,12 @@ impl Installation {
 #[cfg_attr(not(feature = "window"), allow(dead_code))]
 pub fn send(pkexec: &Path, envelope: &[u8], package: &Path) -> Result<()> {
     let mut package = std::fs::File::open(package).map_err(failed)?;
-    let mut child = Command::new(pkexec)
+    let mut command = Command::new(pkexec);
+    command
         .args([DEB_COMMAND, "update", PRIVILEGED])
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
+        .stdout(Stdio::piped());
+    let mut child = nautaz_runtime::file_lock::spawn_written(&mut command)
         .map_err(|error| failed(format!("{}: {error}", pkexec.display())))?;
     let mut input = child.stdin.take().expect("piped");
     // It ends early if permission is not given: the exit code says why.

@@ -567,3 +567,12 @@ fn a02_a_development_build_never_checks_by_itself() {
     // This test runs from target/.
     assert!(watch::automatic(&world.this(Copy::Development)).is_some());
 }
+
+#[test]
+fn a08_logs_opened_at_the_same_time_never_collide() {
+    std::thread::scope(|scope| {
+        for _ in 0..16 {
+            scope.spawn(|| (0..500).for_each(|_| drop(install::tempfile().unwrap())));
+        }
+    });
+}
