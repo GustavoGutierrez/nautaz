@@ -297,7 +297,7 @@ def assets_from_dir(folder: Path) -> list[dict]:
     """The files of `folder` with their size and SHA-256; a `.sha256` next to a file must agree."""
     assets = []
     for path in sorted(folder.iterdir()):
-        if not path.is_file() or path.name.endswith(".sha256") or path.name == "latest.json":
+        if not path.is_file() or path.name.endswith(".sha256") or path.name in ("latest.json", "latest.signed.json"):
             continue
         digest = sha256_of(path)
         sidecar = path.with_name(path.name + ".sha256")

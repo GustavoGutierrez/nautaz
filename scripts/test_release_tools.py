@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Unit tests of release_manifest.py and release_notes.py.
+"""Unit tests of release_manifest.py, update_manifest.py and release_notes.py.
 
     python3 -B -m unittest discover -s scripts -p 'test_release_tools.py'
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import release_manifest as rm  # noqa: E402
 import release_notes as rn  # noqa: E402
+import update_manifest as um  # noqa: E402
 
 REPO = "GustavoGutierrez/nautaz"
 NOTES = {"release": "https://x/r", "en": "https://x/en", "es": "https://x/es"}
@@ -219,6 +223,86 @@ class NotesTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         for version in ("0.1.5", "0.2.0", "0.3.0"):
             rn.notes(version, REPO, root=root)
+
+
+class UpdateManifestTests(unittest.TestCase):
+    """Spec 059 (A11): the latest.signed.json that installed copies trust."""
+
+    VERSION = "0.12.0"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        for name in (f"nautaz_{self.VERSION}_amd64.deb", f"nautaz-{self.VERSION}-x86_64.AppImage"):
+            (self.dir / name).write_bytes(name.encode())
+        self.tar(f"nautaz-{self.VERSION}-linux-x86_64.tar.gz")
+        self.tar(f"nautaz-base-{self.VERSION}-linux-x86_64.tar.gz")
+        self.engine(self.VERSION)
+
+    def tar(self, name: str) -> dict:
+        with tarfile.open(self.dir / name, "w:gz") as archive:
+            member = tarfile.TarInfo("n/file")
+            member.size = 5000
+            archive.addfile(member, io.BytesIO(bytes(5000)))
+        return {"file": name, "size": (self.dir / name).stat().st_size, "sha256": rm.sha256_of(self.dir / name)}
+
+    def envelope(self, schema: str, payload: dict, key: str = "k") -> dict:
+        data = base64.b64encode(json.dumps(payload).encode()).decode()
+        return {"schema": schema, "keyId": key, "payload": data, "signature": ""}
+
+    def engine(self, version: str):
+        parts = [
+            {
+                "role": role,
+                "contentSha256": digest * 64,
+                "archive": self.tar(f"nautaz-engine-chromium-{role}.tar.gz"),
+                "files": [{"path": "a", "size": 7000}, {"path": "b", "size": 1}],
+            }
+            for role, digest in (("runtime", "a"), ("adapter", "b"))
+        ]
+        payload = {
+            "engine": "chromium",
+            "version": "154",
+            "nautazVersion": version,
+            "platform": "linux-x86_64",
+            "components": parts,
+        }
+        signed = self.envelope("nautaz.engine.signed/v1", payload)
+        path = self.dir / f"nautaz-engine-chromium-{self.VERSION}-linux-x86_64.signed.json"
+        path.write_text(json.dumps(signed))
+
+    def build(self) -> dict:
+        return um.build(self.VERSION, REPO, "2026-12-28T10:00:00Z", self.dir, NOTES, "0.11.0")
+
+    def test_every_linux_package_and_the_engine_are_listed_with_their_sizes(self):
+        release = self.build()
+        files = {file["id"]: file for file in release["files"]}
+        self.assertEqual(list(files), um.REQUIRED)
+        self.assertEqual(files["linux-base-x86_64"]["installedSize"], 5000)
+        self.assertNotIn("installedSize", files["linux-deb-x86_64"])
+        engine = release["engines"][0]
+        self.assertEqual([c["id"] for c in engine["components"]], ["runtime-" + "a" * 32, "adapter-" + "b" * 32])
+        self.assertEqual(engine["components"][0]["installedSize"], 7001)
+        self.assertEqual(um.check(release, self.dir), release)
+
+    def test_a_missing_package_or_an_engine_of_another_version_fails(self):
+        self.engine("0.11.0")
+        with self.assertRaisesRegex(rm.ManifestError, "0.11.0"):
+            self.build()
+        self.engine(self.VERSION)
+        (self.dir / f"nautaz-base-{self.VERSION}-linux-x86_64.tar.gz").unlink()
+        with self.assertRaisesRegex(rm.ManifestError, "linux-base-x86_64"):
+            self.build()
+
+    def test_check_finds_a_file_replaced_after_signing_and_another_key(self):
+        signed = self.envelope(um.SIGNED_SCHEMA, self.build())
+        um.check(signed, self.dir)
+        with self.assertRaisesRegex(rm.ManifestError, "another key"):
+            um.check({**signed, "keyId": "other"}, self.dir)
+        (self.dir / f"nautaz_{self.VERSION}_amd64.deb").write_bytes(b"x")
+        with self.assertRaisesRegex(rm.ManifestError, "amd64.deb"):
+            um.check(signed, self.dir)
 
 
 if __name__ == "__main__":
