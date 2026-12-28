@@ -1,6 +1,6 @@
 # 059 — Actualización de Nautaz con aprobación
 
-> **Estado:** in-progress — 2026-12-27 — hecha y probada en Linux x86_64 con claves y servidor de prueba, en la ventana y sin ella ([Evidencia](#evidencia-2026-12-27)). Entra en la 0.11.0. Falta firmar y publicar en CI (A11) y verificar el `latest.json` real. Cubre la publicación del canal F46 de la [048](backlog/048-seguimiento-linux-release-y-benchmark.md).
+> **Estado:** in-progress — 2026-12-27 — hecha y probada en Linux x86_64 con claves y servidor de prueba, en la ventana y sin ella ([Evidencia](#evidencia-2026-12-27)). Entra en la 0.11.0. Cubre la publicación del canal F46 de la [048](backlog/048-seguimiento-linux-release-y-benchmark.md). **A11 cumplido (2026-12-28):** la 0.11.0 y la 0.12.0 se firmaron y publicaron desde el CI, y nautaz.dev sirve su `latest.json`. Actualización real entre dos versiones publicadas: `.deb` (contenedor, `sudo`) y copia ligera gestionada con Chromium (43 MB, solo base y adaptador), con `rollback` y vuelta a la 0.12.0. Sigue sin probarse el diálogo real de `pkexec` y el AppImage real.
 
 ## Objetivo
 

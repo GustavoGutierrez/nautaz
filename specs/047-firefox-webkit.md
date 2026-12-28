@@ -1,6 +1,6 @@
 # 047 — Firefox, WebKit y Servo para pruebas entre motores
 
-> **Estado:** in-progress — 2026-12-27 — hecha la base común en Linux: enrutador, contrato del ejecutor, ejecutor de prueba, `--engine` y matriz de motores en los proyectos (detalle y evidencia en la [056](056-gestor-de-motores.md)). 2026-12-28 — fase 1 de Firefox hecha en Linux: un ejecutor propio maneja Firefox 162.0.2 sin modificar por WebDriver BiDi ([evidencia](#fase-1-de-firefox-ejecutor-bidi-2026-12-28-linux-x86_64)). Fase 2 hecha en Linux: `nautaz engines install firefox` y «Motores web» lo instalan desde Mozilla, y el release lo publica ([evidencia](#fase-2-de-firefox-instalación-y-publicación-2026-12-28-linux-x86_64)). Sin commit ni release todavía.
+> **Estado:** in-progress — 2026-12-27 — hecha la base común en Linux: enrutador, contrato del ejecutor, ejecutor de prueba, `--engine` y matriz de motores en los proyectos (detalle y evidencia en la [056](056-gestor-de-motores.md)). 2026-12-28 — fase 1 de Firefox hecha en Linux: un ejecutor propio maneja Firefox 162.0.2 sin modificar por WebDriver BiDi ([evidencia](#fase-1-de-firefox-ejecutor-bidi-2026-12-28-linux-x86_64)). Fase 2 hecha en Linux: `nautaz engines install firefox` y «Motores web» lo instalan desde Mozilla, y el release lo publica ([evidencia](#fase-2-de-firefox-instalación-y-publicación-2026-12-28-linux-x86_64)). Sin commit ni release todavía. **Publicado en la 0.12.0 (2026-12-28):** Firefox se instala desde el release firmado; quedan WebKit y Servo.
 
 ## Objetivo y alcance
 

@@ -1,6 +1,6 @@
 # 055 — Instalador ligero y motor separado
 
-> **Estado:** in-progress — 2026-12-27 — orden aprobado por el usuario; en curso el nivel 1 en Linux: hechos el ejecutable base, que ya abre su propia ventana (E15), y Chromium como paquete instalado desde un archivo local. 2026-12-28 — hecho en Linux el `.deb` ligero (E16–E18) y medido el sandbox en máquinas virtuales de Ubuntu 24.04 y 22.04 ([evidencia](#evidencia-del-deb-ligero-2026-12-28)); con ello quedan la parte (b) de la fase 0 y E09. La parte (c), el nivel 2 y D2 siguen abiertos. Sin publicar.
+> **Estado:** in-progress — 2026-12-27 — orden aprobado por el usuario; en curso el nivel 1 en Linux: hechos el ejecutable base, que ya abre su propia ventana (E15), y Chromium como paquete instalado desde un archivo local. 2026-12-28 — hecho en Linux el `.deb` ligero (E16–E18) y medido el sandbox en máquinas virtuales de Ubuntu 24.04 y 22.04 ([evidencia](#evidencia-del-deb-ligero-2026-12-28)); con ello quedan la parte (b) de la fase 0 y E09. La parte (c), el nivel 2 y D2 siguen abiertos. Sin publicar. **Publicado en la 0.12.0 (2026-12-28).** Comprobado con los archivos publicados: el `.deb` 0.11.0 pasa a la 0.12.0 con `sudo nautaz update install` en un contenedor de Ubuntu 24.04 y, tras `nautaz engines install chromium firefox`, los dos motores abren una página.
 
 > **Principio (decisión del usuario, 2026-12-27):** los cuatro motores son opcionales y Nautaz se inicia sin ninguno ([057](057-nautaz-sin-motor.md)). Chromium es el recomendado, nunca una dependencia obligatoria del núcleo.
 
