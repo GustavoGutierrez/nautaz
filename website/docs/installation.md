@@ -14,7 +14,8 @@ Ubuntu 20.04 container (glibc 2.31), so they run on Ubuntu 20.04 and newer.
 | Package | Use |
 | --- | --- |
 | `nautaz_<version>_amd64.deb` | Recommended on Ubuntu and Debian. Installs to `/opt/nautaz` with `/usr/bin/nautaz`, a menu entry and icons, and the Chromium sandbox helper. |
-| `nautaz-<version>-linux-x86_64.tar.gz` | Extract anywhere and run `bin/nautaz`; no root needed. Required for the signed offline updates (`nautaz update`). |
+| `nautaz-<version>-linux-x86_64.tar.gz` | Extract anywhere and run `bin/nautaz`; no root needed. `bin/nautaz update setup` turns it into an installation you can update from Nautaz. |
+| `nautaz-base-<version>-linux-x86_64.tar.gz` | The light package: about 19 MB, without a browser. You add Chromium afterwards ([how](#light-package)). |
 | `nautaz-<version>-x86_64.AppImage` | One file for any distribution. Needs FUSE and unprivileged user namespaces; on Ubuntu 24.04 and newer prefer the `.deb`. |
 
 ## Verify the download
@@ -22,8 +23,8 @@ Ubuntu 20.04 container (glibc 2.31), so they run on Ubuntu 20.04 and newer.
 Every package has a `.sha256` file next to it. Download both into the same folder and check:
 
 ```bash
-sha256sum -c nautaz_0.7.0_amd64.deb.sha256
-# nautaz_0.7.0_amd64.deb: OK
+sha256sum -c nautaz_0.11.0_amd64.deb.sha256
+# nautaz_0.11.0_amd64.deb: OK
 ```
 
 The download section also shows each checksum, ready to copy.
@@ -33,25 +34,43 @@ The download section also shows each checksum, ready to copy.
 ::: code-group
 
 ```bash [.deb]
-sudo apt install ./nautaz_0.7.0_amd64.deb
+sudo apt install ./nautaz_0.11.0_amd64.deb
 nautaz-healthcheck            # headless start, sandbox and a capture
 ```
 
 ```bash [tar.gz]
-tar -xzf nautaz-0.7.0-linux-x86_64.tar.gz
-cd nautaz-0.7.0-linux-x86_64
+tar -xzf nautaz-0.11.0-linux-x86_64.tar.gz
+cd nautaz-0.11.0-linux-x86_64
 bin/nautaz-healthcheck
 ```
 
 ```bash [AppImage]
-chmod +x nautaz-0.7.0-x86_64.AppImage
-./nautaz-0.7.0-x86_64.AppImage healthcheck
+chmod +x nautaz-0.11.0-x86_64.AppImage
+./nautaz-0.11.0-x86_64.AppImage healthcheck
 ```
 
 :::
 
-Replace `0.7.0` with the version you downloaded. The health check refuses to run as root, and so
+Replace `0.11.0` with the version you downloaded. The health check refuses to run as root, and so
 does Nautaz: it never disables the Chromium sandbox.
+
+## Light package
+
+The other packages include Chromium, which is almost all of their size. The light one leaves it
+out, so you choose when to download it (about 207 MB). It is for Linux x86_64 and needs no root:
+
+```bash
+tar -xzf nautaz-base-0.11.0-linux-x86_64.tar.gz
+nautaz-base-0.11.0-linux-x86_64/bin/nautaz update setup --yes   # installs ~/.local/bin/nautaz
+~/.local/bin/nautaz engines install chromium                    # shows the size and asks first
+```
+
+You can also install it from the window, in **Settings › Web engines**. Until then Nautaz opens
+and shows your projects, reports and settings, and anything that needs a page answers
+`ENGINE_NOT_INSTALLED`. When you update, Chromium is downloaded again only if it changed.
+
+On Ubuntu 24.04 and newer prefer the `.deb` for now: the system restricts the Chromium sandbox
+outside `/opt/nautaz`, and Nautaz never starts without it.
 
 ## First launch: the window
 
@@ -125,20 +144,28 @@ NZ=/Applications/Nautaz.app/Contents/MacOS/Nautaz
 
 The desktop window answers `UNSUPPORTED_PLATFORM` on macOS for now.
 
-## Offline updates (tar.gz)
+## Updates
 
-Nautaz never downloads anything by itself. For the `tar.gz` bundle, `nautaz update` verifies an
-ed25519-signed manifest you put on disk, installs side by side and rolls back if the health check
-fails:
+On Linux, the window and `nautaz serve` look for a new version when they start and once a day.
+They only read a small signed file from nautaz.dev: **nothing is downloaded or installed until you
+approve it**, with the button in the window or from a terminal. An agent cannot approve it.
 
 ```bash
-nautaz update verify nautaz-0.7.0.signed.json nautaz-0.7.0-linux-x86_64.tar.gz --pubkey release.pub.json
-nautaz update apply nautaz-0.7.0.signed.json nautaz-0.7.0-linux-x86_64.tar.gz --pubkey release.pub.json --root /opt/nautaz-root
-nautaz update status --root /opt/nautaz-root
-nautaz update rollback --root /opt/nautaz-root
+nautaz update check             # exit code 100 if there is a new version
+nautaz update install           # asks, downloads, verifies and switches
+nautaz update rollback          # back to the previous version
+nautaz update auto-check off    # stop looking for new versions
 ```
 
-With the `.deb`, install the new package with `apt` as above.
+| How you installed it | To update |
+| --- | --- |
+| `.deb` | The button (the system asks for your password) or `sudo nautaz update install`. `rollback` prints the `apt` command to run. |
+| AppImage | The button or `nautaz update install`. |
+| `tar.gz`, full or light | Once: `bin/nautaz update setup`. After that, the button or `nautaz update install`. |
+
+A server that is already running keeps its version until you restart it. Versions before 0.11.0
+have no updater: install 0.11.0 by hand once. On Windows and macOS, download the new version from
+this site.
 
 ## Next steps
 

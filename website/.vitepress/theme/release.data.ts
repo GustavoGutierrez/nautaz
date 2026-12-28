@@ -6,6 +6,9 @@
  *
  * Without network, while the repository is private, or for a release that predates latest.json,
  * the pinned copy in website/data/latest.fallback.json is used, so a build never fails for it.
+ * The light package is not in that index. It is read from the signed manifest this site serves
+ * (website/public/latest.json), and only when both are of the same version.
+ *
  * Refresh that copy after each release:
  *   python3 scripts/release_manifest.py github --tag vX.Y.Z --notes-ref main \
  *     --repo GustavoGutierrez/nautaz --out website/data/latest.fallback.json
@@ -17,6 +20,8 @@ import { defineLoader } from "vitepress";
 const LATEST_URL =
   "https://github.com/GustavoGutierrez/nautaz/releases/latest/download/latest.json";
 
+const SIGNED = fileURLToPath(new URL("../../public/latest.json", import.meta.url));
+
 const FALLBACK = fileURLToPath(new URL("../../data/latest.fallback.json", import.meta.url));
 
 export type System = "linux" | "windows" | "macos";
@@ -25,7 +30,7 @@ export interface ReleaseFile {
   id: string;
   os: System;
   arch: string;
-  kind: "deb" | "appimage" | "tar.gz" | "setup" | "zip" | "dmg";
+  kind: "deb" | "appimage" | "tar.gz" | "base" | "setup" | "zip" | "dmg";
   name: string;
   url: string;
   size: number;
@@ -60,8 +65,29 @@ function usable(manifest: Manifest): boolean {
   );
 }
 
+/** The light package, or nothing: a missing one never breaks the build. */
+function lightPackage(version: string): ReleaseFile[] {
+  try {
+    const envelope = JSON.parse(readFileSync(SIGNED, "utf8")) as { payload: string };
+    const signed = JSON.parse(Buffer.from(envelope.payload, "base64").toString("utf8")) as {
+      version: string;
+      files: Pick<ReleaseFile, "id" | "name" | "url" | "size" | "sha256">[];
+    };
+    const file = signed.files.find((f) => f.id === "linux-base-x86_64");
+    if (signed.version !== version || !file) throw new Error(`no light package of ${version}`);
+    const { id, name, url, size, sha256 } = file;
+    return [{ id, os: "linux", arch: "x86_64", kind: "base", name, url, size, sha256, recommended: false, status: "stable" }];
+  } catch (error) {
+    console.warn(`[release] light package not listed: ${(error as Error).message}`);
+    return [];
+  }
+}
+
 function pick(manifest: Manifest, source: Release["source"]): Release {
-  const { version, tag, published, notes, files } = manifest;
+  const { version, tag, published, notes } = manifest;
+  const files = manifest.files.some((f) => f.kind === "base")
+    ? manifest.files
+    : [...manifest.files, ...lightPackage(version)];
   return { version, tag, published, notes, files, source };
 }
 
@@ -69,7 +95,7 @@ declare const data: Release;
 export { data };
 
 export default defineLoader({
-  watch: [FALLBACK],
+  watch: [FALLBACK, SIGNED],
   async load(): Promise<Release> {
     const fallback = JSON.parse(readFileSync(FALLBACK, "utf8")) as Manifest;
     if (process.env.NAUTAZ_OFFLINE === "1") return pick(fallback, "fallback");
