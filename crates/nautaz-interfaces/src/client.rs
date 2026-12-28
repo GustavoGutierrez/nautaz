@@ -230,6 +230,11 @@ pub fn daemon_call(
     }
 }
 
+/// Spec 057: a `capabilities` reply that says the daemon has no browser engine.
+pub(crate) fn says_no_engine(capabilities: &serde_json::Value) -> bool {
+    capabilities["browserAvailable"] == false || capabilities["engine"] == "none"
+}
+
 pub fn default_socket_path() -> Result<PathBuf, CommandError> {
     default_socket()
 }

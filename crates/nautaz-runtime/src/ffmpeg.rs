@@ -20,8 +20,6 @@ pub const H264_PREFERENCE: [&str; 4] = ["libopenh264", "libx264", "h264_nvenc", 
 /// `ffmpeg -encoders` can take several seconds on a loaded machine (6.4 s measured at
 /// load 14); a timeout is reported as transient and probed again later.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long a just-written ffmpeg may stay busy (`ETXTBSY`) before giving up.
-const SPAWN_BUSY_RETRY: Duration = Duration::from_secs(2);
 
 /// `name` in `path_var` (colon-separated), the first entry where `is_executable` holds.
 pub fn find_in_path(
@@ -97,31 +95,15 @@ enum ProbeError {
 /// Runs `program args` with a timeout and returns its stdout.
 fn run_probe(program: &Path, args: &[&str], timeout: Duration) -> Result<String, ProbeError> {
     let started = Instant::now();
-    let mut child = loop {
-        let spawned = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        match spawned {
-            Ok(child) => break child,
-            // A freshly written binary stays "busy" while any process forked
-            // in that window still holds its write handle; it clears quickly.
-            Err(error)
-                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
-                    && started.elapsed() < SPAWN_BUSY_RETRY =>
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => {
-                return Err(ProbeError::Failed(format!(
-                    "cannot run {}: {error}",
-                    program.display()
-                )));
-            }
-        }
-    };
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = crate::file_lock::spawn_written(&mut command).map_err(|error| {
+        ProbeError::Failed(format!("cannot run {}: {error}", program.display()))
+    })?;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,

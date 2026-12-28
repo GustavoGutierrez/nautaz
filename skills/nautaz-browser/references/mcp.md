@@ -48,7 +48,9 @@ marker, always closes the space). Per client it reports `configured`, `serverVer
 Every request it forwards carries that name as its `client` tag (one id per `nautaz mcp`
 process), so the window and `activity` show which agent acted, and the user can pause or revoke
 this session (`CONNECTION_PAUSED`/`CONNECTION_REVOKED`). The name is self-reported: it grants
-nothing.
+nothing. A pause or revocation outlives a restart of Nautaz until the user resumes it.
+With a daemon that has no browser engine, `isolated` is `skip` with `code:"ENGINE_NOT_INSTALLED"`
+and a `reason`: the connection works, but no page can be opened.
 Each failed stage has `code`, `message` and `action`. Exit 0 all checked stages pass, 1 a stage
 failed.
 
@@ -184,7 +186,7 @@ discriminator. Arguments not allowed for the chosen action are rejected with `-3
 
 | `action` | Arguments | Daemon command |
 | --- | --- | --- |
-| `create` | `viewport?`, `profile?` (a QA profile name, `[a-z0-9][a-z0-9_-]{0,39}`), `name?` (`[a-z0-9-]`, ≤ 48), `reuse?` | `space.create` (spec 042-B: with `profile` the space opens on that QA profile, with the sign-in the user made in the window; `PROFILE_BUSY` while another space has it open; closing the space saves it. Spec 053: `name` lets you find the space again with `space:"@name"` (or `spaceName`) in any tool; `reuse:true` returns the open space of that name, `reused:true`; otherwise `SPACE_NAME_TAKEN`) |
+| `create` | `viewport?`, `profile?` (a QA profile name, `[a-z0-9][a-z0-9_-]{0,39}`), `name?` (`[a-z0-9-]`, ≤ 48), `reuse?`, `engine?` | `space.create` (`engine`: see `commands.md`, «Engines»; spec 042-B: with `profile` the space opens on that QA profile, with the sign-in the user made in the window; `PROFILE_BUSY` while another space has it open; closing the space saves it. Spec 053: `name` lets you find the space again with `space:"@name"` (or `spaceName`) in any tool; `reuse:true` returns the open space of that name, `reused:true`; otherwise `SPACE_NAME_TAKEN`) |
 | `list` | — | `space.list` |
 | `profiles` | — | `profiles` `action:"list"` (spec 042-B: `{profiles:[{name, createdAt, lastUsedAt, busy, space?}], max}`). Creating and deleting QA profiles is the user's (CLI or window; delete needs `confirm`) and not in MCP |
 | `group` | `group` (object: `action` `create`/`list`/`status`/`dissolve`/`presets` + its parameters as in `commands.md` § group) | `group` (spec 043-A: `create` opens 2–4 spaces with viewport presets and an optional `url`; `dissolve` `close:true` closes the members, a member leased by someone else stays open). `navigate`/`sync`/`update` go through `act`; `setPreset`/`resetPresets` (the user's saved presets) are not in MCP |

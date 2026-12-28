@@ -19,6 +19,8 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
         &[
             "nautaz-cef",
             "nautaz-desktop",
+            "nautaz-download",
+            "nautaz-engines",
             "nautaz-interfaces",
             "nautaz-protocol",
             "nautaz-runtime",
@@ -47,14 +49,19 @@ const ALLOWED_INTERNAL: &[(&str, &[&str])] = &[
     (
         "nautaz-desktop",
         &[
-            "nautaz-cef",
             "nautaz-import",
             "nautaz-protocol",
+            "nautaz-runtime",
             "nautaz-theme",
         ],
     ),
     // F46: leaf crate; verifies and installs local files only.
     ("nautaz-update", &[]),
+    // Spec 059: the only crate that fetches releases, behind the port of `nautaz-update`.
+    ("nautaz-download", &["nautaz-update"]),
+    // Specs 055/056: engine packages from local files; names from the protocol, signatures
+    // from `nautaz-update`.
+    ("nautaz-engines", &["nautaz-protocol", "nautaz-update"]),
     // Spec 017: reads browser profiles; only the wire types of the protocol.
     ("nautaz-import", &["nautaz-protocol"]),
 ];
@@ -72,7 +79,17 @@ const FORBIDDEN: &[(&str, &[&str])] = &[
         &["nautaz-desktop", "nautaz-interfaces", "ureq"],
     ),
     ("nautaz-interfaces", &["nautaz-cef", "nautaz-desktop"]),
-    ("nautaz-desktop", &["nautaz-interfaces"]),
+    // Spec 056 (M17): the window sees pages through `nautaz_runtime::window` only.
+    (
+        "nautaz-desktop",
+        &[
+            "cef",
+            "nautaz-cef",
+            "nautaz-download",
+            "nautaz-engines",
+            "nautaz-interfaces",
+        ],
+    ),
     // F46 never fetches: no HTTP client, no CEF, no UI.
     (
         "nautaz-update",
@@ -82,6 +99,27 @@ const FORBIDDEN: &[(&str, &[&str])] = &[
             "ureq",
             "wgpu",
             "nautaz-cef",
+            "nautaz-runtime",
+        ],
+    ),
+    // Spec 059: it downloads; it neither decides nor installs.
+    (
+        "nautaz-download",
+        &["cef", "eframe", "wgpu", "nautaz-engines", "nautaz-runtime"],
+    ),
+    // Specs 055/056: no engine linked, no UI, and no network in this unit.
+    (
+        "nautaz-engines",
+        &[
+            "cef",
+            "eframe",
+            "gherkin",
+            "ureq",
+            "wgpu",
+            "zbus",
+            "nautaz-cef",
+            "nautaz-desktop",
+            "nautaz-interfaces",
             "nautaz-runtime",
         ],
     ),
@@ -195,4 +233,52 @@ fn forbidden_edges_are_absent() {
             );
         }
     }
+}
+
+/// Workspace crates reachable from `roots`, roots included.
+fn reachable(roots: &[&'static str]) -> BTreeSet<&'static str> {
+    let edges = workspace_edges();
+    let mut pending = roots.to_vec();
+    let mut seen = BTreeSet::new();
+    while let Some(krate) = pending.pop() {
+        if seen.insert(krate) {
+            pending.extend(edges.internal[krate].iter().map(String::as_str));
+        }
+    }
+    seen
+}
+
+/// Spec 057: `serve`, the CLI, MCP, Gherkin and `doctor` work with no browser engine, so
+/// nothing they are made of may reach CEF or the window, not even through another crate.
+#[test]
+fn n01_engine_less_crates_never_reach_cef() {
+    let edges = workspace_edges();
+    let seen = reachable(&[
+        "nautaz-download",
+        "nautaz-engines",
+        "nautaz-interfaces",
+        "nautaz-runtime",
+        "nautaz-update",
+    ]);
+    for krate in &seen {
+        assert!(
+            !["nautaz-cef", "nautaz-desktop"].contains(krate) && !edges.all[*krate].contains("cef"),
+            "`{krate}` is part of the engine-less build and reaches CEF"
+        );
+    }
+    assert!(seen.contains("nautaz-protocol"));
+}
+
+/// Spec 056 (M17): the window opens with no engine, so nothing it is made of may reach one.
+#[test]
+fn m17_the_window_never_reaches_cef() {
+    let edges = workspace_edges();
+    let seen = reachable(&["nautaz-desktop"]);
+    for krate in &seen {
+        assert!(
+            *krate != "nautaz-cef" && !edges.all[*krate].contains("cef"),
+            "`{krate}` is part of the window and reaches CEF"
+        );
+    }
+    assert!(seen.contains("nautaz-runtime"));
 }

@@ -19,6 +19,12 @@ use std::sync::Arc;
 
 /// Per-frame data of one space, copied out of the engine so no lock is held while drawing.
 pub(crate) struct SpaceView {
+    /// Spec 056 (M04): name of the engine.
+    pub engine: &'static str,
+    /// `false`: `frame` is the last capture and the person cannot act on the page.
+    pub live: bool,
+    /// Several engines are in use, so the panel names its own.
+    pub name_engine: bool,
     pub id: String,
     pub title: String,
     pub url: String,
@@ -174,6 +180,8 @@ pub(crate) enum Icon {
     Lock,
     Eyedropper,
     Warning,
+    /// Spec 057: a house («Inicio»).
+    Home,
 }
 
 /// Line icons in a 16 × 16 box centered at `center`.
@@ -507,6 +515,22 @@ pub(crate) fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon
             ];
             painter.add(egui::Shape::line(tube, stroke));
         }
+        Icon::Home => {
+            let walls = vec![
+                center + vec2(-4.5, -0.5),
+                center + vec2(-4.5, 6.0),
+                center + vec2(4.5, 6.0),
+                center + vec2(4.5, -0.5),
+            ];
+            painter.add(egui::Shape::line(walls, stroke));
+            let roof = vec![
+                center + vec2(-7.0, 1.0),
+                center + vec2(0.0, -6.0),
+                center + vec2(7.0, 1.0),
+            ];
+            painter.add(egui::Shape::line(roof, stroke));
+            painter.line_segment([center + vec2(0.0, 2.0), center + vec2(0.0, 6.0)], stroke);
+        }
         Icon::Warning => {
             let shape = vec![
                 center + vec2(0.0, -6.5),
@@ -707,13 +731,17 @@ impl Viewer {
                     );
                     ui.add_space(8.0);
                     vertical_divider(ui, fill(bar.text_muted), 20.0);
-                    ui.label(
-                        RichText::new(tr(locale, Key::Workspaces))
-                            .size(13.0)
-                            .family(family(FAMILY_REGULAR))
-                            .color(fill(bar.text_muted)),
-                    );
-                    ui.label(RichText::new("/").size(13.0).color(fill(bar.text_muted)));
+                    self.home_button(ui, locale);
+                    // The pages are next to the workspace, not in it.
+                    if self.shown_page() == crate::library_ui::Page::Spaces {
+                        ui.label(
+                            RichText::new(tr(locale, Key::Workspaces))
+                                .size(13.0)
+                                .family(family(FAMILY_REGULAR))
+                                .color(fill(bar.text_muted)),
+                        );
+                        ui.label(RichText::new("/").size(13.0).color(fill(bar.text_muted)));
+                    }
                     ui.add(
                         egui::Label::new(
                             RichText::new(crumb)

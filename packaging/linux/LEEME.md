@@ -13,6 +13,8 @@ bin/nautaz serve --headless --socket "$XDG_RUNTIME_DIR/nautaz/nautaz.sock" &
 bin/nautaz cli capabilities --socket "$XDG_RUNTIME_DIR/nautaz/nautaz.sock"
 ```
 
+- Para que se actualice: `bin/nautaz update setup` lo instala para tu usuario, sin root; después,
+  `nautaz update install` o el aviso de la ventana. Nada se instala sin tu orden.
 - Artefactos por defecto en `~/.local/share/nautaz/artifacts` (`NAUTAZ_ARTIFACTS` lo cambia).
 - Ejecutar siempre como usuario normal. Nautaz nunca pasa `--no-sandbox`.
 - Sandbox: con user namespaces sin privilegios (por defecto en Ubuntu 22.04) no hace falta nada.

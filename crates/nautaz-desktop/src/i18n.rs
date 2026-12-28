@@ -75,6 +75,10 @@ pub enum Key {
     EmptyTitle,
     EmptyBody,
     NoFrame,
+    EngineStill,
+    EngineNoPicture,
+    EngineNoTools,
+    EngineMenuNote,
     NoUrl,
     AgentCursor,
     PhaseCreated,
@@ -656,6 +660,7 @@ pub enum Key {
     AgentsRevoke,
     AgentsRevokeConfirm,
     AgentsPausedNote,
+    AgentsEarlierRun,
     AgentsRequests,
     AgentsRequestsOne,
     AgentsRejected,
@@ -707,6 +712,13 @@ pub enum Key {
     ReportsLogoKeyword,
     ReportsLanguageKeyword,
     // Spec 052: «Credenciales» settings section and the sign-in activity kind.
+    /// Spec 059.
+    SettingsNavUpdates,
+    UpdatesKeyword,
+    SettingsNavEngines,
+    EnginesKeywordBrowsers,
+    EnginesKeywordInstall,
+    EnginesKeywordDefault,
     SettingsNavCredentials,
     CredentialsKeywordPassword,
     CredentialsKeywordTotp,
@@ -754,7 +766,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub const ALL: [Key; 677] = [
+    pub const ALL: [Key; 688] = [
         Key::Descriptor,
         Key::Workspaces,
         Key::ActiveSpacesOne,
@@ -763,6 +775,10 @@ impl Key {
         Key::EmptyTitle,
         Key::EmptyBody,
         Key::NoFrame,
+        Key::EngineStill,
+        Key::EngineNoPicture,
+        Key::EngineNoTools,
+        Key::EngineMenuNote,
         Key::NoUrl,
         Key::AgentCursor,
         Key::PhaseCreated,
@@ -1339,6 +1355,7 @@ impl Key {
         Key::AgentsRevoke,
         Key::AgentsRevokeConfirm,
         Key::AgentsPausedNote,
+        Key::AgentsEarlierRun,
         Key::AgentsRequests,
         Key::AgentsRequestsOne,
         Key::AgentsRejected,
@@ -1388,6 +1405,12 @@ impl Key {
         Key::ReportsBrandsKeyword,
         Key::ReportsLogoKeyword,
         Key::ReportsLanguageKeyword,
+        Key::SettingsNavUpdates,
+        Key::UpdatesKeyword,
+        Key::SettingsNavEngines,
+        Key::EnginesKeywordBrowsers,
+        Key::EnginesKeywordInstall,
+        Key::EnginesKeywordDefault,
         Key::SettingsNavCredentials,
         Key::CredentialsKeywordPassword,
         Key::CredentialsKeywordTotp,
@@ -1485,6 +1508,12 @@ pub fn active_spaces(locale: Locale, count: usize) -> String {
 
 fn es(key: Key) -> &'static str {
     match key {
+        Key::SettingsNavUpdates => "Actualizaciones",
+        Key::UpdatesKeyword => "Buscar versión nueva",
+        Key::SettingsNavEngines => "Motores web",
+        Key::EnginesKeywordBrowsers => "Chromium Firefox WebKit Servo",
+        Key::EnginesKeywordInstall => "Instalar motor",
+        Key::EnginesKeywordDefault => "Motor por defecto",
         Key::SettingsNavCredentials => "Credenciales",
         Key::CredentialsKeywordPassword => "Contraseña",
         Key::CredentialsKeywordTotp => "TOTP segundo factor",
@@ -1503,9 +1532,12 @@ fn es(key: Key) -> &'static str {
         Key::AgentsResume => "Reanudar",
         Key::AgentsRevoke => "Revocar",
         Key::AgentsRevokeConfirm => {
-            "¿Revocar «{n}»? Todas sus órdenes se rechazarán hasta que el cliente se vuelva a conectar."
+            "¿Revocar «{n}»? Todas sus órdenes se rechazarán hasta que el cliente se vuelva a conectar o, si reinicias Nautaz, hasta que lo reanudes."
         }
         Key::AgentsPausedNote => "En pausa: puede leer, pero sus cambios se rechazan sin efecto.",
+        Key::AgentsEarlierRun => {
+            "Se detuvo antes de reiniciar Nautaz: afecta a todas las sesiones de este agente hasta que lo reanudes."
+        }
         Key::AgentsRequests => "{n} órdenes",
         Key::AgentsRequestsOne => "{n} orden",
         Key::AgentsRejected => "rechazadas: {n}",
@@ -1564,6 +1596,12 @@ fn es(key: Key) -> &'static str {
         Key::EmptyTitle => "El siguiente movimiento es de tu agente.",
         Key::EmptyBody => "Crea un espacio mediante el protocolo JSONL para observar su página.",
         Key::NoFrame => "Sin frame todavía",
+        Key::EngineStill => "{n} · última captura, no en directo",
+        Key::EngineNoPicture => {
+            "{n} no muestra aquí la página en directo. Se verá la última captura que pida un agente."
+        }
+        Key::EngineNoTools => "Esta información no está disponible en los espacios de {n}.",
+        Key::EngineMenuNote => "En {n} no hay control manual, sesiones, credenciales ni Canopy.",
         Key::NoUrl => "Sin URL",
         Key::AgentCursor => "Agente",
         Key::PhaseCreated => "Creado",
@@ -2355,6 +2393,12 @@ fn es(key: Key) -> &'static str {
 
 fn en(key: Key) -> &'static str {
     match key {
+        Key::SettingsNavUpdates => "Updates",
+        Key::UpdatesKeyword => "Check for a new version",
+        Key::SettingsNavEngines => "Web engines",
+        Key::EnginesKeywordBrowsers => "Chromium Firefox WebKit Servo",
+        Key::EnginesKeywordInstall => "Install engine",
+        Key::EnginesKeywordDefault => "Default engine",
         Key::SettingsNavCredentials => "Credentials",
         Key::CredentialsKeywordPassword => "Password",
         Key::CredentialsKeywordTotp => "TOTP two-factor",
@@ -2373,9 +2417,12 @@ fn en(key: Key) -> &'static str {
         Key::AgentsResume => "Resume",
         Key::AgentsRevoke => "Revoke",
         Key::AgentsRevokeConfirm => {
-            "Revoke “{n}”? All its commands are refused until the client reconnects."
+            "Revoke “{n}”? All its commands are refused until the client reconnects or, if you restart Nautaz, until you resume it."
         }
         Key::AgentsPausedNote => "Paused: it can read, but its changes are refused with no effect.",
+        Key::AgentsEarlierRun => {
+            "Stopped before Nautaz restarted: it applies to every session of this agent until you resume it."
+        }
         Key::AgentsRequests => "{n} commands",
         Key::AgentsRequestsOne => "{n} command",
         Key::AgentsRejected => "refused: {n}",
@@ -2432,6 +2479,12 @@ fn en(key: Key) -> &'static str {
         Key::EmptyTitle => "The next move is your agent's.",
         Key::EmptyBody => "Create a space through the JSONL protocol to observe its page.",
         Key::NoFrame => "No frame yet",
+        Key::EngineStill => "{n} · last capture, not live",
+        Key::EngineNoPicture => {
+            "{n} does not show the page live here. You will see the last capture an agent asks for."
+        }
+        Key::EngineNoTools => "This information is not available in {n} spaces.",
+        Key::EngineMenuNote => "{n} has no manual control, sessions, credentials or Canopy.",
         Key::NoUrl => "No URL",
         Key::AgentCursor => "Agent",
         Key::PhaseCreated => "Created",

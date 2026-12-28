@@ -21,6 +21,7 @@ use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Sense, Stroke, U
 use nautaz_protocol::{
     Command, CommandError, InsightsQuery, MetaQuery, Rating, Vital, VitalReading,
 };
+use nautaz_runtime::window::SharedSurface;
 use nautaz_theme as theme;
 use serde_json::Value;
 use std::sync::mpsc;
@@ -212,11 +213,7 @@ impl Viewer {
     }
 
     /// Runs the visible tab's read when due (see [`fetch_due`]) and collects a CrUX answer.
-    pub(crate) fn refresh_insights(
-        &mut self,
-        inspected: Option<&str>,
-        surfaces: &[nautaz_cef::Shared],
-    ) {
+    pub(crate) fn refresh_insights(&mut self, inspected: Option<&str>, surfaces: &[SharedSurface]) {
         if let FieldState::Pending {
             url,
             form_factor,
@@ -255,10 +252,10 @@ impl Viewer {
         let Some(space) = inspected else { return };
         let Some((navigation_id, ready)) = surfaces.iter().find_map(|s| {
             let s = s.lock().unwrap();
-            (s.state.id == space).then(|| {
+            (s.state().id == space).then(|| {
                 (
-                    s.state.navigation_id,
-                    s.state.phase == nautaz_protocol::Phase::Loaded,
+                    s.state().navigation_id,
+                    s.state().phase == nautaz_protocol::Phase::Loaded,
                 )
             })
         }) else {
@@ -516,7 +513,8 @@ impl Viewer {
         palette: &theme::Theme,
     ) {
         section(ui, tr(locale, Key::FieldHeading), palette);
-        let key_set = std::env::var_os(nautaz_cef::CRUX_API_KEY_ENV).is_some_and(|v| !v.is_empty());
+        let key_set =
+            std::env::var_os(nautaz_runtime::crux::CRUX_API_KEY_ENV).is_some_and(|v| !v.is_empty());
         if !key_set {
             muted(ui, tr(locale, Key::FieldNoKey), palette);
             return;
@@ -553,7 +551,7 @@ impl Viewer {
         {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
-                let _ = tx.send(nautaz_cef::crux_query(&request));
+                let _ = tx.send(nautaz_runtime::crux::query_cached(&request));
             });
             self.insights.field = FieldState::Pending {
                 url: space.url.clone(),

@@ -258,11 +258,11 @@ impl ConnectUi {
         let request = chooser_model::Request {
             title: tr_connect(locale, K::ProjectChooserTitle).to_owned(),
             accept: tr_connect(locale, K::ProjectChooserAccept).to_owned(),
-            images: String::new(),
+            wanted: String::new(),
             all: String::new(),
             start: chooser_model::folder_start(&self.field, home, |p| p.is_dir()),
             parent_xid: self.parent_xid,
-            directory: true,
+            pick: chooser_model::Pick::Folder,
         };
         let opened = self.chooser.open(ctx, "project", None, request);
         if opened {

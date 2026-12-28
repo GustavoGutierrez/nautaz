@@ -682,6 +682,9 @@ nautaz gherkin --project qa/nautaz.project.json --socket "$SOCK" \
   --base-url "$STAGING_URL" --artifacts-dir "$OUT" --secret PASSWORD="$PASSWORD"
 ```
 
+- `"engines":["chromium","firefox"]` (optional) repeats every cell in each engine
+  (`<suite>-<viewport>-<engine>`). All must be installed or nothing runs. Credentials work only in
+  Chromium.
 - Cells are `<suite>-<viewport>`; up to `concurrency` (1–4) run at once, each feature in its own
   clean spaces at the cell's viewport (over the feature's «a clean space of W by H»).
 - Every run gets its own folder `<artifactsDir>/<name>/<runId>/` (never reused, so two runs at
@@ -692,6 +695,9 @@ nautaz gherkin --project qa/nautaz.project.json --socket "$SOCK" \
   suite report.
 - Exit code: the worst cell (cancelled 5 > usage 2 > infrastructure 3 > timeout 4 >
   assertion 1 > 0). A signal stops the cells not yet started.
+- For a person who repeats it by hand: `nautaz projects add qa` and `nautaz projects run shop`, or
+  «Proyectos» in the window; `nautaz reports list` finds the results later, with no engine or
+  daemon (`cli-and-daemon.md`).
 - `examples/ci/nautaz.project.json` and `run-qa.sh --project FILE` are a working example.
 
 ## 32. Fix a UI bug with Canopy (diagnose → cascade → fix → verify)

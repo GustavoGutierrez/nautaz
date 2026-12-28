@@ -294,7 +294,7 @@ impl Viewer {
         action: CanopyAction,
         locale: Locale,
     ) -> Result<serde_json::Value, CommandError> {
-        use nautaz_cef::BrowserEngine;
+        use nautaz_runtime::BrowserEngine;
         let result = self
             .engine
             .borrow_mut()

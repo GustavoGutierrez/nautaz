@@ -3,6 +3,7 @@
 //! texture sync of drawn spaces (spec 010) and the focus/restore icon.
 
 use eframe::egui::{self, Color32, Stroke};
+use nautaz_runtime::window::PageSurface;
 
 /// Four corner brackets: pointing out = maximize, pointing in = restore.
 pub(crate) fn paint_toggle_icon(
@@ -108,19 +109,19 @@ impl super::Viewer {
     pub(super) fn sync_texture(
         &mut self,
         ctx: &egui::Context,
-        surface: &nautaz_cef::Surface,
+        surface: &dyn PageSurface,
     ) -> egui::TextureId {
         let started = std::time::Instant::now();
         let frame = crate::textures::FrameRef {
-            width: surface.frame.width,
-            height: surface.frame.height,
-            generation: surface.frame.generation,
-            bgra: &surface.frame.bgra,
+            width: surface.frame().width,
+            height: surface.frame().height,
+            generation: surface.frame().generation,
+            bgra: &surface.frame().bgra,
         };
         // Spec 016: drawn spaces paint at the window rate.
         self.drawn
-            .insert(surface.state.id.clone(), std::time::Instant::now());
-        let (texture, uploaded) = self.textures.sync(ctx, &surface.state.id, frame);
+            .insert(surface.state().id.clone(), std::time::Instant::now());
+        let (texture, uploaded) = self.textures.sync(ctx, &surface.state().id, frame);
         if let Some(bytes) = uploaded {
             self.perf.upload(started.elapsed(), bytes);
         }

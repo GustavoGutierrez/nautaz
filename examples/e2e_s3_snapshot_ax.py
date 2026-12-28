@@ -432,8 +432,8 @@ def body(session, results):
         check("R6 delta chained from an act snapshot", "nodes" not in chained and chained.get("since") == act_id, chained.get("delta"))
         listed = mcp.rpc("tools/list")
         size = len(json.dumps({"tools": listed["result"]["tools"]}, separators=(",", ":")))
-        # The catalog cap is 14 850 B since spec 049 (five canopy actions for agents; `bench/mcp_sizes.py`).
-        check("MCP tools/list within budget", size <= 14850, size)
+        # Same cap as `e2e_s2_mcp.py` and the unit test in `mcp.rs`.
+        check("MCP tools/list within budget", size <= 15360, size)
     finally:
         mcp.close()
 

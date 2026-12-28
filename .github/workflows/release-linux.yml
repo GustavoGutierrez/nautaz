@@ -191,7 +191,7 @@ jobs:
       - name: Build and package in ubuntu:20.04 (cargo build --release --locked)
         run: |
           scripts/package-linux-container.sh --image ubuntu:20.04 --cache-dir "$CONTAINER_CACHE" \
-            --features "$RELEASE_FEATURES" --out-dir dist
+            --base-binary target/base/nautaz --features "$RELEASE_FEATURES" --out-dir dist
       - name: Packaged files match the Cargo.toml version
         run: |
           test -f "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
@@ -232,6 +232,30 @@ jobs:
           (cd dist && sha256sum -- *.tar.gz *.deb) > first.sha256
           (cd dist-again && sha256sum -- *.tar.gz *.deb) > second.sha256
           diff first.sha256 second.sha256
+      # Specs 055/056: the light base and Chromium as its own package, from the same binaries.
+      # After the comparison above, which looks at every tar.gz of dist/. Unsigned: this job runs
+      # in pull requests and never gets the key.
+      - name: Light base and Chromium engine packages
+        run: |
+          cargo fetch --locked
+          python3 scripts/package_linux_engines.py --out-dir dist --base-binary target/base/nautaz \
+            --full-bundle "dist/nautaz-$VERSION-linux-x86_64.tar.gz"
+          scripts/check-glibc.sh --max "$GLIBC_MAX" "dist/nautaz-base-$VERSION-linux-x86_64.tar.gz" \
+            "dist/nautaz-engine-chromium-adapter-$VERSION-linux-x86_64.tar.gz"
+          cd dist
+          for file in nautaz-base-*.tar.gz nautaz-engine-chromium-*.tar.gz; do
+            sha256sum -- "$file" > "$file.sha256"
+          done
+      - name: Install the engine, open pages, update and remove it (headless, throwaway keys)
+        run: env -u DISPLAY -u WAYLAND_DISPLAY -u LD_LIBRARY_PATH python3 examples/e2e_s3_engines055.py dist
+      - name: The light base starts in clean Ubuntu containers
+        run: |
+          for image in ubuntu:20.04 ubuntu:24.04; do
+            docker run --rm --user 1000:1000 -e HOME=/tmp -v "$PWD/dist:/dist:ro" "$image" sh -ec "
+              cd /tmp
+              tar -xzf /dist/nautaz-base-$VERSION-linux-x86_64.tar.gz
+              nautaz-base-$VERSION-linux-x86_64/bin/nautaz-healthcheck"
+          done
       - name: SBOM and license report shipped in the bundle
         run: |
           name="nautaz-$VERSION-linux-x86_64"
@@ -249,6 +273,7 @@ jobs:
             dist/*.AppImage
             dist/*.sha256
             dist/*.cdx.json
+            dist/*.engine.json
             dist/*-THIRD_PARTY_LICENSES.md
           if-no-files-found: error
           retention-days: 14
@@ -363,7 +388,8 @@ jobs:
           key: release-macos-${{ hashFiles('Cargo.lock') }}
           restore-keys: release-macos-
       - name: cargo test (default members, Unix socket transport on macOS)
-        run: cargo test --locked
+        # Every failure in one run: macOS cannot be tested on the development machine.
+        run: cargo test --locked --no-fail-fast
       - name: Build and package (.app, .dmg)
         run: packaging/macos/build.sh --features "$MACOS_FEATURES" --out-dir dist
       - name: Packaged file matches the Cargo.toml version and its layout
@@ -393,6 +419,25 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           retention-days: 14
+
+  # Spec 059: rehearsal of the signing of `publish` with the real key, on manual runs of develop
+  # only. A wrong secret or package shows up here, before the merge. What it signs is thrown away.
+  signing:
+    needs: [version, package]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: nautaz-linux-x86_64
+          path: dist
+      - name: Sign and verify latest.signed.json (discarded)
+        env:
+          NAUTAZ_SIGNING_KEY: ${{ secrets.NAUTAZ_SIGNING_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/sign-release.sh "$VERSION" dist "$GITHUB_REPOSITORY"
 
   # The merge does not rebuild: it publishes the packages of the release-linux run of the merged
   # PR's head, after checking that main has exactly that tree. If that run is still going, it
@@ -458,8 +503,15 @@ jobs:
             0) echo "::error::tag v$VERSION already exists: the version was not bumped"; exit 1 ;;
             *) echo "::error::git ls-remote failed with status $status"; exit 1 ;;
           esac
+      # Spec 059: the engine descriptor and latest.signed.json, with the key compiled into Nautaz as
+      # the judge. The website serves latest.signed.json only after this release exists.
+      - name: Sign the engine and latest.signed.json
+        env:
+          NAUTAZ_SIGNING_KEY: ${{ secrets.NAUTAZ_SIGNING_KEY }}
+        run: scripts/sign-release.sh "$VERSION" dist "$GITHUB_REPOSITORY"
       - name: Create GitHub Release v<version>
         run: |
+          runtime=$(basename dist/nautaz-engine-chromium-runtime-*.tar.gz)
           required=(
             "dist/nautaz_${VERSION}_amd64.deb"
             "dist/nautaz_${VERSION}_amd64.deb.sha256"
@@ -473,6 +525,14 @@ jobs:
             "dist/Nautaz-$VERSION-Setup-x64.exe.sha256"
             "dist/nautaz-$VERSION-windows-x64.zip"
             "dist/nautaz-$VERSION-windows-x64.zip.sha256"
+            "dist/nautaz-base-$VERSION-linux-x86_64.tar.gz"
+            "dist/nautaz-base-$VERSION-linux-x86_64.tar.gz.sha256"
+            "dist/nautaz-engine-chromium-adapter-$VERSION-linux-x86_64.tar.gz"
+            "dist/nautaz-engine-chromium-adapter-$VERSION-linux-x86_64.tar.gz.sha256"
+            "dist/$runtime"
+            "dist/$runtime.sha256"
+            "dist/nautaz-engine-chromium-$VERSION-linux-x86_64.signed.json"
+            "dist/latest.signed.json"
           )
           for file in "${required[@]}"; do
             [[ -f "$file" ]] || { echo "::error::missing release asset $file"; exit 1; }
@@ -527,6 +587,8 @@ jobs:
       - name: Create GitHub pre-release v<version>-rc.<run>
         run: |
           shopt -s nullglob
+          # The light packages need the signed descriptor of a real release.
+          rm -f dist/nautaz-base-* dist/nautaz-engine-*
           assets=(dist/*.deb dist/*.tar.gz dist/*.AppImage dist/*.exe dist/*.zip dist/*.dmg \
             dist/*.sha256 dist/*.cdx.json dist/*-THIRD_PARTY_LICENSES.md)
           [[ ${#assets[@]} -gt 0 ]] || { echo "::error::no packages to publish"; exit 1; }

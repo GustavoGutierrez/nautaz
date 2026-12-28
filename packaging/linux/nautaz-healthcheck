@@ -35,7 +35,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-NAUTAZ_ARTIFACTS="$work/artifacts" "$nautaz" serve --headless --socket "$sock" 2>"$work/serve.log" &
+NAUTAZ_NO_UPDATE_CHECK=1 NAUTAZ_ARTIFACTS="$work/artifacts" "$nautaz" serve --headless --socket "$sock" 2>"$work/serve.log" &
 pid=$!
 
 deadline=$(( $(date +%s) + timeout_s ))

@@ -1713,13 +1713,27 @@ fn product_label(env: &Value) -> String {
 }
 
 fn engine_label(env: &Value) -> String {
-    match (
-        env["engine"]["chromium"].as_str(),
-        env["engine"]["cef"].as_str(),
-    ) {
-        (Some(chromium), Some(cef)) => format!("Chromium {chromium} (CEF {cef})"),
-        (Some(chromium), None) => format!("Chromium {chromium}"),
-        _ => String::new(),
+    let one = |engine: &Value| {
+        let cef = engine["cef"].as_str();
+        match (engine["chromium"].as_str(), engine["name"].as_str()) {
+            (Some(chromium), _) => match cef {
+                Some(cef) => format!("Chromium {chromium} (CEF {cef})"),
+                None => format!("Chromium {chromium}"),
+            },
+            // Spec 056 (M07): the engines of a run, by name, version and build.
+            (None, Some(name)) if name != "cef" => {
+                let version = engine["version"].as_str().unwrap_or_default();
+                match engine["build"].as_str() {
+                    Some(build) => format!("{name} {version} ({build})"),
+                    None => format!("{name} {version}").trim_end().to_owned(),
+                }
+            }
+            _ => String::new(),
+        }
+    };
+    match env["engines"].as_array() {
+        Some(engines) => engines.iter().map(one).collect::<Vec<_>>().join(", "),
+        None => one(&env["engine"]),
     }
 }
 

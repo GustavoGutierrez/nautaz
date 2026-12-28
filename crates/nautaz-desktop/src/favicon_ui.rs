@@ -24,7 +24,7 @@ pub fn icon_luminance(rgba: &[u8]) -> Option<f32> {
             weight += alpha;
         }
     }
-    (weight > 0.0).then(|| (sum / weight) as f32)
+    (weight > 0.0).then_some((sum / weight) as f32)
 }
 
 /// WCAG contrast between two relative luminances.

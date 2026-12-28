@@ -15,7 +15,7 @@ la CLI y el servidor MCP), para qué se tratan y cómo puedes ejercer tus derech
 
 En resumen: el sitio solo carga Google Analytics, a través de Google Tag Manager, si lo aceptas
 en el aviso de cookies; si no lo aceptas, no instala cookies ni carga nada de Google. No muestra
-publicidad. El software funciona en tu equipo, no tiene telemetría ni cuentas y no envía datos al
+publicidad. El software funciona en tu equipo, no tiene telemetría ni cuentas y no envía tus datos al
 autor.
 
 ## 1. Responsable del Tratamiento
@@ -160,16 +160,23 @@ contenido del mensaje (y los datos que decidas incluir en él).
 ## 8. El software Nautaz Browser
 
 Nautaz Browser se ejecuta **en tu equipo**. No tiene telemetría ni cuentas de usuario y no envía
-datos al Responsable.
+tus datos al Responsable.
 
 - **Tus datos se quedan en tu equipo y bajo tu control:** perfiles de navegación, capturas de
   pantalla, grabaciones, evidencia, informes, las cookies y el `localStorage` que importes desde
   un navegador instalado en tu equipo (solo de los dominios que elijas; los valores nunca se
   muestran en las salidas) y los archivos de estado cifrados, cuya clave se guarda en el llavero
   del sistema operativo.
-- **Tráfico de red solo por iniciativa tuya:** las páginas que abres tú o tu agente; las consultas
+- **Tráfico de red por iniciativa tuya:** las páginas que abres tú o tu agente; las consultas
   a CrUX de Google con tu propia clave de API (`NAUTAZ_CRUX_API_KEY`), si las usas; y las
-  descargas o actualizaciones que tú obtienes.
+  actualizaciones o el motor Chromium que le pides descargar de GitHub.
+- **Una petición automática, que puedes apagar:** desde la versión 0.11.0, al arrancar y una vez
+  al día, Nautaz descarga el archivo `https://nautaz.dev/latest.json` para saber si hay una
+  versión nueva. La petición no lleva ningún identificador, ni el número de tu versión, ni nada
+  sobre ti o tu uso; como cualquier visita a este sitio, llega a Cloudflare con tu dirección IP y
+  el nombre del programa, `nautaz` (sección 6). No se descarga ni se instala nada hasta que lo
+  apruebas. Se apaga en Ajustes › Actualizaciones, con `nautaz update auto-check off` o con la
+  variable de entorno `NAUTAZ_NO_UPDATE_CHECK=1`.
 - **Agentes de IA:** los agentes que conectes (Claude Code, Codex, Cursor u otros) son productos de
   terceros sujetos a sus propios términos y políticas. Nautaz no les envía datos por su cuenta: tu
   agente lee lo que tú le permites leer.
@@ -321,4 +328,4 @@ Esta política se publica en español y en inglés. La versión en español es l
 
 ---
 
-**Versión 1.1** · En vigor desde el 9 de diciembre de 2026 (versión 1.0 del mismo día, sin Google Analytics).
+**Versión 1.2** · En vigor desde la publicación de Nautaz Browser 0.11.0, que añade la búsqueda de versiones (versión 1.1: 9 de diciembre de 2026).

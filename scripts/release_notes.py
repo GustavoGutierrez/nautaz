@@ -44,6 +44,12 @@ PLATFORMS_0_5 = {
     "es": "- **Windows x86_64**: instalador por usuario (`Nautaz-{v}-Setup-x64.exe`, recomendado) y zip portátil. El motor del navegador funciona: ventana (`nautaz.exe`), `nautaz-cli serve` y `--service`. Sin firmar: SmartScreen avisa la primera vez.\n- **macOS Apple Silicon** (vista previa): `.dmg` con firma ad hoc, sin notarizar. El motor funciona como servicio (`Nautaz.app/Contents/MacOS/Nautaz serve`); la ventana todavía no está activada.\n",
 }
 
+# Specs 055 and 059 (0.11.0 on): the light package, whose Chromium is a separate download.
+LIGHT = {
+    "en": "- **Linux x86_64, light** (`nautaz-base-{v}-linux-x86_64.tar.gz`): without a browser engine. Unpack it, run `bin/nautaz update setup` and then `nautaz engines install chromium`. The `nautaz-engine-chromium-*` files are what that command downloads; there is no need to fetch them by hand.\n",
+    "es": "- **Linux x86_64, ligera** (`nautaz-base-{v}-linux-x86_64.tar.gz`): sin motor de navegador. Extráela, ejecuta `bin/nautaz update setup` y después `nautaz engines install chromium`. Los archivos `nautaz-engine-chromium-*` son los que descarga ese comando; no hace falta bajarlos a mano.\n",
+}
+
 # Windows and macOS packages exist since 0.2.0 (spec 028); 0.2.0-0.4.x had no engine there.
 PREVIEW = {
     "en": "- **Windows x86_64** and **macOS Apple Silicon**: unsigned **preview** packages. The browser engine is not enabled there yet and answers `UNSUPPORTED_PLATFORM` (spec 034); the `cli`, `mcp`, `gherkin` and `update verify` clients do work.\n",
@@ -108,7 +114,8 @@ def _numbers(version: str) -> tuple[int, ...]:
 def _platforms(lang: str, version: str) -> str:
     numbers = _numbers(version)
     if numbers >= (0, 5, 0):
-        return PLATFORMS_0_5[lang].format(v=version)
+        light = LIGHT[lang].format(v=version) if numbers >= (0, 11, 0) else ""
+        return light + PLATFORMS_0_5[lang].format(v=version)
     return PREVIEW[lang] if numbers >= (0, 2, 0) else ""
 
 

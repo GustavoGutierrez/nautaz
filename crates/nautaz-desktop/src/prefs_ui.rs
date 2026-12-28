@@ -47,6 +47,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Appearance => Icon::Palette,
         Section::Window => Icon::Window,
         Section::Viewports => Icon::Devices,
+        Section::Engines => Icon::Inspector,
         Section::Agents => Icon::Pointer,
         Section::AgentGlow => Icon::Eye,
         Section::Profiles => Icon::Globe,
@@ -55,6 +56,7 @@ fn section_icon(section: Section) -> Icon {
         Section::Recordings => Icon::Camera,
         Section::Data => Icon::Folder,
         Section::Reports => Icon::Report,
+        Section::Updates => Icon::Refresh,
         Section::Shortcuts => Icon::Keyboard,
     }
 }
@@ -162,18 +164,18 @@ pub(crate) fn setting_row(
 }
 
 /// One option of a segmented control.
-struct Segment<T> {
-    value: T,
-    icon: Option<Icon>,
-    label: String,
-    tooltip: String,
+pub(crate) struct Segment<T> {
+    pub value: T,
+    pub icon: Option<Icon>,
+    pub label: String,
+    pub tooltip: String,
 }
 
 /// Segmented control: a muted track with equal segments; the selected one is a raised
 /// surface with the action border and text. Left/Right move the choice while focused.
 /// Icon-only segments (`show_labels: false`) keep the label as accessible name.
 #[allow(clippy::too_many_arguments)]
-fn segmented<T: Copy + PartialEq>(
+pub(crate) fn segmented<T: Copy + PartialEq>(
     ui: &mut Ui,
     id: egui::Id,
     segments: &[Segment<T>],
@@ -942,6 +944,8 @@ impl Viewer {
             Section::Appearance => self.appearance_section(ctx, ui, locale, palette),
             Section::Window => self.window_section(ctx, ui, locale, palette),
             Section::Viewports => self.viewports_section(ui, locale, palette),
+            Section::Engines => self.engines_section(ui, locale, palette),
+            Section::Updates => self.updates_section(ui, locale, palette),
             Section::Agents => self.agents_section(ui, locale, palette),
             Section::AgentGlow => self.agent_glow_section(ui, locale, palette),
             Section::Profiles => self.profiles_section(ui, locale, palette),
@@ -1158,6 +1162,9 @@ impl Viewer {
             palette,
             |_| {},
         );
+        if self.engine_missing_note(ui, locale, palette) {
+            return;
+        }
         let mut take_focus = std::mem::take(&mut self.view.prefs_focus_first);
         let mut row = |ui: &mut Ui, id: egui::Id, title: &str, subtitle: &str, selected: bool| {
             let response = choice_row(

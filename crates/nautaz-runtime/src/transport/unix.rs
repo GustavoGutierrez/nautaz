@@ -19,6 +19,18 @@ impl Drop for SocketFile {
 
 pub struct UnixSocketListener(UnixListener);
 
+impl Drop for UnixSocketListener {
+    /// Spec 058 (C1): a child between `fork` and `exec` has a copy of the descriptor, and
+    /// closing ours would leave a socket that still accepts (`SOCKET_BUSY`) until it runs its
+    /// program. Shutting it down ends it for every copy on Linux; macOS does not support that on
+    /// a listening socket, so there the short `SOCKET_BUSY` remains (spec 058, C25).
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: plain syscall on a descriptor that `self` keeps open.
+        unsafe { libc::shutdown(self.0.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+}
+
 impl Connection for UnixStream {
     fn set_timeouts(&mut self, read: Option<Duration>, write: Option<Duration>) -> io::Result<()> {
         self.set_read_timeout(read)?;
@@ -206,6 +218,21 @@ mod tests {
         assert_eq!(std::fs::read(&socket).unwrap(), b"data");
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn c1_a_closed_listener_is_stale_while_a_forked_child_still_has_it() {
+        let dir = std::env::temp_dir().join(format!("nautaz-forked-{}", short_id()));
+        let socket = dir.join("nautaz.sock");
+        let (listener, guard) = bind(&socket).unwrap();
+        std::mem::forget(guard);
+        let child = crate::file_lock::ForkedCopy::new();
+        drop(listener);
+        let error = bind(&socket).err().unwrap();
+        drop(child);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(error.starts_with("SOCKET_STALE"), "{error}");
     }
 
     #[test]

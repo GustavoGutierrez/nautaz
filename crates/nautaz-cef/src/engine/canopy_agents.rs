@@ -3,7 +3,6 @@
 //! runtime measures; the verdicts are the pure logic of `nautaz-protocol`.
 
 use super::super::devtools::{DEVTOOLS_ID_BASE, DevTools};
-use super::super::expect::{diffs_dir, read_png, write_private_png};
 use super::super::find::locate_target;
 use super::super::{CommandError, Engine, Page, capture_frame};
 use super::{rect, run_canopy_probe, target_json};
@@ -15,6 +14,7 @@ use nautaz_protocol::{
     diff_regions, downscale_image, redact_url, reference_fit, render_diff_image_with,
     resolve_upload_files, spacing_check, spacing_report,
 };
+use nautaz_runtime::visual::{diffs_dir, read_png, write_private_png};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};

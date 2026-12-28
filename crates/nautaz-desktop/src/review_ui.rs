@@ -342,7 +342,7 @@ impl Viewer {
             .iter()
             .find_map(|s| {
                 let surface = s.lock().unwrap();
-                (surface.state.id == space).then(|| surface.state.emulation.clone())
+                (surface.state().id == space).then(|| surface.state().emulation.clone())
             })
             .unwrap_or_default()
     }
@@ -353,7 +353,7 @@ impl Viewer {
             .engine_view
             .surfaces
             .iter()
-            .map(|s| s.lock().unwrap().state.id.clone())
+            .map(|s| s.lock().unwrap().state().id.clone())
             .collect();
         let group: Option<Vec<String>> = self
             .groups

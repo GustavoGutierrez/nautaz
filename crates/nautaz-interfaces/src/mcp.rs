@@ -551,7 +551,20 @@ fn map_workspace(args: &Map<String, Value>) -> Result<DaemonCall, CommandError> 
     let mut shape = Shape::Raw;
     let method = match action {
         "create" => {
-            ensure_allowed(args, &["action", "viewport", "profile", "name", "reuse"])?;
+            ensure_allowed(
+                args,
+                &["action", "viewport", "profile", "name", "reuse", "engine"],
+            )?;
+            // Spec 056 (M01): the engine, for the whole life of the space.
+            if let Some(engine) = args.get("engine") {
+                let engine = engine
+                    .as_str()
+                    .ok_or_else(|| invalid("engine must be a string"))?;
+                params.insert(
+                    "engine".into(),
+                    json!(nautaz_protocol::parse_engine(engine)?),
+                );
+            }
             // Spec 053 (N01): a name to find the space again (`space:"@name"`); never
             // authority (the lease still decides who acts).
             if let Some(name) = args.get("name") {
@@ -2470,6 +2483,15 @@ mod tests {
             create.params.unwrap(),
             json!({"profile":"qa-shop","viewport":{"width":800,"height":600}})
         );
+        // Spec 056 (M01): the engine, checked before the daemon.
+        let on = |engine: &str| {
+            map_tool_call("workspace", &json!({"action": "create", "engine": engine}))
+        };
+        assert_eq!(
+            on("firefox").unwrap().params,
+            Some(json!({"engine": "firefox"}))
+        );
+        assert_eq!(on("netscape").unwrap_err().code, "ENGINE_UNKNOWN");
         let wire = json!({"method": "space.create", "params": {"profile": "qa-shop"}});
         let command: nautaz_protocol::Command = serde_json::from_value(wire).unwrap();
         command.validate().unwrap();
@@ -3529,7 +3551,9 @@ mod tests {
         // Spec 053 (H09, N01: act `handoff` with its object and one clause, observe wait
         // kind `handoff` with `timeoutMs` up to 30 min, run `handoff` steps with `reason`,
         // workspace create `name`/`reuse` and `space:"@name"`) adds 232: 15 351 bytes, so
-        // the cap rises to 15 360. `spaceName` and `allowHeadless` are accepted, unlisted.
+        // the cap rises to 15 360.
+        // Spec 056 (M01, D6: workspace create `engine`) adds 27 and shorter workspace
+        // descriptions free them, so the cap stays. `spaceName` and `allowHeadless` are accepted, unlisted.
         for tool in tool_definitions().as_array().unwrap() {
             println!(
                 "{} {}",

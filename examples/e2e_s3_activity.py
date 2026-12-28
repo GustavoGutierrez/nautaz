@@ -224,7 +224,7 @@ def main():
         cap = caps.get("activity", {})
         r.check("A1 capabilities.commands lists activity", "activity" in caps.get("commands", []))
         r.check("A1 capabilities.activity kinds/sources/limits",
-                cap.get("kinds") == ["command", "navigation", "dialog", "popup", "download", "fileChooser", "consent"]
+                cap.get("kinds") == ["command", "navigation", "dialog", "popup", "download", "fileChooser", "consent", "login", "handoff"]
                 and cap.get("sources") == ["socket", "stdin", "ui", "group"] and cap.get("maxLimit") == 500
                 and cap.get("parameters") is False
                 and cap.get("provenance") == ["client", "via", "connection"]

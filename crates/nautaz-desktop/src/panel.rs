@@ -11,10 +11,11 @@ use crate::shell::{
     Icon, ShellActions, SpaceView, Zoom, elided, focus_ring, icon_button, icon_phase, state_color,
 };
 use crate::workspace::{self, Grid};
-use crate::{FAMILY_BOLD, FAMILY_REGULAR, FAMILY_SEMIBOLD, Viewer, family, fill};
+use crate::{FAMILY_REGULAR, FAMILY_SEMIBOLD, Viewer, family, fill};
 use eframe::egui::{
     self, Color32, FontFamily, FontId, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
+use nautaz_runtime::window::SharedSurface;
 use nautaz_theme::{self as theme, density};
 
 /// Smallest share a splitter leaves to each side of a boundary, in points.
@@ -43,7 +44,7 @@ impl Viewer {
         locale: Locale,
         palette: &theme::Theme,
         spaces: &[SpaceView],
-        surfaces: &[nautaz_cef::Shared],
+        surfaces: &[SharedSurface],
         visible: &[usize],
         maximized: Option<&str>,
     ) -> ShellActions {
@@ -58,7 +59,8 @@ impl Viewer {
             .set_area(focus_area.x, focus_area.y);
 
         if spaces.is_empty() {
-            self.empty_state(ui, area, locale, palette);
+            // Spec 057 (N13): with no space open, the workspace is «Inicio».
+            self.home_page(ui, area, locale, palette);
             return actions;
         }
         if let Some(focused) = maximized
@@ -444,47 +446,6 @@ impl Viewer {
         response.on_hover_text(name);
     }
 
-    fn empty_state(&mut self, ui: &mut Ui, area: Rect, locale: Locale, palette: &theme::Theme) {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.add_space((area.height() / 2.0 - 130.0).max(16.0));
-            ui.vertical_centered(|ui| {
-                ui.add(egui::Image::new((self.logo_large.id(), vec2(64.0, 64.0))));
-                ui.add_space(16.0);
-                ui.label(
-                    RichText::new(tr(locale, Key::EmptyTitle))
-                        .size(20.0)
-                        .family(family(FAMILY_BOLD))
-                        .color(fill(palette.text)),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(tr(locale, Key::EmptyBody))
-                        .size(14.0)
-                        .family(family(FAMILY_REGULAR))
-                        .color(fill(palette.text_muted)),
-                );
-                // Spec 042-A: the first step for a new user is connecting an agent.
-                ui.add_space(20.0);
-                let label = crate::i18n::tr_connect(locale, crate::i18n::ConnectKey::Title);
-                if crate::shell::tool_button(ui, None, label, true, true, label, palette, true)
-                    .clicked()
-                {
-                    self.connect.request_open = true;
-                }
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr_connect(
-                        locale,
-                        crate::i18n::ConnectKey::EmptyConnectHint,
-                    ))
-                    .size(12.0)
-                    .family(family(FAMILY_REGULAR))
-                    .color(fill(palette.text_muted)),
-                );
-            });
-        });
-    }
-
     /// One observation panel (spec §7.1) at `rect`.
     #[allow(clippy::too_many_arguments)]
     fn panel(
@@ -493,7 +454,7 @@ impl Viewer {
         ui: &mut Ui,
         rect: Rect,
         space: &SpaceView,
-        shared: &nautaz_cef::Shared,
+        shared: &SharedSurface,
         focused: bool,
         locale: Locale,
         palette: &theme::Theme,
@@ -544,6 +505,11 @@ impl Viewer {
             pos2(surface.left(), (surface.top() + band).min(surface.bottom())),
             surface.max,
         );
+        let band = still_band(ui, surface, space, locale, palette);
+        let surface = Rect::from_min_max(
+            pos2(surface.left(), (surface.top() + band).min(surface.bottom())),
+            surface.max,
+        );
         let scale = self.panel_surface(ctx, ui, surface, space, shared, locale, palette);
         self.paint_handoff_notice(ui, surface, &space.id, locale, palette);
         self.identity_row(
@@ -590,7 +556,7 @@ impl Viewer {
         ui: &mut Ui,
         surface: Rect,
         space: &SpaceView,
-        shared: &nautaz_cef::Shared,
+        shared: &SharedSurface,
         locale: Locale,
         palette: &theme::Theme,
     ) -> Option<f32> {
@@ -600,6 +566,7 @@ impl Viewer {
             let text = space
                 .error
                 .clone()
+                .or_else(|| observe::still_text(locale, space.engine, space.live, false))
                 .unwrap_or_else(|| tr(locale, Key::NoFrame).to_owned());
             let color = if space.error.is_some() {
                 palette.danger
@@ -623,7 +590,7 @@ impl Viewer {
                 let image = workspace::letterbox(surface, viewport, scale);
                 // Spec 010: only drawn spaces upload a texture.
                 if ui.is_rect_visible(image) {
-                    let texture = self.sync_texture(ctx, &shared.lock().unwrap());
+                    let texture = self.sync_texture(ctx, &*shared.lock().unwrap());
                     // OSR frames are transparent where the page paints no background;
                     // Chromium's default canvas is white, so the page keeps its colors
                     // instead of showing the letterbox through.
@@ -652,14 +619,16 @@ impl Viewer {
                         );
                     }
                     // Spec 042-B: the person's input while the manual control is on.
-                    self.manual_control_surface(
-                        ui,
-                        image.intersect(surface),
-                        &space.id,
-                        viewport,
-                        locale,
-                        palette,
-                    );
+                    if space.live {
+                        self.manual_control_surface(
+                            ui,
+                            image.intersect(surface),
+                            &space.id,
+                            viewport,
+                            locale,
+                            palette,
+                        );
+                    }
                 }
                 Some(scale)
             }
@@ -673,7 +642,7 @@ impl Viewer {
                     .show(&mut child, |ui| {
                         let (image, _) = ui.allocate_exact_size(size, Sense::hover());
                         if ui.is_rect_visible(image) {
-                            let texture = self.sync_texture(ctx, &shared.lock().unwrap());
+                            let texture = self.sync_texture(ctx, &*shared.lock().unwrap());
                             ui.painter().rect_filled(image, 0.0, Color32::WHITE);
                             ui.painter().image(
                                 texture,
@@ -1073,6 +1042,32 @@ impl Viewer {
 
 /// URL row: read-only, copyable on click; no lock icon because the engine does not report
 /// the security state (spec §7.1). Errors follow the URL in the danger color.
+/// Spec 056 (M04): above the last capture of a page that is not live. Returns its height.
+fn still_band(
+    ui: &Ui,
+    surface: Rect,
+    space: &SpaceView,
+    locale: Locale,
+    palette: &theme::Theme,
+) -> f32 {
+    let Some(text) = observe::still_text(locale, space.engine, space.live, true) else {
+        return 0.0;
+    };
+    let height = 22.0;
+    if !space.has_frame || surface.height() < 3.0 * height {
+        return 0.0;
+    }
+    let band = Rect::from_min_size(surface.min, vec2(surface.width(), height));
+    ui.painter()
+        .rect_filled(band, 0.0, fill(palette.surface_muted));
+    let ink = fill(palette.text);
+    let font = FontId::new(12.0, family(FAMILY_SEMIBOLD));
+    let galley = elided(ui, &text, font, ink, band.width() - 20.0);
+    let at = pos2(band.left() + 10.0, band.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, ink);
+    height
+}
+
 fn url_line(
     ui: &mut Ui,
     row: Rect,
@@ -1198,6 +1193,7 @@ fn footer_line(
     let memory = (!narrow).then_some(space.memory_label.as_str());
     let text = observe::footer_text(
         locale,
+        space.name_engine.then_some(space.engine),
         memory,
         space.viewport,
         scale.map(workspace::percent),
@@ -1302,6 +1298,19 @@ fn space_menu(
                 .size(12.0)
                 .color(muted),
         );
+    }
+    if !space.live {
+        if ui.button(tr(locale, Key::MenuCloseSpace)).clicked() {
+            supervision = Some(crate::supervision_ui::MenuAction::Close);
+            ui.close();
+        }
+        ui.separator();
+        ui.label(
+            RichText::new(tr_n(locale, Key::EngineMenuNote, space.engine))
+                .size(12.0)
+                .color(muted),
+        );
+        return (None, None, supervision);
     }
     let control = if space.manual {
         Key::MenuManualControlOff

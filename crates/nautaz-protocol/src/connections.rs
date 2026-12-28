@@ -16,12 +16,14 @@
 //! Revoking rejects every new request of that connection with `CONNECTION_REVOKED` until
 //! the client reconnects (a new MCP session is a new connection). A command already
 //! running is never interrupted: it ends, or `cancel` stops it as always.
+//!
+//! Spec 058 (C6): pauses and revocations are kept across restarts (`agent_stops`).
 
 use super::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Connections kept at once (the least recently seen active one is evicted first).
 pub const MAX_CONNECTIONS: usize = 64;
@@ -100,7 +102,7 @@ pub struct Provenance {
     pub connection: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionState {
     Active,
@@ -255,9 +257,36 @@ pub struct Connection {
     pub after_pause: Option<AfterPause>,
     /// Bumped on every state change; a command that ends on another epoch saw one.
     pub epoch: u64,
+    /// Spec 058 (C6): stopped before Nautaz restarted. It holds every connection of the
+    /// agent, and only the person ends it (a revocation too).
+    pub earlier_run: bool,
 }
 
 impl Connection {
+    fn new(client: &Client, now_ms: u64) -> Self {
+        Self {
+            id: client.id.clone(),
+            via: client.via,
+            label: LABEL_LOCAL.into(),
+            version: None,
+            state: ConnectionState::Active,
+            first_seen_ms: now_ms,
+            last_seen_ms: now_ms,
+            requests: 0,
+            rejected: 0,
+            spaces: Vec::new(),
+            changed_ms: None,
+            in_flight: Vec::new(),
+            after_pause: None,
+            epoch: 0,
+            earlier_run: false,
+        }
+    }
+
+    fn key(&self) -> String {
+        agent_key(self.via, &self.label, &self.id)
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id,
@@ -271,6 +300,7 @@ impl Connection {
             "rejected": self.rejected,
             "spaces": self.spaces,
             "changedAt": self.changed_ms,
+            "earlierRun": self.earlier_run,
             "inFlight": self.in_flight.iter().map(|f| json!({
                 "method": f.method,
                 "space": f.space,
@@ -417,9 +447,34 @@ pub struct SpaceActor {
     pub at_ms: u64,
 }
 
+type SaveStop = dyn Fn(&str, Option<AgentStop>) -> Result<(), String> + Send + Sync;
+
+/// Where the state of an agent (its key; `None` = resumed) is saved.
+pub struct StopSaver(Box<SaveStop>);
+
+impl StopSaver {
+    pub fn new(
+        save: impl Fn(&str, Option<AgentStop>) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Box::new(save))
+    }
+}
+
+impl std::fmt::Debug for StopSaver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StopSaver")
+    }
+}
+
 /// Connections and the last actor of each space, owned by the host.
 #[derive(Debug, Default)]
 pub struct ConnectionRegistry {
+    /// Spec 058 (C6): `None` = stops live in memory only.
+    saver: Option<StopSaver>,
+    /// The last change could not be saved.
+    save_failed: bool,
+    /// The saved stops were lost: agents held unless the person resumed them.
+    hold_all_except: Option<BTreeSet<String>>,
     connections: BTreeMap<String, Connection>,
     actors: BTreeMap<String, SpaceActor>,
     next_token: u64,
@@ -438,34 +493,43 @@ impl ConnectionRegistry {
         if !self.connections.contains_key(&client.id) {
             self.evict_for_new();
         }
+        let label = client.name.clone().unwrap_or_else(|| LABEL_LOCAL.into());
+        let known = self.connections.get(&client.id);
+        let held = known
+            .is_none_or(|known| known.state == ConnectionState::Active && known.label != label)
+            .then(|| self.held(&agent_key(client.via, &label, &client.id)))
+            .flatten();
         let connection = self
             .connections
             .entry(client.id.clone())
-            .or_insert_with(|| Connection {
-                id: client.id.clone(),
-                via: client.via,
-                label: LABEL_LOCAL.into(),
-                version: None,
-                state: ConnectionState::Active,
-                first_seen_ms: now_ms,
-                last_seen_ms: now_ms,
-                requests: 0,
-                rejected: 0,
-                spaces: Vec::new(),
-                changed_ms: None,
-                in_flight: Vec::new(),
-                after_pause: None,
-                epoch: 0,
-            });
+            .or_insert_with(|| Connection::new(client, now_ms));
+        if let Some((state, changed_ms)) = held {
+            connection.state = state;
+            connection.changed_ms = changed_ms;
+            connection.earlier_run = true;
+            connection.epoch += 1;
+        }
         // The label follows the latest `clientInfo`; the state belongs to the session id.
-        connection.label = client.name.clone().unwrap_or_else(|| LABEL_LOCAL.into());
+        connection.label = label;
         if client.version.is_some() {
             connection.version = client.version.clone();
         }
         connection.via = client.via;
         connection.last_seen_ms = now_ms;
         connection.requests += 1;
+        let kept = if connection.earlier_run {
+            ". It was stopped before Nautaz restarted: the person resumes it in Settings > Agents or with `nautaz cli connections`"
+        } else {
+            ""
+        };
         let refused = match connection.state {
+            ConnectionState::Revoked if connection.earlier_run => Some(CommandError::new(
+                "CONNECTION_REVOKED",
+                format!(
+                    "Connection {} is revoked in Nautaz; nothing was run{kept}",
+                    connection.id
+                ),
+            )),
             ConnectionState::Revoked => Some(CommandError::new(
                 "CONNECTION_REVOKED",
                 format!(
@@ -476,7 +540,7 @@ impl ConnectionRegistry {
             ConnectionState::Paused if is_mutation(command) => Some(CommandError::new(
                 "CONNECTION_PAUSED",
                 format!(
-                    "Connection {} is paused in Nautaz; nothing was run. Reads still work; the person resumes it",
+                    "Connection {} is paused in Nautaz; nothing was run. Reads still work; the person resumes it{kept}",
                     connection.id
                 ),
             )),
@@ -489,6 +553,72 @@ impl ConnectionRegistry {
             }
             None => Ok(()),
         }
+    }
+
+    /// Spec 058 (C6): what an earlier run left for the agent `key`: its strongest stop, or
+    /// a pause when the saved stops were lost and the person has not resumed it.
+    fn held(&self, key: &str) -> Option<(ConnectionState, Option<u64>)> {
+        let stops = self
+            .connections
+            .values()
+            .filter(|c| c.earlier_run && c.state != ConnectionState::Active && c.key() == key);
+        let lost = || {
+            let resumed = self.hold_all_except.as_ref()?;
+            (!resumed.contains(key)).then_some((ConnectionState::Paused, None))
+        };
+        stops
+            .map(|c| (c.state, c.changed_ms))
+            .max_by_key(|(state, _)| *state == ConnectionState::Revoked)
+            .or_else(lost)
+    }
+
+    /// Spec 058 (C6): starts with the stops an earlier run saved; `saver` keeps the next
+    /// ones. They are listed at once, so the person can resume an agent that has not come
+    /// back yet.
+    pub fn restore(&mut self, saved: SavedStops, saver: StopSaver) {
+        self.saver = Some(saver);
+        self.hold_all_except = saved.hold_all_except;
+        for stop in saved.stops.into_iter().take(MAX_CONNECTIONS) {
+            let client = Client {
+                id: stop.id,
+                via: stop.via,
+                name: None,
+                version: None,
+            };
+            let mut connection = Connection::new(&client, stop.changed_at);
+            connection.label = stop.client;
+            connection.state = stop.state;
+            connection.changed_ms = Some(stop.changed_at);
+            connection.earlier_run = true;
+            self.connections.insert(client.id, connection);
+        }
+    }
+
+    /// Whether the current stops will still be there after a restart.
+    pub fn stops_saved(&self) -> bool {
+        self.saver.is_some() && !self.save_failed
+    }
+
+    /// Saves the strongest stop left among the connections of the agent `key`.
+    fn save_agent(&mut self, key: &str) -> bool {
+        let stop = self
+            .connections
+            .values()
+            .filter(|c| c.state != ConnectionState::Active && c.key() == key)
+            .max_by_key(|c| (c.state == ConnectionState::Revoked, c.changed_ms))
+            .map(|c| AgentStop {
+                id: c.id.clone(),
+                via: c.via,
+                client: c.label.clone(),
+                state: c.state,
+                changed_at: c.changed_ms.unwrap_or_default(),
+            });
+        let Some(saver) = &self.saver else {
+            return false;
+        };
+        let result = (saver.0)(key, stop);
+        self.save_failed = result.is_err();
+        !self.save_failed
     }
 
     /// Makes room for one more connection: the least recently seen active one goes first,
@@ -576,7 +706,9 @@ impl ConnectionRegistry {
                 format!("No connection {id:?}; list them with connections"),
             ));
         };
-        if connection.state == ConnectionState::Revoked {
+        if connection.state == ConnectionState::Revoked
+            && !(connection.earlier_run && action == "resume")
+        {
             return Err(CommandError::new(
                 "CONNECTION_REVOKED",
                 format!("Connection {id} was revoked; the client reconnects as a new session"),
@@ -592,7 +724,12 @@ impl ConnectionRegistry {
                 )));
             }
         };
+        let (key, resumes_agent) = (
+            connection.key(),
+            connection.earlier_run && next == ConnectionState::Active,
+        );
         if connection.state != next {
+            connection.earlier_run = false;
             connection.state = next;
             connection.changed_ms = Some(now_ms);
             connection.epoch += 1;
@@ -601,7 +738,36 @@ impl ConnectionRegistry {
                 connection.after_pause = None;
             }
         }
-        Ok(connection.to_json())
+        if resumes_agent {
+            // The stop was the agent's, not of one session.
+            self.connections.retain(|other, c| {
+                other == id || !c.earlier_run || c.requests > 0 || c.key() != key
+            });
+            for c in self.connections.values_mut() {
+                if c.earlier_run && c.key() == key {
+                    c.earlier_run = false;
+                    c.state = ConnectionState::Active;
+                    c.changed_ms = Some(now_ms);
+                    c.epoch += 1;
+                    c.after_pause = None;
+                }
+            }
+        }
+        if next == ConnectionState::Active
+            && let Some(resumed) = &mut self.hold_all_except
+            && resumed.len() < MAX_RESUMED_AGENTS
+        {
+            resumed.insert(key.clone());
+        }
+        let mut saved = self.save_agent(&key);
+        // Stopped before it said its name: saved by its id.
+        let unnamed = format!("id/{id}");
+        if next == ConnectionState::Active && key != unnamed {
+            saved &= self.save_agent(&unnamed);
+        }
+        let mut result = self.connections[id].to_json();
+        result["saved"] = json!(saved);
+        Ok(result)
     }
 
     /// Notes that the host starts running a mutation of connection `id` (admitted).
@@ -723,6 +889,7 @@ pub fn connections_capability() -> Value {
         "maxConnections": MAX_CONNECTIONS,
         "paused": "CONNECTION_PAUSED on mutations; reads, wait, cancel, space.release and connections still run",
         "revoked": "CONNECTION_REVOKED on every request until the client reconnects",
+        "restart": "kept per agent (client name) until the person resumes it",
         "authority": "attribution only; leases are the only authorization",
         // Over MCP only the list: an agent never pauses or revokes another agent.
         "mcp": ["list"],

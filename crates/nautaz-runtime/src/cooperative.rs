@@ -13,6 +13,10 @@
 //! affinity is unchanged, and CEF's message loop itself only runs on the driver's stack.
 use crate::scheduler::{Slice, Step, Yield};
 use corosensei::stack::DefaultStack;
+#[cfg(any(unix, test))]
+use corosensei::stack::Stack;
+#[cfg(unix)]
+use corosensei::stack::StackPointer;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -65,6 +69,41 @@ pub fn offload<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         }
     })
 }
+
+/// Mapped bytes above the first frame of a task. Chromium samples the stack at any time (its
+/// heap profiler, crash keys): `TraceStackFramePointers` follows frame pointers up to 100 000
+/// bytes ahead and scans 8 KiB more, bounded by the thread's stack, not by this one. Without
+/// room above, it read past the mapping and the whole window died with SIGSEGV.
+#[cfg(unix)]
+const TRACE_MARGIN: usize = 128 * 1024;
+
+/// A task's stack with [`TRACE_MARGIN`] left unused, and zeroed, above it.
+#[cfg(unix)]
+struct TaskStack(DefaultStack);
+
+#[cfg(unix)]
+impl TaskStack {
+    fn new(size: usize) -> std::io::Result<Self> {
+        DefaultStack::new(size + TRACE_MARGIN).map(Self)
+    }
+}
+
+// SAFETY: a sub-range of a valid stack: same guard page and limit, a lower base that keeps the
+// alignment (the margin is a multiple of the page size) and at least `size` usable bytes.
+#[cfg(unix)]
+unsafe impl Stack for TaskStack {
+    fn base(&self) -> StackPointer {
+        StackPointer::new(self.0.base().get() - TRACE_MARGIN).expect("inside the mapping")
+    }
+
+    fn limit(&self) -> StackPointer {
+        self.0.limit()
+    }
+}
+
+/// Windows records the bounds of the current stack, and stack walks respect them.
+#[cfg(not(unix))]
+type TaskStack = DefaultStack;
 
 /// Runs `work` on the thread's own stack: inside a task, on the driver's stack (the task is
 /// suspended meanwhile, nothing else runs); outside, inline. For native calls that walk the
@@ -128,7 +167,7 @@ pub enum Poll<R> {
 
 /// A command running as a stackful coroutine on the UI thread.
 pub struct Task<R> {
-    coroutine: Coroutine<(), Yield, R, DefaultStack>,
+    coroutine: Coroutine<(), Yield, R, TaskStack>,
     waiting: Option<Yield>,
     longest_run: Duration,
     busy: Duration,
@@ -140,12 +179,9 @@ pub struct Task<R> {
 impl<R: 'static> Task<R> {
     /// Prepares `work` to run cooperatively; it starts on the first [`Task::poll`].
     pub fn spawn(work: impl FnOnce() -> R + 'static) -> std::io::Result<Self> {
-        let stack = DefaultStack::new(TASK_STACK_BYTES)?;
+        let stack = TaskStack::new(TASK_STACK_BYTES)?;
         #[cfg(test)]
-        let stack_range = {
-            use corosensei::stack::Stack;
-            (stack.limit().get(), stack.base().get())
-        };
+        let stack_range = (stack.limit().get(), stack.base().get());
         let coroutine = Coroutine::with_stack(stack, move |yielder: &TaskYielder, ()| {
             let _restore = Restore(CURRENT.with(|c| c.replace(yielder as *const TaskYielder)));
             work()
@@ -490,6 +526,25 @@ mod tests {
         assert_eq!(*engine.try_borrow().expect("released by the unwind"), 1);
         assert!(!in_task());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stack_walk_past_the_first_frame_stays_in_mapped_memory() {
+        // What Chromium's tracer does from any frame: one far frame pointer, then a scan.
+        const REACH: usize = 100_000 + 8192;
+        let mut task = Task::spawn(|| ()).expect("task stack");
+        let (limit, base) = task.stack_range;
+        assert!(base - limit >= TASK_STACK_BYTES);
+        for address in (base..base + REACH).step_by(8) {
+            // SAFETY: the margin above the base is mapped, readable and unused.
+            assert_eq!(
+                unsafe { std::ptr::read_volatile(address as *const usize) },
+                0
+            );
+        }
+        drive(&mut task, 8, &mut || {});
+    }
+
     #[test]
     fn s042b_on_thread_stack_runs_off_the_task_stack_and_returns() {
         // Chromium walks frame pointers up to the thread's stack bounds (crash keys on

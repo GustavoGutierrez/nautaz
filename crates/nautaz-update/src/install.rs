@@ -83,6 +83,19 @@ pub struct ApplyOptions {
     pub health_timeout: Duration,
 }
 
+/// Spec 059: an install whose manifest was verified by the caller (`latest.json`).
+pub struct InstallRequest<'a> {
+    pub root: &'a Path,
+    pub manifest: &'a Manifest,
+    pub artifact: &'a Path,
+    pub platform: &'a str,
+    pub health: HealthCheck,
+    pub health_timeout: Duration,
+    /// Runs with the new version in `versions/<v>` and the old one still current: what fails
+    /// here changes nothing.
+    pub prepare: &'a mut dyn FnMut(&Path) -> Result<()>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ApplyOutcome {
@@ -186,6 +199,16 @@ pub fn apply(_options: &ApplyOptions) -> Result<ApplyReport> {
 }
 
 #[cfg(not(unix))]
+pub fn install(_request: InstallRequest<'_>) -> Result<ApplyReport> {
+    Err(unsupported())
+}
+
+#[cfg(not(unix))]
+pub fn setup(_root: &Path, _bundle: &Path) -> Result<Version> {
+    Err(unsupported())
+}
+
+#[cfg(not(unix))]
 pub fn rollback(_root: &Path) -> Result<RollbackReport> {
     Err(unsupported())
 }
@@ -196,12 +219,12 @@ pub fn status(_root: &Path) -> Result<StatusReport> {
 }
 
 #[cfg(unix)]
-pub use unix::{apply, read_slot, rollback, status};
+pub use unix::{apply, install, read_slot, rollback, setup, status};
 
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use crate::artifact::verify_artifact;
+    use crate::artifact::open_verified;
     use crate::io_error;
     use crate::manifest::verify;
     use crate::policy::{AfterHealth, UpdateDecision, after_health, check_rollback, check_update};
@@ -316,14 +339,15 @@ mod unix {
         }))
     }
 
-    fn extract(archive: &Path, versions: &Path, name: &str) -> Result<PathBuf> {
+    /// `archive` is the handle whose hash was checked: a file put at its path since then is
+    /// not read.
+    fn extract(archive: fs::File, versions: &Path, name: &str) -> Result<PathBuf> {
         let layout_invalid = |why: String| UpdateError::new("ARTIFACT_LAYOUT_INVALID", why);
         let staging = versions.join(format!(".staging-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging).map_err(|e| fs_error("create", &staging, e))?;
         let result = (|| {
-            let file = fs::File::open(archive).map_err(|e| fs_error("open", archive, e))?;
-            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
             // Permission bits are kept (exec), setuid/setgid/sticky are not.
             tar.set_preserve_permissions(false);
             tar.set_unpack_xattrs(false);
@@ -387,6 +411,26 @@ mod unix {
         result
     }
 
+    /// How long a program that was just written may stay busy (`ETXTBSY`) before giving up.
+    const BUSY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// Starts a program that may have just been written: it stays "busy" while any process
+    /// forked in that window still has a copy of its write handle, which clears quickly.
+    fn spawn_written(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+        let started = std::time::Instant::now();
+        loop {
+            match command.spawn() {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && started.elapsed() < BUSY_RETRY =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                spawned => return spawned,
+            }
+        }
+    }
+
     fn run_health(
         layout: &Layout,
         check: &HealthCheck,
@@ -429,7 +473,7 @@ mod unix {
             // Stdout of `nautaz update` is reserved for its JSON line.
             .stdout(stderr_stdio())
             .process_group(0);
-        let mut child = match command.spawn() {
+        let mut child = match spawn_written(&mut command) {
             Ok(child) => child,
             Err(error) => {
                 return HealthOutcome::NotRun {
@@ -497,7 +541,7 @@ mod unix {
         for entry in fs::read_dir(&versions).map_err(|e| fs_error("read", &versions, e))? {
             let entry = entry.map_err(|e| fs_error("read", &versions, e))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || keep.contains(&name) {
+            if name.starts_with('.') || keep.contains(&name) || running_from(&entry.path()) {
                 continue;
             }
             fs::remove_dir_all(entry.path()).map_err(|e| fs_error("remove", &entry.path(), e))?;
@@ -505,6 +549,92 @@ mod unix {
         }
         removed.sort();
         Ok(removed)
+    }
+
+    /// A Nautaz that was not restarted since: its files stay until a later update.
+    fn running_from(dir: &Path) -> bool {
+        let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|process| fs::read_link(process.path().join("exe")).ok())
+            .any(|exe| exe.starts_with(&dir))
+    }
+
+    /// The new files are on the disk before anything points at them.
+    fn sync(dir: &Path) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let file = fs::File::open(dir).map_err(|e| fs_error("open", dir, e))?;
+            // SAFETY: plain syscall on a descriptor that `file` keeps open.
+            if unsafe { libc::syncfs(file.as_raw_fd()) } != 0 {
+                return Err(fs_error("sync", dir, std::io::Error::last_os_error()));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = dir;
+        Ok(())
+    }
+
+    /// Spec 059: makes a managed folder out of a package the user unpacked: copies it to
+    /// `versions/<v>` and points `current` at it. Never changes a folder already in use.
+    pub fn setup(root: &Path, bundle: &Path) -> Result<Version> {
+        let version_path = bundle.join(VERSION_FILE);
+        let text =
+            fs::read_to_string(&version_path).map_err(|e| fs_error("read", &version_path, e))?;
+        let version = Version::parse(&text)?;
+        let layout = Layout::new(root);
+        let versions = layout.versions();
+        fs::create_dir_all(&versions).map_err(|e| fs_error("create", &versions, e))?;
+        let _lock = Lock::acquire(&layout)?;
+        if fs::symlink_metadata(layout.current()).is_ok() {
+            return Err(UpdateError::new(
+                "SETUP_EXISTS",
+                format!("{} already has a Nautaz", root.display()),
+            ));
+        }
+        let staging = versions.join(format!(".staging-{version}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&staging);
+        let target = versions.join(version.to_string());
+        let placed = copy_tree(bundle, &staging).and_then(|()| {
+            if target.exists() {
+                fs::remove_dir_all(&target).map_err(|e| fs_error("remove", &target, e))?;
+            }
+            fs::rename(&staging, &target).map_err(|e| fs_error("rename", &staging, e))
+        });
+        let _ = fs::remove_dir_all(&staging);
+        placed?;
+        sync(&versions)?;
+        set_link(
+            &layout.current(),
+            &Path::new("versions").join(version.to_string()),
+        )?;
+        Ok(version)
+    }
+
+    /// Regular files and folders only, as in the packages.
+    fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+        fs::create_dir_all(to).map_err(|e| fs_error("create", to, e))?;
+        for entry in fs::read_dir(from).map_err(|e| fs_error("read", from, e))? {
+            let entry = entry.map_err(|e| fs_error("read", from, e))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| fs_error("read", &entry.path(), e))?;
+            let target = to.join(entry.file_name());
+            if kind.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else if kind.is_file() {
+                fs::copy(entry.path(), &target).map_err(|e| fs_error("copy", &target, e))?;
+            } else {
+                return Err(UpdateError::new(
+                    "ARTIFACT_LAYOUT_INVALID",
+                    format!("{} is not a file of the package", entry.path().display()),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn write_journal(layout: &Layout, journal: &Journal) -> Result<()> {
@@ -524,9 +654,22 @@ mod unix {
             )
         })?;
         let manifest = verify(&envelope, &options.keys)?;
-        verify_artifact(&options.artifact, &manifest.artifact)?;
+        install(InstallRequest {
+            root: &options.root,
+            manifest: &manifest,
+            artifact: &options.artifact,
+            platform: &options.platform,
+            health: options.health.clone(),
+            health_timeout: options.health_timeout,
+            prepare: &mut |_| Ok(()),
+        })
+    }
 
-        let layout = Layout::new(&options.root);
+    pub fn install(request: InstallRequest<'_>) -> Result<ApplyReport> {
+        let manifest = request.manifest;
+        let artifact = open_verified(request.artifact, &manifest.artifact)?;
+
+        let layout = Layout::new(request.root);
         let versions = layout.versions();
         fs::create_dir_all(&versions).map_err(|e| fs_error("create", &versions, e))?;
         let _lock = Lock::acquire(&layout)?;
@@ -541,7 +684,7 @@ mod unix {
         let version = manifest.version()?;
         let name = version.to_string();
         let previous_name = installed_version.as_ref().map(ToString::to_string);
-        if check_update(&manifest, installed_version.as_ref(), &options.platform)?
+        if check_update(manifest, installed_version.as_ref(), request.platform)?
             == UpdateDecision::UpToDate
         {
             return Ok(ApplyReport {
@@ -559,11 +702,16 @@ mod unix {
             // A stale copy (rolled back from earlier); never current, since name != installed.
             fs::remove_dir_all(&target).map_err(|e| fs_error("remove", &target, e))?;
         }
-        let target = extract(&options.artifact, &versions, &name)?;
+        let target = extract(artifact, &versions, &name)?;
         let manifest_path = target.join(INSTALLED_MANIFEST);
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("manifest serializes");
+        let manifest_bytes = serde_json::to_vec_pretty(manifest).expect("manifest serializes");
         fs::write(&manifest_path, manifest_bytes)
             .map_err(|e| fs_error("write", &manifest_path, e))?;
+        sync(&versions)?;
+        if let Err(error) = (request.prepare)(&target) {
+            let _ = fs::remove_dir_all(&target);
+            return Err(error);
+        }
 
         let from_current = fs::read_link(layout.current()).ok();
         let from_previous = fs::read_link(layout.previous()).ok();
@@ -581,7 +729,7 @@ mod unix {
         }
         set_link(&layout.current(), &Path::new("versions").join(&name))?;
 
-        let outcome = run_health(&layout, &options.health, &name, options.health_timeout);
+        let outcome = run_health(&layout, &request.health, &name, request.health_timeout);
         let health = health_label(&outcome);
         let report = match after_health(&outcome) {
             AfterHealth::Commit => ApplyReport {
@@ -1155,5 +1303,72 @@ mod tests {
             fx.install("0.1.0", "0.1.0", 0).unwrap().outcome,
             ApplyOutcome::Installed
         );
+    }
+
+    fn manifest(version: &str, artifact: &Path) -> Manifest {
+        let (sha256, size) = sha256_file(artifact).unwrap();
+        Manifest {
+            schema: MANIFEST_SCHEMA.into(),
+            product: PRODUCT.into(),
+            version: version.into(),
+            platform: "linux-x86_64".into(),
+            artifact: ArtifactRef {
+                url: "u".into(),
+                sha256,
+                size,
+            },
+            min_compatible_version: "1.0.0".into(),
+            released_at: None,
+            notes: None,
+        }
+    }
+
+    #[test]
+    fn a08_what_prepares_the_new_version_runs_before_anything_changes() {
+        let fixture = Fixture::new();
+        fixture.install("1.0.0", "1.0.0", 0).unwrap();
+        let artifact = fixture.bundle("1.1.0", "1.1.0", 0);
+        let manifest = manifest("1.1.0", &artifact);
+        let root = fixture.root();
+        let run = |prepare: &mut dyn FnMut(&Path) -> Result<()>| {
+            super::install(InstallRequest {
+                root: &root,
+                manifest: &manifest,
+                artifact: &artifact,
+                platform: "linux-x86_64",
+                health: HealthCheck::Bundled,
+                health_timeout: Duration::from_secs(10),
+                prepare,
+            })
+        };
+        let failed = run(&mut |new| {
+            assert!(new.join(BUNDLED_HEALTH_CHECK).is_file());
+            assert_eq!(fixture.link("current").as_deref(), Some("versions/1.0.0"));
+            Err(UpdateError::new("X", ""))
+        });
+        assert_eq!(failed.unwrap_err().code, "X");
+        assert_eq!(fixture.link("current").as_deref(), Some("versions/1.0.0"));
+        assert_eq!(fixture.versions(), ["1.0.0"]);
+        assert!(!status(&root).unwrap().interrupted);
+        run(&mut |_| Ok(())).unwrap();
+        assert_eq!(fixture.link("current").as_deref(), Some("versions/1.1.0"));
+    }
+
+    #[test]
+    fn a07_setup_makes_a_managed_folder_once() {
+        let fixture = Fixture::new();
+        let bundle = fixture.dir.path().join("unpacked");
+        std::fs::create_dir_all(bundle.join("bin")).unwrap();
+        std::fs::write(bundle.join("VERSION"), "1.0.0\n").unwrap();
+        std::fs::write(bundle.join("bin/nautaz"), "x").unwrap();
+        let root = fixture.root();
+        assert_eq!(setup(&root, &bundle).unwrap().to_string(), "1.0.0");
+        assert_eq!(fixture.link("current").as_deref(), Some("versions/1.0.0"));
+        assert!(root.join("current/bin/nautaz").is_file());
+        assert_eq!(setup(&root, &bundle).unwrap_err().code, "SETUP_EXISTS");
+        // An update of it, and back.
+        fixture.install("1.1.0", "1.0.0", 0).unwrap();
+        rollback(&root).unwrap();
+        assert_eq!(fixture.link("current").as_deref(), Some("versions/1.0.0"));
     }
 }

@@ -11,10 +11,14 @@ type Waker = Box<dyn Fn(Duration) + Send + Sync>;
 
 static WAKER: OnceLock<Waker> = OnceLock::new();
 
-/// Installs the waker once (desktop window); later calls are ignored.
-pub fn set_pump_waker(waker: impl Fn(Duration) + Send + Sync + 'static) {
-    let _ = WAKER.set(Box::new(waker));
-}
+/// The message loop as the desktop window pumps it. The waker is installed once; later
+/// calls are ignored.
+pub(crate) const PUMP: nautaz_runtime::window::Pump = nautaz_runtime::window::Pump {
+    once: cef::do_message_loop_work,
+    set_waker: |waker| {
+        let _ = WAKER.set(waker);
+    },
+};
 
 /// CEF asked for a pump in `delay_ms` (negative or zero = as soon as possible).
 pub(crate) fn schedule(delay_ms: i64) {
@@ -33,9 +37,4 @@ pub(crate) fn wait_pump() {
 /// Spec 016: the sleep of a wait loop (cooperative inside a task, `thread::sleep` outside).
 pub(crate) fn pause(duration: Duration) {
     nautaz_runtime::cooperative::sleep(duration);
-}
-
-/// Spec 016: one direct pump for the desktop driver while a task holds the engine.
-pub fn pump_once() {
-    cef::do_message_loop_work();
 }

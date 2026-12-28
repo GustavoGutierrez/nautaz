@@ -6,6 +6,8 @@ pub mod client;
 pub mod connect;
 pub mod credentials;
 pub mod doctor;
+#[cfg(unix)]
+pub mod engine_health;
 
 #[cfg(feature = "mcp")]
 pub mod mcp;
@@ -20,3 +22,10 @@ pub mod gherkin_project;
 pub mod gherkin_promote;
 #[cfg(feature = "gherkin")]
 pub mod gherkin_runner;
+/// Spec 057: `nautaz projects` and `nautaz reports`; files only, no daemon or engine.
+#[cfg(feature = "gherkin")]
+pub mod project_child;
+#[cfg(feature = "gherkin")]
+pub mod projects;
+#[cfg(feature = "gherkin")]
+pub mod reports;

@@ -6,11 +6,12 @@
 //! A leftover lock file from a dead process is harmless: acquisition succeeds because the OS
 //! lock disappeared, then the file is overwritten. A live owner returns `PROFILE_BUSY`.
 
+use crate::file_lock::FileLock;
 use nautaz_protocol::CommandError;
 use serde::Serialize;
 use std::{
     ffi::OsStr,
-    fs::{File, OpenOptions, TryLockError},
+    fs::{File, OpenOptions},
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
@@ -132,7 +133,7 @@ fn persistent_selection(path: &Path, pid: u32) -> Result<ProfileSelection, Comma
 #[derive(Debug)]
 pub struct ProfileGuard {
     selection: ProfileSelection,
-    lock: Option<File>,
+    lock: Option<FileLock>,
     cleaned: bool,
 }
 impl ProfileGuard {
@@ -143,30 +144,27 @@ impl ProfileGuard {
             set_private_dir_permissions(&selection.path)?;
         }
         let lock_path = selection.path.join(LOCK_FILE);
-        let mut lock =
+        let file =
             open_lock_file(&lock_path).map_err(|error| profile_invalid(&selection.path, error))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                let owner = std::fs::read_to_string(&lock_path)
-                    .ok()
-                    .and_then(|text| {
-                        text.lines()
-                            .next()
-                            .map(str::trim)
-                            .filter(|line| !line.is_empty())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| "unknown owner".to_string());
-                return Err(profile_busy(&selection.path, &owner));
-            }
-            Err(TryLockError::Error(error)) => {
-                return Err(profile_invalid(&selection.path, error));
-            }
-        }
-        lock.set_len(0)
-            .and_then(|_| lock.seek(SeekFrom::Start(0)).map(|_| ()))
-            .and_then(|_| writeln!(lock, "pid={}", selection.pid))
+        let Some(mut lock) =
+            FileLock::try_new(file).map_err(|error| profile_invalid(&selection.path, error))?
+        else {
+            let owner = std::fs::read_to_string(&lock_path)
+                .ok()
+                .and_then(|text| {
+                    text.lines()
+                        .next()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "unknown owner".to_string());
+            return Err(profile_busy(&selection.path, &owner));
+        };
+        let file = lock.file();
+        file.set_len(0)
+            .and_then(|_| file.seek(SeekFrom::Start(0)).map(|_| ()))
+            .and_then(|_| writeln!(file, "pid={}", selection.pid))
             .map_err(|error| profile_invalid(&selection.path, error))?;
         Ok(Self {
             selection,
@@ -182,6 +180,10 @@ impl ProfileGuard {
     }
     pub fn mode(&self) -> ProfileMode {
         self.selection.mode
+    }
+    /// The folder of a temporary profile: nothing in it is kept after this process.
+    pub fn disposable(&self) -> Option<PathBuf> {
+        (self.selection.mode == ProfileMode::Temporary).then(|| self.selection.path.clone())
     }
     /// Release the lock and remove a temporary profile. Persistent profiles are kept.
     pub fn finish(mut self) -> Result<(), CommandError> {

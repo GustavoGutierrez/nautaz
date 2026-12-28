@@ -217,14 +217,34 @@ pub type PortalFilter = (String, Vec<(u32, String)>);
 
 /// Portal filters: the images (by MIME type, so the case of the extension does not
 /// matter) first and selected, then every file.
-pub fn portal_filters(images: &str, all: &str) -> Vec<PortalFilter> {
+pub fn portal_filters(pick: Pick, wanted: &str, all: &str) -> Vec<PortalFilter> {
+    let patterns = match pick {
+        Pick::Json => pick.globs().into_iter().map(|glob| (0, glob)).collect(),
+        Pick::Image | Pick::Folder => IMAGE_MIME.iter().map(|m| (1, (*m).to_owned())).collect(),
+    };
     vec![
-        (
-            images.to_owned(),
-            IMAGE_MIME.iter().map(|m| (1, (*m).to_owned())).collect(),
-        ),
+        (wanted.to_owned(), patterns),
         (all.to_owned(), vec![(0, "*".to_owned())]),
     ]
+}
+
+/// What the person picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Image,
+    /// Spec 056: an engine's signed descriptor or a public key.
+    Json,
+    /// Spec 042-A: the project of «Conectar mi agente»; no file filters then.
+    Folder,
+}
+
+impl Pick {
+    fn globs(self) -> Vec<String> {
+        match self {
+            Pick::Json => vec!["*.json".into(), "*.JSON".into()],
+            Pick::Image | Pick::Folder => image_globs(),
+        }
+    }
 }
 
 /// Labels and the start folder shared by every chooser.
@@ -232,14 +252,13 @@ pub fn portal_filters(images: &str, all: &str) -> Vec<PortalFilter> {
 pub struct Request {
     pub title: String,
     pub accept: String,
-    pub images: String,
+    /// Name of the filter for the files of `pick`.
+    pub wanted: String,
     pub all: String,
     pub start: Option<PathBuf>,
     /// X11 window id of the Nautaz window (the portal's `parent_window`).
     pub parent_xid: Option<u32>,
-    /// Spec 042-A: pick a folder (the project of «Conectar mi agente») instead of a file;
-    /// no file filters then.
-    pub directory: bool,
+    pub pick: Pick,
 }
 
 /// `parent_window` of the portal: `x11:<hex id>`, or empty when unknown (Wayland).
@@ -263,14 +282,14 @@ pub fn zenity_args(request: &Request) -> Vec<OsString> {
         "--modal".into(),
         format!("--title={}", request.title).into(),
     ];
-    if request.directory {
+    if request.pick == Pick::Folder {
         args.push("--directory".into());
     } else {
         args.push(
             format!(
                 "--file-filter={} | {}",
-                clean(&request.images),
-                image_globs().join(" ")
+                clean(&request.wanted),
+                request.pick.globs().join(" ")
             )
             .into(),
         );
@@ -294,7 +313,7 @@ pub fn kdialog_args(request: &Request) -> Vec<OsString> {
         args.push("--attach".into());
         args.push(xid.to_string().into());
     }
-    args.push(if request.directory {
+    args.push(if request.pick == Pick::Folder {
         "--getexistingdirectory".into()
     } else {
         "--getopenfilename".into()
@@ -306,14 +325,14 @@ pub fn kdialog_args(request: &Request) -> Vec<OsString> {
             .map(|p| p.as_os_str().to_owned())
             .unwrap_or_else(|| ".".into()),
     );
-    if request.directory {
+    if request.pick == Pick::Folder {
         return args;
     }
     args.push(
         format!(
             "{}|{}\n*|{}",
-            image_globs().join(" "),
-            clean(&request.images),
+            request.pick.globs().join(" "),
+            clean(&request.wanted),
             clean(&request.all)
         )
         .into(),
@@ -571,7 +590,11 @@ mod tests {
 
     #[test]
     fn filters_cover_the_logo_formats() {
-        let filters = portal_filters("Imágenes (PNG, JPEG, WebP, SVG)", "Todos los archivos");
+        let filters = portal_filters(
+            Pick::Image,
+            "Imágenes (PNG, JPEG, WebP, SVG)",
+            "Todos los archivos",
+        );
         assert_eq!(filters.len(), 2);
         assert_eq!(filters[0].0, "Imágenes (PNG, JPEG, WebP, SVG)");
         let mimes: Vec<&str> = filters[0].1.iter().map(|(_, m)| m.as_str()).collect();
@@ -590,11 +613,11 @@ mod tests {
         Request {
             title: "Elegir el logotipo | emisor".into(),
             accept: "Elegir".into(),
-            images: "Imágenes (PNG, JPEG, WebP, SVG)".into(),
+            wanted: "Imágenes (PNG, JPEG, WebP, SVG)".into(),
             all: "Todos los archivos".into(),
             start: Some(PathBuf::from("/home/ana/Imágenes")),
             parent_xid: Some(0x3a0_0007),
-            directory: false,
+            pick: Pick::Image,
         }
     }
 
@@ -622,7 +645,7 @@ mod tests {
     #[test]
     fn s042_folder_choosers_have_no_file_filters() {
         let mut folder = request();
-        folder.directory = true;
+        folder.pick = Pick::Folder;
         folder.start = Some(PathBuf::from("/home/ana/Mis proyectos"));
         let args: Vec<String> = zenity_args(&folder)
             .into_iter()
@@ -638,6 +661,18 @@ mod tests {
         assert_eq!(args[4], "--getexistingdirectory");
         assert_eq!(args[5], "/home/ana/Mis proyectos");
         assert_eq!(args.len(), 6);
+    }
+
+    #[test]
+    fn m15_json_choosers_offer_json_files_first() {
+        let filters = portal_filters(Pick::Json, "JSON", "Todos");
+        assert_eq!(filters[0].1[0], (0, "*.json".to_owned()));
+        assert_eq!(filters[1].1, [(0, "*".to_owned())]);
+        let mut json = request();
+        json.pick = Pick::Json;
+        json.wanted = "JSON".into();
+        let args = zenity_args(&json);
+        assert!(args.contains(&"--file-filter=JSON | *.json *.JSON".into()));
     }
 
     #[test]

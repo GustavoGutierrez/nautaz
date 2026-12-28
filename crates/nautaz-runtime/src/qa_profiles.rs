@@ -16,11 +16,12 @@
 //! swapped in, so a failed save never leaves half a profile. Caches are not copied. A
 //! process killed with the space open keeps the profile as it was when it was opened.
 
+use crate::file_lock::FileLock;
 use nautaz_protocol::{
     CommandError, MAX_QA_PROFILES, ProfilesQuery, profile_busy, validate_qa_profile_name,
 };
 use serde_json::{Value, json};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -154,7 +155,7 @@ pub struct OpenProfile {
     pub context_path: PathBuf,
     /// The profile's `data/` folder in the store (saved back on drop).
     data: PathBuf,
-    _lock: File,
+    _lock: FileLock,
 }
 
 impl OpenProfile {
@@ -399,19 +400,17 @@ fn private_dir(path: &Path) -> Result<(), CommandError> {
 }
 
 /// Takes the profile lock; `Ok(None)` if another open file holds it.
-fn try_lock(dir: &Path) -> Result<Option<File>, CommandError> {
-    let mut file = lock_file(&dir.join(LOCK_FILE)).map_err(|error| io_error("lock", error))?;
-    match file.try_lock() {
-        Ok(()) => {
-            let _ = file
-                .set_len(0)
-                .and_then(|_| file.seek(SeekFrom::Start(0)).map(|_| ()))
-                .and_then(|_| writeln!(file, "pid={}", std::process::id()));
-            Ok(Some(file))
-        }
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(io_error("lock", error)),
-    }
+fn try_lock(dir: &Path) -> Result<Option<FileLock>, CommandError> {
+    let file = lock_file(&dir.join(LOCK_FILE)).map_err(|error| io_error("lock", error))?;
+    let Some(mut lock) = FileLock::try_new(file).map_err(|error| io_error("lock", error))? else {
+        return Ok(None);
+    };
+    let file = lock.file();
+    let _ = file
+        .set_len(0)
+        .and_then(|_| file.seek(SeekFrom::Start(0)).map(|_| ()))
+        .and_then(|_| writeln!(file, "pid={}", std::process::id()));
+    Ok(Some(lock))
 }
 
 fn read_meta(dir: &Path) -> Option<Value> {

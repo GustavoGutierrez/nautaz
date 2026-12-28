@@ -1,21 +1,18 @@
 //! Update manifest (`nautaz.update/v1`) and its signed envelope (`nautaz.update.signed/v1`).
 //!
 //! The envelope carries the manifest as base64 of its exact bytes, so no JSON canonicalization
-//! is needed: the signature covers `DOMAIN || payload_bytes`. The domain tag keeps a Nautaz
-//! update signature from being valid for any other message signed with the same key.
+//! is needed (see [`crate::envelope`]). The schema is part of the signed message, so a Nautaz
+//! update signature is not valid for any other message signed with the same key.
 
-use crate::keys::key_id;
+use crate::envelope::{self, Envelope};
 use crate::version::Version;
 use crate::{Result, UpdateError};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 pub const MANIFEST_SCHEMA: &str = "nautaz.update/v1";
 pub const ENVELOPE_SCHEMA: &str = "nautaz.update.signed/v1";
 pub const PRODUCT: &str = "nautaz";
-const DOMAIN: &[u8] = b"nautaz.update.signed/v1\0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -45,14 +42,7 @@ pub struct ArtifactRef {
     pub size: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SignedManifest {
-    pub schema: String,
-    pub key_id: String,
-    pub payload: String,
-    pub signature: String,
-}
+pub type SignedManifest = Envelope;
 
 impl Manifest {
     pub fn version(&self) -> Result<Version> {
@@ -98,11 +88,7 @@ impl Manifest {
                 self.platform
             )));
         }
-        let sha = &self.artifact.sha256;
-        let lower_hex = sha
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if sha.len() != 64 || !lower_hex {
+        if !crate::artifact::is_sha256(&self.artifact.sha256) {
             return Err(manifest_invalid(
                 "artifact.sha256 must be 64 lowercase hex chars",
             ));
@@ -127,13 +113,7 @@ fn manifest_invalid(why: impl Into<String>) -> UpdateError {
 /// Sign the exact manifest bytes after validating them.
 pub fn sign(manifest_bytes: &[u8], key: &SigningKey) -> Result<SignedManifest> {
     parse_manifest(manifest_bytes)?;
-    let signature = key.sign(&signed_message(manifest_bytes));
-    Ok(SignedManifest {
-        schema: ENVELOPE_SCHEMA.into(),
-        key_id: key_id(&key.verifying_key()),
-        payload: STANDARD.encode(manifest_bytes),
-        signature: STANDARD.encode(signature.to_bytes()),
-    })
+    Ok(envelope::sign(ENVELOPE_SCHEMA, manifest_bytes, key))
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
@@ -145,50 +125,8 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
 
 /// Verify an envelope against trusted keys and return the validated manifest.
 pub fn verify(envelope_bytes: &[u8], trusted: &[VerifyingKey]) -> Result<Manifest> {
-    let envelope_invalid = |why: String| UpdateError::new("ENVELOPE_INVALID", why);
-    let envelope: SignedManifest = serde_json::from_slice(envelope_bytes)
-        .map_err(|e| envelope_invalid(format!("envelope JSON: {e}")))?;
-    if envelope.schema != ENVELOPE_SCHEMA {
-        return Err(envelope_invalid(format!(
-            "unknown envelope schema {:?}",
-            envelope.schema
-        )));
-    }
-    let key = trusted
-        .iter()
-        .find(|key| key_id(key) == envelope.key_id)
-        .ok_or_else(|| {
-            UpdateError::new(
-                "UNKNOWN_KEY",
-                format!("no trusted key with id {:?}", envelope.key_id),
-            )
-        })?;
-    let payload = STANDARD
-        .decode(envelope.payload.as_bytes())
-        .map_err(|e| envelope_invalid(format!("payload base64: {e}")))?;
-    let bad_signature = || {
-        UpdateError::new(
-            "BAD_SIGNATURE",
-            "signature does not verify with the trusted key",
-        )
-    };
-    let signature_bytes: [u8; 64] = STANDARD
-        .decode(envelope.signature.as_bytes())
-        .map_err(|_| bad_signature())?
-        .try_into()
-        .map_err(|_| bad_signature())?;
-    let signature = Signature::from_bytes(&signature_bytes);
-    key.verify_strict(&signed_message(&payload), &signature)
-        .map_err(|_| bad_signature())?;
     // Only bytes covered by a valid signature are parsed as a manifest.
-    parse_manifest(&payload)
-}
-
-fn signed_message(payload: &[u8]) -> Vec<u8> {
-    let mut message = Vec::with_capacity(DOMAIN.len() + payload.len());
-    message.extend_from_slice(DOMAIN);
-    message.extend_from_slice(payload);
-    message
+    parse_manifest(&envelope::open(envelope_bytes, ENVELOPE_SCHEMA, trusted)?.payload)
 }
 
 #[cfg(test)]
@@ -212,7 +150,10 @@ pub(crate) fn sample(version: &str, min: &str) -> Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::generate;
+    use crate::keys::{generate, key_id};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use ed25519_dalek::Signer;
 
     fn bytes(manifest: &Manifest) -> Vec<u8> {
         serde_json::to_vec(manifest).unwrap()
@@ -344,7 +285,7 @@ mod tests {
         extra["unexpected"] = serde_json::json!(true);
         let payload = serde_json::to_vec(&extra).unwrap();
         assert_eq!(sign(&payload, &key).unwrap_err().code, "MANIFEST_INVALID");
-        let signature = key.sign(&signed_message(&payload));
+        let signature = key.sign(&envelope::signed_message(ENVELOPE_SCHEMA, &payload));
         let forged = SignedManifest {
             schema: ENVELOPE_SCHEMA.into(),
             key_id: key_id(&key.verifying_key()),

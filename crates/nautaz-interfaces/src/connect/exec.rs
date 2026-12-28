@@ -64,7 +64,13 @@ pub fn resolve_executable(facts: &ExeFacts<'_>) -> Option<ResolvedExe> {
     if let Some(appimage) = facts.appimage {
         return Some(plain(appimage.to_path_buf(), ExeVia::AppImage));
     }
-    if let Some(lib) = facts.launcher_lib
+    // The launcher runs `<lib>/nautaz`. A terminal opened from the full package exports the
+    // variable too, and then it says nothing about another `nautaz` started there.
+    let ours = |lib: &Path| {
+        let lib = (facts.canonicalize)(lib).unwrap_or_else(|| lib.to_path_buf());
+        facts.current_exe.and_then(Path::parent) == Some(&lib)
+    };
+    if let Some(lib) = facts.launcher_lib.filter(|lib| ours(lib))
         && let Some(bundle) = lib.parent().and_then(Path::parent)
     {
         let launcher = bundle.join("bin").join("nautaz");
@@ -113,8 +119,29 @@ pub fn socket_arg<'a>(socket: &'a Path, default: Option<&Path>) -> Option<&'a Pa
     (default != Some(socket)).then_some(socket)
 }
 
+/// Spec 055 (E02): the `nautaz` the user runs, when this process is the engine it handed
+/// over to. Agents get that one: the engine's folder changes with every update.
+static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Set once, at startup, from the hand-off.
+pub fn set_base(base: PathBuf) {
+    let _ = BASE.set(base);
+}
+
+/// The base this process took over from, if any.
+pub fn base() -> Option<&'static Path> {
+    BASE.get().map(PathBuf::as_path)
+}
+
 /// The facts of this process.
 pub fn resolve_current() -> Option<ResolvedExe> {
+    if let Some(base) = BASE.get() {
+        return Some(ResolvedExe {
+            command: base.clone(),
+            via: ExeVia::CurrentExe,
+            env: BTreeMap::new(),
+        });
+    }
     let appimage = std::env::var_os(ENV_APPIMAGE)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
@@ -214,6 +241,24 @@ mod tests {
         let resolved =
             resolve_executable(&facts(None, Some(lib), Some(current), &missing, &any)).unwrap();
         assert_eq!(resolved.via, ExeVia::Launcher);
+    }
+
+    #[test]
+    fn s055_e02_an_inherited_launcher_variable_does_not_name_another_installation() {
+        // A terminal opened from the full package exports it to everything it starts.
+        let canon = |p: &Path| Some(p.to_path_buf());
+        let none = |_: &Path| false;
+        let base = Path::new("/home/u/nautaz-base/bin/nautaz");
+        let resolved = resolve_executable(&facts(
+            None,
+            Some(Path::new("/opt/nautaz/lib/nautaz")),
+            Some(base),
+            &canon,
+            &none,
+        ))
+        .unwrap();
+        assert_eq!(resolved.command, base);
+        assert_eq!(resolved.via, ExeVia::CurrentExe);
     }
 
     #[test]

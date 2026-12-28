@@ -637,10 +637,10 @@ impl Viewer {
             .map(|(space, _)| {
                 let found = self.engine_view.surfaces.iter().find_map(|shared| {
                     let surface = shared.lock().unwrap();
-                    (surface.state.id == *space).then(|| {
+                    (surface.state().id == *space).then(|| {
                         (
-                            surface.state.credential_session.clone(),
-                            surface.state.policies.credentials
+                            surface.state().credential_session.clone(),
+                            surface.state().policies.credentials
                                 == nautaz_protocol::CredentialsPolicy::Allow,
                         )
                     })

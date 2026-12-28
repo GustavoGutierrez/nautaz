@@ -3,7 +3,7 @@
 //! optional system notification and the `ui.handoff` hook.
 //!
 //! Taking and returning change the host's shared board directly
-//! ([`nautaz_cef::HostEngine::handoffs_handle`]) with the window's provenance, so they
+//! ([`nautaz_runtime::HostEngine::handoffs_handle`]) with the window's provenance, so they
 //! work at once even while a command task holds the engine; the host drains the
 //! transitions into the activity log and the evidence on its next tick. Taking control
 //! turns on the 042-B «Control manual» of the space; returning turns it off.

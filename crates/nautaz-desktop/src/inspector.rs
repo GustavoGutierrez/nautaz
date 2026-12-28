@@ -19,6 +19,7 @@ use eframe::egui::{
     self, Color32, FontFamily, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
 use nautaz_protocol::{ActivityDetail, ActivityEntry, ActivityQuery, ActivitySource};
+use nautaz_runtime::window::{PageSurface, SharedSurface};
 use nautaz_theme as theme;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -256,8 +257,8 @@ fn tab_key(tab: InspectorTab) -> Key {
 }
 
 /// Copies the console of `surface` (only when its buffer changed).
-fn copy_console(data: &mut InspectorData, surface: &nautaz_cef::Surface, clock: (u64, u64)) {
-    let state = &surface.state;
+fn copy_console(data: &mut InspectorData, surface: &dyn PageSurface, clock: (u64, u64)) {
+    let state = surface.state();
     let buffer = &state.console;
     let messages = buffer.messages();
     let sig = (
@@ -286,8 +287,8 @@ fn copy_console(data: &mut InspectorData, surface: &nautaz_cef::Surface, clock: 
     data.generation += 1;
 }
 
-fn copy_network(data: &mut InspectorData, surface: &nautaz_cef::Surface, clock: (u64, u64)) {
-    let state = &surface.state;
+fn copy_network(data: &mut InspectorData, surface: &dyn PageSurface, clock: (u64, u64)) {
+    let state = surface.state();
     let buffer = &state.resources;
     let records = buffer.records();
     let completed = records.iter().filter(|r| r.completed).count();
@@ -536,8 +537,8 @@ fn copy_activity(
     data.generation += 1;
 }
 
-fn copy_details(data: &mut InspectorData, surface: &nautaz_cef::Surface, now_ms: u64) {
-    let state = &surface.state;
+fn copy_details(data: &mut InspectorData, surface: &dyn PageSurface, now_ms: u64) {
+    let state = surface.state();
     let e = &state.emulation;
     let mut emulation = Vec::new();
     if let Some(dpr) = e.dpr {
@@ -593,7 +594,7 @@ impl Viewer {
     pub(crate) fn refresh_inspector(
         &mut self,
         inspected: Option<&str>,
-        surfaces: &[nautaz_cef::Shared],
+        surfaces: &[SharedSurface],
         locale: Locale,
     ) {
         let view = &self.view.inspector;
@@ -615,7 +616,7 @@ impl Viewer {
         }
         let Some(shared) = surfaces
             .iter()
-            .find(|s| s.lock().unwrap().state.id == space)
+            .find(|s| s.lock().unwrap().state().id == space)
         else {
             return;
         };
@@ -642,13 +643,13 @@ impl Viewer {
             data.tab = None;
         }
         match tab {
-            InspectorTab::Console => copy_console(data, &surface, clock),
-            InspectorTab::Network => copy_network(data, &surface, clock),
+            InspectorTab::Console => copy_console(data, &*surface, clock),
+            InspectorTab::Network => copy_network(data, &*surface, clock),
             InspectorTab::Activity => {
                 let (entries, more) = activity.unwrap_or_default();
                 copy_activity(data, entries, more, locale)
             }
-            InspectorTab::Details => copy_details(data, &surface, clock.1),
+            InspectorTab::Details => copy_details(data, &*surface, clock.1),
             // Spec 014: fetched on demand by `refresh_insights`, not copied here.
             InspectorTab::Seo
             | InspectorTab::Performance
@@ -657,7 +658,7 @@ impl Viewer {
         }
         // Console counts stay on the tab label: keep them fresh on other tabs too.
         if tab != InspectorTab::Console {
-            copy_console(data, &surface, clock);
+            copy_console(data, &*surface, clock);
         }
         data.tab = Some(tab);
         data.refreshed = Some(Instant::now());
@@ -726,8 +727,26 @@ impl Viewer {
                 None => {
                     self.view.inspector.shown_rows = 0;
                     child.add_space(8.0);
+                    let no_space = self
+                        .engine_missing(locale)
+                        .unwrap_or(tr(locale, Key::InspectorNoSelection));
                     child.label(
-                        RichText::new(tr(locale, Key::InspectorNoSelection))
+                        RichText::new(no_space)
+                            .size(13.0)
+                            .color(fill(palette.text_muted)),
+                    );
+                }
+                Some(space)
+                    if !space.live
+                        && !matches!(
+                            self.view.inspector.tab,
+                            InspectorTab::Activity | InspectorTab::Details
+                        ) =>
+                {
+                    self.view.inspector.shown_rows = 0;
+                    child.add_space(8.0);
+                    child.label(
+                        RichText::new(tr_n(locale, Key::EngineNoTools, space.engine))
                             .size(13.0)
                             .color(fill(palette.text_muted)),
                     );

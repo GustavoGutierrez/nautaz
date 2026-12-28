@@ -157,6 +157,48 @@ fn e04_matrix_is_suites_by_viewports_with_unique_cell_ids() {
 }
 
 #[test]
+fn m03_the_matrix_multiplies_by_the_engines_of_the_profile() {
+    let (_dir, base) = fixture();
+    let with = |engines: Value| {
+        let mut profile: Value = serde_json::from_str(PROFILE).unwrap();
+        profile["engines"] = engines;
+        parse_project(&profile.to_string(), &base)
+    };
+    let project = with(json!(["chromium", "firefox"])).unwrap();
+    let cells = matrix(&project);
+    assert_eq!(cells.len(), 8);
+    assert_eq!(
+        (cells[1].id.as_str(), cells[1].engine),
+        ("smoke-mobile-firefox", Some(EngineName::Firefox))
+    );
+    for (bad, at) in [
+        (json!(["netscape"]), "engines[0]"),
+        (json!(["chromium", "chromium"]), "engines[1]"),
+        (json!("chromium"), "engines"),
+    ] {
+        let error = with(bad).unwrap_err();
+        assert_eq!(error.code, "PROJECT_INVALID");
+        assert!(error.message.starts_with(at), "{}", error.message);
+    }
+}
+
+#[test]
+fn m07_a_run_names_each_engine_it_used_once() {
+    let on = |name: &str, source: &str| json!({"engine": {"name": name, "version": "1", "build": "b", "source": source}});
+    let one = [on("chromium", "request"), on("chromium", "recommended")];
+    let used = used_engines(one.iter());
+    assert_eq!(
+        run_engine(&used),
+        json!({"name": "chromium", "version": "1", "build": "b"})
+    );
+    let two = [on("chromium", "request"), on("firefox", "request")];
+    let used = used_engines(two.iter());
+    assert_eq!((used.len(), run_engine(&used)), (2, Value::Null));
+    // A cell that never opened a page only says what it asked for.
+    assert!(used_engines([json!({"engine": {"name": "firefox"}})].iter()).is_empty());
+}
+
+#[test]
 fn e04_run_ids_are_unique_between_processes_runs_and_parallel_creators() {
     let ms = 1_796_724_903_123;
     assert_eq!(run_id(ms, 4242, 0), "20261208T101503Z-4242-0000");

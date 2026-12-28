@@ -3,11 +3,11 @@ name = "nautaz-desktop"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Nautaz desktop shell: egui/wgpu mosaic over the CEF engine"
+description = "Nautaz desktop shell: egui/wgpu mosaic over the engine port of nautaz-runtime"
 
 [dependencies]
 nautaz-protocol = { path = "../nautaz-protocol" }
-nautaz-cef = { path = "../nautaz-cef" }
+nautaz-runtime = { path = "../nautaz-runtime", features = ["crux"] }
 nautaz-theme = { path = "../nautaz-theme" }
 # Spec 052 (C03): the «Credenciales» section writes the sealed vault in-process, like
 # `nautaz credentials` (the user's own channel; never through the socket or MCP).

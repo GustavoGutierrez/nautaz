@@ -2,7 +2,11 @@
 # F39: build and package the Linux release inside an ubuntu:20.04 container (glibc 2.31), so the
 # Nautaz binary runs on Ubuntu 20.04 and newer. Used by CI (release-linux.yml) and locally.
 #
-#   scripts/package-linux-container.sh [--image ubuntu:20.04] [--cache-dir DIR] [package-linux.sh options...]
+#   scripts/package-linux-container.sh [--image ubuntu:20.04] [--cache-dir DIR] [--base-binary FILE]
+#       [package-linux.sh options...]
+#
+# --base-binary also compiles the light base (`--features window`, specs 055/057) and copies its
+# executable to FILE, for scripts/package_linux_engines.py --base-binary.
 #
 # Everything after the script options goes to scripts/package-linux.sh unchanged (--features,
 # --out-dir, --no-build, --no-appimage, ...). The repository is bind-mounted at its own absolute
@@ -23,6 +27,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 image=ubuntu:20.04
 cache_dir="$root/target/ubuntu2004"
+base_binary=""
 
 die() { echo "package-linux-container: $*" >&2; exit 1; }
 
@@ -30,7 +35,8 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --image) [[ $# -ge 2 && -n "$2" ]] || die "--image needs a value"; image=$2; shift 2 ;;
         --cache-dir) [[ $# -ge 2 && -n "$2" ]] || die "--cache-dir needs a value"; cache_dir=$2; shift 2 ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        --base-binary) [[ $# -ge 2 && -n "$2" ]] || die "--base-binary needs a value"; base_binary=$2; shift 2 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *) break ;;
     esac
 done
@@ -45,6 +51,11 @@ done
 mkdir -p "$cache_dir"
 cache_dir=$(cd "$cache_dir" && pwd)
 case "$cache_dir/" in "$root"/*) ;; *) die "--cache-dir must be inside $root" ;; esac
+if [[ -n "$base_binary" ]]; then
+    mkdir -p "$(dirname "$base_binary")"
+    base_binary=$(cd "$(dirname "$base_binary")" && pwd)/$(basename "$base_binary")
+    case "$base_binary" in "$root"/*) ;; *) die "--base-binary must be inside $root" ;; esac
+fi
 for var in APPIMAGETOOL APPIMAGE_RUNTIME; do
     value=${!var:-}
     [[ -z "$value" ]] && continue
@@ -110,6 +121,7 @@ runuser -u builder -- env -i \
     SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" NAUTAZ_DEB_MAINTAINER="$NAUTAZ_DEB_MAINTAINER" \
     APPIMAGETOOL="$APPIMAGETOOL" APPIMAGE_RUNTIME="$APPIMAGE_RUNTIME" APPIMAGE_EXTRACT_AND_RUN=1 \
     RUST_TOOLCHAIN="$RUST_TOOLCHAIN" TOOLS="$tools" RUSTUP_VERSION="$RUSTUP_VERSION" \
+    BASE_BINARY="$BASE_BINARY" \
     bash -c '
 set -euo pipefail
 [[ -n "$APPIMAGETOOL" ]] || unset APPIMAGETOOL
@@ -124,6 +136,11 @@ cmake --version | head -1 >&2
 rustc --version >&2
 # third_party.py runs `cargo metadata --offline`, which needs every locked package.
 cargo fetch --locked >&2
+# Before the full build: both write target/release/nautaz, and --no-build repackages the last one.
+if [[ -n "$BASE_BINARY" ]]; then
+    cargo build --release --locked --features window >&2
+    cp "$CARGO_TARGET_DIR/release/nautaz" "$BASE_BINARY"
+fi
 exec scripts/package-linux.sh "$@"
 ' package-linux "$@"
 SH
@@ -139,6 +156,7 @@ SH
     -e NAUTAZ_DEB_MAINTAINER="${NAUTAZ_DEB_MAINTAINER:-}" \
     -e APPIMAGETOOL="${APPIMAGETOOL:-}" -e APPIMAGE_RUNTIME="${APPIMAGE_RUNTIME:-}" \
     -e CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-auto}" \
+    -e BASE_BINARY="$base_binary" \
     -e RUST_TOOLCHAIN=1.93.1 \
     -e RUSTUP_VERSION=1.28.2 \
     -e RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c \

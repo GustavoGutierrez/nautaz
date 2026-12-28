@@ -19,6 +19,9 @@ or browser profiles) and local fixtures only (127.0.0.1), and checks:
   - S8 a popup of a profile space runs on the opener's profile (sees its sign-in, reports
        the profile and its opener) and closes with it; after a renderer crash the space
        keeps its profile claim and its sign-in once `navigate` recovers it.
+  - S9 (spec 058, C6) pauses and revocations outlive a restart, also for a new session of the
+       same agent, until the person resumes it; a damaged file starts Nautaz with every agent
+       paused.
 
 Usage:
   export LD_LIBRARY_PATH=$PWD/target/debug
@@ -504,6 +507,55 @@ def main():
         r.check("S8 delete the popup profile", deleted.get("ok") is True, deleted)
         _, deleted = daemon.cli("profiles", {"action": "delete", "name": "qa-shop", "confirm": True})
         r.check("S7 delete with confirm", deleted.get("ok") is True and not folder.exists(), deleted)
+
+        # S9 stops outlive a restart
+        def refusal(agent):
+            # `s-none` does not exist: an admitted request gets another error.
+            return error_code(agent.tool("act", {"action": "press", "space": "s-none", "key": "Tab"})[1])
+
+        def ids():
+            _, listed = daemon.cli("connections", {})
+            return {c["client"]: c["id"] for c in listed["result"]["connections"]}
+
+        def restart(name):
+            daemon.stop()
+            return Daemon(args.binary, work, env, name)
+
+        stops = home / ".config/nautaz/agent-stops.json"
+        agents = {name: Mcp(args.binary, daemon.sock, env, name) for name in ("agent-p", "agent-r", "agent-ok")}
+        mcps.extend(agents.values())
+        first = {name: refusal(agent) for name, agent in agents.items()}
+        known = ids()
+        _, paused = daemon.cli("connections", {"action": "pause", "connection": known["agent-p"]})
+        _, revoked = daemon.cli("connections", {"action": "revoke", "connection": known["agent-r"]})
+        r.check("S9 pause and revoke are saved (0600)",
+                paused["result"]["connection"]["saved"] and revoked["result"]["connection"]["saved"]
+                and stat.S_IMODE(stops.stat().st_mode) == 0o600, (paused, revoked, first))
+        daemon = restart("d")
+        again = {name: Mcp(args.binary, daemon.sock, env, name) for name in agents}
+        mcps.extend(again.values())
+        codes = {name: refusal(agent) for name, agent in again.items()}
+        r.check("S9 after a restart new sessions of the stopped agents are still refused",
+                codes["agent-p"] == "CONNECTION_PAUSED" and codes["agent-r"] == "CONNECTION_REVOKED", codes)
+        r.check("S9 the other agent is not", codes["agent-ok"] == first["agent-ok"], (codes, first))
+        for name in ("agent-p", "agent-r"):
+            daemon.cli("connections", {"action": "resume", "connection": ids()[name]})
+        codes = {name: refusal(agent) for name, agent in again.items()}
+        r.check("S9 the person resumes both", codes == first, (codes, first))
+        daemon = restart("e")
+        fresh = Mcp(args.binary, daemon.sock, env, "agent-r")
+        mcps.append(fresh)
+        r.check("S9 resumed is also kept after a restart", refusal(fresh) == first["agent-r"], ids())
+        daemon.stop()
+        stops.write_text('{"format":"nautaz.agent-stops/v1","stops":[{"id"')
+        daemon = Daemon(args.binary, work, env, "f")
+        fresh = Mcp(args.binary, daemon.sock, env, "agent-ok")
+        mcps.append(fresh)
+        r.check("S9 a damaged file: Nautaz starts and every agent is paused",
+                refusal(fresh) == "CONNECTION_PAUSED", ids())
+        r.check("S9 the damaged file is kept", stops.with_name("agent-stops.json.damaged").exists(), stops)
+        daemon.cli("connections", {"action": "resume", "connection": ids()["agent-ok"]})
+        r.check("S9 and the person resumes it", refusal(fresh) == first["agent-ok"], ids())
     finally:
         for m in mcps:
             m.close()

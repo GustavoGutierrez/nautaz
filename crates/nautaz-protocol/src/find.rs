@@ -110,6 +110,49 @@ pub fn build_find_result(
     })
 }
 
+/// Matches collected before the host applies visibility and `limit`.
+pub const FIND_SCAN_CAP: usize = 200;
+
+/// Options of `FIND_PROBE_BODY`. `deep:false` stays in the top document.
+pub fn find_probe_options(
+    locator: &Locator,
+    cap: usize,
+    deep: bool,
+) -> Result<Value, CommandError> {
+    let mut options = match locator.strategy()? {
+        LocatorStrategy::Role { role, name, exact } => {
+            json!({"kind": "role", "role": role.trim(), "name": name, "exact": exact})
+        }
+        // Spec 025: any element with a non-empty role and this name.
+        LocatorStrategy::Name { name, exact } => {
+            json!({"kind": "role", "role": null, "name": name, "exact": exact})
+        }
+        LocatorStrategy::Text { text, exact } => {
+            json!({"kind": "text", "text": text, "exact": exact})
+        }
+        LocatorStrategy::Selector(selector) => json!({"kind": "selector", "selector": selector}),
+        LocatorStrategy::Ref { .. } => {
+            return Err(CommandError::invalid_argument(
+                "find locator does not take ref",
+            ));
+        }
+    };
+    options["cap"] = json!(cap);
+    options["deep"] = json!(deep);
+    Ok(options)
+}
+
+/// The matches, whether the scan was cut and the revision of the page.
+pub fn parse_find_probe(value: &Value) -> Result<(Vec<FindMatch>, bool, u64), CommandError> {
+    let matches = serde_json::from_value(value["matches"].clone())
+        .map_err(|error| CommandError::probe_failed(format!("invalid find matches: {error}")))?;
+    Ok((
+        matches,
+        value["scanTruncated"].as_bool().unwrap_or(false),
+        value["revision"].as_u64().unwrap_or(0),
+    ))
+}
+
 /// Spec 041 R3: candidates listed by `ELEMENT_NOT_FOUND`/`AMBIGUOUS_ELEMENT` and by
 /// `find`'s `near` (same cap as the Gherkin runner).
 pub const MAX_LOCATOR_CANDIDATES: usize = 5;

@@ -1,6 +1,6 @@
 //! Native CLI argument parsing and execution (F16).
 
-use nautaz_protocol::CommandError;
+use nautaz_protocol::{CommandError, EngineName, RequiredEngine};
 use nautaz_runtime::ServeOptions;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -222,6 +222,9 @@ pub struct GherkinOptions {
     /// Spec 053 (H10): `--ci`: no person is there, so a «a person …» step fails at once
     /// (`HANDOFF_NO_PERSON`, class `infrastructure`) instead of waiting.
     pub ci: bool,
+    /// Spec 056 (M03): `--engine NAME`, the engine of the run's spaces. With `--project`, over
+    /// the profile's `engines`.
+    pub engine: Option<EngineName>,
 }
 
 fn parse_retries(raw: &str) -> Result<u32, CommandError> {
@@ -266,6 +269,28 @@ fn connect_timeout_arg(
         .map_err(invalid)
 }
 
+/// Spec 057 (N05): `--require-engine[=NAME]` or `--require-engine [NAME]`. `serve` takes
+/// no positional argument, so a next argument that is not a flag can only be the name.
+/// Returns the requirement and how many arguments it consumed.
+fn require_engine_arg(
+    inline: Option<&str>,
+    next: Option<&String>,
+) -> Result<(RequiredEngine, usize), CommandError> {
+    let (name, used) = match (inline, next) {
+        (Some(name), _) => (name, 1),
+        (None, Some(next)) if !next.starts_with('-') => (next.as_str(), 2),
+        (None, _) => return Ok((RequiredEngine::Any, 1)),
+    };
+    EngineName::parse(name)
+        .map(|engine| (RequiredEngine::Named(engine), used))
+        .ok_or_else(|| {
+            invalid(format!(
+                "--require-engine must be one of {} (or have no name, for any engine); got {name:?}",
+                EngineName::ALL.map(EngineName::as_str).join(", ")
+            ))
+        })
+}
+
 /// Parse top-level arguments. Unknown legacy arguments are left for the existing native
 /// parser; only `serve` and `cli` are consumed here.
 pub fn parse_invocation(
@@ -284,6 +309,8 @@ pub fn parse_invocation(
             let mut allow_evaluate_main_world = false;
             let mut cookie_source = None;
             let mut artifact_dirs = Vec::new();
+            let mut require_engine = None;
+            let mut engine = None;
             let mut index = 1;
             while index < args.len() {
                 let arg = &args[index];
@@ -306,6 +333,20 @@ pub fn parse_invocation(
                     Some((name, value)) => (name, Some(value.to_string())),
                     None => (arg.as_str(), None),
                 };
+                if name == "--require-engine" {
+                    let (required, used) =
+                        require_engine_arg(inline.as_deref(), args.get(index + 1))?;
+                    require_engine = Some(required);
+                    index += used;
+                    continue;
+                }
+                if name == "--engine" {
+                    let value = inline.as_ref().or(args.get(index + 1));
+                    let value = value.ok_or_else(|| invalid("--engine requires a name"))?;
+                    engine = Some(nautaz_protocol::parse_engine(value)?);
+                    index += if inline.is_some() { 1 } else { 2 };
+                    continue;
+                }
                 let slot = match name {
                     "--socket" => &mut socket,
                     "--profile" => &mut profile,
@@ -373,6 +414,8 @@ pub fn parse_invocation(
                 allow_evaluate_main_world,
                 cookie_source: cookie_source.map(|value: PathBuf| value.display().to_string()),
                 artifact_dirs,
+                require_engine,
+                engine,
             }))
         }
         Some("mcp") => {
@@ -431,6 +474,7 @@ pub fn parse_invocation(
                 artifacts_dir: None,
                 allow_credentials: false,
                 ci: false,
+                engine: None,
             })))
         }
         Some("gherkin") if args.get(1).map(String::as_str) == Some("suggest") => {
@@ -481,6 +525,7 @@ pub fn parse_invocation(
                 artifacts_dir: None,
                 allow_credentials: false,
                 ci: false,
+                engine: None,
             })))
         }
         Some("gherkin") => {
@@ -504,6 +549,7 @@ pub fn parse_invocation(
             let mut project = None;
             let mut artifacts_dir = None;
             let mut allow_credentials = false;
+            let mut engine = None;
             let mut ci = false;
             let mut index = 1;
             while index < args.len() {
@@ -586,6 +632,11 @@ pub fn parse_invocation(
                 if arg == "--ci" {
                     ci = true;
                     index += 1;
+                    continue;
+                }
+                if arg == "--engine" {
+                    engine = Some(nautaz_protocol::parse_engine(&take_value("--engine")?)?);
+                    index += 2;
                     continue;
                 }
                 if arg == "--artifacts-dir" {
@@ -673,6 +724,9 @@ pub fn parse_invocation(
                     "--messages, --json-report, --junit, --ctrf, --retries and --evidence need a run (not --dry-run/--list-steps)",
                 ));
             }
+            if engine.is_some() && mode != GherkinMode::Run {
+                return Err(invalid("--engine needs a run"));
+            }
             if report_locale.is_some() && !evidence {
                 return Err(invalid("--report-locale needs --evidence"));
             }
@@ -737,6 +791,7 @@ pub fn parse_invocation(
                 artifacts_dir,
                 allow_credentials,
                 ci,
+                engine,
             })))
         }
         Some("artifacts") => crate::artifacts::parse(&args[1..]).map(Invocation::Artifacts),
@@ -1269,6 +1324,65 @@ mod tests {
             parse_invocation(&args(&[]), None, None).unwrap(),
             Invocation::Native
         ));
+    }
+
+    #[test]
+    fn n05_require_engine_takes_an_optional_name_next_to_other_flags() {
+        let socket = if cfg!(windows) {
+            r"\\.\pipe\nautaz-n05"
+        } else {
+            "/tmp/n05.sock"
+        };
+        let serve = |list: &[&str]| {
+            let mut all = vec!["serve"];
+            all.extend(list);
+            match parse_invocation(&args(&all), None, None) {
+                Ok(Invocation::Serve(options)) => Ok(options),
+                Ok(other) => panic!("unexpected invocation: {other:?}"),
+                Err(error) => Err(error),
+            }
+        };
+        let firefox = Some(RequiredEngine::Named(EngineName::Firefox));
+        for (list, expected) in [
+            (&["--socket", socket][..], None),
+            (
+                &["--require-engine", "--socket", socket],
+                Some(RequiredEngine::Any),
+            ),
+            (
+                &["--socket", socket, "--require-engine"],
+                Some(RequiredEngine::Any),
+            ),
+            (
+                &["--require-engine", "firefox", "--socket", socket],
+                firefox,
+            ),
+            (&["--socket", socket, "--require-engine=firefox"], firefox),
+        ] {
+            let options = serve(list).unwrap();
+            assert_eq!(options.require_engine, expected, "{list:?}");
+            assert_eq!(options.socket, Path::new(socket), "{list:?}");
+        }
+        let both = serve(&["--require-engine", "--headless", "--socket", socket]).unwrap();
+        assert!(both.headless);
+        assert_eq!(both.require_engine, Some(RequiredEngine::Any));
+        for bad in ["--require-engine=", "--require-engine=gecko"] {
+            let error = serve(&[bad, "--socket", socket]).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{bad}");
+            assert!(
+                error.message.contains("chromium, firefox, webkit, servo"),
+                "{error}"
+            );
+        }
+        let error = serve(&["--require-engine", "gecko", "--socket", socket]).unwrap_err();
+        assert!(error.message.contains("gecko"), "{error}");
+        // Spec 056 (M03): the default engine of the service.
+        let options = serve(&["--engine", "firefox", "--socket", socket]).unwrap();
+        assert_eq!(options.engine, Some(EngineName::Firefox));
+        assert_eq!(options.require_engine, None);
+        let error = serve(&["--engine", "gecko", "--socket", socket]).unwrap_err();
+        assert_eq!(error.code, "ENGINE_UNKNOWN");
+        serve(&["--socket", socket, "--engine"]).unwrap_err();
     }
 
     // Unix paths and sockets; on Windows they are not absolute (spec 034).

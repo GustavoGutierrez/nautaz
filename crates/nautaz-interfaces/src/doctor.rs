@@ -122,6 +122,14 @@ fn skip(reason: &str) -> Value {
     json!({"status": "skip", "reason": reason})
 }
 
+/// Spec 057 (N06): nothing can open the test page. Skipped, never passed nor a failure.
+fn no_engine_skip() -> Value {
+    let error = nautaz_protocol::engine_not_installed();
+    let mut stage = skip(&error.message);
+    merge(&mut stage, json!({"code": error.code}));
+    stage
+}
+
 fn merge(stage: &mut Value, details: Value) {
     if let (Some(stage), Value::Object(details)) = (stage.as_object_mut(), details) {
         stage.extend(details);
@@ -210,7 +218,7 @@ pub fn diagnose_with(
     } else if !passed(&endpoint) {
         skip("Nautaz is not reachable on the socket")
     } else if !browser {
-        skip("this Nautaz build has no browser engine (browserAvailable:false)")
+        no_engine_skip()
     } else if !passed(&mcp) {
         skip("the mcp stage failed")
     } else {
@@ -530,11 +538,15 @@ fn marker() -> String {
 
 /// One-page HTTP fixture on `127.0.0.1:<ephemeral>`, served until the process exits.
 fn serve_fixture(marker: &str) -> std::io::Result<String> {
+    serve_page(format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Nautaz doctor</title></head><body><p id=\"marker\">{marker}</p></body></html>"
+    ))
+}
+
+/// Serves `body` as the only page of `127.0.0.1:<ephemeral>`, until the process exits.
+pub(crate) fn serve_page(body: String) -> std::io::Result<String> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let address = listener.local_addr()?;
-    let body = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Nautaz doctor</title></head><body><p id=\"marker\">{marker}</p></body></html>"
-    );
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -860,6 +872,20 @@ mod tests {
         ));
         assert!(!browser_available(&json!({"browserAvailable": false})));
         assert!(!browser_available(&json!({})));
+    }
+
+    #[test]
+    fn n06_without_an_engine_the_browsing_stage_is_skipped_with_its_reason() {
+        let stage = no_engine_skip();
+        assert_eq!(stage["status"], "skip");
+        assert!(!passed(&stage));
+        assert_eq!(stage["code"], "ENGINE_NOT_INSTALLED");
+        let reason = stage["reason"].as_str().unwrap();
+        assert!(reason.contains("no browser engine"), "{reason}");
+        // The text report shows the reason too.
+        let text = human(&json!({"stages": {"isolated": stage}, "clients": []}));
+        assert!(text.contains("[skip] isolated"), "{text}");
+        assert!(text.contains("no browser engine"), "{text}");
     }
 
     #[test]

@@ -56,7 +56,7 @@ fn environment() -> Value {
         .map(|s| s.trim().to_string());
     json!({
         "product": {"name": "Nautaz Browser", "version": product_version()},
-        "engine": {"name": "cef", "cef": format!("{major}.{minor}.{patch}"), "chromium": chromium_version()},
+        "engine": {"name": "cef", "cef": format!("{major}.{minor}.{patch}"), "chromium": chromium_version(), "build": crate::bootstrap::engine_identity().build},
         "os": {"platform": std::env::consts::OS, "arch": std::env::consts::ARCH, "release": release},
     })
 }

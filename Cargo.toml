@@ -7,6 +7,8 @@ members = [
     "crates/nautaz-cef",
     "crates/nautaz-desktop",
     "crates/nautaz-update",
+    "crates/nautaz-download",
+    "crates/nautaz-engines",
     "crates/nautaz-import",
 ]
 # Fast, platform-neutral suite. CEF and desktop are compiled by the
@@ -18,13 +20,15 @@ default-members = [
     "crates/nautaz-theme",
     "crates/nautaz-interfaces",
     "crates/nautaz-update",
+    "crates/nautaz-download",
+    "crates/nautaz-engines",
     "crates/nautaz-import",
 ]
 resolver = "2"
 
 [package]
 name = "nautaz"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 publish = false
 license = "PolyForm-Strict-1.0.0"
@@ -34,7 +38,9 @@ description = "Nautaz Browser: Rust agent workspace with embedded Chromium via C
 default = []
 cef-engine = ["dep:nautaz-cef"]
 cef-check = ["cef-engine", "nautaz-cef/cef-check"]
-desktop = ["cef-engine", "dep:nautaz-desktop", "nautaz-cef/desktop"]
+# Spec 057: the desktop window alone, for the base package (its engine is a separate download).
+window = ["dep:nautaz-desktop"]
+desktop = ["window", "cef-engine", "nautaz-cef/desktop"]
 # F31: WebM VP8/VP9 recording (static libvpx + libwebm). Implies the real engine.
 recording = ["cef-engine", "nautaz-cef/recording"]
 # Same, with libvpx compiled from source (CI job `libvpx-source-build`; needs nasm and libclang).
@@ -46,9 +52,16 @@ nautaz-runtime = { path = "crates/nautaz-runtime", features = ["crux"] }
 nautaz-theme = { path = "crates/nautaz-theme" }
 nautaz-interfaces = { path = "crates/nautaz-interfaces" }
 nautaz-update = { path = "crates/nautaz-update" }
+nautaz-download = { path = "crates/nautaz-download" }
+nautaz-engines = { path = "crates/nautaz-engines" }
 nautaz-cef = { path = "crates/nautaz-cef", optional = true }
 nautaz-desktop = { path = "crates/nautaz-desktop", optional = true }
 serde_json = "1"
+# Spec 059: what an update that nobody asked about could not do goes to the log.
+tracing = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 lto = "thin"

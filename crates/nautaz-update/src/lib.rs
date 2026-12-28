@@ -1,21 +1,33 @@
 //! F46 (spec 004): signed updates for the Nautaz bundle.
 //!
 //! - [`manifest`]: the update manifest and its ed25519-signed envelope.
+//! - [`envelope`]: the signed envelope itself, shared with engine packages (spec 056).
 //! - [`keys`]: key files and key ids. No private key is ever embedded in the repository.
 //! - [`artifact`]: size and sha256 verification of the downloaded artifact (never fetched here).
 //! - [`policy`]: pure decisions: platform, downgrade/compatibility rules and rollback.
 //! - [`install`]: side-by-side install under `<root>/versions/<version>`, `current`/`previous`
 //!   symlink swap, health check and automatic rollback (Unix only).
+//! - [`release`]: `latest.json`, the published release (spec 059); [`trusted`]: the keys it is
+//!   believed from; [`settings`]: what the user decided; [`installed`]: which kind of copy this
+//!   is; [`fetch`]: the port to the network.
 //! - [`cli`]: `nautaz update keygen|manifest|sign|verify|apply|rollback|status`.
 //!
 //! Nothing in this crate opens a network connection.
 
 pub mod artifact;
 pub mod cli;
+pub mod envelope;
+pub mod fetch;
 pub mod install;
+pub mod installed;
 pub mod keys;
 pub mod manifest;
 pub mod policy;
+pub mod release;
+pub mod settings;
+#[cfg(unix)]
+pub mod single;
+pub mod trusted;
 pub mod version;
 
 #[cfg(test)]

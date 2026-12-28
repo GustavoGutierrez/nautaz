@@ -1,10 +1,10 @@
 //! Spec 044-C (E04): a versionable QA project profile (`nautaz.project/v1`) and its run.
 //!
 //! The profile lives in the repository next to the features: base URL, suites (feature
-//! files and tags), viewports, artifact folder, step timeout, concurrency, bounded retries
+//! files and tags), viewports, engines, artifact folder, step timeout, concurrency, bounded retries
 //! and evidence policy. `nautaz gherkin --project FILE` validates it before talking to the
-//! daemon, expands suites × viewports into cells and runs up to `concurrency` cells at once,
-//! each feature in its own clean spaces. Every run gets a unique folder
+//! daemon, expands suites × viewports (× engines) into cells and runs up to `concurrency`
+//! cells at once, each feature in its own clean spaces. Every run gets a unique folder
 //! `<artifactsDir>/<project>/<runId>/` (exclusive create), every cell its own subfolder, and
 //! a signal stops the cells not yet started. The run writes `summary.json`, one CTRF file for
 //! the whole run and a portable suite report (`report.html`) whose scenarios link to their
@@ -15,7 +15,9 @@
 use crate::cli::{GherkinMode, GherkinOptions};
 use crate::gherkin_ci::{self, EXIT_PASSED, EXIT_USAGE};
 use crate::gherkin_runner::{self, RunReport};
-use nautaz_protocol::{CommandError, Viewport, default_preset, rfc3339_utc};
+use nautaz_protocol::{
+    CommandError, ENGINE_NOT_INSTALLED, EngineName, Viewport, default_preset, rfc3339_utc,
+};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -72,6 +74,8 @@ pub struct Project {
     pub suites: Vec<Suite>,
     /// Empty: each feature keeps its own size.
     pub viewports: Vec<ProjectViewport>,
+    /// Spec 056 (M03): empty runs on the default engine of the daemon.
+    pub engines: Vec<EngineName>,
     pub tags: Vec<String>,
     pub steps: Option<PathBuf>,
     pub artifacts_dir: PathBuf,
@@ -83,12 +87,13 @@ pub struct Project {
     pub allow_console_errors: Vec<String>,
 }
 
-/// One suite on one viewport.
+/// One suite on one viewport and one engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
     pub id: String,
     pub suite: usize,
     pub viewport: Option<usize>,
+    pub engine: Option<EngineName>,
 }
 
 fn invalid(field: &str, message: impl Into<String>) -> CommandError {
@@ -172,6 +177,44 @@ fn bounded_u64(
     }
 }
 
+/// The project's name and the folder every run of it writes under. A profile with other
+/// mistakes still says where its reports are (spec 057, N09).
+pub fn output_root(text: &str, base: &Path) -> Result<(String, PathBuf), CommandError> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| CommandError::new("PROJECT_INVALID", format!("not JSON: {e}")))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("profile", "must be a JSON object"))?;
+    check_schema(object)?;
+    let name = project_name(object)?;
+    let root = artifacts_dir(object, base)?.join(&name);
+    Ok((name, root))
+}
+
+fn check_schema(object: &Map<String, Value>) -> Result<(), CommandError> {
+    if object.get("schema").and_then(Value::as_str) != Some(PROJECT_SCHEMA) {
+        return Err(invalid("schema", format!("must be {PROJECT_SCHEMA:?}")));
+    }
+    Ok(())
+}
+
+fn project_name(object: &Map<String, Value>) -> Result<String, CommandError> {
+    object
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| valid_id(name))
+        .map(str::to_string)
+        .ok_or_else(|| invalid("name", "required: lowercase letters, digits and `-` (≤ 40)"))
+}
+
+fn artifacts_dir(object: &Map<String, Value>, base: &Path) -> Result<PathBuf, CommandError> {
+    match object.get("artifactsDir") {
+        None | Some(Value::Null) => Ok(base.join(DEFAULT_ARTIFACTS_DIR)),
+        Some(Value::String(raw)) if !raw.is_empty() => profile_path(base, raw, "artifactsDir"),
+        Some(_) => Err(invalid("artifactsDir", "must be a non-empty relative path")),
+    }
+}
+
 /// Parses and validates a profile. `base` is the profile's folder: feature, steps and
 /// artifact paths are relative to it. Feature files must exist (checked here, before any
 /// daemon call).
@@ -189,6 +232,7 @@ pub fn parse_project(text: &str, base: &Path) -> Result<Project, CommandError> {
             "baseUrl",
             "suites",
             "viewports",
+            "engines",
             "tags",
             "steps",
             "artifactsDir",
@@ -201,15 +245,8 @@ pub fn parse_project(text: &str, base: &Path) -> Result<Project, CommandError> {
         ],
         "",
     )?;
-    if object.get("schema").and_then(Value::as_str) != Some(PROJECT_SCHEMA) {
-        return Err(invalid("schema", format!("must be {PROJECT_SCHEMA:?}")));
-    }
-    let name = object
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|name| valid_id(name))
-        .ok_or_else(|| invalid("name", "required: lowercase letters, digits and `-` (≤ 40)"))?
-        .to_string();
+    check_schema(object)?;
+    let name = project_name(object)?;
     let base_url = match object.get("baseUrl") {
         None | Some(Value::Null) => None,
         Some(Value::String(url)) if url.starts_with("http://") || url.starts_with("https://") => {
@@ -346,6 +383,19 @@ pub fn parse_project(text: &str, base: &Path) -> Result<Project, CommandError> {
             ));
         }
     }
+    let mut engines = Vec::new();
+    for (i, name) in string_list(object.get("engines").unwrap_or(&Value::Null), "engines")?
+        .iter()
+        .enumerate()
+    {
+        let field = format!("engines[{i}]");
+        let engine =
+            nautaz_protocol::parse_engine(name).map_err(|error| invalid(&field, error.message))?;
+        if engines.contains(&engine) {
+            return Err(invalid(&field, format!("duplicate engine {name:?}")));
+        }
+        engines.push(engine);
+    }
     let tags = string_list(object.get("tags").unwrap_or(&Value::Null), "tags")?;
     let steps = match object.get("steps") {
         None | Some(Value::Null) => None,
@@ -358,11 +408,7 @@ pub fn parse_project(text: &str, base: &Path) -> Result<Project, CommandError> {
         }
         Some(_) => return Err(invalid("steps", "must be a path")),
     };
-    let artifacts_dir = match object.get("artifactsDir") {
-        None | Some(Value::Null) => base.join(DEFAULT_ARTIFACTS_DIR),
-        Some(Value::String(raw)) if !raw.is_empty() => profile_path(base, raw, "artifactsDir")?,
-        Some(_) => return Err(invalid("artifactsDir", "must be a non-empty relative path")),
-    };
+    let artifacts_dir = artifacts_dir(object, base)?;
     let step_timeout_ms = bounded_u64(
         object.get("stepTimeoutMs").unwrap_or(&Value::Null),
         "stepTimeoutMs",
@@ -405,6 +451,7 @@ pub fn parse_project(text: &str, base: &Path) -> Result<Project, CommandError> {
         base_url,
         suites,
         viewports,
+        engines,
         tags,
         steps,
         artifacts_dir,
@@ -417,24 +464,35 @@ pub fn parse_project(text: &str, base: &Path) -> Result<Project, CommandError> {
     })
 }
 
-/// Suites × viewports in profile order; a cell id is `<suite>-<viewport>` (or the suite id
-/// without viewports), unique because suite and viewport ids are.
+/// Suites × viewports × engines in profile order; a cell id is `<suite>-<viewport>-<engine>`,
+/// without the parts the profile does not list.
 pub fn matrix(project: &Project) -> Vec<Cell> {
+    let viewports: Vec<Option<usize>> = match project.viewports.len() {
+        0 => vec![None],
+        n => (0..n).map(Some).collect(),
+    };
+    let engines: Vec<Option<EngineName>> = match project.engines.as_slice() {
+        [] => vec![None],
+        engines => engines.iter().copied().map(Some).collect(),
+    };
     let mut cells = Vec::new();
     for (s, suite) in project.suites.iter().enumerate() {
-        if project.viewports.is_empty() {
-            cells.push(Cell {
-                id: suite.id.clone(),
-                suite: s,
-                viewport: None,
-            });
-        }
-        for (v, viewport) in project.viewports.iter().enumerate() {
-            cells.push(Cell {
-                id: format!("{}-{}", suite.id, viewport.id),
-                suite: s,
-                viewport: Some(v),
-            });
+        for &viewport in &viewports {
+            for &engine in &engines {
+                let mut id = suite.id.clone();
+                if let Some(v) = viewport {
+                    id = format!("{id}-{}", project.viewports[v].id);
+                }
+                if let Some(engine) = engine {
+                    id = format!("{id}-{}", engine.as_str());
+                }
+                cells.push(Cell {
+                    id,
+                    suite: s,
+                    viewport,
+                    engine,
+                });
+            }
         }
     }
     cells
@@ -585,7 +643,7 @@ pub fn merge_ctrf(docs: &[Value], start_ms: u64, stop_ms: u64, tool: &str) -> Va
 // ---------------------------------------------------------------------------------------
 // I/O: the run.
 
-fn load_project(path: &Path) -> Result<Project, CommandError> {
+pub(crate) fn load_project(path: &Path) -> Result<Project, CommandError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| CommandError::new("PROJECT_INVALID", format!("{}: {e}", path.display())))?;
     let base = path
@@ -606,6 +664,7 @@ fn feature_options(
     project: &Project,
     suite: &Suite,
     viewport: Option<&ProjectViewport>,
+    engine: Option<EngineName>,
     feature: &Path,
 ) -> GherkinOptions {
     let mut tags = project.tags.clone();
@@ -634,6 +693,7 @@ fn feature_options(
         artifacts_dir: None,
         allow_credentials: cli.allow_credentials,
         ci: cli.ci,
+        engine,
     }
 }
 
@@ -747,6 +807,8 @@ struct CellOutcome {
     runs: Vec<Value>,
     ctrf: Vec<Value>,
     exit: i32,
+    /// Spec 057 (N05): the daemon has no browser engine, so no scenario ran.
+    engine_error: Option<String>,
 }
 
 fn run_cell(cli: &GherkinOptions, project: &Project, cell: &Cell, run_dir: &Path) -> CellOutcome {
@@ -759,6 +821,8 @@ fn run_cell(cli: &GherkinOptions, project: &Project, cell: &Cell, run_dir: &Path
     let mut exits = Vec::new();
     let mut features = Vec::new();
     let mut counter = 0;
+    let mut engine_error = None;
+    let mut engine = Value::Null;
     let started = unix_now();
     for feature in &suite.features {
         let stem = feature
@@ -770,10 +834,13 @@ fn run_cell(cli: &GherkinOptions, project: &Project, cell: &Cell, run_dir: &Path
             features.push(json!({"feature": feature.display().to_string(), "status": "notRun", "notRun": "CANCELLED"}));
             continue;
         }
-        let options = feature_options(cli, project, suite, viewport, feature);
+        let options = feature_options(cli, project, suite, viewport, cell.engine, feature);
         match gherkin_runner::execute_feature(&options) {
             Ok((report, start, stop)) => {
                 exits.push(gherkin_ci::exit_code(&report));
+                if let Some(used) = report.scenarios.iter().find_map(|it| it.engine.as_ref()) {
+                    engine = used.clone();
+                }
                 let mut results =
                     gherkin_runner::json_report(&report.feature, &report.path, &report.scenarios);
                 place_evidence(
@@ -794,11 +861,16 @@ fn run_cell(cli: &GherkinOptions, project: &Project, cell: &Cell, run_dir: &Path
                     &cell_dir.join(format!("{stem}.junit.xml")),
                     gherkin_runner::junit_report(&report.feature, &report.scenarios).as_bytes(),
                 );
-                features.push(json!({
+                let mut entry = json!({
                     "feature": report.feature, "path": report.path,
                     "status": results["status"], "summary": results["summary"],
                     "exit": gherkin_ci::exit_code(&report),
-                }));
+                });
+                if let Some(error) = gherkin_runner::engine_error(&report) {
+                    engine_error.get_or_insert_with(|| error.to_string());
+                    entry["error"] = json!({"code": ENGINE_NOT_INSTALLED, "message": error});
+                }
+                features.push(entry);
                 let mut run = results.clone();
                 run["cell"] = json!(cell.id);
                 runs.push(run);
@@ -827,6 +899,11 @@ fn run_cell(cli: &GherkinOptions, project: &Project, cell: &Cell, run_dir: &Path
             "id": cell.id,
             "suite": suite.id,
             "viewport": viewport.map(|v| json!({"id": v.id, "width": v.width, "height": v.height})),
+            // Spec 056 (M07): what it ran on; before that, what it was asked to run on.
+            "engine": match (&engine, cell.engine) {
+                (Value::Null, Some(asked)) => json!({"name": asked}),
+                _ => engine,
+            },
             "dir": cell.id,
             "exit": exit,
             "status": if exit == EXIT_PASSED { "passed" } else { "failed" },
@@ -837,6 +914,7 @@ fn run_cell(cli: &GherkinOptions, project: &Project, cell: &Cell, run_dir: &Path
         runs,
         ctrf,
         exit,
+        engine_error,
     }
 }
 
@@ -910,9 +988,19 @@ pub fn suite_report_html(
         "entries": [],
         "counts": {},
     });
+    let mut environment =
+        json!({"product": {"name": "Nautaz Browser", "version": env!("CARGO_PKG_VERSION")}});
+    let used = used_engines(
+        runs.iter()
+            .flat_map(|run| run["scenarios"].as_array().into_iter().flatten()),
+    );
+    if !used.is_empty() {
+        environment["engine"] = run_engine(&used);
+        environment["engines"] = json!(used);
+    }
     let inputs = ReportInputs {
         timeline,
-        environment: json!({"product": {"name": "Nautaz Browser", "version": env!("CARGO_PKG_VERSION")}}),
+        environment,
         conditions: Value::Null,
         network: None,
         gherkin: Some(json!({"runs": runs})),
@@ -932,6 +1020,23 @@ pub fn suite_report_html(
     })
 }
 
+/// What a run tells whoever started it, as it happens (spec 057, N08).
+#[derive(Debug)]
+pub enum RunEvent<'a> {
+    Started {
+        run_id: &'a str,
+        dir: &'a Path,
+        cells: usize,
+    },
+    CellStarted {
+        cell: &'a str,
+    },
+    CellFinished {
+        cell: &'a str,
+        exit: i32,
+    },
+}
+
 /// `nautaz gherkin --project FILE [--dry-run]`.
 pub fn run(cli: &GherkinOptions) -> i32 {
     let Some(path) = cli.project.as_deref() else {
@@ -939,7 +1044,12 @@ pub fn run(cli: &GherkinOptions) -> i32 {
     };
     // Invalid profile: exit 2 before any daemon call or browser.
     let project = match load_project(path) {
-        Ok(project) => project,
+        Ok(mut project) => {
+            if let Some(engine) = cli.engine {
+                project.engines = vec![engine];
+            }
+            project
+        }
         Err(error) => {
             eprintln!("{}: {}", error.code, error.message);
             return EXIT_USAGE;
@@ -949,6 +1059,31 @@ pub fn run(cli: &GherkinOptions) -> i32 {
     if cli.mode == GherkinMode::DryRun {
         return dry_run(cli, &project, &cells);
     }
+    match execute(cli, &project, &|_| {}) {
+        Ok(summary) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&summary).unwrap_or_default()
+            );
+            summary["exit"]
+                .as_i64()
+                .map_or(EXIT_USAGE, |exit| exit as i32)
+        }
+        Err(error) => {
+            eprintln!("{}: {}", error.code, error.message);
+            EXIT_USAGE
+        }
+    }
+}
+
+/// Runs the matrix and returns the run's `summary.json`, which is written last and in one
+/// step: a run folder without it was interrupted.
+pub(crate) fn execute(
+    cli: &GherkinOptions,
+    project: &Project,
+    event: &(dyn Fn(RunEvent<'_>) + Sync),
+) -> Result<Value, CommandError> {
+    let cells = matrix(project);
     nautaz_runtime::signals::install_termination_handlers();
     let root = cli
         .artifacts_dir
@@ -956,13 +1091,15 @@ pub fn run(cli: &GherkinOptions) -> i32 {
         .unwrap_or_else(|| project.artifacts_dir.clone())
         .join(&project.name);
     let started = unix_now();
-    let (run_id, run_dir) = match create_run_dir(&root, started, std::process::id()) {
-        Ok(created) => created,
-        Err(error) => {
-            eprintln!("GHERKIN_REPORT: {}: {error}", root.display());
-            return EXIT_USAGE;
-        }
-    };
+    let (run_id, run_dir) =
+        create_run_dir(&root, started, std::process::id()).map_err(|error| {
+            CommandError::new("GHERKIN_REPORT", format!("{}: {error}", root.display()))
+        })?;
+    event(RunEvent::Started {
+        run_id: &run_id,
+        dir: &run_dir,
+        cells: cells.len(),
+    });
     let queue = CellQueue::new(cells.clone());
     let outcomes: Mutex<Vec<(usize, CellOutcome)>> = Mutex::new(Vec::new());
     let order = |cell: &Cell| cells.iter().position(|c| c.id == cell.id).unwrap_or(0);
@@ -970,8 +1107,13 @@ pub fn run(cli: &GherkinOptions) -> i32 {
         for _ in 0..project.concurrency.min(cells.len() as u32).max(1) {
             scope.spawn(|| {
                 while let Some(cell) = queue.next(nautaz_runtime::signals::termination_requested) {
-                    let outcome = run_cell(cli, &project, &cell, &run_dir);
+                    event(RunEvent::CellStarted { cell: &cell.id });
+                    let outcome = run_cell(cli, project, &cell, &run_dir);
                     eprintln!("[{}] exit {}", cell.id, outcome.exit);
+                    event(RunEvent::CellFinished {
+                        cell: &cell.id,
+                        exit: outcome.exit,
+                    });
                     if let Ok(mut all) = outcomes.lock() {
                         all.push((order(&cell), outcome));
                     }
@@ -986,6 +1128,10 @@ pub fn run(cli: &GherkinOptions) -> i32 {
         .iter()
         .map(|cell| json!({"id": cell.id, "status": "notRun", "notRun": "CANCELLED", "exit": gherkin_ci::EXIT_CANCELLED}))
         .collect();
+    // Spec 057 (N05): said once, not per cell.
+    if let Some(error) = outcomes.iter().find_map(|(_, o)| o.engine_error.as_ref()) {
+        eprintln!("{error}");
+    }
     let stopped = unix_now();
     let exit = worst_exit(
         outcomes
@@ -1020,6 +1166,7 @@ pub fn run(cli: &GherkinOptions) -> i32 {
         }
     };
     let mut cell_summaries: Vec<Value> = outcomes.into_iter().map(|(_, o)| o.summary).collect();
+    let engines = used_engines(cell_summaries.iter());
     cell_summaries.extend(not_run);
     let summary = json!({
         "schema": PROJECT_RUN_SCHEMA,
@@ -1037,18 +1184,43 @@ pub fn run(cli: &GherkinOptions) -> i32 {
         "report": report,
         "ctrf": "ctrf-report.json",
         "tests": ctrf["results"]["summary"],
+        "engine": run_engine(&engines),
+        "engines": engines,
     });
-    let _ = write_file(
-        &run_dir.join("summary.json"),
+    let path = run_dir.join("summary.json");
+    let partial = run_dir.join(".summary.json.tmp");
+    write_file(
+        &partial,
         serde_json::to_string_pretty(&summary)
             .unwrap_or_default()
             .as_bytes(),
-    );
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&summary).unwrap_or_default()
-    );
-    exit
+    )?;
+    std::fs::rename(&partial, &path)
+        .map_err(|e| CommandError::new("GHERKIN_REPORT", format!("{}: {e}", path.display())))?;
+    Ok(summary)
+}
+
+/// Spec 056 (M07): the engines that opened a page in these cells or scenarios, each once.
+fn used_engines<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+    let mut engines: Vec<Value> = Vec::new();
+    for item in items {
+        let mut engine = item["engine"].clone();
+        if engine["version"].is_string() {
+            engine.as_object_mut().map(|it| it.remove("source"));
+            if !engines.contains(&engine) {
+                engines.push(engine);
+            }
+        }
+    }
+    engines
+}
+
+/// The one engine of a run; null when nothing ran or several did (`engines` has them).
+fn run_engine(engines: &[Value]) -> Value {
+    match engines {
+        [engine] => engine.clone(),
+        _ => Value::Null,
+    }
 }
 
 /// `--project FILE --dry-run`: the profile and every feature of every suite resolve
