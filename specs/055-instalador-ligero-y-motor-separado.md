@@ -63,7 +63,7 @@ Un motor instalado ocupa una carpeta por identidad (`<motor>-<versión>-<platafo
 
 | ID | Decisión | Propuesta |
 | --- | --- | --- |
-| D1 | Variante por defecto en la web | Mantener la completa por defecto; la ligera como opción para servidor, CI y clientes |
+| D1 | Variante por defecto en la web | **Decidida (2026-12-28):** la ligera. El `.deb` principal es el ligero desde la versión que incluya Firefox, y no hay `.deb` completo ([detalle](#deb-ligero-decisión-del-2026-12-28)) |
 | D2 | Alojamiento del motor | Publicar el runtime ya recortado en GitHub Releases, con una etiqueta por versión de CEF y reutilizable entre versiones de Nautaz. La distribución oficial de CEF es mucho mayor sin recortar (`libcef.so`: 1,4 GB frente a 465 MB) |
 | D3 | Ventana de la base | **Decidida por el principio:** ventana egui sin CEF. Si supera el tamaño de E01, se revisa el límite, no la independencia |
 | D5 | Dividir el paquete de Chromium en dos componentes, para cumplir E08 en el nivel 1 | Propuesta: runtime de CEF (~183 MB, cambia solo con la versión de CEF) y ejecutable de Nautaz con CEF (22,6 MB, cambia con cada versión). Una actualización sin cambio de CEF bajaría unos 32 MB con la base, en vez de unos 215 MB (medido el 2026-12-27 con los paquetes 0.10.0). **Decidida por el usuario (2026-12-27): se divide antes de publicar el formato.** Hecho el mismo día: 32,1 MB en vez de 214,9 MB |
@@ -76,6 +76,16 @@ Un motor instalado ocupa una carpeta por identidad (`<motor>-<versión>-<platafo
 3. **Windows:** ejecutable base propio y bootstrap de CEF dentro del paquete de motor, manteniendo la comprobación de versión. Requiere prueba en una máquina real.
 4. **macOS:** estudiar un `.app` base y un motor aparte. Mientras no se resuelvan firma, notarización y helpers (034), solo se publica el paquete completo.
 5. **Nivel 2**, solo si E10 lo aprueba: mover CEF a su proceso detrás del mismo puerto de superficie. Si crece, pasa a una spec propia.
+
+### `.deb` ligero: decisión del 2026-12-28
+
+El usuario decidió que el `.deb` principal sea el ligero, en la misma versión que Firefox, y descartó mantener un `.deb` completo (`nautaz-full`): Nautaz es un navegador para agentes y siempre tiene red. Esto sustituye a la parte de E01 que mantenía el paquete completo, solo para el `.deb`. El `tar.gz` completo, el AppImage, Windows y macOS no cambian en esa versión.
+
+| ID | Requisito | Criterio verificable |
+| --- | --- | --- |
+| E16 | `.deb` sin motor | `nautaz_<V>_amd64.deb` no contiene archivos de CEF, pesa ≤ 35 MB y sus dependencias no incluyen las que solo necesita Chromium sin avisar al instalar el motor |
+| E17 | Actualizar desde un `.deb` completo | Al pasar de la 0.10.0 o la 0.11.0, por `apt` o con el actualizador, se conservan configuración, perfiles y rutas (`/usr/bin/nautaz`, `/opt/nautaz`). La ventana ofrece instalar Chromium y `serve`, `cli` y `mcp` responden `ENGINE_NOT_INSTALLED` con la orden exacta. Las notas de la versión, la web (descarga, instalación, actualizaciones) y la skill `nautaz-browser` lo explican, y se publican con esa versión, no antes |
+| E18 | Sandbox con el `.deb` ligero | Chromium instalado aparte arranca con sandbox en Ubuntu 22.04 y 24.04 (E09). Se comprueba en una 24.04 real o en una máquina virtual: un contenedor no reproduce la restricción de AppArmor. No se publica sin esta prueba |
 
 ### Resultados del spike
 
