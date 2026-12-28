@@ -185,56 +185,6 @@ impl egui_wgpu::CallbackTrait for GlowCallback {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::agent_glow_model::UNIFORM_FLOATS;
-
-    const SHADER: &str = include_str!("agent_glow.wgsl");
-
-    #[test]
-    fn s054_shader_parses_validates_and_matches_the_uniform_block() {
-        let module = naga::front::wgsl::parse_str(SHADER).expect("WGSL parses");
-        let info = naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .expect("WGSL validates");
-        drop(info);
-        let (_, global) = module
-            .global_variables
-            .iter()
-            .find(|(_, g)| g.space == naga::AddressSpace::Uniform)
-            .expect("one uniform block");
-        let size = module.types[global.ty].inner.size(module.to_ctx());
-        assert_eq!(size as usize, UNIFORM_FLOATS * 4);
-    }
-
-    #[test]
-    fn s054_shader_holds_no_color_of_its_own() {
-        // Colors reach the shader only as uniforms from the config (`u.primary`…).
-        let code: String = SHADER
-            .lines()
-            .map(|l| l.split("//").next().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(!code.contains('#'), "no hex colors");
-        for line in code
-            .lines()
-            .filter(|l| l.contains("vec3<f32>(") || l.contains("vec4<f32>("))
-        {
-            // Only the full-screen triangle and the hash vector are literal vectors.
-            assert!(
-                line.contains("vec4<f32>(x * 2.0")
-                    || line.contains("vec2<f32>(12.9898")
-                    || line.contains("vec3<f32>(2.2)")
-                    || line.contains("vec4<f32>(rgb, a)"),
-                "literal vector in the shader: {line}"
-            );
-        }
-    }
-}
-
 /// Renderer state.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Gpu {
@@ -656,6 +606,56 @@ impl Viewer {
     pub(crate) fn set_agent_glow(&mut self, config: GlowConfig) {
         if let Err(e) = self.prefs.set_agent_glow(config) {
             eprintln!("nautaz desktop: warning: cannot save preferences: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agent_glow_model::UNIFORM_FLOATS;
+
+    const SHADER: &str = include_str!("agent_glow.wgsl");
+
+    #[test]
+    fn s054_shader_parses_validates_and_matches_the_uniform_block() {
+        let module = naga::front::wgsl::parse_str(SHADER).expect("WGSL parses");
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("WGSL validates");
+        drop(info);
+        let (_, global) = module
+            .global_variables
+            .iter()
+            .find(|(_, g)| g.space == naga::AddressSpace::Uniform)
+            .expect("one uniform block");
+        let size = module.types[global.ty].inner.size(module.to_ctx());
+        assert_eq!(size as usize, UNIFORM_FLOATS * 4);
+    }
+
+    #[test]
+    fn s054_shader_holds_no_color_of_its_own() {
+        // Colors reach the shader only as uniforms from the config (`u.primary`…).
+        let code: String = SHADER
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!code.contains('#'), "no hex colors");
+        for line in code
+            .lines()
+            .filter(|l| l.contains("vec3<f32>(") || l.contains("vec4<f32>("))
+        {
+            // Only the full-screen triangle and the hash vector are literal vectors.
+            assert!(
+                line.contains("vec4<f32>(x * 2.0")
+                    || line.contains("vec2<f32>(12.9898")
+                    || line.contains("vec3<f32>(2.2)")
+                    || line.contains("vec4<f32>(rgb, a)"),
+                "literal vector in the shader: {line}"
+            );
         }
     }
 }
