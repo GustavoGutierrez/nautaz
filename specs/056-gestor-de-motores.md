@@ -1,6 +1,6 @@
 # 056 — Gestor de motores: contrato, catálogo e instalación
 
-> **Estado:** in-progress — 2026-12-27 — orden aprobado por el usuario; hechas en Linux las fases 1 y 6 (enrutador, capacidades, trazabilidad y contrato del ejecutor con un ejecutor de prueba) y la parte de las fases 2 y 5 que necesita la 055: descriptor, registro, instalación desde archivo con claves de prueba y «Motores web» en la ventana. D1 y D6 decididas; D2–D5 abiertas. La [059](059-actualizacion-con-aprobacion.md) añade la clave de release y la descarga del Chromium de la versión en uso; falta publicarlo en CI.
+> **Estado:** in-progress — 2026-12-27 — orden aprobado por el usuario; hechas en Linux las fases 1 y 6 (enrutador, capacidades, trazabilidad y contrato del ejecutor con un ejecutor de prueba) y la parte de las fases 2 y 5 que necesita la 055: descriptor, registro, instalación desde archivo con claves de prueba y «Motores web» en la ventana. D1 y D6 decididas; D2–D5 abiertas. La [059](059-actualizacion-con-aprobacion.md) añade la clave de release y la descarga del Chromium de la versión en uso; falta publicarlo en CI. 2026-12-28 — Firefox es el segundo motor instalable, el primero en un proceso propio ([047](047-firefox-webkit.md#fase-2-de-firefox-instalación-y-publicación-2026-12-28-linux-x86_64)); D4 decidida. El mismo día, el `.deb` pasa a gestionar motores como la copia ligera ([055](055-instalador-ligero-y-motor-separado.md#evidencia-del-deb-ligero-2026-12-28)): cada usuario los instala en su carpeta y como root se rechaza (`ENGINE_AS_ITS_USER`).
 
 > **Principio (decisión del usuario, 2026-12-27):** los cuatro motores son opcionales y Nautaz se inicia sin ninguno ([057](057-nautaz-sin-motor.md)). Chromium es el recomendado, nunca una dependencia obligatoria del núcleo.
 
@@ -223,7 +223,7 @@ Con Chromium instalado, los clientes que no envían `engine` obtienen el mismo c
 | D1 | Chromium en los instaladores | **Decidida:** nunca obligatorio. La variante ligera no lo incluye. La completa es la base más el paquete de Chromium preinstalado, para usarlo sin red, y permite borrarlo |
 | D2 | Nombre del comando | `nautaz engines`, en plural |
 | D3 | Alojamiento | GitHub Releases con etiquetas por build; el catálogo, en nautaz.dev |
-| D4 | Redistribución de Firefox y WebKit | Revisar marca y licencias antes de alojar binarios; si no procede, descargar del proveedor con hash fijado. Se decide en la 047 |
+| D4 | Redistribución de Firefox y WebKit | **Decidida para Firefox (2026-12-28):** no se aloja; se descarga de Mozilla, sin modificar, con hash fijado y cubierto por nuestra firma. WebKit, abierta |
 | D5 | Parches de seguridad | Definir plazo de publicación por motor antes de ofrecerlo como estable. Sin mantenimiento asignado, queda «experimental» |
 | D6 | Presupuesto MCP | **Decidida:** solo `engine` en `workspace create`, compensado recortando descripciones. `inspect capabilities` ya devuelve `engines[]` |
 
@@ -290,11 +290,13 @@ Los ID son los del documento de origen. QA01 queda en la 055; QA02, QA09, QA11, 
 - **M14:** instalar, cambiar y borrar solo desde la CLI local y la ventana. El socket y MCP no tienen ninguna orden para ello, tampoco con `source:"ui"`.
 - **M15, sin red:** Ajustes › «Motores web», en la ventana sin motor y en la que corre sobre un motor instalado, con la misma carpeta y preferencias que la CLI. Muestra versión, compilación, tamaño, modos, estado, uso, predeterminados y versión anterior. Antes de instalar enseña las piezas, las que se reutilizan, el espacio y la clave que firma. Instala, comprueba, elige predeterminado, revierte y borra con confirmación. El trabajo va en un hilo aparte: la ventana respondió siempre en menos de 40 ms durante una instalación. En el paquete completo, Chromium figura como incluido.
 - **M17:** el núcleo, la ventana y el ejecutable base no dependen de `nautaz-cef`. Falta la parte de otro motor certificado.
-- **M18:** Chromium va primero, con «Recomendado» y el motivo. Firefox, WebKit y Servo («Experimental») aparecen como no disponibles, sin acción.
+- **M18:** Chromium va primero, con «Recomendado» y el motivo. WebKit y Servo («Experimental») aparecen como no disponibles, sin acción. Firefox se instala desde la misma sección desde el 2026-12-28.
 
 **Límites de la ventana:** no puede borrar el motor sobre el que corre: explica que hay que cerrar Nautaz y usar `nautaz engines remove`. La clave pública se elige en cada instalación y no se recuerda. Los cambios de fase se anuncian con el evento de salida de egui, pero la ventana no incluye AccessKit, así que un lector de pantalla aún no los recibe.
 
 **Verificación:** 73 pruebas del crate, `e2e_s3_engines_ui.py` 54/0 con paquetes reales y `e2e_s3_engines055.py` 87/0/0; el detalle está en la [055](055-instalador-ligero-y-motor-separado.md).
+
+**Segundo motor (2026-12-28).** Con Firefox, `install`, `verify`, `rollback`, `remove`, `default` y `path` funcionan con cualquier motor empaquetado. `install` admite varios: una pregunta, cada uno por su cuenta y salida 1 si alguno falla. `default` sin `--mode` se aplica a los modos del motor y devuelve los demás en `unchanged`. `ENGINE_NOT_INSTALLED` lleva `suggestedCommand` con el motor que falta. La descarga detecta una pieza instalada dañada y la pide otra vez.
 
 ## Evidencia: varios motores a la vez (2026-12-27, Linux)
 

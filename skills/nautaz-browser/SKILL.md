@@ -202,7 +202,7 @@ default, isolated world, see Hard Rules): compose the commands above (`plan`/`ru
 | `STATE_KEY_UNAVAILABLE`, `STATE_FILE_INVALID` | encrypted state file without its key (no Secret Service, another machine) or altered: tell the user; do not retry |
 | `SOCKET_CONNECT` | start `nautaz serve` (or open the Nautaz window) or fix `--socket` |
 | `SOCKET_IO` | call exceeded 20 s; shorten it |
-| `ENGINE_NOT_INSTALLED` | no browser engine: tell the user to install Chromium (window: Settings › «Motores web»; or `nautaz engines install chromium`, Linux) or the full Nautaz package; never install it yourself; do not retry |
+| `ENGINE_NOT_INSTALLED` | that engine is missing: tell the user the command in `suggestedCommand` (or Settings › «Motores web»), without `sudo`; the `.deb` has no browser since 0.12.0; never install it yourself; do not retry |
 | `capabilities.update.available: true` | not an error: tell the user the version and `capabilities.update.command`; never run it yourself |
 | `ENGINE_CAPABILITY_UNSUPPORTED` | that engine lacks it or may not hold secrets: use a command in `capabilities.engines[]` or a Chromium space |
 | `COMMAND_ERROR ENGINE_UNAVAILABLE` | rebuild with `--features cef-engine` |

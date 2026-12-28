@@ -29,7 +29,7 @@ Que Nautaz detecte que hay una versión nueva y la instale cuando el usuario la 
 | A04 | Aprobación | Nada se descarga ni instala sin una orden de la persona: botón en la ventana o `nautaz update install` en la terminal local, con confirmación o `--yes`. El socket, MCP y los agentes pueden saber que hay una versión nueva, pero no aprobarla |
 | A05 | Ventana | Tarjeta con versión actual y nueva, tamaño, «Actualizar ahora», «Novedades», «Ahora no» y «Omitir esta versión». Progreso y cancelar durante la descarga. Al terminar, «Reiniciar ahora» o «Ahora no», y avisa de espacios abiertos y ejecuciones en curso. ES/EN, ambos temas y teclado |
 | A06 | Servidor | `nautaz update check` (JSON, código de salida propio si hay versión nueva) y `nautaz update install`. El servicio anuncia la versión en stderr y en `capabilities`. La instalación no corta una prueba en curso: el servicio se reinicia por orden expresa, y se documenta para systemd |
-| A07 | Según el tipo de copia | AppImage: reemplazo atómico en su sitio. `.deb`: `pkexec` en la ventana y, en un servidor, `sudo nautaz update install`; Nautaz nunca pide ni guarda la contraseña. Carpeta gestionada por `update apply`: intercambio con rollback. Windows y macOS: página de descarga (la instalación, en la 034). Copia no reconocida o sin permisos: página de descarga y comando exacto |
+| A07 | Según el tipo de copia | AppImage: reemplazo atómico en su sitio. `.deb`: `pkexec` en la ventana y, en un servidor, `nautaz update install`, que pide permiso con `sudo` solo al final (hasta la 0.11.0, `sudo nautaz update install`); Nautaz nunca pide ni guarda la contraseña. Carpeta gestionada por `update apply`: intercambio con rollback. Windows y macOS: página de descarga (la instalación, en la 034). Copia no reconocida o sin permisos: página de descarga y comando exacto |
 | A08 | Variante y motor | Cada copia se actualiza a su misma variante, ligera o completa. En la ligera, el adaptador de Chromium de la versión nueva se descarga y verifica **antes** de cambiar la base, y el runtime se reutiliza si no cambió. Si algo falla, siguen la base y el motor anteriores |
 | A09 | Seguridad de la descarga | Solo HTTPS y los orígenes previstos, también tras redirecciones. Tamaño y hash comprobados antes de instalar, espacio libre comprobado antes de descargar y carpeta privada del usuario. Un proceso con privilegios vuelve a verificar firma y hash sobre su propia copia |
 | A10 | Recuperación | Cortes durante la descarga o la instalación dejan la versión anterior utilizable. La comprobación de salud se ejecuta antes de dar por buena la nueva donde el formato lo permite, y se ofrece volver atrás |
@@ -41,7 +41,7 @@ Que Nautaz detecte que hay una versión nueva y la instale cuando el usuario la 
 - **Un solo formato de firma:** el sobre común de `nautaz-update/src/envelope.rs`, con esquema propio para que una firma de motor o de actualización anterior no sirva aquí.
 - **La clave pública se compila en Nautaz**; se admiten varias para poder rotarla. La clave privada la crea y custodia el usuario. Clave de release creada el 2026-12-27: id `e4a40da3b243f467`, pública `LaZLsFWfHBGPZSUmWQ0NsIn5idUEFUnQXMsBbj0Xxpg=`; la privada está en el secreto `NAUTAZ_SIGNING_KEY` de GitHub Actions. La misma clave firma los paquetes de motor y `latest.json`, con esquemas distintos.
 - **Caché de `latest.json`:** 5 minutos, como en Gafira (`website/public/_headers`).
-- **La descarga** es `nautaz-download`, un crate con `ureq` que implementa el puerto `Fetch` de `nautaz-update`. Acepta tres orígenes: `nautaz.dev/latest.json`, `github.com/GustavoGutierrez/nautaz/releases/download/` y, tras la redirección de GitHub, `release-assets.githubusercontent.com/github-production-release-asset/`. Sigue las redirecciones una a una y comprueba cada destino.
+- **La descarga** es `nautaz-download`, un crate con `ureq` que implementa el puerto `Fetch` de `nautaz-update`. Acepta cuatro orígenes: `archive.mozilla.org/pub/firefox/releases/` (Firefox, 047), `nautaz.dev/latest.json`, `github.com/GustavoGutierrez/nautaz/releases/download/` y, tras la redirección de GitHub, `release-assets.githubusercontent.com/github-production-release-asset/`. Sigue las redirecciones una a una y comprueba cada destino.
 - **La composición** está en `src/updates/`. La ventana la usa por un puerto, como el resto. Ningún comando del protocolo, del socket ni de MCP llega a ella: solo leen `capabilities.update`.
 
 ### Copia ligera: orden de la actualización
@@ -53,7 +53,17 @@ El adaptador nuevo exige una base de su misma versión, y la base nueva sin él 
 3. La **base nueva** instala su adaptador en la carpeta de motores y abre con él una página real. El motor de la base actual se conserva.
 4. Un solo `rename` cambia `current` a la base nueva, que encuentra sola su pareja.
 
-Un corte antes del paso 4 deja la base y el motor anteriores funcionando. Si no hay motor instalado, solo se actualiza la base. El tamaño, con el *runtime* si hace falta, se muestra antes de aprobar.
+Un corte antes del paso 4 deja la base y el motor anteriores funcionando. El paso 3 se repite por cada motor instalado, Chromium o Firefox (`e2e_s3_engines_firefox047.py`, 2026-12-28), y si uno falla no se cambia nada. Si el release no trae uno de los instalados, la actualización se rechaza antes de descargar (`UPDATE_FILE_MISSING`). Si no hay motor instalado, solo se actualiza la base. El tamaño, con el *runtime* si hace falta, se muestra antes de aprobar.
+
+### `.deb` ligero: orden de la actualización (2026-12-28)
+
+El paquete lo sustituye root y los motores son de cada usuario, así que el último paso es otro:
+
+1. Con el usuario, sin privilegios: descargar y verificar el `.deb` y las piezas de los motores que cambien.
+2. Extraer el `.deb` en su carpeta de descargas. Esa base nueva pasa su comprobación de salud e instala y prueba **sus** motores; la base en uso sigue encontrando los suyos.
+3. Solo entonces, pedir permiso para `/usr/bin/nautaz update install-deb`. Recibe el paquete por una tubería, lo verifica otra vez sobre su copia y llama a `apt-get`.
+
+Un corte antes del paso 3 no cambia lo que se usa, y basta repetir la orden. Root no lee, escribe ni ejecuta nada en la carpeta del usuario. `sudo nautaz update install` y `apt` cambian solo el paquete, y dicen qué orden ejecuta después cada usuario. Evidencia en la [055](055-instalador-ligero-y-motor-separado.md#evidencia-del-deb-ligero-2026-12-28).
 
 ### Instalar el paquete ligero
 
@@ -81,6 +91,8 @@ Versión antigua: el código actual (0.10.0). Versión nueva: una copia con solo
 La revisión de capturas encontró un defecto, ya corregido: la tarjeta recordaba su altura anterior y recortaba «Reiniciar» y «Reintentar». El E2E comprueba ahora que ningún estado quede recortado.
 
 **Sin probar:** el AppImage real (no hay `appimagetool` aquí; se usó un ejecutable que hace su papel), el diálogo real de `pkexec`, y Windows y macOS, donde solo se busca la versión y se abre la página de descarga (Windows compila con `cargo xwin`).
+
+**2026-12-28.** `e2e_s3_updates_deb059.py` comprueba ahora el paso del `.deb` completo de la 0.11.0 al ligero con el actualizador de la 0.11.0: 20/0. La actualización de un `.deb` ligero con motores, con `sudo` y `pkexec` reales, está en `e2e_s3_deb_vm055.py`. Corregido un defecto que encontró el E2E de la ventana con un servidor lento: la descarga de un archivo podía fallar con `UPDATE_OFFLINE` porque el cliente reutilizaba la conexión del anterior cuando el servidor la estaba cerrando. Ahora cada archivo abre la suya.
 
 ## Evidencia que falta
 

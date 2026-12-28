@@ -11,7 +11,7 @@ Source: `src/main.rs`, `crates/nautaz-interfaces/src/{cli,client,artifacts}.rs`,
 | Real engine | `cargo build --locked --features cef-engine` | `serve`, stdin service, everything below |
 | + recording | `cargo build --locked --features cef-engine,recording` | adds `record` (WebM) |
 | Desktop window | `cargo build --locked --features desktop` | `nautaz` with no args opens the egui tiled window (X11/Wayland); `serve`/`cli`/`mcp`/`--service` still work; not for agents |
-| Linux bundle | `scripts/package-linux.sh` (default `--features desktop,recording`) | `dist/nautaz-<V>-linux-x86_64.tar.gz` and `.deb` (see `docs/release-linux.md`) |
+| Linux bundle | `scripts/build-local-linux.sh` | the full `.tar.gz`, the `.deb` without a browser and its Chromium package in `dist/` (see `docs/release-linux.md`) |
 
 CEF is pinned (`cef = "=154.5.0"`): always pass `--locked`. With a source build every `nautaz`
 process (including `cli`, `mcp`, `gherkin`) links `libcef.so`:
@@ -52,8 +52,8 @@ user to install an engine (below) or the full Nautaz package.
 
 `--require-engine` makes `serve` fail at startup instead (exit 1, `ENGINE_NOT_INSTALLED`, no
 socket), for servers and CI. `--require-engine chromium` asks for one engine (`chromium`,
-`firefox`, `webkit`, `servo`; an unknown name is exit 2). Today only `chromium` can be
-satisfied, by a build that includes the browser or by an installed engine package.
+`firefox`, `webkit`, `servo`; an unknown name is exit 2). Today `chromium`
+(a build that includes it, or its package) and `firefox` (its package) can be satisfied.
 
 `serve --engine NAME` (or `NAUTAZ_ENGINE`) is the engine of the spaces that do not ask for one;
 if it is not installed, `serve` does not start. Rules in `commands.md`, «Engines».
@@ -79,26 +79,47 @@ the user's, so ask before adding, running or removing one.
 
 ### Engine packages (`nautaz engines`, base build, Linux x86_64)
 
-The base build (the light download, `nautaz-base-<V>-linux-x86_64.tar.gz`, about 19 MB; the
-`.deb`, the AppImage and the full `.tar.gz` include Chromium) has no browser and runs Chromium from a separate signed package: a **runtime**
+The base build (from 0.12.0 the `.deb`, and the light `nautaz-base-<V>-linux-x86_64.tar.gz`, about
+19 MB each; the AppImage, the full `.tar.gz` and a `.deb` up to 0.11.0 include Chromium) has no
+browser and runs Chromium from a separate signed package: a **runtime**
 (the Chromium files, about 183 MB, the same until Chromium changes) and an **adapter** (Nautaz
 linked to it, about 23 MB, one per Nautaz version). One signed descriptor names the exact pair.
 They come from the signed release of this Nautaz version or from local files. JSON on stdout, progress on stderr, no daemon needed.
+
+**Firefox** (spec 047) is a second engine for tests without a window, only with the base build.
+Its runtime is Mozilla's own archive (about 93 MB), downloaded from `archive.mozilla.org` and never
+modified; the adapter is under 1 MB. It runs beside the daemon, so it works at once, with no
+restart, also in a window without Chromium (its panel shows the last capture). Ask for it with
+`space.create {"engine":"firefox"}`, `serve --engine firefox` or `gherkin --engine firefox`. It has
+12 commands and never gets credentials, cookies or QA profiles (`commands.md`, «Engines»).
+Firefox is a trademark of the Mozilla Foundation in the U.S. and other countries; Nautaz is not
+affiliated with Mozilla.
+
+**Whose they are.** Engines belong to each user and are installed without root, also with the
+`.deb`: `sudo nautaz engines install` answers `ENGINE_AS_ITS_USER`. A user that comes from a
+`.deb` up to 0.11.0 has no browser after the update until they run
+`nautaz engines install chromium` once; settings and profiles stay. If the `.deb` was installed with
+`--no-install-recommends`, `ENGINE_DEPENDENCY_MISSING` names the libraries to install with `apt`.
+
+**Sandbox.** It is never turned off. On Ubuntu 24.04 the `.deb` has the AppArmor profile that both
+browsers need. The light `.tar.gz` has none: there Chromium answers `ENGINE_SANDBOX_UNAVAILABLE`
+and the solution is the `.deb`; Firefox works with a reduced sandbox and a notice says so.
+
 Installing or removing an engine is the user's decision: an agent never runs it on its own. The
 user can do the same in the window, in Settings › «Motores web»; no socket or MCP request can.
 
 | Command | Effect |
 |---|---|
 | `nautaz engines list` | Installed builds, and which one is selected |
-| `nautaz engines install chromium [--yes]` | Download the Chromium of this version from the signed release, after showing its size, then the same as below |
+| `nautaz engines install chromium\|firefox... [--yes]` | Download the engines of this version after showing their size and server, then the same as below. Also repairs a damaged one. With several, each has its own result: `{"ok":…,"result":{"engines":[…]}}`, exit 1 if any failed |
 | `nautaz engines install --from FILE.signed.json [--pubkey KEY.pub.json] [--yes]` | From local files. `--pubkey` only for a package that Nautaz did not sign. Verify signature, size and hashes, test the pair with a local page, then activate it. The archives are looked for next to the descriptor. A failure keeps the previous build |
 | `nautaz engines rollback ENGINE [--yes]` | Go back to the previous build, tested again first. It must be of this Nautaz version |
 | `nautaz engines verify [ENGINE] [--pubkey KEY]` | Check every installed file again |
-| `nautaz engines default [ENGINE\|--unset] [--mode headless\|desktop]` | Read or set the preferred engine |
+| `nautaz engines default [ENGINE\|--unset] [--mode headless\|desktop]` | Read or set the preferred engine. Without `--mode`, for every mode the engine has; `unchanged` lists the others. Firefox is only for `headless`: `--mode desktop` is `ENGINE_MODE_UNSUPPORTED` |
 | `nautaz engines path [ENGINE]` | Folder of the selected build |
 | `nautaz engines remove ENGINE [--build ID] [--yes]` | Remove it, and the runtime if no other build uses it; profiles are kept. `ENGINE_IN_USE` while a Nautaz runs with it |
 
-`nautaz update install` updates Chromium too. After updating Nautaz by hand, install the descriptor of the new version. If its runtime is already
+`nautaz update install` updates every installed engine too; with the `.deb` it runs without `sudo` and asks for permission only at the end. After updating Nautaz by hand, install the descriptor of the new version. If its runtime is already
 installed, only the adapter's archive has to be there; `ENGINE_RUNTIME_MISSING` names the runtime
 file when it is not. The active and the previous build are kept.
 
@@ -106,8 +127,8 @@ Without a terminal, `install`, `rollback` and `remove` need `--yes`. Exit codes:
 Engines live in `$XDG_DATA_HOME/nautaz/engines` (`NAUTAZ_ENGINES_DIR` overrides it). With Chromium
 installed, `nautaz serve`, `--service` and the window start it by themselves. A daemon or window
 that was already running keeps what it had until the user restarts it (the window offers
-«Reiniciar Nautaz»; open spaces are lost). The full package answers `ENGINE_PLATFORM_UNSUPPORTED`: it already
-includes Chromium.
+«Reiniciar Nautaz»; open spaces are lost). A full package answers `ENGINE_PLATFORM_UNSUPPORTED`: it already
+includes Chromium, and Firefox needs the `.deb` or the light one.
 
 `--allow-evaluate` (spec 027; also the window and `--service`, or `NAUTAZ_ALLOW_EVALUATE=1`) is
 the process half of the `evaluate` double key: without it `evaluate` answers
