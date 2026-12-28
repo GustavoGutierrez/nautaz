@@ -474,12 +474,14 @@ fn m15_an_offer_is_of_the_engine_asked_for_and_says_who_serves_it() {
     ] {
         assert!(question.contains(part), "{question}");
     }
-    let offer = engine::offer(&this, &world.shelf, Chromium).unwrap();
-    assert!(
-        !offer.question().contains("Mozilla"),
-        "{}",
-        offer.question()
-    );
+    // Ubuntu 24.04 gives a test no namespaces, and there Chromium is not even offered (055, E18).
+    match engine::offer(&this, &world.shelf, Chromium) {
+        Ok(offer) => assert!(!offer.question().contains("Mozilla")),
+        Err(error) => {
+            assert_eq!(error.code, "ENGINE_SANDBOX_UNAVAILABLE");
+            assert!(!nautaz_engines::sandbox::user_namespaces());
+        }
+    }
     let error = engine::offer(&this, &world.shelf, Webkit)
         .map(drop)
         .unwrap_err();
