@@ -79,7 +79,8 @@ the user's, so ask before adding, running or removing one.
 
 ### Engine packages (`nautaz engines`, base build, Linux x86_64)
 
-The base build has no browser and runs Chromium from a separate signed package: a **runtime**
+The base build (the light download, `nautaz-base-<V>-linux-x86_64.tar.gz`, about 19 MB; the
+`.deb`, the AppImage and the full `.tar.gz` include Chromium) has no browser and runs Chromium from a separate signed package: a **runtime**
 (the Chromium files, about 183 MB, the same until Chromium changes) and an **adapter** (Nautaz
 linked to it, about 23 MB, one per Nautaz version). One signed descriptor names the exact pair.
 They come from the signed release of this Nautaz version or from local files. JSON on stdout, progress on stderr, no daemon needed.
